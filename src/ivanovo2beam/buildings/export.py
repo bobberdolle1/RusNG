@@ -77,10 +77,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 _BUILDING_MATERIAL_NS = uuid.UUID("7a31b4e0-9112-4c28-98e6-1c8832a514d2")
 
 #: Default spatial sector chunk size in metres.
-DEFAULT_CHUNK_SIZE_M = 500.0
+DEFAULT_CHUNK_SIZE_M = 750.0
 
 #: Default Torque3D TrailingNumber pixel-size LOD thresholds (LOD0, LOD1, LOD2).
-DEFAULT_LOD_THRESHOLDS: tuple[int, int, int] = (600, 200, 14)
+DEFAULT_LOD_THRESHOLDS: tuple[int, int, int] = (900, 320, 18)
 
 #: Default nulldetail culling threshold in pixels.
 DEFAULT_NULLDETAIL_PX = 6
@@ -450,6 +450,9 @@ class BuildingExportStats:
     fences: int = 0
     yards: int = 0
     suppressed: int = 0
+    max_batches_per_chunk: int = 0
+    total_material_batches: int = 0
+    lod0_buildings: int = 0
     bytes_written: int = 0
     by_class: dict[str, int] = field(default_factory=dict)
     by_typology: dict[str, int] = field(default_factory=dict)
@@ -471,6 +474,9 @@ class BuildingExportStats:
             "fences": self.fences,
             "yards": self.yards,
             "suppressed": self.suppressed,
+            "max_batches_per_chunk": self.max_batches_per_chunk,
+            "total_material_batches": self.total_material_batches,
+            "lod0_buildings": self.lod0_buildings,
             "mesh_bytes": self.bytes_written,
             "by_class": dict(sorted(self.by_class.items(), key=lambda kv: -kv[1])),
             "by_typology": dict(sorted(self.by_typology.items(), key=lambda kv: -kv[1])),
@@ -645,6 +651,8 @@ def export_buildings(
     nulldetail_px: int = DEFAULT_NULLDETAIL_PX,
     priority_selection: bool = True,
     generate_textures: bool = True,
+    road_corridor_lod0_radius_m: float = 20.0,
+    generate_yard_pads: bool = False,
 ) -> tuple[list[dict[str, Any]], BuildingExportStats]:
     """Turn footprints into BeamNG objects, 3-tier LOD chunks, fences, and materials.
 
@@ -710,6 +718,8 @@ def export_buildings(
             generate_fences=generate_fences,
             lod_thresholds=lod_thresholds,
             nulldetail_px=nulldetail_px,
+            road_corridor_lod0_radius_m=road_corridor_lod0_radius_m,
+            generate_yard_pads=generate_yard_pads,
             stats=stats,
         )
     else:
@@ -755,9 +765,13 @@ def _export_buildings_chunked(
     generate_fences: bool,
     lod_thresholds: tuple[int, int, int],
     nulldetail_px: int,
+    road_corridor_lod0_radius_m: float,
+    generate_yard_pads: bool,
     stats: BuildingExportStats,
 ) -> list[dict[str, Any]]:
     """Batch buildings & private-sector fences into 3-tier LOD sector ``.dae`` chunks."""
+    from shapely.geometry import LineString as _LineString
+
     from ivanovo2beam.buildings.mesh import map_atlas_uv_safe
 
     grammars_by_idx: list[BuildingGrammar] = []
@@ -771,10 +785,61 @@ def _export_buildings_chunked(
     road_keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=0.8)
     road_keepout_tree = STRtree(road_keepout_geoms) if road_keepout_geoms else None
 
-    # Private-sector yards + explicit OSM barriers
+    _street_classes = {
+        "motorway",
+        "motorway_link",
+        "trunk",
+        "trunk_link",
+        "primary",
+        "primary_link",
+        "secondary",
+        "secondary_link",
+        "tertiary",
+        "tertiary_link",
+        "unclassified",
+        "residential",
+        "living_street",
+    }
+    road_lod0_lines = [
+        _LineString(r.points)
+        for r in (roads or ())
+        if getattr(r, "drivable", True)
+        and getattr(r, "highway", "residential") in _street_classes
+        and getattr(r, "points", None) is not None
+        and len(r.points) >= 2
+    ]
+    road_lod0_tree = STRtree(road_lod0_lines) if road_lod0_lines else None
+
+    lod0_flags: list[bool] = []
+    lod0_yard_candidates: list[BuildingFootprint] = []
+    for fp in buildings:
+        is_street_adjacent = (
+            road_lod0_tree is None
+            or (
+                road_corridor_lod0_radius_m > 0.0
+                and len(road_lod0_tree.query(Point(*fp.centroid).buffer(road_corridor_lod0_radius_m))) > 0
+            )
+        )
+        is_hero = (
+            is_street_adjacent
+            or fp.area_m2 >= 350.0
+            or fp.levels >= 3.0
+            or fp.klass in {"church", "school", "hospital", "industrial", "commercial", "apartments"}
+        )
+        lod0_flags.append(is_hero)
+        if is_street_adjacent:
+            lod0_yard_candidates.append(fp)
+        if is_hero:
+            stats.lod0_buildings += 1
+
+    # Private-sector yards + explicit OSM barriers (gated to street-corridor / hero plots)
     yards = (
         generate_private_sector_yards(
-            buildings, grammars_by_oid, roads=roads, explicit_barriers=explicit_barriers
+            lod0_yard_candidates,
+            grammars_by_oid,
+            roads=roads,
+            explicit_barriers=explicit_barriers,
+            synthesize_outbuildings=False,
         )
         if generate_fences
         else []
@@ -782,12 +847,12 @@ def _export_buildings_chunked(
     stats.yards = len(yards)
 
     # Group buildings, fences, yard pads, and yard outbuildings into spatial chunks
-    chunks_bld: dict[tuple[int, int], list[tuple[BuildingFootprint, BuildingGrammar]]] = {}
-    for fp, gram in zip(buildings, grammars_by_idx, strict=True):
+    chunks_bld: dict[tuple[int, int], list[tuple[BuildingFootprint, BuildingGrammar, bool]]] = {}
+    for fp, gram, is_lod0 in zip(buildings, grammars_by_idx, lod0_flags, strict=True):
         cx, cy = fp.centroid
         ix = math.floor(cx / chunk_size_m)
         iy = math.floor(cy / chunk_size_m)
-        chunks_bld.setdefault((ix, iy), []).append((fp, gram))
+        chunks_bld.setdefault((ix, iy), []).append((fp, gram, is_lod0))
 
     chunks_fences: dict[tuple[int, int], list[FenceSegment]] = {}
     chunks_pads: dict[tuple[int, int], list[Any]] = {}
@@ -834,7 +899,7 @@ def _export_buildings_chunked(
         lod2_b = MeshBuilder()
         col_b = MeshBuilder()
 
-        for footprint, gram in chunks_bld.get((ix, iy), ()):
+        for footprint, gram, is_lod0 in chunks_bld.get((ix, iy), ()):
             cx, cy = footprint.centroid
             ground_z = _sample_ground(build, cx, cy)
             ring_local = footprint.ring - offset
@@ -850,27 +915,16 @@ def _export_buildings_chunked(
             anchor_z = max(ground_z, max_corner - 0.18)
             skirt_depth = max(3.0, (anchor_z - min_corner) + 2.0)
 
-            blocked_edges = _compute_blocked_edges(
-                footprint.ring, road_keepout_tree, road_keepout_geoms
+            blocked_edges = (
+                _compute_blocked_edges(footprint.ring, road_keepout_tree, road_keepout_geoms)
+                if is_lod0
+                else set()
             )
 
             try:
                 b_cx = _centre(ring_local[:, 0])
                 b_cy = _centre(ring_local[:, 1])
 
-                m0 = build_procedural_building_mesh(
-                    ring_local,
-                    grammar=gram,
-                    height_m=footprint.height_m,
-                    holes=holes_local,
-                    min_height_m=footprint.min_height_m,
-                    skirt_depth_m=skirt_depth,
-                    lod=0,
-                    blocked_edges=blocked_edges,
-                    entrance_points_local=[
-                        (ex - chunk_cx, ey - chunk_cy, ek) for ex, ey, ek in footprint.entrances
-                    ],
-                )
                 m1 = build_procedural_building_mesh(
                     ring_local,
                     grammar=gram,
@@ -880,6 +934,22 @@ def _export_buildings_chunked(
                     skirt_depth_m=skirt_depth,
                     lod=1,
                 )
+                if is_lod0:
+                    m0 = build_procedural_building_mesh(
+                        ring_local,
+                        grammar=gram,
+                        height_m=footprint.height_m,
+                        holes=holes_local,
+                        min_height_m=footprint.min_height_m,
+                        skirt_depth_m=skirt_depth,
+                        lod=0,
+                        blocked_edges=blocked_edges,
+                        entrance_points_local=[
+                            (ex - chunk_cx, ey - chunk_cy, ek) for ex, ey, ek in footprint.entrances
+                        ],
+                    )
+                else:
+                    m0 = m1
                 m2 = build_procedural_building_mesh(
                     ring_local,
                     grammar=gram,
@@ -949,20 +1019,16 @@ def _export_buildings_chunked(
             except Exception:
                 continue
 
-        # Emit private-sector fences, gates, and yard pads
-        for pad in chunks_pads.get((ix, iy), ()):
-            emit_yard_pad_geometry(lod0_b, pad, chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn)
+        # Emit private-sector fences, gates, and optional yard pads
+        if generate_yard_pads:
+            for pad in chunks_pads.get((ix, iy), ()):
+                emit_yard_pad_geometry(lod0_b, pad, chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn)
 
         for seg in chunks_fences.get((ix, iy), ()):
             emit_fence_segment_geometry(
                 lod0_b, col_b, seg,
                 chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn,
                 atlas_uv_fn=map_atlas_uv_safe, lod=0,
-            )
-            emit_fence_segment_geometry(
-                lod1_b, None, seg,
-                chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn,
-                atlas_uv_fn=map_atlas_uv_safe, lod=1,
             )
 
         lod0_mesh = lod0_b.build()
@@ -980,11 +1046,16 @@ def _export_buildings_chunked(
 
         seen_mats: set[str] = set()
         chunk_mats: list[str] = []
+        chunk_batches = 0
         for _, m in lod_list:
-            for mat in m.unique_materials():
+            um = m.unique_materials()
+            chunk_batches += len(um)
+            for mat in um:
                 if mat not in seen_mats:
                     seen_mats.add(mat)
                     chunk_mats.append(mat)
+        stats.max_batches_per_chunk = max(stats.max_batches_per_chunk, chunk_batches)
+        stats.total_material_batches += chunk_batches
 
         dae_filename = f"{chunk_name}.dae"
         dae_path = shapes_dir / dae_filename
