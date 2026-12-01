@@ -108,6 +108,21 @@ class BuildingMaterialSpec:
         """Stem used for ``_nm.normal.png``, ``_r.data.png``, and ``_m.data.png``."""
         return self.geom_stem or self.texture_stem
 
+    @property
+    def base_color_map(self) -> str:
+        """Relative base-color texture filename emitted in ``art/shapes/buildings/``."""
+        return f"{self.texture_stem}_b.color.png"
+
+    @property
+    def normal_map(self) -> str:
+        """Relative tangent-space normal map filename."""
+        return f"{self.relief_stem}_nm.normal.png"
+
+    @property
+    def roughness_map(self) -> str:
+        """Relative roughness map filename."""
+        return f"{self.relief_stem}_r.data.png"
+
     def persistent_id(self) -> str:
         """Deterministic UUIDv5 matching historical ``export.py`` IDs."""
         return str(uuid.uuid5(_BUILDING_MATERIAL_NS, self.key))
