@@ -551,7 +551,7 @@ def generate_private_sector_yards(
 
         # Optional synthetic backyard shed/garage if clear space exists & none nearby
         outbuildings: list[YardOutbuilding] = []
-        if synthesize_outbuildings and bld_tree is not None and deterministic_unit(fp.osm_id, 149) < 0.45:
+        if synthesize_outbuildings and bld_tree is not None and deterministic_unit(fp.osm_id, 149) < 0.25:
             # Check if an existing garage/shed is already within 18m
             near_blds = bld_tree.query(plot_poly)
             has_existing_outbld = any(
@@ -632,10 +632,10 @@ def emit_fence_segment_geometry(
     atlas_uv_fn: Callable[[str, float, float], tuple[float, float]],
     lod: int = 0,
     material_name: str = "bld_atlas_fence",
-    post_material: str = "bld_wood_shed",
+    post_material: str = "bld_plinth_stone",
 ) -> None:
-    """Emit double-sided fence ribbon, posts, and coarse Colmesh-1 into chunk builders."""
-    if lod >= 2 or segment.points.shape[0] < 2:
+    """Emit double-sided fence ribbon, gate posts, and coarse Colmesh-1 into chunk builders."""
+    if lod >= 1 or segment.points.shape[0] < 2:
         return
 
     _, tile_w = FENCE_SPECS.get(segment.style, (segment.height_m, 2.5))
@@ -644,7 +644,7 @@ def emit_fence_segment_geometry(
     skirt = 0.28
     pts = segment.points
 
-    # Subdivide long straight edges (> 8m) so fences hug gentle terrain slopes cleanly
+    # Subdivide long straight edges (> 16m) so fences hug terrain slopes cleanly
     sampled_pts: list[tuple[float, float]] = [(float(pts[0, 0]), float(pts[0, 1]))]
     for i in range(pts.shape[0] - 1):
         x0, y0 = float(pts[i, 0]), float(pts[i, 1])
@@ -652,7 +652,7 @@ def emit_fence_segment_geometry(
         elen = math.hypot(x1 - x0, y1 - y0)
         if elen < 1e-4:
             continue
-        steps = max(1, int(math.ceil(elen / 8.0)))
+        steps = max(1, int(math.ceil(elen / 16.0)))
         for s_i in range(1, steps + 1):
             t = s_i / steps
             sampled_pts.append((x0 + t * (x1 - x0), y0 + t * (y1 - y0)))
@@ -665,7 +665,7 @@ def emit_fence_segment_geometry(
         wx0, wy0 = sampled_pts[i]
         wx1, wy1 = sampled_pts[i + 1]
         elen = math.hypot(wx1 - wx0, wy1 - wy0)
-        if elen < 0.15:
+        if elen < 0.20:
             continue
 
         gz0 = ground_z_fn(wx0, wy0)
@@ -688,40 +688,21 @@ def emit_fence_segment_geometry(
         p_top0 = (lx0, ly0, gz0 + h)
         p_top1 = (lx1, ly1, gz1 + h)
 
-        # Front face & back face (offset by +-0.025m normal so solid fences have thickness)
-        nx = -(wy1 - wy0) / elen
-        ny = (wx1 - wx0) / elen
-        half_t = 0.025 if lod == 0 else 0.0
+        # bld_atlas_fence is doubleSided=True, so 1 quad (2 tris) renders cleanly from both sides
+        builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, uvs=(uv00, uv10, uv11, uv01), material=material_name)
 
-        f_b0 = (p_bot0[0] + nx * half_t, p_bot0[1] + ny * half_t, p_bot0[2])
-        f_b1 = (p_bot1[0] + nx * half_t, p_bot1[1] + ny * half_t, p_bot1[2])
-        f_t1 = (p_top1[0] + nx * half_t, p_top1[1] + ny * half_t, p_top1[2])
-        f_t0 = (p_top0[0] + nx * half_t, p_top0[1] + ny * half_t, p_top0[2])
-        builder.add_quad(f_b0, f_b1, f_t1, f_t0, uvs=(uv00, uv10, uv11, uv01), material=material_name)
+        # Coarse Colmesh-1 wall for non-gate fences >= 2.0m
+        if col_builder is not None and not segment.has_gate and elen >= 2.0:
+            col_builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, material="colmesh")
 
-        b_b0 = (p_bot0[0] - nx * half_t, p_bot0[1] - ny * half_t, p_bot0[2])
-        b_b1 = (p_bot1[0] - nx * half_t, p_bot1[1] - ny * half_t, p_bot1[2])
-        b_t1 = (p_top1[0] - nx * half_t, p_top1[1] - ny * half_t, p_top1[2])
-        b_t0 = (p_top0[0] - nx * half_t, p_top0[1] - ny * half_t, p_top0[2])
-        builder.add_quad(b_b1, b_b0, b_t0, b_t1, uvs=(uv10, uv00, uv01, uv11), material=material_name)
-
-        # Coarse Colmesh-1 wall for non-gate fences >= 1.0m
-        if col_builder is not None and not segment.has_gate and elen >= 1.0:
-            col_builder.add_quad(f_b0, f_b1, f_t1, f_t0, material="colmesh")
-            col_builder.add_quad(b_b1, b_b0, b_t0, b_t1, material="colmesh")
-
-    # Add posts in LOD0 only
-    if lod == 0:
-        post_hw = 0.07 if segment.has_gate else 0.05
+    # Add gate posts only (fence texture already draws intermediate posts)
+    if segment.has_gate:
+        post_hw = 0.07
         post_mat = "bld_plinth_stone" if segment.style == "fence_concrete_po2" else post_material
-        for idx, (wx, wy) in enumerate(sampled_pts):
-            if idx % 2 == 1 and not segment.has_gate and len(sampled_pts) > 4:
-                continue
+        for wx, wy in (sampled_pts[0], sampled_pts[-1]):
             gz = ground_z_fn(wx, wy)
             lx, ly = wx - ox, wy - oy
-            z0 = gz - skirt
-            z1 = gz + h + 0.08
-            _add_box_prism(builder, lx, ly, z0, z1, post_hw, post_hw, post_mat)
+            _add_box_prism(builder, lx, ly, gz - skirt, gz + h + 0.08, post_hw, post_hw, post_mat)
 
 
 def _add_box_prism(

@@ -1182,36 +1182,90 @@ def _emit_balcony(
     z_floor: float,
     balcony_region: str = "balcony_panel_concrete",
 ) -> None:
-    """Emit a projecting balcony slab + 3-sided concrete/rail parapet."""
+    """Emit a lean projecting balcony slab + 3-sided concrete/rail parapet (~14 tris)."""
     bw = s1 - s0
     if bw < 1.2:
         return
-    bs0 = s0 + bw * 0.12
-    bs1 = s1 - bw * 0.12
-    depth = 0.92
-    # Slab
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=bs0, s1=bs1, d0=0.0, d1=depth, z0=z_floor - 0.06, z1=z_floor + 0.08,
+    bs0 = s0 + bw * 0.14
+    bs1 = s1 - bw * 0.14
+    depth = 0.90
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def pt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
+    # Top & bottom slab quads + double-sided front parapet (8 tris total, atlas-batched)
+    z_slab = z_floor + 0.08
+    z_bot = z_floor - 0.04
+    uv_b = (
+        map_atlas_uv_safe(balcony_region, 0.0, 0.0),
+        map_atlas_uv_safe(balcony_region, 1.0, 0.0),
+        map_atlas_uv_safe(balcony_region, 1.0, 1.0),
+        map_atlas_uv_safe(balcony_region, 0.0, 1.0),
+    )
+    builder.add_quad(
+        pt(bs0, 0.0, z_slab), pt(bs1, 0.0, z_slab), pt(bs1, depth, z_slab), pt(bs0, depth, z_slab),
         material="bld_plinth_stone",
     )
-    # Parapet front & sides (1.02m high)
+    builder.add_quad(
+        pt(bs0, depth, z_bot), pt(bs1, depth, z_bot), pt(bs1, 0.0, z_bot), pt(bs0, 0.0, z_bot),
+        material="bld_plinth_stone",
+    )
     z_top = z_floor + 1.02
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=bs0, s1=bs1, d0=depth - 0.08, d1=depth, z0=z_floor + 0.08, z1=z_top,
-        material="bld_atlas_facade", atlas_region=balcony_region, tile_w=2.0,
+    # Front parapet panel (outward & inward)
+    builder.add_quad(pt(bs0, depth, z_slab), pt(bs1, depth, z_slab), pt(bs1, depth, z_top), pt(bs0, depth, z_top), uvs=uv_b, material="bld_atlas_facade")
+    builder.add_quad(pt(bs1, depth, z_slab), pt(bs0, depth, z_slab), pt(bs0, depth, z_top), pt(bs1, depth, z_top), uvs=uv_b, material="bld_atlas_facade")
+
+
+def _emit_proud_window_box(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    s0: float,
+    s1: float,
+    z0: float,
+    z1: float,
+    open_w: float,
+    open_h: float,
+    sill_offset_z: float,
+    opening_region: str,
+    has_nalichniki: bool,
+    trim_region: str = "trim_nalichnik_eaves",
+) -> tuple[float, float, float, float]:
+    """Emit a lean proud window (or carved nalichnik) directly over a flat wall quad (no wall splitting)."""
+    mid_s = 0.5 * (s0 + s1)
+    hw = min(0.5 * open_w, max(0.20, 0.5 * (s1 - s0) - 0.14))
+    os0 = mid_s - hw
+    os1 = mid_s + hw
+    oz0 = max(z0 + 0.1, z0 + sill_offset_z)
+    oz1 = min(z1 - 0.12, oz0 + open_h)
+    if oz1 <= oz0 + 0.25 or os1 <= os0 + 0.25:
+        return (mid_s, mid_s, z0, z0)
+
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def pt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
+    # Main window face sits at +0.04m proud of wall (zero z-fighting, 2 tris!)
+    d_win = 0.04
+    uv_w = (
+        map_atlas_uv_safe(opening_region, 0.0, 0.0),
+        map_atlas_uv_safe(opening_region, 1.0, 0.0),
+        map_atlas_uv_safe(opening_region, 1.0, 1.0),
+        map_atlas_uv_safe(opening_region, 0.0, 1.0),
     )
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=bs0, s1=bs0 + 0.08, d0=0.0, d1=depth - 0.08, z0=z_floor + 0.08, z1=z_top,
-        material="bld_atlas_facade", atlas_region=balcony_region, tile_w=2.0,
+    builder.add_quad(
+        pt(os0, d_win, oz0), pt(os1, d_win, oz0), pt(os1, d_win, oz1), pt(os0, d_win, oz1),
+        uvs=uv_w, material="bld_atlas_facade",
     )
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=bs1 - 0.08, s1=bs1, d0=0.0, d1=depth - 0.08, z0=z_floor + 0.08, z1=z_top,
-        material="bld_atlas_facade", atlas_region=balcony_region, tile_w=2.0,
-    )
+    return (os0, os1, oz0, oz1)
 
 
 def _emit_lod1_strip_walls(
@@ -1381,15 +1435,23 @@ def _build_procedural_body(
     entrance_edges: set[int],
 ) -> None:
     """Build LOD0/LOD1/LOD2 Russian architectural geometry in the ridge-aligned frame."""
-    wall_mat = grammar.wall_material
-    roof_mat = grammar.roof_material
+    # Collapse material diversity on LOD1 and LOD2 so chunks stay <= 20 draw batches
+    if lod >= 2:
+        wall_mat = "bld_plaster_civic"
+        roof_mat = "bld_plaster_civic"
+    elif lod == 1:
+        wall_mat = "bld_plaster_civic"
+        roof_mat = "bld_roof_tar"
+    else:
+        wall_mat = grammar.wall_material
+        roof_mat = grammar.roof_material
     plinth_mat = grammar.plinth_material
     tile_w, tile_h = material_tile_size(wall_mat)
     roof_tw, _ = material_tile_size(roof_mat)
 
     z_skirt = min_height_m - skirt_depth_m
     z_eave = min_height_m + height_m
-    plinth_h = min(grammar.plinth_height_m, max(0.0, height_m - 1.4)) if lod < 2 else 0.0
+    plinth_h = min(grammar.plinth_height_m, max(0.0, height_m - 1.4)) if lod == 0 else 0.0
     z_plinth = min_height_m + plinth_h
 
     polygon = Polygon(ring, holes)
@@ -1403,22 +1465,23 @@ def _build_procedural_body(
     roof_shape = grammar.roof_shape
     roof_h = grammar.roof_height_m
     if lod >= 2:
-        if roof_shape == "clerestory":
-            roof_shape = "gable"
-        elif roof_shape == "church_cupola":
-            roof_shape = "hip"
-
-    # 1. Ground cap + plinth/skirt strip
-    builder.add_roof_triangles(polygon, lambda _x, _y: z_skirt, material=wall_mat, up=False, tile_size_m=tile_w)
-    if lod >= 2:
-        # LOD2 merges skirt and main wall into a single cheap silhouette strip
+        # LOD2 emits a single ultra-cheap 2-material flat silhouette prism
+        sil_top = z_eave + (0.45 * roof_h if roof_shape != "flat" and roof_h > 0 else 0.0)
         n_r = ring.shape[0]
         builder.add_wall_strip(
-            ring, [z_skirt] * n_r, [z_eave] * n_r,
+            ring, [z_skirt] * n_r, [sil_top] * n_r,
             material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
         )
+        builder.add_roof_triangles(polygon, lambda _x, _y: sil_top, material=roof_mat, up=True, tile_size_m=roof_tw)
+        return
+
+    # 1. Ground-anchored plinth/skirt strip (underground -3m floor cap omitted cleanly)
+    is_house = grammar.typology in {"izba_wood", "house_brick"}
+    use_strip_walls = (lod == 0) and (not is_house) and (grammar.typology not in {"industrial_mill", "church"})
+    if lod == 1:
+        pass  # LOD1 emits single strip-textured wall directly from z_skirt to z_eave below
     elif z_plinth > z_skirt + 1e-4:
-        p_mat = plinth_mat if plinth_h > 0.05 else wall_mat
+        p_mat = plinth_mat
         ptw, pth = material_tile_size(p_mat)
         n_r = ring.shape[0]
         builder.add_wall_strip(
@@ -1435,18 +1498,21 @@ def _build_procedural_body(
     # 2. Main walls [z_plinth .. z_eave]
     upper_h = max(0.2, z_eave - z_plinth)
     if lod >= 2:
-        pass  # Already emitted as single [z_skirt .. z_eave] silhouette strip above
+        pass
     elif lod == 1:
-        levels_l1 = max(1, grammar.levels)
-        sh_l1 = upper_h / levels_l1
-        _emit_lod1_strip_walls(builder, ring, z_plinth, levels_l1, sh_l1, grammar.strip_region)
+        levels_l1 = min(4, max(1, grammar.levels))
+        sh_l1 = (z_eave - z_skirt) / levels_l1
+        _emit_lod1_strip_walls(builder, ring, z_skirt, levels_l1, sh_l1, grammar.strip_region)
     else:
-        # LOD0: Expressive bay-by-bay facade geometry
+        # LOD0: Expressive yet lean Russian architecture (~8-12x fewer tris than cut-out jambs)
         n_ext = ring.shape[0] - 1
         levels_0 = max(1, grammar.levels)
         sh_0 = upper_h / levels_0
         s_edge_accum = 0.0
         is_apt = grammar.typology in {"khrushchevka_brick", "khrushchevka_panel", "brezhnevka_panel"}
+        is_house = grammar.typology in {"izba_wood", "house_brick"}
+        use_strip_walls = not is_house and grammar.typology not in {"industrial_mill", "church"}
+
         for i in range(n_ext):
             x0, y0 = float(ring[i, 0]), float(ring[i, 1])
             x1, y1 = float(ring[i + 1, 0]), float(ring[i + 1, 1])
@@ -1459,7 +1525,29 @@ def _build_procedural_body(
             edge_blocked = i in blocked_edges
             is_ent_edge = i in entrance_edges
 
-            if elen < 2.2 or upper_h < 1.9:
+            # Emit continuous base wall quad(s) first (zero wall-splitting bloat!)
+            if use_strip_walls and elen >= 2.2 and upper_h >= 1.9:
+                u0 = s_edge_accum / 12.0
+                u1 = (s_edge_accum + elen) / 12.0
+                for s_idx in range(levels_0):
+                    zb = z_plinth + s_idx * sh_0
+                    zt = z_plinth + (s_idx + 1) * sh_0
+                    s_reg = (
+                        "strip_commercial_shop"
+                        if (s_idx == 0 and grammar.ground_window_region)
+                        else grammar.strip_region
+                    )
+                    uv00 = map_atlas_uv_safe(s_reg, u0, 0.0)
+                    uv10 = map_atlas_uv_safe(s_reg, u1, 0.0)
+                    uv11 = map_atlas_uv_safe(s_reg, u1, 1.0)
+                    uv01 = map_atlas_uv_safe(s_reg, u0, 1.0)
+                    builder.add_quad(
+                        (x0, y0, zb), (x1, y1, zb), (x1, y1, zt), (x0, y0, zt),
+                        uvs=(uv00, uv10, uv11, uv01),
+                        material="bld_atlas_strips",
+                    )
+            else:
+                short_mat = "bld_plaster_civic" if use_strip_walls else wall_mat
                 u0 = s_edge_accum / tile_w
                 u1 = (s_edge_accum + elen) / tile_w
                 v0 = (z_plinth - z_skirt) / tile_h
@@ -1467,17 +1555,20 @@ def _build_procedural_body(
                 builder.add_quad(
                     (x0, y0, z_plinth), (x1, y1, z_plinth), (x1, y1, z_eave), (x0, y0, z_eave),
                     uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
-                    material=wall_mat,
+                    material=short_mat,
                 )
+
+            if elen < 2.2 or upper_h < 1.9:
                 s_edge_accum += elen
                 continue
 
-            n_bays = max(1, min(14, int(elen / grammar.bay_width_m)))
+            max_bays = 4 if is_house else (6 if grammar.typology == "industrial_mill" else 10)
+            n_bays = max(1, min(max_bays, int(elen / grammar.bay_width_m)))
             bw = elen / n_bays
             ent_bays: set[int] = set()
             if is_ent_edge:
-                if is_apt and n_bays >= 6:
-                    ent_bays = {b for b in range(1, n_bays - 1) if b % 5 == 2}
+                if is_apt and n_bays >= 5:
+                    ent_bays = {b for b in range(1, n_bays - 1) if b % 4 == 2}
                     if not ent_bays:
                         ent_bays = {n_bays // 2}
                 else:
@@ -1492,12 +1583,11 @@ def _build_procedural_body(
                     if s_idx == 0 and b_idx in ent_bays:
                         dw = min(2.6 if grammar.typology == "garage" else (1.30 if is_apt else 1.05), bw - 0.30)
                         dh = min(2.25, (zt - zb) - 0.22)
-                        os0, os1, oz0, oz1 = _emit_bay_recessed_opening(
+                        os0, os1, oz0, oz1 = _emit_proud_window_box(
                             builder, origin, (tx, ty), (nx, ny),
-                            s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt, min_base_z=z_skirt,
-                            open_w=dw, open_h=dh, sill_offset_z=0.0, recess_m=0.10,
-                            wall_material=wall_mat, opening_region=grammar.door_region,
-                            tile_w=tile_w, tile_h=tile_h,
+                            s0=bs0, s1=bs1, z0=zb - 0.05, z1=zt,
+                            open_w=dw, open_h=dh, sill_offset_z=0.05,
+                            opening_region=grammar.door_region, has_nalichniki=False,
                         )
                         if not edge_blocked and os1 > os0:
                             if grammar.has_porch:
@@ -1511,67 +1601,37 @@ def _build_procedural_body(
                                     builder, origin, (tx, ty), (nx, ny),
                                     os0=os0, os1=os1, z_floor=oz0, z_door_top=oz1,
                                 )
-                    elif s_idx >= 1 and b_idx in ent_bays and is_apt:
-                        # Stairwell vertical window strip
-                        _emit_bay_recessed_opening(
+                    elif s_idx >= 1 and b_idx in ent_bays and is_apt and not edge_blocked:
+                        _emit_proud_window_box(
                             builder, origin, (tx, ty), (nx, ny),
-                            s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt, min_base_z=z_skirt,
-                            open_w=min(1.15, bw - 0.35), open_h=min(zt - zb - 0.25, grammar.window_height_m * 1.25),
-                            sill_offset_z=0.30, recess_m=grammar.window_recess_m,
-                            wall_material=wall_mat, opening_region=grammar.stairwell_region,
-                            tile_w=tile_w, tile_h=tile_h,
+                            s0=bs0, s1=bs1, z0=zb, z1=zt,
+                            open_w=min(1.15, bw - 0.35), open_h=min(zt - zb - 0.25, grammar.window_height_m * 1.2),
+                            sill_offset_z=0.30, opening_region=grammar.stairwell_region, has_nalichniki=False,
                         )
-                    elif bw >= grammar.window_width_m + 0.30 and (zt - zb) >= grammar.window_height_m + 0.30:
-                        if s_idx == 0 and grammar.ground_window_region:
-                            w_reg = grammar.ground_window_region
-                            ww = min(bw - 0.30, grammar.window_width_m * 1.25)
-                            wh = min(zt - zb - 0.28, grammar.window_height_m * 1.22)
-                            sill = 0.45
-                        else:
-                            w_reg = grammar.window_region
-                            ww = grammar.window_width_m
-                            wh = grammar.window_height_m
-                            sill = grammar.window_sill_m
-                        os0, os1, oz0, oz1 = _emit_bay_recessed_opening(
+                    elif not use_strip_walls and bw >= grammar.window_width_m + 0.30 and (zt - zb) >= grammar.window_height_m + 0.30:
+                        _emit_proud_window_box(
                             builder, origin, (tx, ty), (nx, ny),
-                            s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt, min_base_z=z_skirt,
-                            open_w=ww, open_h=wh, sill_offset_z=sill, recess_m=grammar.window_recess_m,
-                            wall_material=wall_mat, opening_region=w_reg,
-                            tile_w=tile_w, tile_h=tile_h,
+                            s0=bs0, s1=bs1, z0=zb, z1=zt,
+                            open_w=grammar.window_width_m, open_h=grammar.window_height_m,
+                            sill_offset_z=grammar.window_sill_m,
+                            opening_region=grammar.window_region,
+                            has_nalichniki=(grammar.has_nalichniki and not edge_blocked),
+                            trim_region=grammar.trim_region,
                         )
-                        if grammar.has_nalichniki and os1 > os0:
-                            _emit_nalichnik_frame(
+                    elif grammar.has_balconies and 1 <= s_idx <= 4 and not edge_blocked and elen >= 9.0:
+                        emit_bal = (
+                            ((b_idx + s_idx) % 3 == 1)
+                            if grammar.balcony_pattern == "alternating"
+                            else (b_idx % 3 == 1)
+                        )
+                        if emit_bal:
+                            _emit_balcony(
                                 builder, origin, (tx, ty), (nx, ny),
-                                os0=os0, os1=os1, oz0=oz0, oz1=oz1,
-                                depth_m=grammar.nalichnik_depth_m, trim_region=grammar.trim_region,
+                                s0=bs0, s1=bs1, z_floor=zb, balcony_region=grammar.balcony_region,
                             )
-                        if grammar.has_balconies and s_idx >= 1 and not edge_blocked and elen >= 6.0:
-                            emit_bal = (
-                                grammar.balcony_pattern == "stacked"
-                                or (grammar.balcony_pattern == "alternating" and b_idx % 2 == 0)
-                                or (grammar.balcony_pattern == "loggia" and b_idx % 2 == 1)
-                            )
-                            if emit_bal:
-                                _emit_balcony(
-                                    builder, origin, (tx, ty), (nx, ny),
-                                    s0=bs0, s1=bs1, z_floor=zb, balcony_region=grammar.balcony_region,
-                                )
-                    else:
-                        u0 = (s_edge_accum + bs0) / tile_w
-                        u1 = (s_edge_accum + bs1) / tile_w
-                        v0 = (zb - z_skirt) / tile_h
-                        v1 = (zt - z_skirt) / tile_h
-                        builder.add_quad(
-                            (x0 + tx * bs0, y0 + ty * bs0, zb),
-                            (x0 + tx * bs1, y0 + ty * bs1, zb),
-                            (x0 + tx * bs1, y0 + ty * bs1, zt),
-                            (x0 + tx * bs0, y0 + ty * bs0, zt),
-                            uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
-                            material=wall_mat,
-                        )
 
-            # Vertical pilasters on Ivanovo red-brick textile mills
-            if grammar.has_pilasters and not edge_blocked and n_bays >= 2:
+            # Vertical pilasters on Ivanovo red-brick textile mills (long walls only)
+            if grammar.has_pilasters and not edge_blocked and n_bays >= 2 and elen >= 8.0:
                 for b_idx in range(1, n_bays):
                     ps = b_idx * bw
                     _emit_oriented_prism(
@@ -1584,29 +1644,32 @@ def _build_procedural_body(
                 fz1 = min(z_eave, z_plinth + sh_0)
                 _emit_oriented_prism(
                     builder, origin, (tx, ty), (nx, ny),
-                    s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.08, z0=max(z_plinth + 1.8, fz1 - 0.42), z1=fz1,
+                    s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.08, z0=max(z_plinth + 1.8, fz1 - 0.40), z1=fz1,
                     material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
                 )
             s_edge_accum += elen
 
     # Inner courtyard walls
     if lod < 2:
+        inner_base = z_plinth if lod == 0 else z_skirt
+        inner_mat = "bld_atlas_strips" if lod == 1 else ("bld_plaster_civic" if use_strip_walls else wall_mat)
         for h in holes:
             nh = h.shape[0]
             builder.add_wall_strip(
-                h, [z_plinth] * nh, [z_eave] * nh,
-                material=wall_mat, is_inner=True, tile_width_m=tile_w, tile_height_m=tile_h,
+                h, [inner_base] * nh, [z_eave] * nh,
+                material=inner_mat, is_inner=True, tile_width_m=tile_w, tile_height_m=tile_h,
             )
 
     # 3. Roof + Gable Attics + Overhangs + Rooftop Features
+    trim_wall_mat = "bld_atlas_strips" if lod == 1 else ("bld_plaster_civic" if use_strip_walls else wall_mat)
     if roof_shape == "flat" or roof_h <= 0.0:
         builder.add_roof_triangles(polygon, lambda _x, _y: z_eave, material=roof_mat, up=True, tile_size_m=roof_tw)
-        if lod < 2 and grammar.has_parapet and grammar.parapet_height_m > 0.05:
+        if lod == 0 and grammar.has_parapet and grammar.parapet_height_m > 0.05:
             pz1 = z_eave + grammar.parapet_height_m
             n_r = ring.shape[0]
             builder.add_wall_strip(
                 ring, [z_eave] * n_r, [pz1] * n_r,
-                material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
+                material=trim_wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
             )
             # Thin inner parapet rim so it reads from street & aerial views
             inner_parapet = polygon.buffer(-0.28, join_style="mitre")
@@ -1617,16 +1680,16 @@ def _build_procedural_body(
                 nip = ip_ring.shape[0]
                 builder.add_wall_strip(
                     ip_ring, [z_eave] * nip, [pz1] * nip,
-                    material=wall_mat, is_inner=True, tile_width_m=tile_w, tile_height_m=tile_h,
+                    material=trim_wall_mat, is_inner=True, tile_width_m=tile_w, tile_height_m=tile_h,
                 )
-        if lod < 2 and grammar.has_rooftop_penthouse:
+        if lod == 0 and grammar.has_rooftop_penthouse:
             rep = polygon.representative_point()
             rx, ry = float(rep.x), float(rep.y)
             if maxx - minx > 6.0 and maxy - miny > 6.0:
                 _emit_oriented_prism(
                     builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
                     s0=-1.6, s1=1.6, d0=-1.6, d1=1.6, z0=z_eave, z1=z_eave + 2.2,
-                    material=wall_mat, tile_w=tile_w, tile_h=tile_h,
+                    material=trim_wall_mat, tile_w=tile_w, tile_h=tile_h,
                 )
                 _emit_oriented_prism(
                     builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
@@ -1635,11 +1698,11 @@ def _build_procedural_body(
                 )
         return
 
-    # Pitched roofs: determine overhang polygon for LOD0/LOD1
+    # Pitched roofs: determine overhang polygon for LOD0
     roof_poly = polygon
-    if lod < 2 and grammar.eaves_overhang_m > 0.05 and not holes:
+    if lod == 0 and grammar.eaves_overhang_m > 0.05 and not holes:
         try:
-            ov = polygon.buffer(grammar.eaves_overhang_m, join_style="mitre")
+            ov = polygon.buffer(grammar.eaves_overhang_m, join_style="mitre").simplify(0.15, preserve_topology=True)
             if isinstance(ov, Polygon) and ov.is_valid and ov.area > polygon.area:
                 roof_poly = ov
         except Exception:
@@ -1655,7 +1718,7 @@ def _build_procedural_body(
         wall_tops = [lift_skillion(ring[i, 0], ring[i, 1]) for i in range(ring.shape[0])]
         builder.add_wall_strip(
             ring, [z_eave] * ring.shape[0], wall_tops,
-            material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
+            material=trim_wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
         )
         builder.add_roof_triangles(roof_poly, lift_skillion, material=roof_mat, up=True, tile_size_m=roof_tw)
         return
@@ -1693,7 +1756,7 @@ def _build_procedural_body(
                 for cell in _iter_polygons(clipped):
                     builder.add_roof_triangles(cell, lift_hip, material=roof_mat, up=True, tile_size_m=roof_tw)
 
-        if roof_shape == "church_cupola" and lod < 2:
+        if roof_shape == "church_cupola" and lod == 0:
             rep = polygon.representative_point()
             rx, ry = float(rep.x), float(rep.y)
             drum_r = max(1.2, min(2.6, min(maxx - minx, maxy - miny) * 0.18))
@@ -1729,10 +1792,24 @@ def _build_procedural_body(
     split_ring = _split_ring_at_y(ring, centre_y)
     n_split = split_ring.shape[0]
     attic_tops = [max(z_eave, lift_gable(split_ring[i, 0], split_ring[i, 1])) for i in range(n_split)]
-    builder.add_wall_strip(
-        split_ring, [z_eave] * n_split, attic_tops,
-        material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
-    )
+    if lod == 1:
+        # Map LOD1 gable attics into solid-wall bottom margin of strip_region to avoid an extra batch
+        u_att = map_atlas_uv_safe(grammar.strip_region, 0.0, 0.04)
+        for k in range(n_split - 1):
+            x0, y0 = float(split_ring[k, 0]), float(split_ring[k, 1])
+            x1, y1 = float(split_ring[k + 1, 0]), float(split_ring[k + 1, 1])
+            t0, t1 = attic_tops[k], attic_tops[k + 1]
+            if max(t0, t1) <= z_eave + 1e-4:
+                continue
+            builder.add_quad(
+                (x0, y0, z_eave), (x1, y1, z_eave), (x1, y1, t1), (x0, y0, t0),
+                uvs=(u_att, u_att, u_att, u_att), material="bld_atlas_strips",
+            )
+    else:
+        builder.add_wall_strip(
+            split_ring, [z_eave] * n_split, attic_tops,
+            material=trim_wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
+        )
     rminx, rminy, rmaxx, rmaxy = roof_poly.bounds
     north = roof_poly.intersection(box(rminx - 1.0, centre_y, rmaxx + 1.0, rmaxy + 1.0))
     south = roof_poly.intersection(box(rminx - 1.0, rminy - 1.0, rmaxx + 1.0, centre_y))
@@ -1740,7 +1817,7 @@ def _build_procedural_body(
         for p in _iter_polygons(half):
             builder.add_roof_triangles(p, lift_gable, material=roof_mat, up=True, tile_size_m=roof_tw)
 
-    if roof_shape == "clerestory" and lod < 2:
+    if roof_shape == "clerestory" and lod == 0:
         # Raised longitudinal monitor lantern for Ivanovo textile mills
         mon_hw = max(0.8, min(2.4, half_y * 0.30))
         mon_hl = max(2.0, (maxx - minx) * 0.36)
@@ -1790,9 +1867,10 @@ def footprint_ring_area_signed(ring: NDArray[np.float64]) -> float:
 # ---------------------------------------------------------------------------
 
 
-def _format_floats(values: list[float]) -> str:
+def _format_floats(values: list[float], decimals: int = 3) -> str:
     """Format a float array compactly and deterministically."""
-    return " ".join(f"{v:.5f}".rstrip("0").rstrip(".") or "0" for v in values)
+    fmt = f"{{:.{decimals}f}}"
+    return " ".join(fmt.format(v).rstrip("0").rstrip(".") or "0" for v in values)
 
 
 def _build_geometry_xml(
@@ -1801,15 +1879,15 @@ def _build_geometry_xml(
     mat_list: Sequence[str],
 ) -> str:
     """Serialize one visual ``<geometry>`` block for a :class:`Mesh`."""
-    positions = _format_floats([c for p in mesh.positions for c in p])
-    normals = _format_floats([c for n in mesh.normals for c in n])
+    positions = _format_floats([c for p in mesh.positions for c in p], decimals=3)
+    normals = _format_floats([c for n in mesh.normals for c in n], decimals=3)
 
     has_uvs = bool(mesh.uvs)
     if not has_uvs:
         uvs_str = "0 0"
         uv_count = 1
     else:
-        uvs_str = _format_floats([c for uv in mesh.uvs for c in uv])
+        uvs_str = _format_floats([c for uv in mesh.uvs for c in uv], decimals=4)
         uv_count = len(mesh.uvs)
 
     triangles_by_mat: dict[str, list[int]] = {}

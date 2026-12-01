@@ -694,9 +694,9 @@ class TestExport:
             node_ids = {n.attrib.get("id") for n in root.findall(f".//{COLLADA_NS}node")}
             assert "Colmesh-1" in node_ids
             assert "nulldetail6" in node_ids
-            assert any(nid.endswith("_a600") for nid in node_ids)
-            assert any(nid.endswith("_a200") for nid in node_ids)
-            assert any(nid.endswith("_a14") for nid in node_ids)
+            assert any(nid.endswith("_a900") for nid in node_ids)
+            assert any(nid.endswith("_a320") for nid in node_ids)
+            assert any(nid.endswith("_a18") for nid in node_ids)
             geoms = root.findall(f".//{COLLADA_NS}geometry")
             assert len(geoms) == 4
             lod0_tris = sum(int(t.attrib["count"]) for t in geoms[0].findall(f".//{COLLADA_NS}triangles"))
@@ -705,6 +705,7 @@ class TestExport:
             col_tris = sum(int(t.attrib["count"]) for t in geoms[3].findall(f".//{COLLADA_NS}triangles"))
             assert 0 < col_tris < lod0_tris
             assert 0 < lod2_tris <= lod1_tris <= lod0_tris
+        assert stats.max_batches_per_chunk <= 20
 
         # Check main.materials.json contains typology & atlas materials without chunk_* bloat
         mat_path = tmp_path / "art" / "shapes" / "buildings" / "main.materials.json"
@@ -1172,3 +1173,25 @@ class TestSuppressionAndPriorityCoverage:
         assert len(selected) == 6
         # Must keep houses across remote village cells, not only the 2 giant industrial warehouses!
         assert sum(1 for b in selected if b.klass == "house") >= 4
+
+    def test_road_corridor_lod0_gating_and_750m_chunk_default(self, tmp_path: Path) -> None:
+        from ivanovo2beam.buildings.export import DEFAULT_CHUNK_SIZE_M
+
+        assert DEFAULT_CHUNK_SIZE_M == 750.0
+        road = TestPrivateSectorFencesAndYards._DummyRoad([[-100.0, 0.0], [100.0, 0.0]], width_m=6.0)
+        near_house = BuildingFootprint(201, rectangle(10.0, 8.0, 0.0, 12.0), "house", 3.6, 1.0, "", 80.0, "default")
+        far_house = BuildingFootprint(202, rectangle(10.0, 8.0, 0.0, 120.0), "house", 3.6, 1.0, "", 80.0, "default")
+
+        _, stats = export_buildings(
+            [near_house, far_house],
+            self._FlatBuild(),
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[road],
+            road_corridor_lod0_radius_m=20.0,
+            generate_textures=False,
+        )
+        assert stats.buildings == 2
+        assert stats.lod0_buildings == 1
+        assert stats.yards == 1
+        assert stats.max_batches_per_chunk <= 20
