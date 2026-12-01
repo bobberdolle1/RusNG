@@ -201,6 +201,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         osm_tile_km=args.osm_tile_km,
         osm_budget_s=args.osm_budget_s,
         max_buildings=args.max_buildings,
+        asset_manifest=getattr(args, "asset_manifest", None),
         force_download=args.force,
     )
     if args.json:
@@ -378,7 +379,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-buildings",
         type=int,
         default=None,
-        help="optional cap on exported buildings, largest first",
+        help="optional cap on exported buildings",
+    )
+    build.add_argument(
+        "--asset-manifest",
+        type=Path,
+        default=None,
+        help="optional YAML manifest of external geo-pinned assets and replacement rules",
     )
     build.add_argument("--no-buildings", action="store_true", help="skip building generation")
     build.add_argument("--no-vegetation", action="store_true", help="skip vegetation generation")

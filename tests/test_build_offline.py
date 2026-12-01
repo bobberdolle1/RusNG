@@ -703,3 +703,107 @@ class TestBuildRegressions:
         assert straddle["nodes"][0][0] == pytest.approx(0.0)
         assert straddle["nodes"][0][2] == pytest.approx(101.0)
         assert straddle["position"][0] == pytest.approx(0.0)
+
+    def test_clip_ground_decal_roads_drops_subhalf_metre_corner_stubs(self) -> None:
+        import math
+
+        from ivanovo2beam.build import _clip_ground_decal_roads_to_bounds
+
+        objs = [
+            {
+                "class": "DecalRoad",
+                "name": "corner_stub",
+                "overObjects": False,
+                "position": [-2.0, 0.3, 100.0],
+                "nodes": [[-2.0, 0.3, 100.0, 7.0], [0.3, -2.0, 100.0, 7.0]],
+            },
+            {
+                "class": "DecalRoad",
+                "name": "close_clip",
+                "overObjects": False,
+                "position": [0.2, 50.0, 100.0],
+                "nodes": [[0.2, 50.0, 100.0, 7.0], [-0.2, 50.0, 100.0, 7.0], [50.0, 50.0, 100.0, 7.0]],
+            },
+        ]
+        kept, _, _ = _clip_ground_decal_roads_to_bounds(objs, "lvl", (0.0, 0.0, 100.0, 100.0))
+        assert [o["name"] for o in kept] == ["close_clip_c1"]
+        nodes = kept[0]["nodes"]
+        assert math.hypot(nodes[1][0] - nodes[0][0], nodes[1][1] - nodes[0][1]) >= 0.5
+
+    def test_corridor_aware_priority_keeps_roadside_houses_over_interior_sheds(self) -> None:
+        from types import SimpleNamespace
+
+        from ivanovo2beam.build import prioritize_buildings_corridor_aware
+        from ivanovo2beam.buildings.footprints import BuildingFootprint
+
+        def _box_ring(cx: float, cy: float, half: float = 5.0) -> np.ndarray:
+            return np.array(
+                [
+                    [cx - half, cy - half],
+                    [cx + half, cy - half],
+                    [cx + half, cy + half],
+                    [cx - half, cy + half],
+                    [cx - half, cy - half],
+                ],
+                dtype=np.float64,
+            )
+
+        road = SimpleNamespace(drivable=True, points=np.array([[0.0, 0.0], [200.0, 0.0]]))
+        roadside_house = BuildingFootprint(
+            osm_id=101,
+            ring=_box_ring(50.0, 15.0, 4.5),
+            klass="house",
+            height_m=3.6,
+            levels=1.0,
+            name="",
+            area_m2=81.0,
+            height_source="default",
+        )
+        interior_shed = BuildingFootprint(
+            osm_id=102,
+            ring=_box_ring(50.0, 400.0, 6.7),
+            klass="shed",
+            height_m=3.0,
+            levels=1.0,
+            name="",
+            area_m2=180.0,
+            height_source="default",
+        )
+        landmark_apt = BuildingFootprint(
+            osm_id=103,
+            ring=_box_ring(150.0, 250.0, 12.0),
+            klass="apartments",
+            height_m=15.0,
+            levels=5.0,
+            name="",
+            area_m2=576.0,
+            height_source="levels",
+        )
+        selected = prioritize_buildings_corridor_aware(
+            [interior_shed, roadside_house, landmark_apt],
+            [road],
+            max_buildings=2,
+            corridor_radius_m=100.0,
+        )
+        assert [b.osm_id for b in selected] == [103, 101]
+
+    def test_p7_config_keeps_golden_sector_untouched_and_parses_v2_budget(self) -> None:
+        from ivanovo2beam.cli import build_parser
+        from ivanovo2beam.config import REPO_ROOT, ProjectConfig
+
+        configs_dir = REPO_ROOT / "configs"
+        golden = ProjectConfig.load(configs_dir / "golden_sector.yaml")
+        assert golden.buildings_max_buildings is None
+
+        v2 = ProjectConfig.load(configs_dir / "ivanovo_shuya_v2.yaml")
+        assert v2.buildings_max_buildings == 32000
+        assert v2.buildings_priority_mode == "corridor_aware"
+        assert v2.buildings_corridor_radius_m == pytest.approx(100.0)
+        assert v2.buildings_chunk_size_m == pytest.approx(500.0)
+        assert v2.buildings_lod_thresholds == (600, 200, 14)
+        assert v2.buildings_nulldetail_px == 6
+        assert v2.buildings_generate_fences is True
+
+        args = build_parser().parse_args(["build", "--asset-manifest", "configs/asset_manifest.example.yaml"])
+        assert args.asset_manifest == Path("configs/asset_manifest.example.yaml")
+

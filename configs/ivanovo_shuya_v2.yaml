@@ -60,10 +60,17 @@ level:
 # Golden Sector V2 feature parity with calibrated 32.764 km budgets
 buildings:
   enabled: true
-  # Selective largest 12,000 footprints across Ivanovo, Kokhma, and Shuya
-  # (keeps all industrial, commercial, civic, apartment, and main residential
-  # blocks while capping .dae chunk count and static collision inside budget).
-  max_buildings: 12000
+  # P7 Spatial Priority + 500 m LOD-chunked coverage across Ivanovo, Kokhma, and Shuya:
+  # keeps all landmarks/multi-story/civic/industrial/commercial footprints plus roadside
+  # residential corridors (100 m radius) across 32,000 buildings within 500 m chunks
+  # (3-tier LOD 600/200/14 + nulldetail6 + prism Colmesh-1 + private-sector fences).
+  max_buildings: 32000
+  priority_mode: corridor_aware
+  corridor_radius_m: 100.0
+  chunk_size_m: 500.0
+  lod_thresholds: [600, 200, 14]
+  nulldetail_px: 6
+  fences: true
 
 vegetation:
   enabled: true

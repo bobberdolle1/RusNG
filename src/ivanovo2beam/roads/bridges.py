@@ -1675,6 +1675,9 @@ def create_bridgehead_ramps(
     max_grade: float = RAMP_GRADE,
     min_ramp_length_m: float = 70.0,
     far_z_override: tuple[float | None, float | None] | None = None,
+    far_slope_override: tuple[float | None, float | None] | None = None,
+    ramp_lengths: tuple[float | None, float | None] | None = None,
+    priority_override: tuple[int | None, int | None] | None = None,
 ) -> list[RoadCorridor]:
     """Generate approach ramp corridors pinned to deck endpoints with 0cm step lip.
 
@@ -1697,7 +1700,9 @@ def create_bridgehead_ramps(
         else ("Dirt" if road.material_key == "Dirt" else "Gravel")
     )
 
-    def _ramp_length(pt: np.ndarray, u_dir: np.ndarray, z_pin: float) -> float:
+    def _ramp_length(pt: np.ndarray, u_dir: np.ndarray, z_pin: float, explicit_len: float | None) -> float:
+        if explicit_len is not None:
+            return float(explicit_len)
         if ramp_length_m is not None:
             return float(ramp_length_m)
         probe = pt + u_dir * min_ramp_length_m
@@ -1718,15 +1723,16 @@ def create_bridgehead_ramps(
         n_pts = max(2, round(dist / step_m) + 1)
         ts = np.linspace(0.0, 1.0, n_pts)
         r_pts = p0[None, :] + ts[:, None] * (p1 - p0)[None, :]
-        # C1 cubic Hermite spline matching terrain end (slope0=0) and bridge portal slope
+        # C1 cubic Hermite spline matching terrain/approach end and bridge portal slope
         t2 = ts * ts
         t3 = t2 * ts
         h00 = 2.0 * t3 - 3.0 * t2 + 1.0
         h10 = t3 - 2.0 * t2 + ts
         h01 = -2.0 * t3 + 3.0 * t2
         h11 = t3 - t2
-        m0 = max(-max_grade, min(max_grade, slope0)) * dist
-        m1 = max(-max_grade, min(max_grade, slope1)) * dist
+        slope_cap = max(max_grade, 0.12)
+        m0 = max(-slope_cap, min(slope_cap, slope0)) * dist
+        m1 = max(-slope_cap, min(slope_cap, slope1)) * dist
         r_z = h00 * z0 + h10 * m0 + h01 * z1 + h11 * m1
         return r_pts, r_z
 
@@ -1735,7 +1741,7 @@ def create_bridgehead_ramps(
     v_start_len = float(np.hypot(v_start[0], v_start[1]))
     if v_start_len > 1e-4:
         u_start = v_start / v_start_len
-        r_len = _ramp_length(pts[0], u_start, float(deck_z[0]))
+        r_len = _ramp_length(pts[0], u_start, float(deck_z[0]), ramp_lengths[0] if ramp_lengths else None)
         p_far = pts[0] + u_start * r_len
         z_pin = float(deck_z[0])
         if far_z_override is not None and far_z_override[0] is not None:
@@ -1744,14 +1750,16 @@ def create_bridgehead_ramps(
             z_far = ground_sampler(float(p_far[0]), float(p_far[1]))
         else:
             z_far = z_pin
+        slope_far_0 = float(far_slope_override[0]) if (far_slope_override and far_slope_override[0] is not None) else 0.0
         portal_slope_start = (float(deck_z[1]) - float(deck_z[0])) / v_start_len if deck_z.size >= 2 else 0.0
-        ramp_pts, ramp_z = _hermite_ramp(p_far, pts[0], z_far, z_pin, 0.0, portal_slope_start)
+        ramp_pts, ramp_z = _hermite_ramp(p_far, pts[0], z_far, z_pin, slope_far_0, portal_slope_start)
+        prio_0 = priority_override[0] if (priority_override and priority_override[0] is not None) else (road.priority + 20)
         corridors.append(
             RoadCorridor(
                 points=ramp_pts,
                 half_width_m=half_w,
                 corridor_half_width_m=corridor_half,
-                priority=road.priority + 20,
+                priority=prio_0,
                 grade_terrain=True,
                 material_key=road.material_key,
                 shoulder_material_key=shoulder_material_key,
@@ -1765,7 +1773,7 @@ def create_bridgehead_ramps(
     v_end_len = float(np.hypot(v_end[0], v_end[1]))
     if v_end_len > 1e-4:
         u_end = v_end / v_end_len
-        r_len = _ramp_length(pts[-1], u_end, float(deck_z[-1]))
+        r_len = _ramp_length(pts[-1], u_end, float(deck_z[-1]), ramp_lengths[1] if ramp_lengths else None)
         p_far = pts[-1] + u_end * r_len
         z_pin = float(deck_z[-1])
         if far_z_override is not None and far_z_override[1] is not None:
@@ -1774,14 +1782,16 @@ def create_bridgehead_ramps(
             z_far = ground_sampler(float(p_far[0]), float(p_far[1]))
         else:
             z_far = z_pin
+        slope_far_1 = float(far_slope_override[1]) if (far_slope_override and far_slope_override[1] is not None) else 0.0
         portal_slope_end = (float(deck_z[-1]) - float(deck_z[-2])) / v_end_len if deck_z.size >= 2 else 0.0
-        ramp_pts, ramp_z = _hermite_ramp(pts[-1], p_far, z_pin, z_far, portal_slope_end, 0.0)
+        ramp_pts, ramp_z = _hermite_ramp(pts[-1], p_far, z_pin, z_far, portal_slope_end, slope_far_1)
+        prio_1 = priority_override[1] if (priority_override and priority_override[1] is not None) else (road.priority + 20)
         corridors.append(
             RoadCorridor(
                 points=ramp_pts,
                 half_width_m=half_w,
                 corridor_half_width_m=corridor_half,
-                priority=road.priority + 20,
+                priority=prio_1,
                 grade_terrain=True,
                 material_key=road.material_key,
                 shoulder_material_key=shoulder_material_key,
