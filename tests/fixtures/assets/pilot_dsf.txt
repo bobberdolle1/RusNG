@@ -1,0 +1,17 @@
+I
+800
+DSF2TEXT
+PROPERTY sim/west 40
+PROPERTY sim/east 41
+PROPERTY sim/south 56
+PROPERTY sim/north 57
+
+OBJECT_DEF pilot_pavilion.obj
+OBJECT_DEF pilot_missing_lib.obj
+
+# Placement 0 overlaps hero geo_pinned pavilion -> should be duplicate-suppressed
+OBJECT 0 40.973930 56.999870 45.0
+# Placement 1 is a separate location -> should be emitted
+OBJECT 0 40.975200 57.000800 135.0
+# Placement 2 references missing object -> gracefully skipped
+OBJECT 1 40.974500 57.000200 0.0

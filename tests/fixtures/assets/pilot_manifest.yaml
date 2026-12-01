@@ -1,0 +1,74 @@
+version: 1
+
+sources:
+  pilot: "."
+
+assets:
+  - id: pilot_pavilion
+    source: "${pilot}/pilot_pavilion.obj"
+    format: xplane_obj8
+    license: cc0
+    author: "ivanovo2beam contributors"
+    source_uri: "repo://tests/fixtures/assets/pilot_pavilion.obj"
+    category: building
+    placement:
+      mode: geo_pinned
+      lon: 40.973930
+      lat: 56.999870
+      yaw_deg: "auto_osm_obb"
+      anchor: terrain_max_corner
+      foundation_skirt_m: 3.0
+      scale_mode: none
+      dedupe_radius_m: 8.0
+    replaces:
+      osm_ids: ["way/1001"]
+      suppression_radius_m: 20.0
+    lod:
+      enabled: true
+      levels:
+        - { name: lod0, detail_px: 120, decimate_ratio: 1.0 }
+        - { name: lod1, detail_px: 35, decimate_ratio: 0.4 }
+        - { name: lod2, detail_px: 8, decimate_ratio: 0.08 }
+      null_detail_px: 4
+      mesh_culling: true
+    collision:
+      mode: proxy_hull
+      max_triangles: 128
+      ac_collider_prefix: "1WALL_"
+    materials:
+      cook_bc7_dds: true
+      emissive_lit_suffix: "_LIT"
+      ac_shader: "ksPerPixelNM"
+
+  - id: pilot_kiosk
+    source: "${pilot}/pilot_kiosk.dae"
+    format: dae
+    license: cc0
+    author: "ivanovo2beam contributors"
+    category: prop
+    placement:
+      mode: geo_pinned
+      lon: 40.974600
+      lat: 56.999900
+      yaw_deg: 90.0
+      anchor: terrain_center
+      foundation_skirt_m: 0.0
+      dedupe_radius_m: 2.0
+    replaces:
+      suppression_radius_m: 6.0
+    collision:
+      mode: proxy_boxes
+      max_triangles: 64
+    materials:
+      cook_bc7_dds: false
+
+  - id: pilot_dsf_batch
+    source: "${pilot}/pilot_dsf.txt"
+    format: dsf
+    license: cc0
+    category: building
+    placement:
+      mode: dsf_import
+      anchor: terrain_max_corner
+      foundation_skirt_m: 2.0
+      dedupe_radius_m: 8.0
