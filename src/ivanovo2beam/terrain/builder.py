@@ -562,6 +562,17 @@ def grade_corridors(
 
         material_idx = material_index.get(corridor.material_key, 0)
         shoulder_idx = material_index.get(corridor.shoulder_material_key, material_idx)
+        is_paved_surface = corridor.material_key in {"Asphalt", "Asphalt_worn", "Concrete"}
+        is_paved = is_paved_surface and half_width >= 2.0
+        if cell_size_m <= 1.5:
+            paint_inset = min(0.22, 0.22 * cell_size_m) if is_paved else 0.0
+            cw_radius = max(0.5, half_width - paint_inset)
+        else:
+            # On coarse >= 2.0 m grids (e.g. 4.0 m), pad slightly beyond half_width so outer
+            # tires never touch Gravel/Grass terrain triangles under the DecalRoad edge.
+            cw_pad = min(0.85, 0.22 * cell_size_m) if is_paved else 0.0
+            cw_radius = half_width + cw_pad
+        eff_flat_floor = max(half_width, cw_radius) if cell_size_m > 1.5 else half_width
         touched = 0
 
         for i in range(pts.shape[0] - 1):
@@ -594,13 +605,13 @@ def grade_corridors(
             if not inside.any():
                 continue
 
-            if blend_half <= half_width:
-                alpha = np.where(dist <= half_width, 1.0, 0.0)
+            if blend_half <= eff_flat_floor:
+                alpha = np.where(dist <= eff_flat_floor, 1.0, 0.0)
             else:
                 flat_half = (
-                    min(blend_half, max(half_width, 0.72 * cell_size_m))
+                    min(blend_half, max(eff_flat_floor, 0.72 * cell_size_m))
                     if cell_size_m <= 4.0
-                    else half_width
+                    else eff_flat_floor
                 )
                 if blend_half <= flat_half:
                     alpha = np.where(dist <= flat_half, 1.0, 0.0)
@@ -644,15 +655,9 @@ def grade_corridors(
                 win_tw[ties] += seg_claim[ties]
                 win_claim[ties] = np.maximum(win_claim[ties], seg_claim[ties])
 
-            # Keep carriageway Asphalt strictly inside half_width_m (with sub-cell inset on paved
-            # roads so 1 m square terrain pixels never poke outside feathered DecalRoad edges),
-            # and paint a Gravel shoulder rim right along the decal edge so tall Grass
-            # GroundCover billboards do not poke through white edge markings or narrow streets
-            # on 2 m / 4 m terrain grids.
-            is_paved_surface = corridor.material_key in {"Asphalt", "Asphalt_worn", "Concrete"}
-            is_paved = is_paved_surface and half_width >= 2.0
-            paint_inset = min(0.22, 0.22 * cell_size_m) if is_paved else 0.0
-            in_cw = dist <= max(0.5, half_width - paint_inset)
+            # Keep carriageway Asphalt strictly inside half_width_m on <=1.5 m grids, and pad
+            # slightly beyond half_width on coarse >=2 m grids so outer tires stay on Asphalt.
+            in_cw = dist <= cw_radius
             if in_cw.any():
                 win_cw[in_cw] = True
                 cw_owner = in_cw & (seg_claim >= win_claim - np.float32(1e-5))
@@ -672,7 +677,7 @@ def grade_corridors(
                 )
             )
             eff_shoulder_idx = material_index["Gravel"] if use_gravel_verge else shoulder_idx
-            in_sh_paint = (dist > max(0.5, half_width - paint_inset)) & (dist <= min(corridor_half, half_width + sh_pad))
+            in_sh_paint = (dist > cw_radius) & (dist <= min(corridor_half, half_width + sh_pad))
             if in_sh_paint.any():
                 sh_owner = in_sh_paint & (seg_claim >= win_claim - np.float32(1e-5))
                 win_sh[sh_owner] = eff_shoulder_idx

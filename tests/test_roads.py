@@ -1146,14 +1146,14 @@ class TestGoldenSectorRoadOverhaul:
         edge_right_pieces = [o for k, o in by_name.items() if k.startswith("way601_edge_right")]
         assert len(edge_right_pieces) == 2
         assert "way601_edge_left" in by_name
-        assert by_name["way601_edge_left"]["renderPriority"] == 9
+        assert by_name["way601_edge_left"]["renderPriority"] == 25
         assert by_name["way601_edge_left"]["nodes"][0][0] > by_name["way601_edge_left"]["nodes"][-1][0]
-        assert all(p["renderPriority"] == 9 for p in edge_right_pieces)
+        assert all(p["renderPriority"] == 25 for p in edge_right_pieces)
         assert not any(k.startswith("way603_edge_") for k in by_name)
         assert not any(k.startswith("way603_mark_") for k in by_name)
         assert not any(k.startswith("way604_edge_") for k in by_name)
 
-        # Edge lines (1) < center line (2) < grass edge (9) < primary (13) < secondary (14) < track (15)
+        # Edge lines (1) < center line (2) < primary (13) < secondary (15) < track (23) < grass edge (25)
         edge_line_pieces = [o for k, o in by_name.items() if k.startswith("way601_line_left")]
         center_pieces = [o for k, o in by_name.items() if k.startswith("way601_mark_1")]
         assert edge_line_pieces and all(o["renderPriority"] == 1 for o in edge_line_pieces)
@@ -1444,11 +1444,14 @@ class TestGoldenSectorRoadOverhaul:
         for obj in b_objs:
             ns = obj["nodes"]
             arc_len = sum(math.hypot(ns[i][0] - ns[i - 1][0], ns[i][1] - ns[i - 1][1]) for i in range(1, len(ns)))
-            assert arc_len <= 250.5
+            assert arc_len <= 125.0
             assert obj["overObjects"] is True
+            assert obj["improvedSpline"] is False
+            assert obj["breakAngle"] <= 0.5
             assert obj["startTangent"] == 0
             assert obj["endTangent"] == 0
             assert all(n[2] == pytest.approx(110.5) for n in ns)
+            assert all(n[3] == pytest.approx(9.84) for n in ns)
 
     def test_tight_loop_decal_road_taming(self) -> None:
         # Simulate way977895558-style cul-de-sac P-loop with dense 1m bend vertices on a 7m road

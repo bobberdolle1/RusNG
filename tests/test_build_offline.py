@@ -799,7 +799,7 @@ class TestBuildRegressions:
         assert v2.buildings_max_buildings == 32000
         assert v2.buildings_priority_mode == "corridor_aware"
         assert v2.buildings_corridor_radius_m == pytest.approx(100.0)
-        assert v2.buildings_chunk_size_m == pytest.approx(500.0)
+        assert v2.buildings_chunk_size_m == pytest.approx(750.0)
         assert v2.buildings_lod_thresholds == (600, 200, 14)
         assert v2.buildings_nulldetail_px == 6
         assert v2.buildings_generate_fences is True

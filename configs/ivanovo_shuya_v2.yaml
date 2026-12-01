@@ -62,12 +62,12 @@ buildings:
   enabled: true
   # P7 Spatial Priority + 500 m LOD-chunked coverage across Ivanovo, Kokhma, and Shuya:
   # keeps all landmarks/multi-story/civic/industrial/commercial footprints plus roadside
-  # residential corridors (100 m radius) across 32,000 buildings within 500 m chunks
+  # residential corridors (100 m radius) across 32,000 buildings within 750 m chunks
   # (3-tier LOD 600/200/14 + nulldetail6 + prism Colmesh-1 + private-sector fences).
   max_buildings: 32000
   priority_mode: corridor_aware
   corridor_radius_m: 100.0
-  chunk_size_m: 500.0
+  chunk_size_m: 750.0
   lod_thresholds: [600, 200, 14]
   nulldetail_px: 6
   fences: true

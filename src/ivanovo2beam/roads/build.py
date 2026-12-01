@@ -70,9 +70,9 @@ MAX_DECAL_NODE_SPACING_M = 6.0
 #: Maximum segment length in metres before splitting into chained segments.
 MAX_SEGMENT_LENGTH_M = 1500.0
 
-#: Bridge DecalRoads cap arc length at 250 m (BeamNG heroRoadEditor maxDecalRoadLenM)
-#: so 16-bit index batches on dense 2 m bridge splines never overflow.
-MAX_BRIDGE_SEGMENT_LENGTH_M = 250.0
+#: Bridge DecalRoads cap arc length at 120 m (BeamNG SceneStaticDecalRoadManager)
+#: so 16-bit index batches on dense 2 m bridge splines stay compact and never overflow.
+MAX_BRIDGE_SEGMENT_LENGTH_M = 120.0
 
 #: Drape height (m) added to overObjects=True bridge DecalRoads so downward
 #: projection cleanly hits the bridge deck mesh instead of slipping under/below.
@@ -107,8 +107,8 @@ DECAL_ROAD_DETAIL = 0.5
 #: BeamNG 0.40 renderPriority convention: LOWER values render ON TOP.
 EDGE_LINE_RENDER_PRIORITY = 1
 CENTER_LINE_RENDER_PRIORITY = 2
-EDGE_GRASS_RENDER_PRIORITY = 9
-AI_INVISIBLE_RENDER_PRIORITY = 25
+EDGE_GRASS_RENDER_PRIORITY = 25
+AI_INVISIBLE_RENDER_PRIORITY = 26
 
 SURFACE_RENDER_PRIORITY: dict[str, int] = {
     "motorway": 11,
@@ -768,15 +768,17 @@ def road_to_decal_object(
     else:
         drivability = 1.0
 
-    # On bridges, lift nodes by drape height (+0.5m) so overObjects projects cleanly DOWN onto the 3D deck.
+    # On bridges, lift nodes by drape height (+0.5m) so overObjects projects cleanly DOWN onto the 3D deck,
+    # and inset width slightly so outer decal rays never graze curbs or spill off the deck slab.
     z_offset = _BRIDGE_DECAL_Z_OFFSET_M if road.bridge else 0.0
+    decal_width = max(2.0, float(road.width_m) - 0.16) if road.bridge else float(road.width_m)
     # BeamNG node format is [x, y, z, width], where width is the full width.
-    nodes = [[float(p[0]), float(p[1]), float(p[2]) + z_offset, float(road.width_m)] for p in points]
+    nodes = [[float(p[0]), float(p[1]), float(p[2]) + z_offset, decal_width] for p in points]
 
     object_key = key if key is not None else f"way{road.osm_id}"
     distance_fade, break_angle, detail = _decal_lod_for(road.highway)
     if road.bridge:
-        break_angle = min(break_angle, 1.5)
+        break_angle = min(break_angle, 0.5)
     clamped_fade = _clamp_fade_for_length(start_end_fade, arc_len)
     obj: dict[str, Any] = build_road_object(
         level_id,
@@ -806,6 +808,9 @@ def road_to_decal_object(
     obj["autoJunction"] = not road.bridge
     obj["speedLimit"] = round(road.maxspeed_kph / 3.6, 2)
     if road.bridge:
+        # Bridge nodes are already uniformly resampled at <=2 m onto the 2 m deck mesh;
+        # disabling Catmull-Rom improvedSpline avoids collinear float32 miter blowups.
+        obj["improvedSpline"] = False
         obj["overObjects"] = True
         obj["decalBias"] = 0.002
     else:
