@@ -63,7 +63,7 @@ GUARDRAIL_STEEL_TEXTURES: dict[str, str] = {
 #: Bridge slab parameters (in metres)
 #: Coupled vertical curve, skirt, and end-lip constants adapted from MapNG
 #: (https://github.com/nikkiluzader/mapng), MIT License.
-SLAB_EXTRA_WIDTH_M = 1.4
+SLAB_EXTRA_WIDTH_M = 1.8
 SLAB_THICKNESS_M = 0.65
 TOP_SKIRT_M = 0.15
 GIRDER_DEPTH_M = 1.0

@@ -1687,3 +1687,43 @@ class TestV2TerrainAndHydrologyRegressions:
         _, b_z = build.bridge_profiles[778]
         assert float(b_z[0]) == pytest.approx(100.0, abs=0.05)
         assert float(b_z[-1]) == pytest.approx(100.0, abs=0.05)
+
+    def test_coarse_grid_paved_carriageway_pads_outside_half_width(self) -> None:
+        from types import SimpleNamespace
+
+        class FlatDem:
+            bounds = (-100.0, -100.0, 400.0, 400.0)
+            resolution_m = 4.0
+
+            def sample_array(self, lons: np.ndarray, lats: np.ndarray) -> np.ndarray:
+                return np.full_like(np.asarray(lons, dtype=np.float64), 110.0)
+
+        projection = SimpleNamespace(
+            world_to_geo_array=lambda x, y: (41.0 + x * 1e-5, 57.0 + y * 1e-5),
+            geo_to_world_array=lambda lon, lat: ((lon - 41.0) / 1e-5, (lat - 57.0) / 1e-5),
+        )
+        # 10 m wide road (half_width=5.0) along y=100.0 on a 4.0 m grid:
+        # row y=104 is 4.0 m from centerline (inside), row y=108 is 8.0 m (shoulder).
+        # Use y=98.4 so grid row y=104 is 5.6 m from centerline (< half_width + 0.85 = 5.85 m).
+        corridor = RoadCorridor(
+            points=np.array([[20.0, 98.4], [220.0, 98.4]], dtype=np.float64),
+            half_width_m=5.0,
+            corridor_half_width_m=14.0,
+            priority=80,
+            grade_terrain=True,
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="way9999",
+        )
+        build = build_terrain(
+            FlatDem(),
+            projection,
+            origin_x=0.0,
+            origin_y=0.0,
+            grid_size=128,
+            cell_size_m=4.0,
+            corridors=[corridor],
+        )
+        asphalt_idx = build.materials.index("Asphalt")
+        # y = 104 -> row = 26, x = 120 -> col = 30 (5.6 m from centerline must be Asphalt, not Gravel/Grass)
+        assert int(build.layers[26, 30]) == asphalt_idx
