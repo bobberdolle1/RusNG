@@ -303,6 +303,41 @@ def parse_levels(value: str | None) -> float | None:
     return levels if 0.5 <= levels <= 60.0 else None
 
 
+    #: Architectural tags preserved on BuildingFootprint.tags for grammar synthesis.
+_PRESERVED_TAG_KEYS: tuple[str, ...] = (
+    "building",
+    "building:part",
+    "building:levels",
+    "building:min_level",
+    "building:material",
+    "building:colour",
+    "material",
+    "colour",
+    "height",
+    "min_height",
+    "roof:shape",
+    "roof:material",
+    "roof:colour",
+    "roof:height",
+    "roof:levels",
+    "shop",
+    "amenity",
+    "office",
+    "craft",
+    "industrial",
+    "man_made",
+    "historic",
+    "tourism",
+    "landuse",
+    "name",
+    "addr:street",
+    "addr:housenumber",
+    "wikidata",
+    "entrance",
+    "heritage",
+)
+
+
 def parse_min_level(value: str | None) -> float | None:
     """Parse an OSM ``building:min_level`` tag."""
     if not value:
@@ -312,6 +347,52 @@ def parse_min_level(value: str | None) -> float | None:
         return None
     lvl = float(match.group())
     return lvl if 0.0 <= lvl <= 60.0 else None
+
+
+def parse_roof_levels(value: str | None) -> float | None:
+    """Parse an OSM ``roof:levels`` tag."""
+    if not value:
+        return None
+    match = _FLOAT_RE.search(value.replace(",", "."))
+    if match is None:
+        return None
+    lvl = float(match.group())
+    return lvl if 0.5 <= lvl <= 10.0 else None
+
+
+def _extract_way_entrances(
+    way: OsmWay,
+    osm: OsmData,
+    projection: RegionProjection,
+) -> tuple[tuple[float, float, str], ...]:
+    """Extract world ``(x, y, entrance_type)`` points from tagged nodes on a building way."""
+    if not osm.node_tags:
+        return ()
+    out: list[tuple[float, float, str]] = []
+    seen_nodes: set[int] = set()
+    for nid in way.nodes:
+        if nid in seen_nodes:
+            continue
+        seen_nodes.add(nid)
+        ntags = osm.node_tags.get(nid)
+        if not ntags:
+            continue
+        ent = ntags.get("entrance")
+        if not ent or ent in {"no", "none"}:
+            continue
+        coord = osm.nodes.get(nid)
+        if coord is None:
+            continue
+        wx, wy = projection.geo_to_world(coord[0], coord[1])
+        out.append((float(wx), float(wy), ent.strip().lower()))
+    return tuple(out)
+
+
+def _collect_preserved_tags(tags: Any) -> dict[str, str]:
+    """Keep relevant architectural OSM tags without copying bloated unrelated metadata."""
+    if not tags:
+        return {}
+    return {k: str(tags[k]) for k in _PRESERVED_TAG_KEYS if k in tags and tags[k] != ""}
 
 
 @dataclass(slots=True)
@@ -333,6 +414,19 @@ class BuildingFootprint:
         roof_height_m: Optional explicit roof height.
         material: Optional material hint (``"brick"``, ``"concrete"``, ``"plaster"``, ``"wood"``).
         part: Whether this is a ``building:part`` volume.
+        building_tag: Raw OSM ``building`` or ``building:part`` tag value.
+        roof_material: Optional OSM ``roof:material`` hint.
+        building_colour: Optional OSM ``building:colour`` / ``colour`` string.
+        roof_colour: Optional OSM ``roof:colour`` string.
+        shop: Optional OSM ``shop`` tag value.
+        amenity: Optional OSM ``amenity`` tag value.
+        industrial: Optional OSM ``industrial`` tag value.
+        man_made: Optional OSM ``man_made`` tag value.
+        historic: Optional OSM ``historic`` tag value.
+        source_relation_id: Original positive OSM relation id when extracted from a multipolygon.
+        entrances: Tagged perimeter ``entrance=*`` coordinates ``(x, y, kind)``.
+        landuse_zone: Enclosing OSM ``landuse=*`` zone (e.g. ``"residential"``, ``"industrial"``).
+        tags: Preserved architectural OSM tag dictionary.
     """
 
     osm_id: int
@@ -349,6 +443,19 @@ class BuildingFootprint:
     roof_height_m: float | None = None
     material: str | None = None
     part: bool = False
+    building_tag: str = ""
+    roof_material: str | None = None
+    building_colour: str | None = None
+    roof_colour: str | None = None
+    shop: str = ""
+    amenity: str = ""
+    industrial: str = ""
+    man_made: str = ""
+    historic: str = ""
+    source_relation_id: int | None = None
+    entrances: tuple[tuple[float, float, str], ...] = ()
+    landuse_zone: str = ""
+    tags: dict[str, str] = field(default_factory=dict)
 
     @property
     def centroid(self) -> tuple[float, float]:
@@ -538,6 +645,61 @@ def _assemble_multipolygon(
     return assembled
 
 
+_RELEVANT_LANDUSE_ZONES = frozenset(
+    {"residential", "industrial", "commercial", "retail", "allotments", "garages"}
+)
+
+
+def _extract_landuse_zones(
+    osm: OsmData,
+    projection: RegionProjection,
+) -> tuple[Any | None, list[tuple[Polygon, str]]]:
+    """Build an STRtree of relevant OSM landuse polygons for building=yes disambiguation."""
+    from shapely import STRtree as _STRtree
+
+    items: list[tuple[Polygon, str]] = []
+    for way in osm.ways:
+        lu = (way.tags.get("landuse") or "").strip().lower()
+        if lu not in _RELEVANT_LANDUSE_ZONES or not way.is_closed:
+            continue
+        coords = osm.way_coords(way)
+        if len(coords) < 4:
+            continue
+        lons = np.asarray([c[0] for c in coords], dtype=np.float64)
+        lats = np.asarray([c[1] for c in coords], dtype=np.float64)
+        xs, ys = projection.geo_to_world_array(lons, lats)
+        poly = Polygon(np.column_stack((xs, ys)))
+        if not poly.is_valid:
+            poly = make_valid(poly)
+            if poly.geom_type == "MultiPolygon":
+                poly = max(poly.geoms, key=lambda g: g.area)
+        if poly.geom_type == "Polygon" and poly.area > 10.0:
+            items.append((poly, lu))
+    if not items:
+        return (None, [])
+    return (_STRtree([p for p, _ in items]), items)
+
+
+def _lookup_landuse_zone(
+    ring: NDArray[np.float64],
+    landuse_tree: Any | None,
+    landuse_items: Sequence[tuple[Polygon, str]],
+) -> str:
+    """Return the enclosing OSM landuse zone for a footprint centroid, if any."""
+    if landuse_tree is None or not landuse_items:
+        return ""
+    from shapely.geometry import Point as _Point
+
+    cx = float(ring[:-1, 0].mean())
+    cy = float(ring[:-1, 1].mean())
+    pt = _Point(cx, cy)
+    for idx in landuse_tree.query(pt):
+        poly, zone = landuse_items[int(idx)]
+        if poly.contains(pt):
+            return zone
+    return ""
+
+
 def extract_buildings(
     osm: OsmData,
     projection: RegionProjection,
@@ -554,6 +716,7 @@ def extract_buildings(
     stats = FootprintStats(by_class={}, by_height_source={})
     buildings: list[BuildingFootprint] = []
     ways_by_id: dict[int, OsmWay] = {w.id: w for w in osm.ways}
+    landuse_tree, landuse_items = _extract_landuse_zones(osm, projection)
 
     # Track member ways of building relations so they aren't duplicated
     relation_way_ids: set[int] = set()
@@ -601,7 +764,15 @@ def extract_buildings(
 
         roof_shape = relation.tags.get("roof:shape")
         roof_h = parse_height_m(relation.tags.get("roof:height"))
+        if roof_h is None:
+            roof_lvls = parse_roof_levels(relation.tags.get("roof:levels"))
+            if roof_lvls is not None:
+                roof_h = max(1.2, roof_lvls * 2.4)
         mat = relation.tags.get("building:material") or relation.tags.get("material")
+        roof_mat = relation.tags.get("roof:material")
+        bld_colour = relation.tags.get("building:colour") or relation.tags.get("colour")
+        roof_colour = relation.tags.get("roof:colour")
+        preserved_tags = _collect_preserved_tags(relation.tags)
 
         for p_idx, poly in enumerate(polys):
             area = float(poly.area)
@@ -647,6 +818,19 @@ def extract_buildings(
                 roof_height_m=roof_h,
                 material=mat,
                 part="building:part" in relation.tags,
+                building_tag=(tag or "").strip().lower(),
+                roof_material=roof_mat,
+                building_colour=bld_colour,
+                roof_colour=roof_colour,
+                shop=relation.tags.get("shop", ""),
+                amenity=relation.tags.get("amenity", ""),
+                industrial=relation.tags.get("industrial", ""),
+                man_made=relation.tags.get("man_made", ""),
+                historic=relation.tags.get("historic", ""),
+                source_relation_id=relation.id,
+                landuse_zone=relation.tags.get("landuse")
+                or _lookup_landuse_zone(exterior_ring, landuse_tree, landuse_items),
+                tags=preserved_tags,
             )
             buildings.append(footprint)
             stats.relations += 1
@@ -727,7 +911,16 @@ def extract_buildings(
 
         roof_shape = way.tags.get("roof:shape")
         roof_h = parse_height_m(way.tags.get("roof:height"))
+        if roof_h is None:
+            roof_lvls = parse_roof_levels(way.tags.get("roof:levels"))
+            if roof_lvls is not None:
+                roof_h = max(1.2, roof_lvls * 2.4)
         mat = way.tags.get("building:material") or way.tags.get("material")
+        roof_mat = way.tags.get("roof:material")
+        bld_colour = way.tags.get("building:colour") or way.tags.get("colour")
+        roof_colour = way.tags.get("roof:colour")
+        entrances = _extract_way_entrances(way, osm, projection)
+        preserved_tags = _collect_preserved_tags(way.tags)
 
         buildings.append(
             BuildingFootprint(
@@ -745,6 +938,19 @@ def extract_buildings(
                 roof_height_m=roof_h,
                 material=mat,
                 part=is_part,
+                building_tag=(tag or "").strip().lower(),
+                roof_material=roof_mat,
+                building_colour=bld_colour,
+                roof_colour=roof_colour,
+                shop=way.tags.get("shop", ""),
+                amenity=way.tags.get("amenity", ""),
+                industrial=way.tags.get("industrial", ""),
+                man_made=way.tags.get("man_made", ""),
+                historic=way.tags.get("historic", ""),
+                entrances=entrances,
+                landuse_zone=way.tags.get("landuse")
+                or _lookup_landuse_zone(ring, landuse_tree, landuse_items),
+                tags=preserved_tags,
             )
         )
         if is_part:
@@ -763,6 +969,164 @@ def extract_buildings(
 
     stats.buildings = len(buildings)
     return buildings, stats
+
+
+def filter_suppressed_buildings(
+    buildings: Sequence[BuildingFootprint],
+    suppressed_osm_ids: set[int] | None = None,
+    suppression_geoms: Sequence[Any] | None = None,
+    *,
+    iou_threshold: float = 0.25,
+) -> tuple[list[BuildingFootprint], int]:
+    """Omit buildings replaced by external assets (by OSM ID or footprint overlap).
+
+    Returns ``(kept_buildings, suppressed_count)``.
+    """
+    if not buildings:
+        return ([], 0)
+    ids = suppressed_osm_ids or set()
+    geoms = [g for g in (suppression_geoms or ()) if g is not None and not getattr(g, "is_empty", True)]
+    if not ids and not geoms:
+        return (list(buildings), 0)
+
+    from shapely.geometry import Point as _Point
+
+    geom_bounds = [g.bounds for g in geoms]
+    kept: list[BuildingFootprint] = []
+    suppressed_count = 0
+
+    for b in buildings:
+        if b.osm_id in ids or (b.source_relation_id is not None and (
+            b.source_relation_id in ids or -b.source_relation_id in ids
+        )):
+            suppressed_count += 1
+            continue
+        if geoms:
+            xs = b.ring[:, 0]
+            ys = b.ring[:, 1]
+            bminx, bminy, bmaxx, bmaxy = float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())
+            bpoly: Polygon | None = None
+            centroid_pt: _Point | None = None
+            matched = False
+            for idx, geom in enumerate(geoms):
+                gminx, gminy, gmaxx, gmaxy = geom_bounds[idx]
+                if bmaxx < gminx or bminx > gmaxx or bmaxy < gminy or bminy > gmaxy:
+                    continue
+                if bpoly is None:
+                    bpoly = Polygon(b.ring, b.holes)
+                    if not bpoly.is_valid:
+                        bpoly = make_valid(bpoly)
+                    cx, cy = b.centroid
+                    centroid_pt = _Point(cx, cy)
+                if centroid_pt is not None and geom.contains(centroid_pt):
+                    matched = True
+                    break
+                try:
+                    inter_area = float(bpoly.intersection(geom).area)
+                    if inter_area > 0.0:
+                        union_area = float(bpoly.area + geom.area - inter_area)
+                        if union_area > 0.0 and (inter_area / union_area) >= iou_threshold:
+                            matched = True
+                            break
+                        if bpoly.area > 0.0 and (inter_area / bpoly.area) >= 0.5:
+                            matched = True
+                            break
+                except Exception:
+                    continue
+            if matched:
+                suppressed_count += 1
+                continue
+        kept.append(b)
+
+    return (kept, suppressed_count)
+
+
+def select_priority_buildings(
+    buildings: Sequence[BuildingFootprint],
+    max_buildings: int | None,
+    *,
+    corridor_points: NDArray[np.float64] | None = None,
+    cell_size_m: float = 500.0,
+) -> list[BuildingFootprint]:
+    """Select up to ``max_buildings`` footprints prioritizing landmarks, roadsides, and spatial spread.
+
+    Unlike naive area-only sorting (which drops every private house across villages
+    when capping a 33 km corridor), this preserves:
+    1. Civic, church, industrial, commercial, and multi-story apartment landmarks;
+    2. Roadside buildings along major corridors (when ``corridor_points`` is supplied);
+    3. Balanced round-robin representation across spatial grid cells so villages
+       and private sectors along the route retain houses and yards.
+    """
+    if max_buildings is None or len(buildings) <= max_buildings:
+        return list(buildings)
+    if max_buildings <= 0:
+        return []
+
+    class_weight = {
+        "church": 5.0,
+        "hospital": 4.5,
+        "school": 4.2,
+        "industrial": 3.5,
+        "apartments": 3.2,
+        "commercial": 3.0,
+        "house": 2.2,
+        "yes": 1.5,
+        "garage": 1.1,
+        "shed": 0.9,
+    }
+
+    has_corridor = corridor_points is not None and len(corridor_points) > 0
+    scored: list[tuple[float, int, BuildingFootprint]] = []
+    for b in buildings:
+        cx, cy = b.centroid
+        w = class_weight.get(b.klass, 1.0)
+        area_score = min(4.0, float(np.log1p(max(1.0, b.area_m2)) / 2.2))
+        height_score = min(2.5, float(b.height_m) / 8.0)
+        road_bonus = 0.0
+        if has_corridor:
+            dx = corridor_points[:, 0] - cx
+            dy = corridor_points[:, 1] - cy
+            d2 = float(np.min(dx * dx + dy * dy))
+            if d2 <= 120.0 * 120.0:
+                road_bonus = 3.0
+            elif d2 <= 300.0 * 300.0:
+                road_bonus = 1.6
+            elif d2 <= 800.0 * 800.0:
+                road_bonus = 0.6
+        score = w + area_score + height_score + road_bonus
+        scored.append((score, b.osm_id, b))
+
+    # Group by spatial cell and interleave highest-scoring buildings per cell
+    # after guaranteeing top landmarks first.
+    import math as _math
+
+    buckets: dict[tuple[int, int], list[tuple[float, int, BuildingFootprint]]] = {}
+    for item in scored:
+        b = item[2]
+        cx, cy = b.centroid
+        key = (_math.floor(cx / cell_size_m), _math.floor(cy / cell_size_m))
+        buckets.setdefault(key, []).append(item)
+
+    for key in buckets:
+        buckets[key].sort(key=lambda it: (-it[0], it[1]))
+
+    selected: list[BuildingFootprint] = []
+    cell_keys = sorted(buckets.keys())
+    idx = 0
+    while len(selected) < max_buildings:
+        added_any = False
+        for key in cell_keys:
+            bucket = buckets[key]
+            if idx < len(bucket):
+                selected.append(bucket[idx][2])
+                added_any = True
+                if len(selected) >= max_buildings:
+                    break
+        if not added_any:
+            break
+        idx += 1
+
+    return selected
 
 
 def footprint_ring_area(ring: NDArray[np.float64]) -> float:

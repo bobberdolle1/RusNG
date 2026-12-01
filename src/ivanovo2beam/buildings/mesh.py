@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape
 
 import numpy as np
@@ -30,6 +30,125 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable, Sequence
 
     from numpy.typing import NDArray
+
+    from ivanovo2beam.buildings.grammar import BuildingGrammar
+
+try:
+    from ivanovo2beam.buildings import materials as _bld_materials
+except ImportError:  # pragma: no cover - standalone worktree fallback
+    _bld_materials = None
+
+#: Fallback tile widths/heights (metres) matching materials.py contract.
+_FALLBACK_TILE_SIZES: dict[str, tuple[float, float]] = {
+    "bld_brick_industrial": (2.4, 2.0),
+    "bld_brick_khrushchevka": (2.4, 2.0),
+    "bld_brick_residential": (2.4, 2.0),
+    "bld_concrete_panel": (3.2, 2.8),
+    "bld_plaster_civic": (4.0, 3.0),
+    "bld_wood_wall": (3.2, 2.4),
+    "bld_wood_sage": (3.2, 2.4),
+    "bld_wood_ochre": (3.2, 2.4),
+    "bld_wood_blue": (3.2, 2.4),
+    "bld_wood_shed": (3.2, 2.4),
+    "bld_plinth_stone": (3.0, 1.2),
+    "bld_courtyard_pad": (4.0, 4.0),
+    "bld_roof_tar": (4.0, 4.0),
+    "bld_roof_slate": (2.2, 2.2),
+    "bld_roof_metal": (2.0, 2.0),
+    "bld_roof_metal_green": (2.0, 2.0),
+    "bld_roof_metal_red": (2.0, 2.0),
+}
+
+
+def _build_fallback_atlas() -> dict[str, tuple[float, float, float, float, bool]]:
+    """Return ``key -> (u0, v0, u1, v1, wrap_u)`` matching materials.py 2048x2048 OpenGL V layout."""
+    pad = 4.0 / 2048.0
+    out: dict[str, tuple[float, float, float, float, bool]] = {}
+
+    # bld_atlas_facade: 4x4 grid (row 0 = top v 0.75..1.0, row 3 = bottom v 0.0..0.25)
+    grid_rows = [
+        ("win_apt_white_2pane", "win_apt_wood_3pane", "win_stairwell", "win_industrial_arch"),
+        ("win_izba_nalichnik_white", "win_izba_nalichnik_blue", "win_izba_nalichnik_wood", "win_shop_storefront"),
+        ("door_apt_entrance", "door_house_wood", "door_garage_metal", "balcony_panel_concrete"),
+    ]
+    for r_idx, names in enumerate(grid_rows):
+        v1 = 1.0 - r_idx * 0.25 - pad
+        v0 = 1.0 - (r_idx + 1) * 0.25 + pad
+        for c_idx, key in enumerate(names):
+            u0 = c_idx * 0.25 + pad
+            u1 = (c_idx + 1) * 0.25 - pad
+            out[key] = (u0, v0, u1, v1, False)
+
+    # Row 3: 4 seamless-U horizontal trim strips inside bottom 0.0..0.25
+    trims = ("trim_nalichnik_eaves", "trim_concrete_cornice", "trim_metal_canopy", "trim_porch_steps")
+    for s_idx, key in enumerate(trims):
+        v1 = 0.25 - s_idx * 0.0625 - pad
+        v0 = 0.25 - (s_idx + 1) * 0.0625 + pad
+        out[key] = (0.0, v0, 1.0, v1, True)
+
+    # bld_atlas_strips: 8 seamless-U 1-storey bands top-to-bottom
+    strips = (
+        "strip_khrushchevka_brick",
+        "strip_brezhnevka_panel",
+        "strip_industrial_brick",
+        "strip_civic_plaster",
+        "strip_commercial_shop",
+        "strip_izba_wood_white",
+        "strip_izba_painted_sage",
+        "strip_izba_brick_cottage",
+    )
+    for idx, key in enumerate(strips):
+        v1 = 1.0 - idx * 0.125 - pad
+        v0 = 1.0 - (idx + 1) * 0.125 + pad
+        out[key] = (0.0, v0, 1.0, v1, True)
+
+    # bld_atlas_fence: 8 seamless-U fence/gate bands top-to-bottom
+    fences = (
+        "fence_wood_picket",
+        "fence_wood_picket_painted",
+        "fence_wood_solid",
+        "fence_profnastil_green",
+        "fence_profnastil_red",
+        "fence_profnastil_galv",
+        "fence_concrete_po2",
+        "fence_gate_wood_metal",
+    )
+    for idx, key in enumerate(fences):
+        v1 = 1.0 - idx * 0.125 - pad
+        v0 = 1.0 - (idx + 1) * 0.125 + pad
+        out[key] = (0.0, v0, 1.0, v1, True)
+
+    return out
+
+
+_FALLBACK_ATLAS = _build_fallback_atlas()
+
+
+def map_atlas_uv_safe(region_key: str, u: float, v: float) -> tuple[float, float]:
+    """Map local ``(u, v)`` into the shared atlas region, delegating to ``materials.py`` when present."""
+    if _bld_materials is not None and hasattr(_bld_materials, "map_atlas_uv"):
+        return _bld_materials.map_atlas_uv(region_key, u, v)
+    reg = _FALLBACK_ATLAS.get(region_key)
+    if reg is None:
+        return (u, v)
+    u0, v0, u1, v1, wrap_u = reg
+    vv = max(0.0, min(1.0, v))
+    mapped_v = v0 + vv * (v1 - v0)
+    if wrap_u:
+        return (u, mapped_v)
+    uu = max(0.0, min(1.0, u))
+    return (u0 + uu * (u1 - u0), mapped_v)
+
+
+def material_tile_size(material_key: str) -> tuple[float, float]:
+    """Return ``(tile_width_m, tile_height_m)`` for a free-tiling wall/roof material."""
+    if _bld_materials is not None and hasattr(_bld_materials, "BUILDING_MATERIALS"):
+        spec = _bld_materials.BUILDING_MATERIALS.get(material_key)
+        if spec is not None:
+            tw = float(getattr(spec, "tile_width_m", 3.2) if not isinstance(spec, dict) else spec.get("tile_width_m", 3.2))
+            th = float(getattr(spec, "tile_height_m", 2.4) if not isinstance(spec, dict) else spec.get("tile_height_m", 2.4))
+            return (tw, th)
+    return _FALLBACK_TILE_SIZES.get(material_key, (3.2, 2.4))
 
 #: Fixed timestamp written into every generated DAE, so output is reproducible.
 _FIXED_TIMESTAMP = "2026-01-01T00:00:00"
@@ -362,6 +481,34 @@ class MeshBuilder:
             uv2 = (order[2][0] / tile_size_m, order[2][1] / tile_size_m)
             self.mesh.add_triangle(p0, p1, p2, uv0=uv0, uv1=uv1, uv2=uv2, material=material)
 
+    def append_mesh(
+        self,
+        src: Mesh,
+        dx: float = 0.0,
+        dy: float = 0.0,
+        dz: float = 0.0,
+    ) -> None:
+        """Merge ``src`` into this builder offset by ``(dx, dy, dz)`` in O(N) without rehashing."""
+        if not src.triangles:
+            return
+        v_base = len(self.mesh.positions)
+        n_base = len(self.mesh.normals)
+        u_base = len(self.mesh.uvs)
+
+        for px, py, pz in src.positions:
+            self.mesh.positions.append((round(px + dx, 4), round(py + dy, 4), round(pz + dz, 4)))
+        self.mesh.normals.extend(src.normals)
+        self.mesh.uvs.extend(src.uvs)
+
+        for tri in src.triangles:
+            (v0, n0), (v1, n1), (v2, n2) = tri
+            self.mesh.triangles.append(
+                ((v0 + v_base, n0 + n_base), (v1 + v_base, n1 + n_base), (v2 + v_base, n2 + n_base))
+            )
+        for u0, u1, u2 in src.triangle_uvs:
+            self.mesh.triangle_uvs.append((u0 + u_base, u1 + u_base, u2 + u_base))
+        self.mesh.triangle_materials.extend(src.triangle_materials)
+
     def build(self) -> Mesh:
         """Return the completed mesh."""
         return self.mesh
@@ -678,6 +825,967 @@ def add_prism_collider(
 
 
 # ---------------------------------------------------------------------------
+# Expressive Procedural Russian Architecture & Multi-LOD Meshing
+# ---------------------------------------------------------------------------
+
+
+def _emit_oriented_prism(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    s0: float,
+    s1: float,
+    d0: float,
+    d1: float,
+    z0: float,
+    z1: float,
+    material: str,
+    atlas_region: str | None = None,
+    tile_w: float = 2.0,
+    tile_h: float = 2.0,
+) -> None:
+    """Emit an axis-aligned prism in an edge-local ``(s, d, z)`` frame."""
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def pt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
+    p000 = pt(s0, d0, z0)
+    p100 = pt(s1, d0, z0)
+    p110 = pt(s1, d1, z0)
+    p010 = pt(s0, d1, z0)
+    p001 = pt(s0, d0, z1)
+    p101 = pt(s1, d0, z1)
+    p111 = pt(s1, d1, z1)
+    p011 = pt(s0, d1, z1)
+
+    if atlas_region:
+        span_s = max(0.05, abs(s1 - s0))
+        uv_f = (
+            map_atlas_uv_safe(atlas_region, 0.0, 0.0),
+            map_atlas_uv_safe(atlas_region, span_s / tile_w, 0.0),
+            map_atlas_uv_safe(atlas_region, span_s / tile_w, 1.0),
+            map_atlas_uv_safe(atlas_region, 0.0, 1.0),
+        )
+        uv_side = (
+            map_atlas_uv_safe(atlas_region, 0.0, 0.0),
+            map_atlas_uv_safe(atlas_region, 0.25, 0.0),
+            map_atlas_uv_safe(atlas_region, 0.25, 1.0),
+            map_atlas_uv_safe(atlas_region, 0.0, 1.0),
+        )
+        uv_cap = (
+            map_atlas_uv_safe(atlas_region, 0.0, 0.0),
+            map_atlas_uv_safe(atlas_region, span_s / tile_w, 0.0),
+            map_atlas_uv_safe(atlas_region, span_s / tile_w, 0.5),
+            map_atlas_uv_safe(atlas_region, 0.0, 0.5),
+        )
+        mat = "bld_atlas_facade"
+    else:
+        u0, u1 = 0.0, max(0.1, abs(s1 - s0) / tile_w)
+        v0, v1 = 0.0, max(0.1, abs(z1 - z0) / tile_h)
+        d_span = max(0.1, abs(d1 - d0) / tile_w)
+        uv_f = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+        uv_side = ((0.0, v0), (d_span, v0), (d_span, v1), (0.0, v1))
+        uv_cap = ((u0, 0.0), (u1, 0.0), (u1, d_span), (u0, d_span))
+        mat = material
+
+    # Front (+d1), back (+d0), right (+s1), left (+s0), top (+z1), bottom (+z0)
+    builder.add_quad(p010, p110, p111, p011, uvs=uv_f, material=mat)
+    builder.add_quad(p100, p000, p001, p101, uvs=uv_f, material=mat)
+    builder.add_quad(p110, p100, p101, p111, uvs=uv_side, material=mat)
+    builder.add_quad(p000, p010, p011, p001, uvs=uv_side, material=mat)
+    builder.add_quad(p001, p101, p111, p011, uvs=uv_cap, material=mat)
+    builder.add_quad(p010, p110, p100, p000, uvs=uv_cap, material=mat)
+
+
+def _emit_bay_recessed_opening(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    s_edge_offset: float,
+    s0: float,
+    s1: float,
+    z0: float,
+    z1: float,
+    min_base_z: float,
+    open_w: float,
+    open_h: float,
+    sill_offset_z: float,
+    recess_m: float,
+    wall_material: str,
+    opening_region: str,
+    tile_w: float,
+    tile_h: float,
+) -> tuple[float, float, float, float]:
+    """Cut a watertight recessed opening inside ``[s0..s1] x [z0..z1]``.
+
+    Returns ``(os0, os1, oz0, oz1)`` of the opening aperture.
+    """
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def wpt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
+    def wuv(s: float, z: float) -> tuple[float, float]:
+        return ((s_edge_offset + s) / tile_w, (z - min_base_z) / tile_h)
+
+    mid_s = 0.5 * (s0 + s1)
+    hw = min(0.5 * open_w, max(0.15, 0.5 * (s1 - s0) - 0.12))
+    os0 = mid_s - hw
+    os1 = mid_s + hw
+    oz0 = max(z0, z0 + sill_offset_z)
+    oz1 = min(z1 - 0.12, oz0 + open_h)
+    if oz1 <= oz0 + 0.25 or os1 <= os0 + 0.25:
+        builder.add_quad(
+            wpt(s0, 0.0, z0),
+            wpt(s1, 0.0, z0),
+            wpt(s1, 0.0, z1),
+            wpt(s0, 0.0, z1),
+            uvs=(wuv(s0, z0), wuv(s1, z0), wuv(s1, z1), wuv(s0, z1)),
+            material=wall_material,
+        )
+        return (mid_s, mid_s, z0, z0)
+
+    # 1. Left & right full-height piers
+    if os0 > s0 + 1e-4:
+        builder.add_quad(
+            wpt(s0, 0.0, z0),
+            wpt(os0, 0.0, z0),
+            wpt(os0, 0.0, z1),
+            wpt(s0, 0.0, z1),
+            uvs=(wuv(s0, z0), wuv(os0, z0), wuv(os0, z1), wuv(s0, z1)),
+            material=wall_material,
+        )
+    if s1 > os1 + 1e-4:
+        builder.add_quad(
+            wpt(os1, 0.0, z0),
+            wpt(s1, 0.0, z0),
+            wpt(s1, 0.0, z1),
+            wpt(os1, 0.0, z1),
+            uvs=(wuv(os1, z0), wuv(s1, z0), wuv(s1, z1), wuv(os1, z1)),
+            material=wall_material,
+        )
+    # 2. Spandrel below opening
+    if oz0 > z0 + 1e-4:
+        builder.add_quad(
+            wpt(os0, 0.0, z0),
+            wpt(os1, 0.0, z0),
+            wpt(os1, 0.0, oz0),
+            wpt(os0, 0.0, oz0),
+            uvs=(wuv(os0, z0), wuv(os1, z0), wuv(os1, oz0), wuv(os0, oz0)),
+            material=wall_material,
+        )
+    # 3. Lintel above opening
+    if z1 > oz1 + 1e-4:
+        builder.add_quad(
+            wpt(os0, 0.0, oz1),
+            wpt(os1, 0.0, oz1),
+            wpt(os1, 0.0, z1),
+            wpt(os0, 0.0, z1),
+            uvs=(wuv(os0, oz1), wuv(os1, oz1), wuv(os1, z1), wuv(os0, z1)),
+            material=wall_material,
+        )
+
+    # 4. Inner recess jambs, sill, lintel soffit + recessed glass/door face
+    d = -abs(recess_m)
+    # Left jamb (+tangent inward)
+    builder.add_quad(
+        wpt(os0, d, oz0),
+        wpt(os0, 0.0, oz0),
+        wpt(os0, 0.0, oz1),
+        wpt(os0, d, oz1),
+        uvs=((0.0, 0.0), (0.15, 0.0), (0.15, 0.5), (0.0, 0.5)),
+        material=wall_material,
+    )
+    # Right jamb (-tangent inward)
+    builder.add_quad(
+        wpt(os1, 0.0, oz0),
+        wpt(os1, d, oz0),
+        wpt(os1, d, oz1),
+        wpt(os1, 0.0, oz1),
+        uvs=((0.0, 0.0), (0.15, 0.0), (0.15, 0.5), (0.0, 0.5)),
+        material=wall_material,
+    )
+    # Sill (+Z upward)
+    builder.add_quad(
+        wpt(os0, 0.0, oz0),
+        wpt(os1, 0.0, oz0),
+        wpt(os1, d, oz0),
+        wpt(os0, d, oz0),
+        uvs=((0.0, 0.0), (0.5, 0.0), (0.5, 0.15), (0.0, 0.15)),
+        material=wall_material,
+    )
+    # Lintel soffit (-Z downward)
+    builder.add_quad(
+        wpt(os0, d, oz1),
+        wpt(os1, d, oz1),
+        wpt(os1, 0.0, oz1),
+        wpt(os0, 0.0, oz1),
+        uvs=((0.0, 0.0), (0.5, 0.0), (0.5, 0.15), (0.0, 0.15)),
+        material=wall_material,
+    )
+    # Recessed window/door quad
+    builder.add_quad(
+        wpt(os0, d, oz0),
+        wpt(os1, d, oz0),
+        wpt(os1, d, oz1),
+        wpt(os0, d, oz1),
+        uvs=(
+            map_atlas_uv_safe(opening_region, 0.0, 0.0),
+            map_atlas_uv_safe(opening_region, 1.0, 0.0),
+            map_atlas_uv_safe(opening_region, 1.0, 1.0),
+            map_atlas_uv_safe(opening_region, 0.0, 1.0),
+        ),
+        material="bld_atlas_facade",
+    )
+    return (os0, os1, oz0, oz1)
+
+
+def _emit_nalichnik_frame(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    os0: float,
+    os1: float,
+    oz0: float,
+    oz1: float,
+    depth_m: float,
+    trim_region: str = "trim_nalichnik_eaves",
+) -> None:
+    """Emit proud 3D carved wooden window casings (``наличники``) around an izba window."""
+    if os1 <= os0 + 0.1 or oz1 <= oz0 + 0.1:
+        return
+    frame_w = 0.11
+    d1 = max(0.04, depth_m)
+    # Left & right carved side boards
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os0 - frame_w, s1=os0, d0=0.0, d1=d1, z0=oz0 - 0.10, z1=oz1 + 0.04,
+        material="bld_atlas_facade", atlas_region=trim_region, tile_w=2.0,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os1, s1=os1 + frame_w, d0=0.0, d1=d1, z0=oz0 - 0.10, z1=oz1 + 0.04,
+        material="bld_atlas_facade", atlas_region=trim_region, tile_w=2.0,
+    )
+    # Carved pediment crown header (wider and slightly prouder)
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os0 - frame_w - 0.05, s1=os1 + frame_w + 0.05, d0=0.0, d1=d1 + 0.03,
+        z0=oz1 + 0.02, z1=oz1 + 0.22,
+        material="bld_atlas_facade", atlas_region=trim_region, tile_w=2.0,
+    )
+    # Lower carved sill apron
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os0 - frame_w - 0.03, s1=os1 + frame_w + 0.03, d0=0.0, d1=d1 + 0.02,
+        z0=oz0 - 0.14, z1=oz0,
+        material="bld_atlas_facade", atlas_region=trim_region, tile_w=2.0,
+    )
+
+
+def _emit_porch_kryltso(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    os0: float,
+    os1: float,
+    z_floor: float,
+    z_door_top: float,
+    wall_material: str,
+) -> None:
+    """Emit a Russian covered porch (``крыльцо``) with steps, posts, and pitched canopy."""
+    ps0 = os0 - 0.35
+    ps1 = os1 + 0.35
+    depth = 1.15
+    step_z = max(z_floor - 0.35, z_floor * 0.5)
+    # Landing + step
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0, s1=ps1, d0=0.0, d1=depth, z0=z_floor - 0.55, z1=z_floor + 0.04,
+        material="bld_atlas_facade", atlas_region="trim_porch_steps", tile_w=2.0,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0 + 0.15, s1=ps1 - 0.15, d0=depth, d1=depth + 0.42, z0=z_floor - 0.55, z1=step_z,
+        material="bld_atlas_facade", atlas_region="trim_porch_steps", tile_w=2.0,
+    )
+    # Front support posts
+    cz = z_door_top + 0.18
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0 + 0.04, s1=ps0 + 0.16, d0=depth - 0.14, d1=depth - 0.02, z0=z_floor + 0.04, z1=cz,
+        material=wall_material,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps1 - 0.16, s1=ps1 - 0.04, d0=depth - 0.14, d1=depth - 0.02, z0=z_floor + 0.04, z1=cz,
+        material=wall_material,
+    )
+    # Sloped porch canopy
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0 - 0.10, s1=ps1 + 0.10, d0=0.0, d1=depth + 0.18, z0=cz, z1=cz + 0.16,
+        material="bld_atlas_facade", atlas_region="trim_metal_canopy", tile_w=2.0,
+    )
+
+
+def _emit_canopy_kozyrek(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    os0: float,
+    os1: float,
+    z_floor: float,
+    z_door_top: float,
+) -> None:
+    """Emit a Soviet/modern entrance canopy (``козырёк``) and concrete step."""
+    ps0 = os0 - 0.40
+    ps1 = os1 + 0.40
+    # Concrete threshold step
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0, s1=ps1, d0=0.0, d1=0.95, z0=z_floor - 0.50, z1=z_floor + 0.03,
+        material="bld_atlas_facade", atlas_region="trim_porch_steps", tile_w=2.0,
+    )
+    # Projecting metal/concrete canopy slab
+    cz = z_door_top + 0.12
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0 - 0.05, s1=ps1 + 0.05, d0=0.0, d1=1.05, z0=cz, z1=cz + 0.14,
+        material="bld_atlas_facade", atlas_region="trim_metal_canopy", tile_w=2.0,
+    )
+
+
+def _emit_balcony(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    s0: float,
+    s1: float,
+    z_floor: float,
+    balcony_region: str = "balcony_panel_concrete",
+) -> None:
+    """Emit a projecting balcony slab + 3-sided concrete/rail parapet."""
+    bw = s1 - s0
+    if bw < 1.2:
+        return
+    bs0 = s0 + bw * 0.12
+    bs1 = s1 - bw * 0.12
+    depth = 0.92
+    # Slab
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=bs0, s1=bs1, d0=0.0, d1=depth, z0=z_floor - 0.06, z1=z_floor + 0.08,
+        material="bld_plinth_stone",
+    )
+    # Parapet front & sides (1.02m high)
+    z_top = z_floor + 1.02
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=bs0, s1=bs1, d0=depth - 0.08, d1=depth, z0=z_floor + 0.08, z1=z_top,
+        material="bld_atlas_facade", atlas_region=balcony_region, tile_w=2.0,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=bs0, s1=bs0 + 0.08, d0=0.0, d1=depth - 0.08, z0=z_floor + 0.08, z1=z_top,
+        material="bld_atlas_facade", atlas_region=balcony_region, tile_w=2.0,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=bs1 - 0.08, s1=bs1, d0=0.0, d1=depth - 0.08, z0=z_floor + 0.08, z1=z_top,
+        material="bld_atlas_facade", atlas_region=balcony_region, tile_w=2.0,
+    )
+
+
+def _emit_lod1_strip_walls(
+    builder: MeshBuilder,
+    ring: NDArray[np.float64],
+    base_z: float,
+    levels: int,
+    storey_h: float,
+    strip_region: str,
+    *,
+    tile_width_m: float = 12.0,
+) -> None:
+    """Emit simplified LOD1 per-storey quads mapped cleanly onto ``bld_atlas_strips``."""
+    n = ring.shape[0] - 1
+    s_accum = 0.0
+    for i in range(n):
+        x0, y0 = float(ring[i, 0]), float(ring[i, 1])
+        x1, y1 = float(ring[i + 1, 0]), float(ring[i + 1, 1])
+        elen = math.hypot(x1 - x0, y1 - y0)
+        if elen < 1e-6:
+            continue
+        u0 = s_accum / tile_width_m
+        u1 = (s_accum + elen) / tile_width_m
+        s_accum += elen
+        uv00 = map_atlas_uv_safe(strip_region, u0, 0.0)
+        uv10 = map_atlas_uv_safe(strip_region, u1, 0.0)
+        uv11 = map_atlas_uv_safe(strip_region, u1, 1.0)
+        uv01 = map_atlas_uv_safe(strip_region, u0, 1.0)
+        for s_idx in range(levels):
+            zb = base_z + s_idx * storey_h
+            zt = base_z + (s_idx + 1) * storey_h
+            builder.add_quad(
+                (x0, y0, zb),
+                (x1, y1, zb),
+                (x1, y1, zt),
+                (x0, y0, zt),
+                uvs=(uv00, uv10, uv11, uv01),
+                material="bld_atlas_strips",
+            )
+
+
+def build_procedural_building_mesh(
+    ring: NDArray[np.float64],
+    *,
+    grammar: BuildingGrammar,
+    height_m: float,
+    holes: Sequence[NDArray[np.float64]] = (),
+    min_height_m: float = 0.0,
+    skirt_depth_m: float = 0.0,
+    lod: int = 0,
+    blocked_edges: set[int] | None = None,
+    entrance_points_local: Sequence[tuple[float, float, str]] = (),
+) -> Mesh:
+    """Build an expressive procedural Russian building mesh for ``lod`` in ``{0, 1, 2}``.
+
+    Preserves exact irregular/compound/courtyard OSM footprints while aligning
+    ridge-based roofs to the building's principal axis and suppressing outward
+    appendages on ``blocked_edges`` near roads.
+    """
+    if height_m <= 0:
+        raise ValueError(f"height_m must be positive, got {height_m}")
+    if ring.shape[0] < 4:
+        raise ValueError(f"ring must be a closed polygon with >= 4 points, got {ring.shape[0]}")
+
+    polygon = Polygon(ring, holes)
+    if not polygon.is_valid or polygon.area <= 0:
+        raise ValueError("ring does not describe a valid polygon")
+
+    signed_area = float(0.5 * np.sum(ring[:-1, 0] * ring[1:, 1] - ring[1:, 0] * ring[:-1, 1]))
+    if signed_area < 0:
+        ring = ring[::-1].copy()
+
+    centre_x = _centre(ring[:, 0])
+    centre_y = _centre(ring[:, 1])
+    offset = np.array([centre_x, centre_y], dtype=np.float64)
+
+    local_ring = ring - offset
+    local_holes = [h - offset for h in holes]
+
+    angle = _principal_angle(local_ring)
+    cos_a, sin_a = math.cos(-angle), math.sin(-angle)
+    rotation = np.array([[cos_a, -sin_a], [sin_a, cos_a]], dtype=np.float64)
+    aligned_ring = local_ring @ rotation.T
+    aligned_holes = [h @ rotation.T for h in local_holes]
+
+    # Map entrance points into aligned frame to pick exact OSM entrance edges
+    blocked = blocked_edges or set()
+    entrance_edges: set[int] = set()
+    if entrance_points_local:
+        n_ext = aligned_ring.shape[0] - 1
+        for ex, ey, _kind in entrance_points_local:
+            al = np.array([ex - centre_x, ey - centre_y], dtype=np.float64) @ rotation.T
+            best_i = -1
+            best_d = float("inf")
+            for i in range(n_ext):
+                p0 = aligned_ring[i]
+                p1 = aligned_ring[i + 1]
+                seg_v = p1 - p0
+                seg_l2 = float(seg_v[0] * seg_v[0] + seg_v[1] * seg_v[1])
+                if seg_l2 < 1e-6:
+                    continue
+                t = float(np.clip(np.dot(al - p0, seg_v) / seg_l2, 0.0, 1.0))
+                proj = p0 + t * seg_v
+                d = float(math.hypot(al[0] - proj[0], al[1] - proj[1]))
+                if d < best_d:
+                    best_d = d
+                    best_i = i
+            if best_i >= 0 and best_d <= 2.5:
+                entrance_edges.add(best_i)
+
+    if not entrance_edges:
+        # Pick longest non-blocked edge (or longest edge overall if all blocked)
+        n_ext = aligned_ring.shape[0] - 1
+        candidates = []
+        for i in range(n_ext):
+            elen = float(math.hypot(aligned_ring[i + 1, 0] - aligned_ring[i, 0], aligned_ring[i + 1, 1] - aligned_ring[i, 1]))
+            if elen >= 2.2:
+                candidates.append((i in blocked, -elen, i))
+        if candidates:
+            candidates.sort()
+            entrance_edges.add(candidates[0][2])
+
+    builder = MeshBuilder()
+    _build_procedural_body(
+        builder,
+        aligned_ring,
+        aligned_holes,
+        grammar=grammar,
+        height_m=height_m,
+        min_height_m=min_height_m,
+        skirt_depth_m=skirt_depth_m,
+        lod=lod,
+        blocked_edges=blocked,
+        entrance_edges=entrance_edges,
+    )
+    mesh = builder.build()
+
+    back = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
+    rotated_positions = []
+    for x, y, z in mesh.positions:
+        wx, wy = back @ np.array([x, y], dtype=np.float64)
+        rotated_positions.append((round(float(wx), 4), round(float(wy), 4), z))
+    mesh.positions = rotated_positions
+    mesh._position_index = {p: i for i, p in enumerate(rotated_positions)}
+
+    rotated_normals = []
+    for nx, ny, nz in mesh.normals:
+        wnx, wny = back @ np.array([nx, ny], dtype=np.float64)
+        rotated_normals.append((round(float(wnx), 5), round(float(wny), 5), nz))
+    mesh.normals = rotated_normals
+    mesh._normal_index = {n: i for i, n in enumerate(rotated_normals)}
+
+    return mesh
+
+
+def _build_procedural_body(
+    builder: MeshBuilder,
+    ring: NDArray[np.float64],
+    holes: list[NDArray[np.float64]],
+    *,
+    grammar: BuildingGrammar,
+    height_m: float,
+    min_height_m: float,
+    skirt_depth_m: float,
+    lod: int,
+    blocked_edges: set[int],
+    entrance_edges: set[int],
+) -> None:
+    """Build LOD0/LOD1/LOD2 Russian architectural geometry in the ridge-aligned frame."""
+    wall_mat = grammar.wall_material
+    roof_mat = grammar.roof_material
+    plinth_mat = grammar.plinth_material
+    tile_w, tile_h = material_tile_size(wall_mat)
+    roof_tw, _ = material_tile_size(roof_mat)
+
+    z_skirt = min_height_m - skirt_depth_m
+    z_eave = min_height_m + height_m
+    plinth_h = min(grammar.plinth_height_m, max(0.0, height_m - 1.4)) if lod < 2 else 0.0
+    z_plinth = min_height_m + plinth_h
+
+    polygon = Polygon(ring, holes)
+    minx, miny, maxx, maxy = polygon.bounds
+    xs = ring[:, 0]
+    ys = ring[:, 1]
+    centre_x = _centre(xs)
+    centre_y = _centre(ys)
+    half_y = max(1e-6, float(np.abs(ys - centre_y).max()))
+
+    roof_shape = grammar.roof_shape
+    roof_h = grammar.roof_height_m
+    if lod >= 2:
+        if roof_shape == "clerestory":
+            roof_shape = "gable"
+        elif roof_shape == "church_cupola":
+            roof_shape = "hip"
+
+    # 1. Ground cap + plinth/skirt strip
+    builder.add_roof_triangles(polygon, lambda _x, _y: z_skirt, material=wall_mat, up=False, tile_size_m=tile_w)
+    if lod >= 2:
+        # LOD2 merges skirt and main wall into a single cheap silhouette strip
+        n_r = ring.shape[0]
+        builder.add_wall_strip(
+            ring, [z_skirt] * n_r, [z_eave] * n_r,
+            material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
+        )
+    elif z_plinth > z_skirt + 1e-4:
+        p_mat = plinth_mat if plinth_h > 0.05 else wall_mat
+        ptw, pth = material_tile_size(p_mat)
+        n_r = ring.shape[0]
+        builder.add_wall_strip(
+            ring, [z_skirt] * n_r, [z_plinth] * n_r,
+            material=p_mat, is_inner=False, tile_width_m=ptw, tile_height_m=pth,
+        )
+        for h in holes:
+            nh = h.shape[0]
+            builder.add_wall_strip(
+                h, [z_skirt] * nh, [z_plinth] * nh,
+                material=p_mat, is_inner=True, tile_width_m=ptw, tile_height_m=pth,
+            )
+
+    # 2. Main walls [z_plinth .. z_eave]
+    upper_h = max(0.2, z_eave - z_plinth)
+    if lod >= 2:
+        pass  # Already emitted as single [z_skirt .. z_eave] silhouette strip above
+    elif lod == 1:
+        levels_l1 = max(1, grammar.levels)
+        sh_l1 = upper_h / levels_l1
+        _emit_lod1_strip_walls(builder, ring, z_plinth, levels_l1, sh_l1, grammar.strip_region)
+    else:
+        # LOD0: Expressive bay-by-bay facade geometry
+        n_ext = ring.shape[0] - 1
+        levels_0 = max(1, grammar.levels)
+        sh_0 = upper_h / levels_0
+        s_edge_accum = 0.0
+        is_apt = grammar.typology in {"khrushchevka_brick", "khrushchevka_panel", "brezhnevka_panel"}
+        for i in range(n_ext):
+            x0, y0 = float(ring[i, 0]), float(ring[i, 1])
+            x1, y1 = float(ring[i + 1, 0]), float(ring[i + 1, 1])
+            elen = math.hypot(x1 - x0, y1 - y0)
+            if elen < 1e-6:
+                continue
+            tx, ty = (x1 - x0) / elen, (y1 - y0) / elen
+            nx, ny = ty, -tx
+            origin = (x0, y0)
+            edge_blocked = i in blocked_edges
+            is_ent_edge = i in entrance_edges
+
+            if elen < 2.2 or upper_h < 1.9:
+                u0 = s_edge_accum / tile_w
+                u1 = (s_edge_accum + elen) / tile_w
+                v0 = (z_plinth - z_skirt) / tile_h
+                v1 = (z_eave - z_skirt) / tile_h
+                builder.add_quad(
+                    (x0, y0, z_plinth), (x1, y1, z_plinth), (x1, y1, z_eave), (x0, y0, z_eave),
+                    uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
+                    material=wall_mat,
+                )
+                s_edge_accum += elen
+                continue
+
+            n_bays = max(1, min(14, int(elen / grammar.bay_width_m)))
+            bw = elen / n_bays
+            ent_bays: set[int] = set()
+            if is_ent_edge:
+                if is_apt and n_bays >= 6:
+                    ent_bays = {b for b in range(1, n_bays - 1) if b % 5 == 2}
+                    if not ent_bays:
+                        ent_bays = {n_bays // 2}
+                else:
+                    ent_bays = {n_bays // 2}
+
+            for s_idx in range(levels_0):
+                zb = z_plinth + s_idx * sh_0
+                zt = z_plinth + (s_idx + 1) * sh_0
+                for b_idx in range(n_bays):
+                    bs0 = b_idx * bw
+                    bs1 = (b_idx + 1) * bw
+                    if s_idx == 0 and b_idx in ent_bays:
+                        dw = min(2.6 if grammar.typology == "garage" else (1.30 if is_apt else 1.05), bw - 0.30)
+                        dh = min(2.25, (zt - zb) - 0.22)
+                        os0, os1, oz0, oz1 = _emit_bay_recessed_opening(
+                            builder, origin, (tx, ty), (nx, ny),
+                            s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt, min_base_z=z_skirt,
+                            open_w=dw, open_h=dh, sill_offset_z=0.0, recess_m=0.10,
+                            wall_material=wall_mat, opening_region=grammar.door_region,
+                            tile_w=tile_w, tile_h=tile_h,
+                        )
+                        if not edge_blocked and os1 > os0:
+                            if grammar.has_porch:
+                                _emit_porch_kryltso(
+                                    builder, origin, (tx, ty), (nx, ny),
+                                    os0=os0, os1=os1, z_floor=oz0, z_door_top=oz1,
+                                    wall_material=wall_mat,
+                                )
+                            elif grammar.has_canopy:
+                                _emit_canopy_kozyrek(
+                                    builder, origin, (tx, ty), (nx, ny),
+                                    os0=os0, os1=os1, z_floor=oz0, z_door_top=oz1,
+                                )
+                    elif s_idx >= 1 and b_idx in ent_bays and is_apt:
+                        # Stairwell vertical window strip
+                        _emit_bay_recessed_opening(
+                            builder, origin, (tx, ty), (nx, ny),
+                            s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt, min_base_z=z_skirt,
+                            open_w=min(1.15, bw - 0.35), open_h=min(zt - zb - 0.25, grammar.window_height_m * 1.25),
+                            sill_offset_z=0.30, recess_m=grammar.window_recess_m,
+                            wall_material=wall_mat, opening_region=grammar.stairwell_region,
+                            tile_w=tile_w, tile_h=tile_h,
+                        )
+                    elif bw >= grammar.window_width_m + 0.30 and (zt - zb) >= grammar.window_height_m + 0.30:
+                        if s_idx == 0 and grammar.ground_window_region:
+                            w_reg = grammar.ground_window_region
+                            ww = min(bw - 0.30, grammar.window_width_m * 1.25)
+                            wh = min(zt - zb - 0.28, grammar.window_height_m * 1.22)
+                            sill = 0.45
+                        else:
+                            w_reg = grammar.window_region
+                            ww = grammar.window_width_m
+                            wh = grammar.window_height_m
+                            sill = grammar.window_sill_m
+                        os0, os1, oz0, oz1 = _emit_bay_recessed_opening(
+                            builder, origin, (tx, ty), (nx, ny),
+                            s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt, min_base_z=z_skirt,
+                            open_w=ww, open_h=wh, sill_offset_z=sill, recess_m=grammar.window_recess_m,
+                            wall_material=wall_mat, opening_region=w_reg,
+                            tile_w=tile_w, tile_h=tile_h,
+                        )
+                        if grammar.has_nalichniki and os1 > os0:
+                            _emit_nalichnik_frame(
+                                builder, origin, (tx, ty), (nx, ny),
+                                os0=os0, os1=os1, oz0=oz0, oz1=oz1,
+                                depth_m=grammar.nalichnik_depth_m, trim_region=grammar.trim_region,
+                            )
+                        if grammar.has_balconies and s_idx >= 1 and not edge_blocked and elen >= 6.0:
+                            emit_bal = (
+                                grammar.balcony_pattern == "stacked"
+                                or (grammar.balcony_pattern == "alternating" and b_idx % 2 == 0)
+                                or (grammar.balcony_pattern == "loggia" and b_idx % 2 == 1)
+                            )
+                            if emit_bal:
+                                _emit_balcony(
+                                    builder, origin, (tx, ty), (nx, ny),
+                                    s0=bs0, s1=bs1, z_floor=zb, balcony_region=grammar.balcony_region,
+                                )
+                    else:
+                        u0 = (s_edge_accum + bs0) / tile_w
+                        u1 = (s_edge_accum + bs1) / tile_w
+                        v0 = (zb - z_skirt) / tile_h
+                        v1 = (zt - z_skirt) / tile_h
+                        builder.add_quad(
+                            (x0 + tx * bs0, y0 + ty * bs0, zb),
+                            (x0 + tx * bs1, y0 + ty * bs1, zb),
+                            (x0 + tx * bs1, y0 + ty * bs1, zt),
+                            (x0 + tx * bs0, y0 + ty * bs0, zt),
+                            uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
+                            material=wall_mat,
+                        )
+
+            # Vertical pilasters on Ivanovo red-brick textile mills
+            if grammar.has_pilasters and not edge_blocked and n_bays >= 2:
+                for b_idx in range(1, n_bays):
+                    ps = b_idx * bw
+                    _emit_oriented_prism(
+                        builder, origin, (tx, ty), (nx, ny),
+                        s0=ps - 0.16, s1=ps + 0.16, d0=0.0, d1=0.12, z0=z_plinth, z1=z_eave,
+                        material=wall_mat, tile_w=tile_w, tile_h=tile_h,
+                    )
+            # Ground-floor commercial fascia signboard
+            if grammar.has_fascia and not edge_blocked and elen >= 4.0:
+                fz1 = min(z_eave, z_plinth + sh_0)
+                _emit_oriented_prism(
+                    builder, origin, (tx, ty), (nx, ny),
+                    s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.08, z0=max(z_plinth + 1.8, fz1 - 0.42), z1=fz1,
+                    material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
+                )
+            s_edge_accum += elen
+
+    # Inner courtyard walls
+    if lod < 2:
+        for h in holes:
+            nh = h.shape[0]
+            builder.add_wall_strip(
+                h, [z_plinth] * nh, [z_eave] * nh,
+                material=wall_mat, is_inner=True, tile_width_m=tile_w, tile_height_m=tile_h,
+            )
+
+    # 3. Roof + Gable Attics + Overhangs + Rooftop Features
+    if roof_shape == "flat" or roof_h <= 0.0:
+        builder.add_roof_triangles(polygon, lambda _x, _y: z_eave, material=roof_mat, up=True, tile_size_m=roof_tw)
+        if lod < 2 and grammar.has_parapet and grammar.parapet_height_m > 0.05:
+            pz1 = z_eave + grammar.parapet_height_m
+            n_r = ring.shape[0]
+            builder.add_wall_strip(
+                ring, [z_eave] * n_r, [pz1] * n_r,
+                material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
+            )
+            # Thin inner parapet rim so it reads from street & aerial views
+            inner_parapet = polygon.buffer(-0.28, join_style="mitre")
+            if isinstance(inner_parapet, Polygon) and not inner_parapet.is_empty and inner_parapet.area > 4.0:
+                ip_ring = np.asarray(inner_parapet.exterior.coords, dtype=np.float64)
+                if footprint_ring_area_signed(ip_ring) < 0:
+                    ip_ring = ip_ring[::-1].copy()
+                nip = ip_ring.shape[0]
+                builder.add_wall_strip(
+                    ip_ring, [z_eave] * nip, [pz1] * nip,
+                    material=wall_mat, is_inner=True, tile_width_m=tile_w, tile_height_m=tile_h,
+                )
+        if lod < 2 and grammar.has_rooftop_penthouse:
+            rep = polygon.representative_point()
+            rx, ry = float(rep.x), float(rep.y)
+            if maxx - minx > 6.0 and maxy - miny > 6.0:
+                _emit_oriented_prism(
+                    builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
+                    s0=-1.6, s1=1.6, d0=-1.6, d1=1.6, z0=z_eave, z1=z_eave + 2.2,
+                    material=wall_mat, tile_w=tile_w, tile_h=tile_h,
+                )
+                _emit_oriented_prism(
+                    builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
+                    s0=-1.75, s1=1.75, d0=-1.75, d1=1.75, z0=z_eave + 2.2, z1=z_eave + 2.35,
+                    material=roof_mat, tile_w=roof_tw, tile_h=roof_tw,
+                )
+        return
+
+    # Pitched roofs: determine overhang polygon for LOD0/LOD1
+    roof_poly = polygon
+    if lod < 2 and grammar.eaves_overhang_m > 0.05 and not holes:
+        try:
+            ov = polygon.buffer(grammar.eaves_overhang_m, join_style="mitre")
+            if isinstance(ov, Polygon) and ov.is_valid and ov.area > polygon.area:
+                roof_poly = ov
+        except Exception:
+            roof_poly = polygon
+
+    if roof_shape == "skillion":
+        span_y = max(1e-6, maxy - miny)
+
+        def lift_skillion(_x: float, y: float) -> float:
+            t = (y - miny) / span_y
+            return z_eave + min(roof_h, 2.5) * min(1.0, max(0.0, t))
+
+        wall_tops = [lift_skillion(ring[i, 0], ring[i, 1]) for i in range(ring.shape[0])]
+        builder.add_wall_strip(
+            ring, [z_eave] * ring.shape[0], wall_tops,
+            material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
+        )
+        builder.add_roof_triangles(roof_poly, lift_skillion, material=roof_mat, up=True, tile_size_m=roof_tw)
+        return
+
+    if roof_shape in {"hip", "church_cupola"}:
+        half_x = max(1e-6, float(np.abs(xs - centre_x).max()))
+        ridge_half = max(0.0, half_x - half_y)
+        candidates = (
+            [(centre_x - ridge_half, centre_y), (centre_x, centre_y), (centre_x + ridge_half, centre_y)]
+            if ridge_half > 1e-3
+            else [(centre_x, centre_y)]
+        )
+        ridge_pts = [
+            pt
+            for pt in candidates
+            if polygon.contains(Point(pt)) and polygon.exterior.distance(Point(pt)) > 1e-3
+        ]
+        if not ridge_pts:
+            rep = polygon.representative_point()
+            ridge_pts = [(float(rep.x), float(rep.y))]
+        max_dist = max(1e-6, max(polygon.exterior.distance(Point(pt)) for pt in ridge_pts))
+        rminx, rminy, rmaxx, rmaxy = roof_poly.bounds
+        cut_ys = sorted({rminy - 1.0, *(float(pt[1]) for pt in ridge_pts), rmaxy + 1.0})
+        cut_xs = sorted({rminx - 1.0, *(float(pt[0]) for pt in ridge_pts), rmaxx + 1.0})
+
+        def lift_hip(x: float, y: float) -> float:
+            d = polygon.exterior.distance(Point(x, y))
+            if not polygon.contains(Point(x, y)):
+                return z_eave - 0.10
+            return z_eave + roof_h * min(1.0, d / max_dist)
+
+        for ix in range(len(cut_xs) - 1):
+            for iy in range(len(cut_ys) - 1):
+                clipped = roof_poly.intersection(box(cut_xs[ix], cut_ys[iy], cut_xs[ix + 1], cut_ys[iy + 1]))
+                for cell in _iter_polygons(clipped):
+                    builder.add_roof_triangles(cell, lift_hip, material=roof_mat, up=True, tile_size_m=roof_tw)
+
+        if roof_shape == "church_cupola" and lod < 2:
+            rep = polygon.representative_point()
+            rx, ry = float(rep.x), float(rep.y)
+            drum_r = max(1.2, min(2.6, min(maxx - minx, maxy - miny) * 0.18))
+            drum_z0 = z_eave + roof_h * 0.65
+            drum_z1 = drum_z0 + max(1.8, roof_h * 1.1)
+            _emit_oriented_prism(
+                builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
+                s0=-drum_r, s1=drum_r, d0=-drum_r, d1=drum_r, z0=drum_z0, z1=drum_z1,
+                material=wall_mat, tile_w=tile_w, tile_h=tile_h,
+            )
+            # Tapered tent spire (4-sided pyramid)
+            tip_z = drum_z1 + max(1.8, drum_r * 1.6)
+            c00 = (rx - drum_r * 1.1, ry - drum_r * 1.1, drum_z1)
+            c10 = (rx + drum_r * 1.1, ry - drum_r * 1.1, drum_z1)
+            c11 = (rx + drum_r * 1.1, ry + drum_r * 1.1, drum_z1)
+            c01 = (rx - drum_r * 1.1, ry + drum_r * 1.1, drum_z1)
+            apex = (rx, ry, tip_z)
+            builder.mesh.add_triangle(c00, c10, apex, material=roof_mat)
+            builder.mesh.add_triangle(c10, c11, apex, material=roof_mat)
+            builder.mesh.add_triangle(c11, c01, apex, material=roof_mat)
+            builder.mesh.add_triangle(c01, c00, apex, material=roof_mat)
+        elif lod == 0 and grammar.has_chimney:
+            _emit_chimney(builder, polygon, z_eave + roof_h * 0.65, z_eave + roof_h + 0.85, wall_mat)
+        return
+
+    # Gable or Clerestory roof
+    def lift_gable(_x: float, y: float) -> float:
+        t = abs(y - centre_y) / half_y
+        if t > 1.0:
+            return z_eave - roof_h * (t - 1.0) * 0.5
+        return z_eave + roof_h * (1.0 - t)
+
+    split_ring = _split_ring_at_y(ring, centre_y)
+    n_split = split_ring.shape[0]
+    attic_tops = [max(z_eave, lift_gable(split_ring[i, 0], split_ring[i, 1])) for i in range(n_split)]
+    builder.add_wall_strip(
+        split_ring, [z_eave] * n_split, attic_tops,
+        material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
+    )
+    rminx, rminy, rmaxx, rmaxy = roof_poly.bounds
+    north = roof_poly.intersection(box(rminx - 1.0, centre_y, rmaxx + 1.0, rmaxy + 1.0))
+    south = roof_poly.intersection(box(rminx - 1.0, rminy - 1.0, rmaxx + 1.0, centre_y))
+    for half in (north, south):
+        for p in _iter_polygons(half):
+            builder.add_roof_triangles(p, lift_gable, material=roof_mat, up=True, tile_size_m=roof_tw)
+
+    if roof_shape == "clerestory" and lod < 2:
+        # Raised longitudinal monitor lantern for Ivanovo textile mills
+        mon_hw = max(0.8, min(2.4, half_y * 0.30))
+        mon_hl = max(2.0, (maxx - minx) * 0.36)
+        mon_z0 = z_eave + roof_h * 0.65
+        mon_z1 = z_eave + roof_h + 1.15
+        _emit_oriented_prism(
+            builder, (centre_x, centre_y), (1.0, 0.0), (0.0, 1.0),
+            s0=-mon_hl, s1=mon_hl, d0=-mon_hw, d1=mon_hw, z0=mon_z0, z1=mon_z1,
+            material="bld_atlas_facade", atlas_region="win_industrial_arch", tile_w=3.2,
+        )
+        _emit_oriented_prism(
+            builder, (centre_x, centre_y), (1.0, 0.0), (0.0, 1.0),
+            s0=-mon_hl - 0.25, s1=mon_hl + 0.25, d0=-mon_hw - 0.25, d1=mon_hw + 0.25, z0=mon_z1, z1=mon_z1 + 0.25,
+            material=roof_mat, tile_w=roof_tw, tile_h=roof_tw,
+        )
+
+    if lod == 0 and grammar.has_chimney:
+        _emit_chimney(builder, polygon, z_eave + roof_h * 0.75, z_eave + roof_h + 0.85, "bld_brick_residential")
+
+
+def _emit_chimney(
+    builder: MeshBuilder,
+    polygon: Polygon,
+    z0: float,
+    z1: float,
+    material: str,
+) -> None:
+    """Emit a brick chimney rising cleanly through the roof slope."""
+    rep = polygon.representative_point()
+    rx, ry = float(rep.x) + 0.4, float(rep.y) + 0.3
+    _emit_oriented_prism(
+        builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
+        s0=-0.28, s1=0.28, d0=-0.28, d1=0.28, z0=z0, z1=z1,
+        material=material, tile_w=1.2, tile_h=1.2,
+    )
+
+
+def footprint_ring_area_signed(ring: NDArray[np.float64]) -> float:
+    """Return signed 2D area of a closed ring."""
+    x = ring[:, 0]
+    y = ring[:, 1]
+    return float(0.5 * np.sum(x[:-1] * y[1:] - x[1:] * y[:-1]))
+
+
+# ---------------------------------------------------------------------------
 # COLLADA 1.4.1 Export
 # ---------------------------------------------------------------------------
 
@@ -687,70 +1795,23 @@ def _format_floats(values: list[float]) -> str:
     return " ".join(f"{v:.5f}".rstrip("0").rstrip(".") or "0" for v in values)
 
 
-def mesh_to_dae_xml(
+def _build_geometry_xml(
+    geom_id: str,
     mesh: Mesh,
-    *,
-    name: str,
-    material_name: str | None = None,
-    materials: Sequence[str] | None = None,
-    colour: tuple[float, float, float] = (0.7, 0.7, 0.7),
-    collision_mesh: Mesh | None = None,
-    nulldetail_px: int | None = None,
+    mat_list: Sequence[str],
 ) -> str:
-    """Serialise a mesh as a BeamNG-compatible COLLADA 1.4.1 document.
-
-    Supports multiple materials, texture coordinates (map1), optional simplified
-    ``Colmesh-1`` physics geometry, and Torque3D ``nulldetail`` LOD culling.
-    """
-    if materials is None:
-        mat_list = [material_name] if material_name else mesh.unique_materials()
-    else:
-        mat_list = list(materials)
-
+    """Serialize one visual ``<geometry>`` block for a :class:`Mesh`."""
     positions = _format_floats([c for p in mesh.positions for c in p])
     normals = _format_floats([c for n in mesh.normals for c in n])
 
     has_uvs = bool(mesh.uvs)
     if not has_uvs:
-        # Default single UV coordinate if none provided
         uvs_str = "0 0"
         uv_count = 1
     else:
         uvs_str = _format_floats([c for uv in mesh.uvs for c in uv])
         uv_count = len(mesh.uvs)
 
-    r, g, b = colour
-
-    # Build effects and materials
-    effects_xml = []
-    materials_xml = []
-    for mat in mat_list:
-        effects_xml.append(
-            f"""    <effect id="{escape(mat)}-effect">
-      <profile_COMMON>
-        <technique sid="common">
-          <lambert>
-            <emission>
-              <color sid="emission">0 0 0 1</color>
-            </emission>
-            <diffuse>
-              <color sid="diffuse">{r:.4f} {g:.4f} {b:.4f} 1</color>
-            </diffuse>
-            <index_of_refraction>
-              <float sid="ior">1</float>
-            </index_of_refraction>
-          </lambert>
-        </technique>
-      </profile_COMMON>
-    </effect>"""
-        )
-        materials_xml.append(
-            f"""    <material id="{escape(mat)}" name="{escape(mat)}">
-      <instance_effect url="#{escape(mat)}-effect"/>
-    </material>"""
-        )
-
-    # Build triangles elements grouped by material
     triangles_by_mat: dict[str, list[int]] = {}
     default_mat = mat_list[0]
     for idx, _tri in enumerate(mesh.triangles):
@@ -779,11 +1840,117 @@ def mesh_to_dae_xml(
         p_text = " ".join(p_entries)
         triangles_xml.append(
             f"""        <triangles material="{escape(mat)}" count="{len(indices)}">
-          <input semantic="VERTEX" source="#{escape(name)}-mesh-vertices" offset="0"/>
-          <input semantic="NORMAL" source="#{escape(name)}-mesh-normals" offset="1"/>
-          <input semantic="TEXCOORD" source="#{escape(name)}-mesh-map1" offset="2" set="0"/>
+          <input semantic="VERTEX" source="#{escape(geom_id)}-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#{escape(geom_id)}-normals" offset="1"/>
+          <input semantic="TEXCOORD" source="#{escape(geom_id)}-map1" offset="2" set="0"/>
           <p>{p_text}</p>
         </triangles>"""
+        )
+
+    triangles_str = "\n".join(triangles_xml)
+    return f"""    <geometry id="{escape(geom_id)}" name="{escape(geom_id)}">
+      <mesh>
+        <source id="{escape(geom_id)}-positions">
+          <float_array id="{escape(geom_id)}-positions-array" count="{len(mesh.positions) * 3}">{positions}</float_array>
+          <technique_common>
+            <accessor source="#{escape(geom_id)}-positions-array" count="{len(mesh.positions)}" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="{escape(geom_id)}-normals">
+          <float_array id="{escape(geom_id)}-normals-array" count="{len(mesh.normals) * 3}">{normals}</float_array>
+          <technique_common>
+            <accessor source="#{escape(geom_id)}-normals-array" count="{len(mesh.normals)}" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="{escape(geom_id)}-map1">
+          <float_array id="{escape(geom_id)}-map1-array" count="{uv_count * 2}">{uvs_str}</float_array>
+          <technique_common>
+            <accessor source="#{escape(geom_id)}-map1-array" count="{uv_count}" stride="2">
+              <param name="S" type="float"/><param name="T" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="{escape(geom_id)}-vertices">
+          <input semantic="POSITION" source="#{escape(geom_id)}-positions"/>
+        </vertices>
+{triangles_str}
+      </mesh>
+    </geometry>"""
+
+
+def mesh_to_dae_xml(
+    mesh: Mesh,
+    *,
+    name: str,
+    material_name: str | None = None,
+    materials: Sequence[str] | None = None,
+    colour: tuple[float, float, float] = (0.7, 0.7, 0.7),
+    collision_mesh: Mesh | None = None,
+    nulldetail_px: int | None = None,
+    lod_meshes: Sequence[tuple[int, Mesh]] | None = None,
+) -> str:
+    """Serialise a mesh (or multi-tier LOD meshes) as a BeamNG-compatible COLLADA 1.4.1 document.
+
+    Supports multiple materials, texture coordinates (map1), optional simplified
+    ``Colmesh-1`` physics geometry, multi-tier Torque3D ``_a<px>`` LODs, and
+    ``nulldetail`` LOD culling.
+    """
+    active_lods: list[tuple[int, Mesh]]
+    if lod_meshes:
+        active_lods = [(int(px), m) for px, m in lod_meshes if m.triangles]
+    else:
+        active_lods = [(12, mesh)]
+    if not active_lods:
+        active_lods = [(12, mesh)]
+
+    if materials is None:
+        if material_name:
+            mat_list = [material_name]
+        else:
+            seen_mats: set[str] = set()
+            mat_list = []
+            for _px, lod_m in active_lods:
+                for m in lod_m.unique_materials():
+                    if m not in seen_mats:
+                        seen_mats.add(m)
+                        mat_list.append(m)
+            if not mat_list:
+                mat_list = ["default"]
+    else:
+        mat_list = list(materials)
+
+    r, g, b = colour
+
+    effects_xml = []
+    materials_xml = []
+    for mat in mat_list:
+        effects_xml.append(
+            f"""    <effect id="{escape(mat)}-effect">
+      <profile_COMMON>
+        <technique sid="common">
+          <lambert>
+            <emission>
+              <color sid="emission">0 0 0 1</color>
+            </emission>
+            <diffuse>
+              <color sid="diffuse">{r:.4f} {g:.4f} {b:.4f} 1</color>
+            </diffuse>
+            <index_of_refraction>
+              <float sid="ior">1</float>
+            </index_of_refraction>
+          </lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>"""
+        )
+        materials_xml.append(
+            f"""    <material id="{escape(mat)}" name="{escape(mat)}">
+      <instance_effect url="#{escape(mat)}-effect"/>
+    </material>"""
         )
 
     instance_materials_xml = "\n".join(
@@ -793,7 +1960,26 @@ def mesh_to_dae_xml(
 
     effects_str = "\n".join(effects_xml)
     materials_str = "\n".join(materials_xml)
-    triangles_str = "\n".join(triangles_xml)
+
+    vis_geoms_xml: list[str] = []
+    vis_nodes_xml: list[str] = []
+    for idx, (px, lod_m) in enumerate(active_lods):
+        geom_id = f"{name}-mesh" if idx == 0 else f"{name}-lod{idx}-mesh"
+        vis_geoms_xml.append(_build_geometry_xml(geom_id, lod_m, mat_list))
+        vis_node_name = f"{escape(name)}_a{px}"
+        vis_nodes_xml.append(
+            f"""          <node id="{vis_node_name}" name="{vis_node_name}" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#{escape(geom_id)}" name="{vis_node_name}">
+              <bind_material>
+                <technique_common>
+{instance_materials_xml}
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>"""
+        )
+    geoms_str = "\n".join(vis_geoms_xml)
 
     col_geom_xml = ""
     col_node_xml = ""
@@ -840,7 +2026,7 @@ def mesh_to_dae_xml(
             <instance_geometry url="#{escape(name)}-colmesh" name="Colmesh-1"/>
           </node>"""
 
-    if col_node_xml or nulldetail_px is not None:
+    if col_node_xml or nulldetail_px is not None or len(active_lods) > 1:
         null_xml = (
             f"""
         <node id="nulldetail{nulldetail_px}" name="nulldetail{nulldetail_px}" type="NODE">
@@ -849,21 +2035,12 @@ def mesh_to_dae_xml(
             if nulldetail_px is not None
             else ""
         )
-        vis_node_name = f"{escape(name)}_a12"
+        nodes_joined = "\n".join(vis_nodes_xml)
         visual_scene_xml = f"""      <node id="base00" name="base00" type="NODE">
         <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
         <node id="start01" name="start01" type="NODE">
           <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
-          <node id="{vis_node_name}" name="{vis_node_name}" type="NODE">
-            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
-            <instance_geometry url="#{escape(name)}-mesh" name="{vis_node_name}">
-              <bind_material>
-                <technique_common>
-{instance_materials_xml}
-                </technique_common>
-              </bind_material>
-            </instance_geometry>
-          </node>{col_node_xml}
+{nodes_joined}{col_node_xml}
         </node>{null_xml}
       </node>"""
     else:
@@ -898,43 +2075,7 @@ def mesh_to_dae_xml(
 {materials_str}
   </library_materials>
   <library_geometries>
-    <geometry id="{escape(name)}-mesh" name="{escape(name)}">
-      <mesh>
-        <source id="{escape(name)}-mesh-positions">
-          <float_array id="{escape(name)}-mesh-positions-array" count="{len(mesh.positions) * 3}">{positions}</float_array>
-          <technique_common>
-            <accessor source="#{escape(name)}-mesh-positions-array" count="{len(mesh.positions)}" stride="3">
-              <param name="X" type="float"/>
-              <param name="Y" type="float"/>
-              <param name="Z" type="float"/>
-            </accessor>
-          </technique_common>
-        </source>
-        <source id="{escape(name)}-mesh-normals">
-          <float_array id="{escape(name)}-mesh-normals-array" count="{len(mesh.normals) * 3}">{normals}</float_array>
-          <technique_common>
-            <accessor source="#{escape(name)}-mesh-normals-array" count="{len(mesh.normals)}" stride="3">
-              <param name="X" type="float"/>
-              <param name="Y" type="float"/>
-              <param name="Z" type="float"/>
-            </accessor>
-          </technique_common>
-        </source>
-        <source id="{escape(name)}-mesh-map1">
-          <float_array id="{escape(name)}-mesh-map1-array" count="{uv_count * 2}">{uvs_str}</float_array>
-          <technique_common>
-            <accessor source="#{escape(name)}-mesh-map1-array" count="{uv_count}" stride="2">
-              <param name="S" type="float"/>
-              <param name="T" type="float"/>
-            </accessor>
-          </technique_common>
-        </source>
-        <vertices id="{escape(name)}-mesh-vertices">
-          <input semantic="POSITION" source="#{escape(name)}-mesh-positions"/>
-        </vertices>
-{triangles_str}
-      </mesh>
-    </geometry>{col_geom_xml}
+{geoms_str}{col_geom_xml}
   </library_geometries>
   <library_visual_scenes>
     <visual_scene id="Scene" name="Scene">
@@ -958,9 +2099,10 @@ def write_dae(
     colour: tuple[float, float, float] = (0.7, 0.7, 0.7),
     collision_mesh: Mesh | None = None,
     nulldetail_px: int | None = None,
+    lod_meshes: Sequence[tuple[int, Mesh]] | None = None,
 ) -> int:
-    """Write a mesh as a COLLADA file."""
-    if not mesh.triangles:
+    """Write a mesh (or multi-LOD mesh tuple list) as a COLLADA file."""
+    if not mesh.triangles and not (lod_meshes and any(m.triangles for _, m in lod_meshes)):
         raise ValueError(f"refusing to write an empty mesh for {name!r}")
     path.parent.mkdir(parents=True, exist_ok=True)
     xml = mesh_to_dae_xml(
@@ -971,6 +2113,7 @@ def write_dae(
         colour=colour,
         collision_mesh=collision_mesh,
         nulldetail_px=nulldetail_px,
+        lod_meshes=lod_meshes,
     )
     path.write_text(xml, encoding="utf-8")
     return len(xml)

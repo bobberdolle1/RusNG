@@ -33,22 +33,40 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from shapely import STRtree
+from shapely.geometry import Point
+
 from ivanovo2beam.beamng.level import stable_uuid
+from ivanovo2beam.buildings.fences import (
+    FenceSegment,
+    build_road_keepout_geoms,
+    emit_fence_segment_geometry,
+    emit_yard_pad_geometry,
+    generate_private_sector_yards,
+)
 from ivanovo2beam.buildings.footprints import (
     BUILDING_CLASSES,
     BuildingFootprint,
     building_class_for,
+    filter_suppressed_buildings,
+    select_priority_buildings,
 )
+from ivanovo2beam.buildings.grammar import BuildingGrammar, classify_building_grammar
 from ivanovo2beam.buildings.mesh import (
     MeshBuilder,
-    _build_extruded_body,
     _centre,
     add_prism_collider,
+    build_procedural_building_mesh,
     extrude_footprint,
     normalize_roof_shape,
     roof_height_for,
     write_dae,
 )
+
+try:
+    from ivanovo2beam.buildings import materials as _bld_materials
+except ImportError:  # pragma: no cover - standalone worktree fallback
+    _bld_materials = None
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Sequence
@@ -59,7 +77,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 _BUILDING_MATERIAL_NS = uuid.UUID("7a31b4e0-9112-4c28-98e6-1c8832a514d2")
 
 #: Default spatial sector chunk size in metres.
-DEFAULT_CHUNK_SIZE_M = 750.0
+DEFAULT_CHUNK_SIZE_M = 500.0
+
+#: Default Torque3D TrailingNumber pixel-size LOD thresholds (LOD0, LOD1, LOD2).
+DEFAULT_LOD_THRESHOLDS: tuple[int, int, int] = (600, 200, 14)
+
+#: Default nulldetail culling threshold in pixels.
+DEFAULT_NULLDETAIL_PX = 6
 
 #: Footprint area above which a building gets its own exact mesh in archetype mode.
 UNIQUE_AREA_M2 = 1500.0
@@ -189,7 +213,50 @@ BUILDING_MATERIALS: dict[str, dict[str, Any]] = {
         "roughnessMap": "/assets/materials/tileable/metal/m_si_metal_roof/t_si_metal_roof_r.data.dds",
         "baseColorFactor": [0.45, 0.25, 0.22, 1.0],
     },
+    "bld_plinth_stone": {
+        "title": "Foundation plinth (tsokol) stone/concrete masonry",
+        "groundType": "CONCRETE",
+        "baseColorMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_b.color.dds",
+        "normalMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_r.data.dds",
+        "baseColorFactor": [0.48, 0.47, 0.45, 1.0],
+    },
+    "bld_courtyard_pad": {
+        "title": "Private-sector courtyard gravel/earth hardpack pad",
+        "groundType": "GRAVEL",
+        "baseColorMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_b.color.dds",
+        "normalMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_r.data.dds",
+        "baseColorFactor": [0.46, 0.43, 0.38, 1.0],
+    },
+    "bld_atlas_facade": {
+        "title": "Russian facade detail atlas (windows, nalichniki, doors, balconies, trims)",
+        "groundType": "CONCRETE",
+        "baseColorMap": "/assets/materials/tileable/plaster/m_plaster_float/t_plaster_float_b.color.dds",
+        "normalMap": "/assets/materials/tileable/plaster/m_plaster_float/t_plaster_float_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/plaster/m_plaster_float/t_plaster_float_r.data.dds",
+        "baseColorFactor": [0.76, 0.74, 0.70, 1.0],
+    },
+    "bld_atlas_strips": {
+        "title": "Russian 1-storey facade strip atlas for LOD1",
+        "groundType": "CONCRETE",
+        "baseColorMap": "/assets/materials/tileable/plaster/m_plaster_float/t_plaster_float_b.color.dds",
+        "normalMap": "/assets/materials/tileable/plaster/m_plaster_float/t_plaster_float_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/plaster/m_plaster_float/t_plaster_float_r.data.dds",
+        "baseColorFactor": [0.72, 0.70, 0.66, 1.0],
+    },
+    "bld_atlas_fence": {
+        "title": "Russian private-sector fence & gate atlas (picket, profnastil, PO-2)",
+        "groundType": "WOOD",
+        "baseColorMap": "/assets/materials/tileable/wood/weatherboards/t_weatherboards_b.color.dds",
+        "normalMap": "/assets/materials/tileable/wood/weatherboards/t_weatherboards_nm.normal.dds",
+        "roughnessMap": "/assets/materials/tileable/wood/weatherboards/t_weatherboards_r.data.dds",
+        "baseColorFactor": [0.58, 0.54, 0.48, 1.0],
+    },
 }
+
+if _bld_materials is not None and hasattr(_bld_materials, "BUILDING_MATERIALS"):
+    BUILDING_MATERIALS = _bld_materials.BUILDING_MATERIALS  # type: ignore[assignment]
 
 
 _HOUSE_WALL_PALETTE: tuple[str, ...] = (
@@ -270,6 +337,9 @@ def build_building_materials_json(
     extra_materials: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Generate BeamNG Material v1.5 datablocks for all building materials."""
+    if _bld_materials is not None and hasattr(_bld_materials, "build_building_materials_json"):
+        return _bld_materials.build_building_materials_json(level_id, extra_materials)
+
     materials_dict: dict[str, Any] = {}
 
     for key, spec in BUILDING_MATERIALS.items():
@@ -332,8 +402,14 @@ def write_building_materials(
     path: Path,
     level_id: str,
     extra_materials: Sequence[str] = (),
+    *,
+    generate_textures: bool = True,
 ) -> int:
-    """Write ``levels/<id>/art/shapes/buildings/main.materials.json``."""
+    """Write ``levels/<id>/art/shapes/buildings/main.materials.json`` (and textures when materials.py is available)."""
+    if _bld_materials is not None and hasattr(_bld_materials, "write_building_materials"):
+        return _bld_materials.write_building_materials(
+            path, level_id, extra_materials, generate_textures=generate_textures
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     data = build_building_materials_json(level_id, extra_materials)
     text = json.dumps(data, indent=2, ensure_ascii=False)
@@ -367,8 +443,16 @@ class BuildingExportStats:
     archetypes: int = 0
     chunks: int = 0
     triangles: int = 0
+    lod0_triangles: int = 0
+    lod1_triangles: int = 0
+    lod2_triangles: int = 0
+    colmesh_triangles: int = 0
+    fences: int = 0
+    yards: int = 0
+    suppressed: int = 0
     bytes_written: int = 0
     by_class: dict[str, int] = field(default_factory=dict)
+    by_typology: dict[str, int] = field(default_factory=dict)
     placements_skipped: int = 0
 
     def as_dict(self) -> dict[str, Any]:
@@ -380,8 +464,16 @@ class BuildingExportStats:
             "archetypes": self.archetypes,
             "chunks": self.chunks,
             "triangles": self.triangles,
+            "lod0_triangles": self.lod0_triangles,
+            "lod1_triangles": self.lod1_triangles,
+            "lod2_triangles": self.lod2_triangles,
+            "colmesh_triangles": self.colmesh_triangles,
+            "fences": self.fences,
+            "yards": self.yards,
+            "suppressed": self.suppressed,
             "mesh_bytes": self.bytes_written,
             "by_class": dict(sorted(self.by_class.items(), key=lambda kv: -kv[1])),
+            "by_typology": dict(sorted(self.by_typology.items(), key=lambda kv: -kv[1])),
             "placements_skipped": self.placements_skipped,
         }
 
@@ -485,6 +577,53 @@ def _sample_ground(build: Any, x: float, y: float) -> float:
     return float(elevations[row, col])
 
 
+def _collect_corridor_points(roads: Sequence[Any] | None) -> NDArray[np.float64] | None:
+    """Subsample major drivable road vertices for spatial priority scoring."""
+    if not roads:
+        return None
+    pts: list[NDArray[np.float64]] = []
+    for road in roads:
+        if not getattr(road, "drivable", True):
+            continue
+        arr = getattr(road, "points", None)
+        if arr is not None and len(arr) >= 2:
+            pts.append(arr[:: max(1, len(arr) // 8)])
+    if not pts:
+        return None
+    return np.vstack(pts)
+
+
+def _compute_blocked_edges(
+    ring: NDArray[np.float64],
+    keepout_tree: STRtree | None,
+    keepout_geoms: Sequence[Any],
+    *,
+    probe_dist_m: float = 1.25,
+) -> set[int]:
+    """Return exterior edge indices whose outward appendages would encroach on a road."""
+    if keepout_tree is None or not keepout_geoms:
+        return set()
+    blocked: set[int] = set()
+    n = ring.shape[0] - 1
+    for i in range(n):
+        x0, y0 = float(ring[i, 0]), float(ring[i, 1])
+        x1, y1 = float(ring[i + 1, 0]), float(ring[i + 1, 1])
+        elen = math.hypot(x1 - x0, y1 - y0)
+        if elen < 1e-4:
+            continue
+        tx, ty = (x1 - x0) / elen, (y1 - y0) / elen
+        nx, ny = ty, -tx
+        mx = 0.5 * (x0 + x1) + nx * probe_dist_m
+        my = 0.5 * (y0 + y1) + ny * probe_dist_m
+        probe = Point(mx, my)
+        hits = keepout_tree.query(probe)
+        for h_idx in hits:
+            if keepout_geoms[int(h_idx)].contains(probe):
+                blocked.add(i)
+                break
+    return blocked
+
+
 def export_buildings(
     buildings: Sequence[BuildingFootprint],
     build: Any,
@@ -497,15 +636,25 @@ def export_buildings(
     unique_area_m2: float = UNIQUE_AREA_M2,
     max_instances: int | None = None,
     terrain_bounds: tuple[float, float, float, float] | None = None,
+    suppressed_osm_ids: set[int] | None = None,
+    suppression_geoms: Sequence[Any] | None = None,
+    roads: Sequence[Any] | None = None,
+    explicit_barriers: Sequence[FenceSegment] | None = None,
+    generate_fences: bool = True,
+    lod_thresholds: tuple[int, int, int] = DEFAULT_LOD_THRESHOLDS,
+    nulldetail_px: int = DEFAULT_NULLDETAIL_PX,
+    priority_selection: bool = True,
+    generate_textures: bool = True,
 ) -> tuple[list[dict[str, Any]], BuildingExportStats]:
-    """Turn footprints into BeamNG objects and their meshes.
+    """Turn footprints into BeamNG objects, 3-tier LOD chunks, fences, and materials.
 
-    When ``batch_chunks=True`` (the default), buildings are batched into 500m x 500m
-    spatial sector DAE chunks with mesh culling, downwards slope skirts (min -3.0m),
-    and native PBR materials, cutting 14,000 separate TSStatic objects down to ~100
-    chunks with exact footprints and zero scaling shear!
+    When ``batch_chunks=True`` (the default), buildings and private-sector yards are
+    batched into spatial sector DAE chunks (default ``500 m``) with 3-tier Torque3D
+    LODs (``LOD0`` expressive facades, ``LOD1`` atlas strips, ``LOD2`` cheap
+    silhouettes + ``nulldetail``), downwards slope skirts, zero-encroachment
+    appendages, and lightweight ``Colmesh-1`` prism collision proxies.
 
-    When ``batch_chunks=False``, falls back to individual TSStatic instances.
+    When ``batch_chunks=False``, falls back to individual TSStatic archetype instances.
     """
     stats = BuildingExportStats()
     if not buildings:
@@ -528,9 +677,23 @@ def export_buildings(
             else:
                 stats.placements_skipped += 1
         selected = in_bounds
+
+    # Pre-chunk suppression hook for external hero landmark replacement (P5/P6)
+    if suppressed_osm_ids or suppression_geoms:
+        selected, suppressed_count = filter_suppressed_buildings(
+            selected, suppressed_osm_ids=suppressed_osm_ids, suppression_geoms=suppression_geoms
+        )
+        stats.suppressed += suppressed_count
+
     if max_instances is not None and len(selected) > max_instances:
-        selected.sort(key=lambda b: (-b.area_m2, b.osm_id))
-        selected = selected[: max(0, max_instances)]
+        if batch_chunks and priority_selection:
+            corridor_pts = _collect_corridor_points(roads)
+            selected = select_priority_buildings(
+                selected, max_instances, corridor_points=corridor_pts, cell_size_m=chunk_size_m
+            )
+        else:
+            selected.sort(key=lambda b: (-b.area_m2, b.osm_id))
+            selected = selected[: max(0, max_instances)]
 
     asset_prefix = f"/levels/{level_id}/art/shapes/buildings"
 
@@ -542,6 +705,11 @@ def export_buildings(
             shapes_dir=shapes_dir,
             asset_prefix=asset_prefix,
             chunk_size_m=chunk_size_m,
+            roads=roads,
+            explicit_barriers=explicit_barriers,
+            generate_fences=generate_fences,
+            lod_thresholds=lod_thresholds,
+            nulldetail_px=nulldetail_px,
             stats=stats,
         )
     else:
@@ -556,15 +724,16 @@ def export_buildings(
             stats=stats,
         )
 
-    # Emit main.materials.json mapping all materials so there is zero WarningMaterial
-    # (Chunked mode only uses BUILDING_MATERIALS keys; legacy archetype mode uses per-archetype names.)
+    # Emit main.materials.json (and procedural atlas/tile textures via materials.py when present)
     materials_path = shapes_dir / "main.materials.json"
     extra_mats = (
         []
         if batch_chunks
         else [o["shapeName"].rsplit("/", 1)[-1].replace(".dae", "") for o in objects]
     )
-    stats.bytes_written += write_building_materials(materials_path, level_id, extra_materials=extra_mats)
+    stats.bytes_written += write_building_materials(
+        materials_path, level_id, extra_materials=extra_mats, generate_textures=generate_textures
+    )
 
     for footprint in selected:
         stats.by_class[footprint.klass] = stats.by_class.get(footprint.klass, 0) + 1
@@ -581,132 +750,261 @@ def _export_buildings_chunked(
     shapes_dir: Path,
     asset_prefix: str,
     chunk_size_m: float,
+    roads: Sequence[Any] | None,
+    explicit_barriers: Sequence[FenceSegment] | None,
+    generate_fences: bool,
+    lod_thresholds: tuple[int, int, int],
+    nulldetail_px: int,
     stats: BuildingExportStats,
 ) -> list[dict[str, Any]]:
-    """Batch buildings into 500m x 500m sector .dae chunks."""
-    # Group buildings into spatial chunks
-    chunks: dict[tuple[int, int], list[BuildingFootprint]] = {}
-    for footprint in buildings:
-        cx, cy = footprint.centroid
+    """Batch buildings & private-sector fences into 3-tier LOD sector ``.dae`` chunks."""
+    from ivanovo2beam.buildings.mesh import map_atlas_uv_safe
+
+    grammars_by_idx: list[BuildingGrammar] = []
+    grammars_by_oid: dict[int, BuildingGrammar] = {}
+    for fp in buildings:
+        gram = classify_building_grammar(fp)
+        grammars_by_idx.append(gram)
+        grammars_by_oid[fp.osm_id] = gram
+        stats.by_typology[gram.typology] = stats.by_typology.get(gram.typology, 0) + 1
+
+    road_keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=0.8)
+    road_keepout_tree = STRtree(road_keepout_geoms) if road_keepout_geoms else None
+
+    # Private-sector yards + explicit OSM barriers
+    yards = (
+        generate_private_sector_yards(
+            buildings, grammars_by_oid, roads=roads, explicit_barriers=explicit_barriers
+        )
+        if generate_fences
+        else []
+    )
+    stats.yards = len(yards)
+
+    # Group buildings, fences, yard pads, and yard outbuildings into spatial chunks
+    chunks_bld: dict[tuple[int, int], list[tuple[BuildingFootprint, BuildingGrammar]]] = {}
+    for fp, gram in zip(buildings, grammars_by_idx, strict=True):
+        cx, cy = fp.centroid
         ix = math.floor(cx / chunk_size_m)
         iy = math.floor(cy / chunk_size_m)
-        chunks.setdefault((ix, iy), []).append(footprint)
+        chunks_bld.setdefault((ix, iy), []).append((fp, gram))
 
+    chunks_fences: dict[tuple[int, int], list[FenceSegment]] = {}
+    chunks_pads: dict[tuple[int, int], list[Any]] = {}
+    chunks_outblds: dict[tuple[int, int], list[Any]] = {}
+
+    if generate_fences:
+        for seg in explicit_barriers or ():
+            if seg.points.shape[0] < 2:
+                continue
+            mx = float(seg.points[:, 0].mean())
+            my = float(seg.points[:, 1].mean())
+            key = (math.floor(mx / chunk_size_m), math.floor(my / chunk_size_m))
+            chunks_fences.setdefault(key, []).append(seg)
+            stats.fences += 1
+        for yard in yards:
+            if yard.plot_ring.shape[0] < 3:
+                continue
+            yx = float(yard.plot_ring[:-1, 0].mean())
+            yy = float(yard.plot_ring[:-1, 1].mean())
+            key = (math.floor(yx / chunk_size_m), math.floor(yy / chunk_size_m))
+            for seg in yard.fences:
+                chunks_fences.setdefault(key, []).append(seg)
+                stats.fences += 1
+            if yard.yard_pad is not None:
+                chunks_pads.setdefault(key, []).append(yard.yard_pad)
+            for outb in yard.outbuildings:
+                chunks_outblds.setdefault(key, []).append(outb)
+
+    all_chunk_keys = sorted(set(chunks_bld) | set(chunks_fences) | set(chunks_pads) | set(chunks_outblds))
     objects: list[dict[str, Any]] = []
+    lod0_px, lod1_px, lod2_px = lod_thresholds
 
-    for (ix, iy), chunk_buildings in sorted(chunks.items()):
+    def ground_fn(wx: float, wy: float) -> float:
+        return _sample_ground(build, wx, wy)
+
+    for ix, iy in all_chunk_keys:
         chunk_name = f"chunk_{ix}_{iy}"
         chunk_cx = (ix + 0.5) * chunk_size_m
         chunk_cy = (iy + 0.5) * chunk_size_m
+        offset = np.array([chunk_cx, chunk_cy], dtype=np.float64)
 
-        builder = MeshBuilder()
-        col_builder = MeshBuilder()
+        lod0_b = MeshBuilder()
+        lod1_b = MeshBuilder()
+        lod2_b = MeshBuilder()
+        col_b = MeshBuilder()
 
-        for footprint in chunk_buildings:
-            wall_mat, roof_mat = resolve_building_materials(footprint)
+        for footprint, gram in chunks_bld.get((ix, iy), ()):
             cx, cy = footprint.centroid
             ground_z = _sample_ground(build, cx, cy)
-
-            # Convert footprint to chunk-relative coordinates
-            offset = np.array([chunk_cx, chunk_cy], dtype=np.float64)
             ring_local = footprint.ring - offset
             holes_local = [h - offset for h in footprint.holes]
 
-            klass = building_class_for(footprint.klass)
-            roof = normalize_roof_shape(footprint.roof_shape, klass.roof)
-            roof_h = (
-                footprint.roof_height_m
-                if footprint.roof_height_m is not None
-                else roof_height_for(footprint.ring, roof)
-            )
-
-            # Sample corner ground elevations to prevent uphill burial and downhill floating
-            corner_zs = [_sample_ground(build, float(pt[0]), float(pt[1])) for pt in footprint.ring[:-1]]
+            # Sample corners + edge midpoints to prevent uphill burial and downhill floating
+            sample_pts = list(footprint.ring[:-1])
+            for k in range(footprint.ring.shape[0] - 1):
+                sample_pts.append(0.5 * (footprint.ring[k] + footprint.ring[k + 1]))
+            corner_zs = [_sample_ground(build, float(pt[0]), float(pt[1])) for pt in sample_pts]
             min_corner = min(corner_zs) if corner_zs else ground_z
             max_corner = max(corner_zs) if corner_zs else ground_z
-            anchor_z = max(ground_z, max_corner - 0.25)
+            anchor_z = max(ground_z, max_corner - 0.18)
             skirt_depth = max(3.0, (anchor_z - min_corner) + 2.0)
 
-            # Build in local building frame then offset into chunk space
+            blocked_edges = _compute_blocked_edges(
+                footprint.ring, road_keepout_tree, road_keepout_geoms
+            )
+
             try:
                 b_cx = _centre(ring_local[:, 0])
                 b_cy = _centre(ring_local[:, 1])
-                b_offset = np.array([b_cx, b_cy], dtype=np.float64)
-                b_ring = ring_local - b_offset
-                b_holes = [h - b_offset for h in holes_local]
 
-                bld_builder = MeshBuilder()
-                _build_extruded_body(
-                    bld_builder,
-                    b_ring,
-                    b_holes,
+                m0 = build_procedural_building_mesh(
+                    ring_local,
+                    grammar=gram,
                     height_m=footprint.height_m,
-                    roof=roof,
-                    roof_height_m=roof_h,
+                    holes=holes_local,
                     min_height_m=footprint.min_height_m,
                     skirt_depth_m=skirt_depth,
-                    wall_material=wall_mat,
-                    roof_material=roof_mat,
+                    lod=0,
+                    blocked_edges=blocked_edges,
+                    entrance_points_local=[
+                        (ex - chunk_cx, ey - chunk_cy, ek) for ex, ey, ek in footprint.entrances
+                    ],
                 )
-                bld_mesh = bld_builder.build()
+                m1 = build_procedural_building_mesh(
+                    ring_local,
+                    grammar=gram,
+                    height_m=footprint.height_m,
+                    holes=holes_local,
+                    min_height_m=footprint.min_height_m,
+                    skirt_depth_m=skirt_depth,
+                    lod=1,
+                )
+                m2 = build_procedural_building_mesh(
+                    ring_local,
+                    grammar=gram,
+                    height_m=footprint.height_m,
+                    holes=holes_local,
+                    min_height_m=footprint.min_height_m,
+                    skirt_depth_m=skirt_depth,
+                    lod=2,
+                )
 
-                # Add simplified flat-top prism collider (Colmesh-1) in chunk frame
-                col_top_z = anchor_z + footprint.min_height_m + footprint.height_m + (0.5 * roof_h if roof != "flat" else 0.0)
+                lod0_b.append_mesh(m0, b_cx, b_cy, anchor_z)
+                lod1_b.append_mesh(m1, b_cx, b_cy, anchor_z)
+                lod2_b.append_mesh(m2, b_cx, b_cy, anchor_z)
+
+                # Simplified flat-top prism collider (Colmesh-1) in chunk frame
+                roof_h = gram.roof_height_m
+                col_top_z = (
+                    anchor_z
+                    + footprint.min_height_m
+                    + footprint.height_m
+                    + (0.45 * roof_h if gram.roof_shape != "flat" else 0.0)
+                )
                 col_base_z = anchor_z + footprint.min_height_m - skirt_depth
                 add_prism_collider(
-                    col_builder,
+                    col_b,
                     ring_local,
                     holes_local,
                     base_z=col_base_z,
                     top_z=col_top_z,
                 )
-
-                # Add to chunk mesh with world elevation and chunk offset
-                for idx, tri in enumerate(bld_mesh.triangles):
-                    mat = bld_mesh.triangle_materials[idx]
-                    uv_idx = bld_mesh.triangle_uvs[idx]
-                    pts = []
-                    normals = []
-                    uvs = []
-                    for corner_i in range(3):
-                        vi, ni = tri[corner_i]
-                        px, py, pz = bld_mesh.positions[vi]
-                        pts.append((px + b_cx, py + b_cy, pz + anchor_z))
-                        normals.append(bld_mesh.normals[ni])
-                        uvs.append(bld_mesh.uvs[uv_idx[corner_i]])
-                    builder.mesh.add_triangle(
-                        pts[0],
-                        pts[1],
-                        pts[2],
-                        normal=normals[0],
-                        uv0=uvs[0],
-                        uv1=uvs[1],
-                        uv2=uvs[2],
-                        material=mat,
-                    )
             except Exception:
                 stats.placements_skipped += 1
                 continue
 
-        chunk_mesh = builder.build()
-        if chunk_mesh.triangle_count == 0:
+        # Emit synthesized backyard sheds/garages
+        for outb in chunks_outblds.get((ix, iy), ()):
+            try:
+                out_fp = BuildingFootprint(
+                    osm_id=outb.osm_id,
+                    ring=outb.ring,
+                    klass=outb.klass,
+                    height_m=outb.height_m,
+                    levels=1.0,
+                    name="",
+                    area_m2=16.0,
+                    height_source="default",
+                    roof_shape=outb.roof_shape,
+                )
+                out_gram = classify_building_grammar(out_fp)
+                ring_local = outb.ring - offset
+                cx, cy = out_fp.centroid
+                gz = _sample_ground(build, cx, cy)
+                czs = [_sample_ground(build, float(pt[0]), float(pt[1])) for pt in outb.ring[:-1]]
+                az = max(gz, (max(czs) if czs else gz) - 0.15)
+                sd = max(2.0, (az - (min(czs) if czs else gz)) + 1.5)
+                b_cx = _centre(ring_local[:, 0])
+                b_cy = _centre(ring_local[:, 1])
+                m0 = build_procedural_building_mesh(
+                    ring_local, grammar=out_gram, height_m=outb.height_m, skirt_depth_m=sd, lod=0
+                )
+                m1 = build_procedural_building_mesh(
+                    ring_local, grammar=out_gram, height_m=outb.height_m, skirt_depth_m=sd, lod=1
+                )
+                lod0_b.append_mesh(m0, b_cx, b_cy, az)
+                lod1_b.append_mesh(m1, b_cx, b_cy, az)
+                add_prism_collider(col_b, ring_local, base_z=az - sd, top_z=az + outb.height_m)
+            except Exception:
+                continue
+
+        # Emit private-sector fences, gates, and yard pads
+        for pad in chunks_pads.get((ix, iy), ()):
+            emit_yard_pad_geometry(lod0_b, pad, chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn)
+
+        for seg in chunks_fences.get((ix, iy), ()):
+            emit_fence_segment_geometry(
+                lod0_b, col_b, seg,
+                chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn,
+                atlas_uv_fn=map_atlas_uv_safe, lod=0,
+            )
+            emit_fence_segment_geometry(
+                lod1_b, None, seg,
+                chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn,
+                atlas_uv_fn=map_atlas_uv_safe, lod=1,
+            )
+
+        lod0_mesh = lod0_b.build()
+        if lod0_mesh.triangle_count == 0:
             continue
-        col_mesh = col_builder.build()
+        lod1_mesh = lod1_b.build()
+        lod2_mesh = lod2_b.build()
+        col_mesh = col_b.build()
+
+        lod_list: list[tuple[int, Any]] = [(lod0_px, lod0_mesh)]
+        if lod1_mesh.triangle_count > 0:
+            lod_list.append((lod1_px, lod1_mesh))
+        if lod2_mesh.triangle_count > 0:
+            lod_list.append((lod2_px, lod2_mesh))
+
+        seen_mats: set[str] = set()
+        chunk_mats: list[str] = []
+        for _, m in lod_list:
+            for mat in m.unique_materials():
+                if mat not in seen_mats:
+                    seen_mats.add(mat)
+                    chunk_mats.append(mat)
 
         dae_filename = f"{chunk_name}.dae"
         dae_path = shapes_dir / dae_filename
         written = write_dae(
             dae_path,
-            chunk_mesh,
+            lod0_mesh,
             name=f"{level_id}_{chunk_name}",
-            materials=chunk_mesh.unique_materials(),
+            materials=chunk_mats,
             collision_mesh=col_mesh if col_mesh.triangle_count > 0 else None,
-            nulldetail_px=6,
+            nulldetail_px=nulldetail_px,
+            lod_meshes=lod_list,
         )
 
         stats.bytes_written += written
         stats.chunks += 1
-        stats.triangles += chunk_mesh.triangle_count
+        stats.lod0_triangles += lod0_mesh.triangle_count
+        stats.lod1_triangles += lod1_mesh.triangle_count
+        stats.lod2_triangles += lod2_mesh.triangle_count
+        stats.colmesh_triangles += col_mesh.triangle_count
+        stats.triangles += lod0_mesh.triangle_count
 
         objects.append(
             {
