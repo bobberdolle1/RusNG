@@ -1,0 +1,142 @@
+# Example External Asset Manifest for ivanovo2beam
+#
+# Copy to `assets_external/asset_manifest.yaml` (gitignored!) and point
+# `sources:` to your local asset installations or custom CC0/CC-BY models.
+# Never commit proprietary third-party geometry or textures into git.
+
+version: 1
+
+sources:
+  # Local X-Plane UUBI_Ivanovo scenery (optional, proprietary_local_only)
+  uubi: "E:/SteamLibrary/steamapps/common/X-Plane 12/Custom Scenery/UUBI_Ivanovo"
+  # Local City Car Driving export directory (optional, proprietary_local_only)
+  ccd: "F:/SteamLibrary/steamapps/common/City Car Driving/export"
+  # Redistributable community / self-authored models
+  custom: "./assets_external/custom"
+
+assets:
+  - id: uubi_terminal
+    source: "${uubi}/objects/terminal.obj"
+    format: xplane_obj8
+    license: proprietary_local_only
+    author: "UUBI_Ivanovo freeware community"
+    source_uri: "local://UUBI_Ivanovo/objects/terminal.obj"
+    sha256: "auto"
+    category: building
+    optional: true
+    placement:
+      mode: geo_pinned
+      lon: 40.94170
+      lat: 56.94225
+      yaw_deg: "auto_osm_obb"          # aligns asset major axis with OSM footprint OBB
+      anchor: terrain_max_corner
+      foundation_skirt_m: 3.0
+      scale_mode: none                 # none | uniform | fit_footprint_xy
+    replaces:
+      osm_ids: []
+      suppression_radius_m: 65.0
+    lod:
+      enabled: true
+      levels:
+        - { name: lod0, detail_px: 120, decimate_ratio: 1.0 }
+        - { name: lod1, detail_px: 35,  decimate_ratio: 0.35 }
+        - { name: lod2, detail_px: 8,   decimate_ratio: 0.08 }
+      null_detail_px: 4
+      mesh_culling: true
+    collision:
+      mode: proxy_boxes
+      max_triangles: 256
+      ac_collider_prefix: "1WALL_"
+    materials:
+      cook_bc7_dds: true
+      emissive_lit_suffix: "_LIT"
+      ac_shader: "ksPerPixelNM"
+
+  - id: uubi_tower
+    source: "${uubi}/objects/tower.obj"
+    format: xplane_obj8
+    license: proprietary_local_only
+    category: aeroway
+    optional: true
+    placement:
+      mode: geo_pinned
+      lon: 40.94320
+      lat: 56.94290
+      yaw_deg: 212.0
+      anchor: terrain_max_corner
+      foundation_skirt_m: 2.5
+    replaces:
+      suppression_radius_m: 22.0
+    lod:
+      enabled: true
+      levels:
+        - { name: lod0, detail_px: 90, decimate_ratio: 1.0 }
+        - { name: lod1, detail_px: 25, decimate_ratio: 0.35 }
+      null_detail_px: 4
+    collision:
+      mode: proxy_hull
+      max_triangles: 128
+
+  - id: uubi_dsf_ivcity_landmarks
+    source: "${uubi}/Earth nav data/+50+040/+56+040.txt"
+    format: dsf
+    license: proprietary_local_only
+    category: landmark
+    optional: true
+    placement:
+      mode: dsf_import
+      dsf_filter_defs: ["*ivcity*"]
+      dsf_bbox_wgs84: [40.90, 56.92, 41.05, 57.02]
+      anchor: terrain_max_corner
+      foundation_skirt_m: 3.0
+      dedupe_radius_m: 8.0
+    replaces:
+      suppression_radius_m: 35.0
+    collision:
+      mode: proxy_hull
+      max_triangles: 128
+
+  - id: ccd_bus_stop_glass
+    source: "${ccd}/gfxlib/universal/produce/bus_station_glas_02_final.n2"
+    format: ccd_n2
+    license: proprietary_local_only
+    category: prop
+    enabled: false
+    optional: true
+    placement:
+      mode: osm_tag_rule
+      osm_selector: { highway: "bus_stop" }
+      offset_from_road_m: 1.2
+      yaw_deg: "road_inward"
+    lod:
+      enabled: true
+      levels:
+        - { name: lod0, detail_px: 40, decimate_ratio: 1.0 }
+      null_detail_px: 3
+    collision:
+      mode: proxy_boxes
+      ac_collider_prefix: "1WALL_"
+    materials:
+      cook_bc7_dds: true
+      ac_shader: "ksPerPixelNM"
+
+  - id: custom_cc0_monument
+    source: "${custom}/monument.dae"
+    format: dae
+    license: cc0
+    author: "Community Contributor"
+    category: landmark
+    enabled: false
+    optional: true
+    placement:
+      mode: geo_pinned
+      lon: 40.97393
+      lat: 56.99987
+      yaw_deg: 0.0
+      anchor: terrain_center
+      foundation_skirt_m: 1.5
+    replaces:
+      suppression_radius_m: 18.0
+    collision:
+      mode: proxy_hull
+      max_triangles: 128

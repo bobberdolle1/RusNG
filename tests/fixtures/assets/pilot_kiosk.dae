@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor><author>ivanovo2beam CC0 fixture</author></contributor>
+    <unit name="meter" meter="1"/>
+    <up_axis>Y_UP</up_axis>
+  </asset>
+  <library_images>
+    <image id="kiosk-img"><init_from>pilot_kiosk.png</init_from></image>
+  </library_images>
+  <library_effects>
+    <effect id="kiosk-eff">
+      <profile_COMMON>
+        <newparam sid="kiosk-surf"><surface type="2D"><init_from>kiosk-img</init_from></surface></newparam>
+        <newparam sid="kiosk-samp"><sampler2D><source>kiosk-surf</source></sampler2D></newparam>
+        <technique sid="common">
+          <lambert>
+            <diffuse><texture texture="kiosk-samp" texcoord="UVMap"/></diffuse>
+          </lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>
+  </library_effects>
+  <library_materials>
+    <material id="kiosk_mat" name="kiosk_mat">
+      <instance_effect url="#kiosk-eff"/>
+    </material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="kiosk-box" name="kiosk-box">
+      <mesh>
+        <source id="kiosk-pos">
+          <float_array id="kiosk-pos-arr" count="24">-2 0 -1.5 2 0 -1.5 2 0 1.5 -2 0 1.5 -2 3 -1.5 2 3 -1.5 2 3 1.5 -2 3 1.5</float_array>
+          <technique_common>
+            <accessor source="#kiosk-pos-arr" count="8" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="kiosk-norm">
+          <float_array id="kiosk-norm-arr" count="18">0 1 0 0 -1 0 0 0 1 0 0 -1 1 0 0 -1 0 0</float_array>
+          <technique_common>
+            <accessor source="#kiosk-norm-arr" count="6" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="kiosk-uv">
+          <float_array id="kiosk-uv-arr" count="8">0 0 1 0 1 1 0 1</float_array>
+          <technique_common>
+            <accessor source="#kiosk-uv-arr" count="4" stride="2">
+              <param name="S" type="float"/><param name="T" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="kiosk-verts">
+          <input semantic="POSITION" source="#kiosk-pos"/>
+        </vertices>
+        <polylist material="kiosk_sym" count="6">
+          <input semantic="VERTEX" source="#kiosk-verts" offset="0"/>
+          <input semantic="NORMAL" source="#kiosk-norm" offset="1"/>
+          <input semantic="TEXCOORD" source="#kiosk-uv" offset="2" set="0"/>
+          <vcount>4 4 4 4 4 4</vcount>
+          <p>
+            4 0 0 7 0 1 6 0 2 5 0 3
+            0 1 0 1 1 1 2 1 2 3 1 3
+            3 2 0 2 2 1 6 2 2 7 2 3
+            1 3 0 0 3 1 4 3 2 5 3 3
+            1 4 0 5 4 1 6 4 2 2 4 3
+            0 5 0 3 5 1 7 5 2 4 5 3
+          </p>
+        </polylist>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="kiosk_root" name="kiosk_root" type="NODE">
+        <translate>0 0 0</translate>
+        <instance_geometry url="#kiosk-box" name="kiosk_root">
+          <bind_material>
+            <technique_common>
+              <instance_material symbol="kiosk_sym" target="#kiosk_mat"/>
+            </technique_common>
+          </bind_material>
+        </instance_geometry>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>

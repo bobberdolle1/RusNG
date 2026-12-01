@@ -49,3 +49,7 @@ desktop.ini
 !tests/fixtures/**/*.ter
 !tests/fixtures/**/*.dae
 !tests/fixtures/**/*.forest4.json
+
+# External third-party assets & local manifests (never commit proprietary files)
+assets_external/
+assets_external/**
