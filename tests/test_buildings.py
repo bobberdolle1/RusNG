@@ -684,7 +684,7 @@ class TestExport:
             assert obj["shapeName"].startswith("/levels/lvl/art/shapes/buildings/chunk_")
             assert obj["scale"] == [1.0, 1.0, 1.0]
 
-        # Check .dae files on disk have Colmesh-1 and nulldetail6
+        # Check .dae files on disk have 3-tier LODs + Colmesh-1 + nulldetail6
         for obj in objects:
             rel = obj["shapeName"].replace("/levels/lvl/", "")
             dae_path = tmp_path / rel
@@ -694,18 +694,27 @@ class TestExport:
             node_ids = {n.attrib.get("id") for n in root.findall(f".//{COLLADA_NS}node")}
             assert "Colmesh-1" in node_ids
             assert "nulldetail6" in node_ids
+            assert any(nid.endswith("_a600") for nid in node_ids)
+            assert any(nid.endswith("_a200") for nid in node_ids)
+            assert any(nid.endswith("_a14") for nid in node_ids)
             geoms = root.findall(f".//{COLLADA_NS}geometry")
-            assert len(geoms) == 2
-            vis_tris = sum(int(t.attrib["count"]) for t in geoms[0].findall(f".//{COLLADA_NS}triangles"))
-            col_tris = sum(int(t.attrib["count"]) for t in geoms[1].findall(f".//{COLLADA_NS}triangles"))
-            assert 0 < col_tris < vis_tris
+            assert len(geoms) == 4
+            lod0_tris = sum(int(t.attrib["count"]) for t in geoms[0].findall(f".//{COLLADA_NS}triangles"))
+            lod1_tris = sum(int(t.attrib["count"]) for t in geoms[1].findall(f".//{COLLADA_NS}triangles"))
+            lod2_tris = sum(int(t.attrib["count"]) for t in geoms[2].findall(f".//{COLLADA_NS}triangles"))
+            col_tris = sum(int(t.attrib["count"]) for t in geoms[3].findall(f".//{COLLADA_NS}triangles"))
+            assert 0 < col_tris < lod0_tris
+            assert 0 < lod2_tris <= lod1_tris <= lod0_tris
 
-        # Check main.materials.json contains typology materials without chunk_* bloat
+        # Check main.materials.json contains typology & atlas materials without chunk_* bloat
         mat_path = tmp_path / "art" / "shapes" / "buildings" / "main.materials.json"
         assert mat_path.is_file()
         materials = json.loads(mat_path.read_text(encoding="utf-8"))
         assert "bld_brick_industrial" in materials
         assert "bld_wood_wall" in materials
+        assert "bld_atlas_facade" in materials
+        assert "bld_atlas_strips" in materials
+        assert "bld_atlas_fence" in materials
         assert not any(k.startswith("chunk_") for k in materials)
         assert materials["bld_brick_industrial"]["class"] == "Material"
 
@@ -867,7 +876,8 @@ class TestRussianRegionalBuildings:
         assert len(walls) >= 4
         assert len(roofs) >= 3
         for spec in BUILDING_MATERIALS.values():
-            assert spec["baseColorMap"].startswith("/assets/materials/tileable/")
+            bmap = spec["baseColorMap"] if isinstance(spec, dict) else getattr(spec, "base_color_map", "")
+            assert bmap
 
         # Sheds get weathered planks + slate/metal roof
         shed = BuildingFootprint(7, rectangle(5.0, 4.0), "shed", 2.8, 1.0, "", 20.0, "default")
@@ -913,3 +923,252 @@ class TestRussianRegionalBuildings:
         # Skirt must extend below 101.0m and eave/roof must sit above 103.0m + 3.0m.
         assert min(zs) <= 99.5
         assert max(zs) >= 106.0
+
+
+class TestRussianGrammar:
+    def test_typology_classification_and_provenance(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+
+        ring = rectangle(12.0, 9.0)
+        izba = BuildingFootprint(
+            101, ring, "house", 3.6, 1.0, "", 108.0, "default",
+            building_tag="house", material="wood", roof_material="metal", roof_colour="green",
+        )
+        g_izba = classify_building_grammar(izba)
+        assert g_izba.typology == "izba_wood"
+        assert g_izba.has_nalichniki is True
+        assert g_izba.has_porch is True
+        assert g_izba.roof_material == "bld_roof_metal_green"
+        assert g_izba.sources["wall_material"].startswith(("osm:", "heuristic:"))
+        assert g_izba.sources["roof_material"] == "osm:roof:material"
+
+        brezh = BuildingFootprint(
+            102, rectangle(45.0, 14.0), "apartments", 27.0, 9.0, "", 630.0, "levels",
+            shop="supermarket",
+        )
+        g_brezh = classify_building_grammar(brezh)
+        assert g_brezh.typology == "brezhnevka_panel"
+        assert g_brezh.wall_material == "bld_concrete_panel"
+        assert g_brezh.has_balconies is True
+        assert g_brezh.has_rooftop_penthouse is True
+        assert g_brezh.ground_window_region == "win_shop_storefront"
+        assert g_brezh.has_fascia is True
+
+        mill = BuildingFootprint(
+            103, rectangle(50.0, 22.0), "industrial", 12.0, 2.0, "Большая Ивановская Мануфактура", 1100.0, "height",
+        )
+        g_mill = classify_building_grammar(mill)
+        assert g_mill.typology == "industrial_mill"
+        assert g_mill.wall_material == "bld_brick_industrial"
+        assert g_mill.has_pilasters is True
+        assert g_mill.roof_shape == "clerestory"
+        assert g_mill.fence_style == "fence_concrete_po2"
+
+        church = BuildingFootprint(104, rectangle(18.0, 14.0), "church", 12.0, 1.0, "Храм", 252.0, "default")
+        g_church = classify_building_grammar(church)
+        assert g_church.typology == "church"
+        assert g_church.roof_shape == "church_cupola"
+
+    def test_building_yes_landuse_disambiguation(self, projection) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+
+        # Enclosing landuse=industrial turns building=yes into industrial_warehouse/mill
+        # Enclosing landuse=allotments turns small building=yes into shed/izba
+        osm = _make_osm(
+            projection,
+            [
+                (rectangle(200.0, 200.0, -50.0, -50.0).tolist(), {"landuse": "industrial"}),
+                (rectangle(20.0, 15.0, 10.0, 10.0).tolist(), {"building": "yes"}),
+                (rectangle(100.0, 100.0, 500.0, 0.0).tolist(), {"landuse": "allotments"}),
+                (rectangle(7.0, 6.0, 520.0, 20.0).tolist(), {"building": "yes"}),
+            ],
+        )
+        buildings, _ = extract_buildings(osm, projection)
+        assert len(buildings) == 2
+        ind_b = next(b for b in buildings if b.area_m2 > 100.0)
+        alt_b = next(b for b in buildings if b.area_m2 < 100.0)
+        assert ind_b.landuse_zone == "industrial"
+        assert alt_b.landuse_zone == "allotments"
+        assert classify_building_grammar(ind_b).typology in {"industrial_warehouse", "industrial_mill"}
+        assert classify_building_grammar(alt_b).typology in {"shed", "izba_wood"}
+
+    def test_osm_colour_parsing_and_determinism(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar, parse_osm_colour
+
+        assert parse_osm_colour("#ff0000") == pytest.approx((1.0, 0.0, 0.0))
+        assert parse_osm_colour("sage") is not None
+        assert parse_osm_colour("not-a-color") is None
+
+        fp = BuildingFootprint(
+            555, rectangle(10.0, 8.0), "house", 3.6, 1.0, "", 80.0, "default",
+            building_colour="#4477aa",
+        )
+        g1 = classify_building_grammar(fp)
+        g2 = classify_building_grammar(fp)
+        assert g1 == g2
+        assert g1.wall_material == "bld_wood_blue"
+
+
+class TestExpressiveFacadesAndLODs:
+    def test_izba_lod0_has_nalichniki_porch_chimney_and_valid_lods(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        ring = rectangle(11.0, 8.0)
+        fp = BuildingFootprint(
+            777, ring, "house", 3.6, 1.0, "", 88.0, "default", material="wood", roof_shape="gable"
+        )
+        gram = classify_building_grammar(fp)
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=3.6, skirt_depth_m=3.0, lod=0)
+        m1 = build_procedural_building_mesh(ring, grammar=gram, height_m=3.6, skirt_depth_m=3.0, lod=1)
+        m2 = build_procedural_building_mesh(ring, grammar=gram, height_m=3.6, skirt_depth_m=3.0, lod=2)
+
+        assert m0.triangle_count > m1.triangle_count > m2.triangle_count
+        mats0 = set(m0.unique_materials())
+        assert "bld_atlas_facade" in mats0
+        assert "bld_plinth_stone" in mats0
+        assert "bld_brick_residential" in mats0  # chimney
+        assert "bld_atlas_strips" in set(m1.unique_materials())
+        assert m0.bounds_z()[0] == pytest.approx(-3.0)
+        assert m0.bounds_z()[1] > 4.5
+
+    def test_road_blocked_edges_suppress_protruding_appendages(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        ring = rectangle(24.0, 12.0)
+        fp = BuildingFootprint(888, ring, "apartments", 15.0, 5.0, "", 288.0, "levels")
+        gram = classify_building_grammar(fp)
+        m_unblocked = build_procedural_building_mesh(
+            ring, grammar=gram, height_m=15.0, lod=0, blocked_edges=set()
+        )
+        m_all_blocked = build_procedural_building_mesh(
+            ring, grammar=gram, height_m=15.0, lod=0, blocked_edges={0, 1, 2, 3}
+        )
+        # Blocking all edges removes outward balconies & canopies so extent matches footprint
+        xs_blk = [p[0] for p in m_all_blocked.positions]
+        ys_blk = [p[1] for p in m_all_blocked.positions]
+        assert (max(xs_blk) - min(xs_blk)) <= 24.05
+        assert (max(ys_blk) - min(ys_blk)) <= 12.05
+        assert m_unblocked.triangle_count > m_all_blocked.triangle_count
+
+    def test_irregular_l_footprint_preserved_with_expressive_facades(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        l_ring = np.array(
+            [[0.0, 0.0], [16.0, 0.0], [16.0, 6.0], [6.0, 6.0], [6.0, 14.0], [0.0, 14.0], [0.0, 0.0]],
+            dtype=np.float64,
+        )
+        fp = BuildingFootprint(901, l_ring, "commercial", 7.2, 2.0, "Магазин", 144.0, "levels", shop="convenience")
+        gram = classify_building_grammar(fp)
+        mesh = build_procedural_building_mesh(l_ring, grammar=gram, height_m=7.2, lod=0)
+        # Roof cap area at top must match L-shape (16*6 + 6*8 = 144 m2), never 16*14=224 m2!
+        top_area = 0.0
+        for tri in mesh.triangles:
+            if mesh.normals[tri[0][1]][2] > 0.9:
+                ax, ay, az = mesh.positions[tri[0][0]]
+                bx, by, _ = mesh.positions[tri[1][0]]
+                cx, cy, _ = mesh.positions[tri[2][0]]
+                if az >= 7.0:
+                    top_area += 0.5 * abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax))
+        assert top_area == pytest.approx(144.0, abs=1.0)
+
+
+class TestPrivateSectorFencesAndYards:
+    class _DummyRoad:
+        def __init__(self, points, width_m: float = 6.0, drivable: bool = True) -> None:
+            self.points = np.asarray(points, dtype=np.float64)
+            self.width_m = width_m
+            self.drivable = drivable
+
+    def test_synthetic_fences_gates_and_zero_road_encroachment(self) -> None:
+        from shapely.geometry import LineString
+        from ivanovo2beam.buildings.fences import build_road_keepout_geoms, generate_private_sector_yards
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+
+        # Two neighboring houses next to a road along y = 0
+        road = self._DummyRoad([[-50.0, 0.0], [100.0, 0.0]], width_m=6.0)
+        h1 = BuildingFootprint(2001, rectangle(10.0, 8.0, 10.0, 8.0), "house", 3.6, 1.0, "", 80.0, "default")
+        h2 = BuildingFootprint(2002, rectangle(10.0, 8.0, 32.0, 8.0), "house", 3.6, 1.0, "", 80.0, "default")
+        grams = {b.osm_id: classify_building_grammar(b) for b in (h1, h2)}
+
+        yards = generate_private_sector_yards([h1, h2], grams, roads=[road])
+        assert len(yards) == 2
+
+        keepouts = build_road_keepout_geoms([road], extra_margin_m=1.0)
+        for yard in yards:
+            assert yard.fences
+            assert yard.gate_anchor is not None
+            assert yard.yard_pad is not None
+            for seg in yard.fences:
+                line = LineString(seg.points)
+                for ko in keepouts:
+                    assert not line.intersects(ko), f"fence crossed road keepout: {seg}"
+
+    def test_osm_barriers_extracted_and_clipped_against_roads(self, projection) -> None:
+        from shapely.geometry import LineString
+        from ivanovo2beam.buildings.fences import build_road_keepout_geoms, extract_osm_barriers
+
+        road = self._DummyRoad([[15.0, -20.0], [15.0, 30.0]], width_m=6.0)
+        osm = _make_osm(
+            projection,
+            [
+                ([[0.0, 5.0], [30.0, 5.0]], {"barrier": "fence", "fence_type": "concrete"}),
+            ],
+        )
+        barriers = extract_osm_barriers(osm, projection, roads=[road])
+        assert len(barriers) == 2  # Split on both sides of the crossing road!
+        assert all(b.style == "fence_concrete_po2" for b in barriers)
+        keepouts = build_road_keepout_geoms([road], extra_margin_m=0.9)
+        for seg in barriers:
+            for ko in keepouts:
+                assert not LineString(seg.points).intersects(ko)
+
+
+class TestSuppressionAndPriorityCoverage:
+    class _FlatBuild:
+        def __init__(self) -> None:
+            self.elevations = np.full((64, 64), 100.0)
+            self.origin_x = -320.0
+            self.origin_y = -320.0
+            self.cell_size_m = 10.0
+
+    def test_suppression_hook_omits_by_id_and_polygon(self, tmp_path: Path) -> None:
+        from shapely.geometry import Polygon as _Polygon
+
+        b1 = BuildingFootprint(10, rectangle(12.0, 10.0, 0.0, 0.0), "house", 3.6, 1.0, "", 120.0, "default")
+        b2 = BuildingFootprint(-20, rectangle(14.0, 10.0, 40.0, 0.0), "commercial", 7.0, 2.0, "", 140.0, "height", source_relation_id=20)
+        b3 = BuildingFootprint(30, rectangle(10.0, 10.0, 80.0, 0.0), "house", 3.6, 1.0, "", 100.0, "default")
+
+        supp_poly = _Polygon([(78.0, -2.0), (92.0, -2.0), (92.0, 12.0), (78.0, 12.0)])
+        objs, stats = export_buildings(
+            [b1, b2, b3],
+            self._FlatBuild(),
+            level_id="lvl",
+            level_dir=tmp_path,
+            suppressed_osm_ids={-20},
+            suppression_geoms=[supp_poly],
+        )
+        assert stats.suppressed == 2
+        assert stats.buildings == 1
+        assert len(objs) == 1
+
+    def test_priority_selection_retains_roadside_houses_across_cells(self) -> None:
+        from ivanovo2beam.buildings.footprints import select_priority_buildings
+
+        # 2 giant warehouses in cell (0,0) + 10 small houses spread across 5 village cells
+        blds = [
+            BuildingFootprint(1, rectangle(50.0, 40.0, 10.0, 10.0), "industrial", 9.0, 1.0, "", 2000.0, "height"),
+            BuildingFootprint(2, rectangle(50.0, 40.0, 70.0, 10.0), "industrial", 9.0, 1.0, "", 2000.0, "height"),
+        ]
+        for k in range(10):
+            x = (k // 2) * 800.0 + 20.0
+            blds.append(
+                BuildingFootprint(100 + k, rectangle(10.0, 8.0, x, 20.0), "house", 3.6, 1.0, "", 80.0, "default")
+            )
+        corridor = np.array([[x, 0.0] for x in np.linspace(0.0, 3500.0, 20)], dtype=np.float64)
+        selected = select_priority_buildings(blds, max_buildings=6, corridor_points=corridor, cell_size_m=500.0)
+        assert len(selected) == 6
+        # Must keep houses across remote village cells, not only the 2 giant industrial warehouses!
+        assert sum(1 for b in selected if b.klass == "house") >= 4
