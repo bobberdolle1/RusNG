@@ -1471,5 +1471,81 @@ class TestGoldenSectorRoadOverhaul:
         assert len(objs[0]["nodes"]) < len(pts)
         assert len(objs[0]["nodes"]) >= 3
 
+    def test_ground_decal_drops_sharp_reversals_stubs_and_micro_loops(self) -> None:
+        # 1. Sharp foldback reversal (dot <= -0.65, e.g. way289317815) -> reversals eliminated
+        fold = self._road(
+            289317815,
+            np.array([[0.0, 0.0], [30.0, 0.0], [0.5, 0.2], [50.0, 0.2]]),
+            highway="tertiary",
+            width_m=7.0,
+        )
+        fold_objs = road_to_decal_objects(fold, "test_level", ground_z=np.full(4, 110.0))
+        assert len(fold_objs) == 1
+        fnodes = fold_objs[0]["nodes"]
+        assert len(fnodes) >= 2
+        for a, b in itertools.pairwise(fnodes):
+            assert math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.5
+        for i in range(len(fnodes) - 2):
+            ax, ay = fnodes[i + 1][0] - fnodes[i][0], fnodes[i + 1][1] - fnodes[i][1]
+            bx, by = fnodes[i + 2][0] - fnodes[i + 1][0], fnodes[i + 2][1] - fnodes[i + 1][1]
+            la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+            assert (ax * bx + ay * by) / (la * lb) > -0.65
+
+        # 2. Micro-loop narrower than 1.4x road width (e.g. way536325284) -> suppressed
+        micro = self._road(
+            536325284,
+            np.array([[0.0, 0.0], [3.0, 0.0], [3.0, 3.0], [0.0, 3.0], [0.0, 0.0]]),
+            highway="secondary",
+            width_m=8.0,
+        )
+        assert road_to_decal_objects(micro, "test_level", ground_z=np.full(5, 110.0)) == []
+
+    def test_bridgehead_ramp_matches_short_graded_approach_without_sag(self) -> None:
+        from types import SimpleNamespace
+
+        from ivanovo2beam.config import RoadSettings
+        from ivanovo2beam.roads.build import sample_points_z
+        from ivanovo2beam.terrain.builder import build_terrain
+
+        class FlatSlopedDem:
+            bounds = (-500.0, -500.0, 500.0, 500.0)
+            resolution_m = 4.0
+
+            def sample_array(self, lons: np.ndarray, lats: np.ndarray) -> np.ndarray:
+                x = (np.asarray(lons, dtype=np.float64) - 41.0) / 1e-5
+                # Sloping bank: x=-120..0 drops -7% down to 109.0, river dip at x>20
+                return 109.0 - 0.07 * x - 2.5 * np.exp(-((x - 45.0) ** 2) / 400.0)
+
+        proj = SimpleNamespace(
+            world_to_geo_array=lambda x, y: (41.0 + x * 1e-5, 57.0 + y * 1e-5),
+            geo_to_world_array=lambda lon, lat: ((lon - 41.0) / 1e-5, (lat - 57.0) / 1e-5),
+        )
+        # Main approach way -> short 29 m connector -> 60 m bridge
+        r_main = self._road(493492348, np.array([[-160.0, 0.0], [-29.0, 0.0]]), highway="primary", width_m=10.0)
+        r_link = self._road(289317952, np.array([[-29.0, 0.0], [0.0, 0.0]]), highway="primary", width_m=10.0)
+        r_bridge = self._road(83944496, np.array([[0.0, 0.0], [60.0, 0.0]]), highway="primary", width_m=10.0, bridge=True, layer=1)
+        settings = RoadSettings()
+        corridors = roads_to_corridors([r_main, r_link, r_bridge], settings)
+        tb = build_terrain(
+            FlatSlopedDem(),
+            proj,
+            origin_x=-200.0,
+            origin_y=-200.0,
+            grid_size=128,
+            cell_size_m=4.0,
+            corridors=corridors,
+            bridge_roads=[r_bridge],
+            road_settings=settings,
+            max_grade=0.08,
+        )
+        # Check approach stations from -120 m to 0 m: zero >9% grade reversal or sag
+        xs = np.linspace(-120.0, 0.0, 25)
+        ys = np.zeros_like(xs)
+        zs = sample_points_z(np.column_stack((xs, ys)), tb)
+        slopes = np.diff(zs) / np.diff(xs)
+        assert float(np.max(np.abs(slopes))) < 0.095
+        assert np.all(slopes <= 0.005)
+
+
 
 

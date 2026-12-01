@@ -2311,10 +2311,19 @@ def build_terrain(
                 if prev is None or c.priority > prev[1]:
                     ground_end_z[k] = (z_val, c.priority)
 
-        def _fallback_surface_z(wx: float, wy: float) -> float | None:
-            """Match Y-split / twin-bridge portals laterally overlapping a graded carriageway."""
+        def _fallback_surface_and_slope(
+            wx: float,
+            wy: float,
+            fwd_dx: float = 0.0,
+            fwd_dy: float = 0.0,
+        ) -> tuple[float | None, float | None]:
+            """Match graded carriageway height and directional slope near ``(wx, wy)``."""
             best_score: tuple[int, float] | None = None
             best_z: float | None = None
+            best_slope: float | None = None
+            fwd_norm = math.hypot(fwd_dx, fwd_dy)
+            fux = fwd_dx / fwd_norm if fwd_norm > 1e-6 else 0.0
+            fuy = fwd_dy / fwd_norm if fwd_norm > 1e-6 else 0.0
             for c in prepared:
                 if not c.grade_terrain or c.surface_z is None or c.points.shape[0] < 2:
                     continue
@@ -2346,47 +2355,74 @@ def build_terrain(
                         best_z = float(
                             c.surface_z[idx_seg] + t[idx_seg] * (c.surface_z[idx_seg + 1] - c.surface_z[idx_seg])
                         )
-            return best_z
+                        seg_len = math.sqrt(float(l2[idx_seg]))
+                        if seg_len > 1e-6 and fwd_norm > 1e-6:
+                            sx = float(seg[idx_seg, 0]) / seg_len
+                            sy = float(seg[idx_seg, 1]) / seg_len
+                            seg_slope = float(c.surface_z[idx_seg + 1] - c.surface_z[idx_seg]) / seg_len
+                            align = sx * fux + sy * fuy
+                            best_slope = seg_slope * (1.0 if align >= 0.0 else -1.0) if abs(align) >= 0.5 else None
+                        else:
+                            best_slope = None
+            return best_z, best_slope
+
+        def _fallback_surface_z(wx: float, wy: float) -> float | None:
+            return _fallback_surface_and_slope(wx, wy)[0]
 
         def _dem_world(wx: float, wy: float) -> float:
             return float(profile_dem.sample_world_array(np.array([wx]), np.array([wy]))[0])  # type: ignore[attr-defined]
 
         def _blend_approach_end(pt_key: tuple[int, int], target_z: float, ramp_len_m: float = 70.0) -> float | None:
-            """Smoothly blend any ground road corridor ending at ``pt_key`` to ``target_z``."""
+            """Smoothly blend any ground road corridor ending at ``pt_key`` to ``target_z`` (across short links)."""
             matched_far_z: float | None = None
-            for c in prepared:
-                if not c.grade_terrain or c.surface_z is None or c.points.shape[0] < 2:
+            visited: set[tuple[int, tuple[int, int]]] = set()
+            queue: list[tuple[tuple[int, int], float, float]] = [(pt_key, target_z, 0.0)]
+            while queue:
+                cur_key, cur_target_z, dist_used = queue.pop(0)
+                rem_len = ramp_len_m - dist_used
+                if rem_len <= 1e-3:
                     continue
-                k_s = (round(float(c.points[0, 0]) * 2.0), round(float(c.points[0, 1]) * 2.0))
-                k_e = (round(float(c.points[-1, 0]) * 2.0), round(float(c.points[-1, 1]) * 2.0))
-                if k_s != pt_key and k_e != pt_key:
-                    continue
-                diffs_c = np.diff(c.points, axis=0)
-                cum_c = np.concatenate(([0.0], np.cumsum(np.hypot(diffs_c[:, 0], diffs_c[:, 1]))))
-                tot_c = float(cum_c[-1])
-                eff_r = min(ramp_len_m, tot_c)
-                if eff_r <= 1e-3:
-                    continue
-                if k_s == pt_key:
-                    delta = target_z - float(c.surface_z[0])
-                    for idx_p in range(c.surface_z.size):
-                        d_p = float(cum_c[idx_p])
-                        if d_p >= eff_r:
-                            break
-                        w = 0.5 * (1.0 + math.cos(math.pi * d_p / eff_r))
-                        c.surface_z[idx_p] += delta * w
-                    if tot_c >= ramp_len_m:
-                        matched_far_z = float(np.interp(ramp_len_m, cum_c, c.surface_z))
-                if k_e == pt_key:
-                    delta = target_z - float(c.surface_z[-1])
-                    for idx_p in range(c.surface_z.size - 1, -1, -1):
-                        d_p = tot_c - float(cum_c[idx_p])
-                        if d_p >= eff_r:
-                            break
-                        w = 0.5 * (1.0 + math.cos(math.pi * d_p / eff_r))
-                        c.surface_z[idx_p] += delta * w
-                    if tot_c >= ramp_len_m:
-                        matched_far_z = float(np.interp(tot_c - ramp_len_m, cum_c, c.surface_z))
+                for c_idx, c in enumerate(prepared):
+                    if not c.grade_terrain or c.surface_z is None or c.points.shape[0] < 2:
+                        continue
+                    k_s = (round(float(c.points[0, 0]) * 2.0), round(float(c.points[0, 1]) * 2.0))
+                    k_e = (round(float(c.points[-1, 0]) * 2.0), round(float(c.points[-1, 1]) * 2.0))
+                    if k_s != cur_key and k_e != cur_key:
+                        continue
+                    if (c_idx, cur_key) in visited:
+                        continue
+                    visited.add((c_idx, cur_key))
+                    diffs_c = np.diff(c.points, axis=0)
+                    cum_c = np.concatenate(([0.0], np.cumsum(np.hypot(diffs_c[:, 0], diffs_c[:, 1]))))
+                    tot_c = float(cum_c[-1])
+                    if tot_c <= 1e-3:
+                        continue
+                    if k_s == cur_key:
+                        delta = cur_target_z - float(c.surface_z[0])
+                        if abs(delta) > 1e-4:
+                            for idx_p in range(c.surface_z.size):
+                                d_p = dist_used + float(cum_c[idx_p])
+                                if d_p >= ramp_len_m:
+                                    break
+                                w = 0.5 * (1.0 + math.cos(math.pi * d_p / ramp_len_m))
+                                c.surface_z[idx_p] += delta * w
+                        if tot_c >= rem_len:
+                            matched_far_z = float(np.interp(rem_len, cum_c, c.surface_z))
+                        elif k_e != cur_key:
+                            queue.append((k_e, float(c.surface_z[-1]), dist_used + tot_c))
+                    if k_e == cur_key:
+                        delta = cur_target_z - float(c.surface_z[-1])
+                        if abs(delta) > 1e-4:
+                            for idx_p in range(c.surface_z.size - 1, -1, -1):
+                                d_p = dist_used + (tot_c - float(cum_c[idx_p]))
+                                if d_p >= ramp_len_m:
+                                    break
+                                w = 0.5 * (1.0 + math.cos(math.pi * d_p / ramp_len_m))
+                                c.surface_z[idx_p] += delta * w
+                        if tot_c >= rem_len:
+                            matched_far_z = float(np.interp(tot_c - rem_len, cum_c, c.surface_z))
+                        elif k_s != cur_key:
+                            queue.append((k_s, float(c.surface_z[0]), dist_used + tot_c))
             return matched_far_z
 
         def _sibling_bridge_portal_z(wx: float, wy: float, own_id: int) -> float | None:
@@ -2428,6 +2464,41 @@ def build_terrain(
             from dataclasses import replace as _dc_replace
 
             br_solved = _dc_replace(br, points=b_pts)
+            # When a bridge portal already matches its graded approach road within 0.25 m,
+            # emit a compact 14 m abutment apron aligned with the road's grade instead of an
+            # 80 m straight-line ramp that could drift off curved approaches and sag-dent roads.
+            coupled0 = ez0 is not None and abs(float(b_z[0]) - float(ez0)) <= 0.25
+            coupled1 = ez1 is not None and abs(float(b_z[-1]) - float(ez1)) <= 0.25
+            len0 = 14.0 if coupled0 else None
+            len1 = 14.0 if coupled1 else None
+            prio0 = int(br.priority) if coupled0 else None
+            prio1 = int(br.priority) if coupled1 else None
+            slope0: float | None = None
+            slope1: float | None = None
+
+            if b_pts.shape[0] >= 2:
+                v0x, v0y = float(b_pts[1, 0] - b_pts[0, 0]), float(b_pts[1, 1] - b_pts[0, 1])
+                v0l = math.hypot(v0x, v0y)
+                if v0l > 1e-6:
+                    probe_len0 = len0 if len0 is not None else 70.0
+                    fx0 = float(b_pts[0, 0]) - (v0x / v0l) * probe_len0
+                    fy0 = float(b_pts[0, 1]) - (v0y / v0l) * probe_len0
+                    fz_road0, s_road0 = _fallback_surface_and_slope(fx0, fy0, v0x, v0y)
+                    if fz_road0 is not None and (coupled0 or far_z0 is None):
+                        far_z0 = fz_road0
+                    slope0 = s_road0
+
+                v1x, v1y = float(b_pts[-1, 0] - b_pts[-2, 0]), float(b_pts[-1, 1] - b_pts[-2, 1])
+                v1l = math.hypot(v1x, v1y)
+                if v1l > 1e-6:
+                    probe_len1 = len1 if len1 is not None else 70.0
+                    fx1 = float(b_pts[-1, 0]) + (v1x / v1l) * probe_len1
+                    fy1 = float(b_pts[-1, 1]) + (v1y / v1l) * probe_len1
+                    fz_road1, s_road1 = _fallback_surface_and_slope(fx1, fy1, v1x, v1y)
+                    if fz_road1 is not None and (coupled1 or far_z1 is None):
+                        far_z1 = fz_road1
+                    slope1 = s_road1
+
             prepared.extend(
                 create_bridgehead_ramps(
                     br_solved,
@@ -2435,6 +2506,9 @@ def build_terrain(
                     b_z,
                     ground_sampler=_dem_world,
                     far_z_override=(far_z0, far_z1),
+                    far_slope_override=(slope0, slope1),
+                    ramp_lengths=(len0, len1),
+                    priority_override=(prio0, prio1),
                 )
             )
 

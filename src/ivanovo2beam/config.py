@@ -380,7 +380,14 @@ class ProjectConfig:
     cache_dir: Path
     build_dir: Path
     buildings_max_buildings: int | None = None
+    buildings_priority_mode: str = "corridor_aware"
+    buildings_corridor_radius_m: float = 100.0
+    buildings_chunk_size_m: float = 500.0
+    buildings_lod_thresholds: tuple[int, int, int] = (600, 200, 14)
+    buildings_nulldetail_px: int = 6
+    buildings_generate_fences: bool = True
     vegetation_max_trees: int = 45000
+    asset_manifest: Path | None = None
 
     # ------------------------------------------------------------- derived paths
 
@@ -473,11 +480,48 @@ class ProjectConfig:
         vegetation_cfg = raw.get("vegetation") or {}
         raw_max_buildings = buildings_cfg.get("max_buildings")
         buildings_max = None if raw_max_buildings is None else int(raw_max_buildings)
+        priority_mode = str(buildings_cfg.get("priority_mode", "corridor_aware")).strip().lower()
+        if priority_mode not in {"corridor_aware", "area"}:
+            raise ConfigError(
+                f"{source}: buildings.priority_mode must be 'corridor_aware' or 'area', got {priority_mode!r}"
+            )
+        corridor_radius_m = float(buildings_cfg.get("corridor_radius_m", 100.0))
+        if not math.isfinite(corridor_radius_m) or corridor_radius_m < 0.0:
+            raise ConfigError(
+                f"{source}: buildings.corridor_radius_m must be >= 0, got {corridor_radius_m!r}"
+            )
+        chunk_size_m = float(buildings_cfg.get("chunk_size_m", 500.0))
+        if not math.isfinite(chunk_size_m) or chunk_size_m <= 0.0:
+            raise ConfigError(
+                f"{source}: buildings.chunk_size_m must be > 0, got {chunk_size_m!r}"
+            )
+        raw_lods = buildings_cfg.get("lod_thresholds", [600, 200, 14])
+        if not isinstance(raw_lods, (list, tuple)) or len(raw_lods) != 3:
+            raise ConfigError(
+                f"{source}: buildings.lod_thresholds must be a 3-element list, got {raw_lods!r}"
+            )
+        lod_thresholds = (int(raw_lods[0]), int(raw_lods[1]), int(raw_lods[2]))
+        nulldetail_px = int(buildings_cfg.get("nulldetail_px", 6))
+        if nulldetail_px < 0:
+            raise ConfigError(
+                f"{source}: buildings.nulldetail_px must be >= 0, got {nulldetail_px!r}"
+            )
+        generate_fences = bool(buildings_cfg.get("fences", True))
+
         vegetation_max = int(vegetation_cfg.get("max_trees", 45000))
         if buildings_max is not None and buildings_max < 0:
             raise ConfigError(f"{source}: buildings.max_buildings must be >= 0, got {buildings_max}")
         if vegetation_max < 0:
             raise ConfigError(f"{source}: vegetation.max_trees must be >= 0, got {vegetation_max}")
+
+        assets_cfg = raw.get("assets") or {}
+        raw_manifest = assets_cfg.get("manifest") if isinstance(assets_cfg, dict) else None
+        if raw_manifest is None:
+            raw_manifest = raw.get("asset_manifest")
+        asset_manifest: Path | None = None
+        if raw_manifest:
+            m_path = Path(str(raw_manifest))
+            asset_manifest = (base / m_path) if not m_path.is_absolute() else m_path
 
         return cls(
             root=base,
@@ -498,7 +542,14 @@ class ProjectConfig:
             cache_dir=(base / cache_dir) if not cache_dir.is_absolute() else cache_dir,
             build_dir=(base / build_dir) if not build_dir.is_absolute() else build_dir,
             buildings_max_buildings=buildings_max,
+            buildings_priority_mode=priority_mode,
+            buildings_corridor_radius_m=corridor_radius_m,
+            buildings_chunk_size_m=chunk_size_m,
+            buildings_lod_thresholds=lod_thresholds,
+            buildings_nulldetail_px=nulldetail_px,
+            buildings_generate_fences=generate_fences,
             vegetation_max_trees=vegetation_max,
+            asset_manifest=asset_manifest,
         )
 
     # ------------------------------------------------------------------ helpers

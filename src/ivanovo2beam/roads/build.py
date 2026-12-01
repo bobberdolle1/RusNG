@@ -96,6 +96,11 @@ SPIKE_REVERSAL_DOT = -0.99
 #: (R < lateral_offset) self-fold at dot < -0.65 (e.g. -0.967 on loops).
 _OFFSET_STRIP_REVERSAL_DOT = -0.65
 
+#: Ground DecalRoad thresholds matching offset strips so SceneStaticDecalRoadManager
+#: never receives hairline (< 0.5 m) segments or sharp (dot <= -0.65) miter spikes.
+_GROUND_ROAD_MIN_SPACING_M = 0.5
+_GROUND_ROAD_REVERSAL_DOT = _OFFSET_STRIP_REVERSAL_DOT
+
 #: Default BeamNG DecalRoad spline sampling detail (0.5 avoids 2 m-node dropout).
 DECAL_ROAD_DETAIL = 0.5
 
@@ -361,6 +366,29 @@ def sanitize_road_nodes(
     return out if out.shape[0] >= 2 else np.empty((0, cols), dtype=np.float64)
 
 
+def _sanitize_road_decal_points(
+    points: np.ndarray,
+    *,
+    bridge: bool,
+    width_m: float,
+    half_width_m: float,
+) -> np.ndarray:
+    """Clean decal centerline nodes, dropping hairline stubs, sharp spikes, and self-folding micro-loops."""
+    rev_dot = SPIKE_REVERSAL_DOT if bridge else _GROUND_ROAD_REVERSAL_DOT
+    pts = sanitize_road_nodes(points, min_spacing_m=_GROUND_ROAD_MIN_SPACING_M, reversal_dot=rev_dot)
+    if pts.shape[0] < 2:
+        return pts
+    if not bridge:
+        pts = _tame_tight_bend_nodes(pts, half_width_m)
+        pts = sanitize_road_nodes(pts, min_spacing_m=_GROUND_ROAD_MIN_SPACING_M, reversal_dot=rev_dot)
+        if pts.shape[0] < 2:
+            return pts
+        closed_d = math.hypot(float(pts[-1, 0] - pts[0, 0]), float(pts[-1, 1] - pts[0, 1]))
+        if closed_d < 1.0 and _bbox_span(pts) < max(10.0, float(width_m) * 1.4):
+            return np.empty((0, pts.shape[1]), dtype=np.float64)
+    return pts
+
+
 def _sanitize_xy_points(
     points: np.ndarray,
     extra: np.ndarray | None = None,
@@ -601,7 +629,12 @@ def _prepare_road_points_3d(
     clean = _sanitize_xyz_points(pts_3d)
     max_seg = min(250.0, max(1.0, max_bbox_span_m * 0.5))
     simplified = _simplify_3d_z_aware(clean, tol_xy=0.10, tol_z=0.02, max_seg_m=max_seg)
-    return _sanitize_xyz_points(simplified)
+    return _sanitize_road_decal_points(
+        simplified,
+        bridge=False,
+        width_m=road.width_m,
+        half_width_m=road.half_width_m,
+    )
 
 
 def corridor_half_width_for(road: Road, settings: RoadSettings) -> float:
@@ -714,13 +747,12 @@ def road_to_decal_object(
             max_node_spacing_m=max_node_spacing_m,
         )
 
-    points = sanitize_road_nodes(
+    points = _sanitize_road_decal_points(
         points,
-        min_spacing_m=0.5 if road.bridge else MIN_ROAD_NODE_SPACING_M,
-        reversal_dot=SPIKE_REVERSAL_DOT,
+        bridge=bool(road.bridge),
+        width_m=road.width_m,
+        half_width_m=road.half_width_m,
     )
-    if not road.bridge:
-        points = _tame_tight_bend_nodes(points, road.half_width_m)
     arc_len = _polyline_arc_length_xy(points)
     if points.shape[0] < 2 or arc_len < 0.4:
         return None

@@ -19,6 +19,7 @@ no stage uses an unseeded random number generator.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import math
 import shutil
@@ -67,6 +68,7 @@ from ivanovo2beam.roads.build import (
     roads_to_corridors,
     sample_points_z,
     sample_surface_z,
+    sanitize_road_nodes,
 )
 from ivanovo2beam.roads.materials import write_road_materials
 from ivanovo2beam.roads.network import extract_roads, road_network_stats
@@ -178,6 +180,168 @@ class BuildResult:
         return "\n".join(lines)
 
 
+_LANDMARK_BUILDING_TAGS = frozenset(
+    {
+        "apartments",
+        "commercial",
+        "retail",
+        "industrial",
+        "warehouse",
+        "school",
+        "university",
+        "college",
+        "hospital",
+        "clinic",
+        "church",
+        "cathedral",
+        "chapel",
+        "public",
+        "civic",
+        "government",
+        "train_station",
+        "transportation",
+        "office",
+        "hotel",
+        "dormitory",
+        "kindergarten",
+        "sports_hall",
+        "stadium",
+    }
+)
+_LANDMARK_ARCHETYPES = frozenset(
+    {
+        "apartments",
+        "apartment",
+        "industrial",
+        "commercial",
+        "school",
+        "hospital",
+        "civic",
+        "church",
+    }
+)
+
+
+def _building_center_xy(b: Any) -> tuple[float, float]:
+    """Return a fast deterministic ``(x, y)`` centroid for a BuildingFootprint or stub."""
+    ring = getattr(b, "ring", None)
+    if ring is not None:
+        arr = np.asarray(ring, dtype=np.float64)
+        if arr.ndim == 2 and arr.shape[0] > 0:
+            pts = arr[:-1] if arr.shape[0] > 1 and np.array_equal(arr[0], arr[-1]) else arr
+            return (float(pts[:, 0].mean()), float(pts[:, 1].mean()))
+    xy = getattr(b, "center_xy", None)
+    if xy is not None:
+        return (float(xy[0]), float(xy[1]))
+    c = getattr(b, "centroid", None)
+    if c is not None:
+        return (float(c[0]), float(c[1]))
+    return (0.0, 0.0)
+
+
+def _filter_optional_kwargs(fn: Any, candidates: dict[str, Any]) -> dict[str, Any]:
+    """Filter keyword arguments to those accepted by ``fn`` (supports pre-merge stubs)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return {k: v for k, v in candidates.items() if v is not None}
+    return {k: v for k, v in candidates.items() if k in params and v is not None}
+
+
+def prioritize_buildings_corridor_aware(
+    buildings: Sequence[Any],
+    roads: Sequence[Any],
+    *,
+    max_buildings: int | None,
+    corridor_radius_m: float = 100.0,
+    bounds: tuple[float, float, float, float] | None = None,
+) -> list[Any]:
+    """Rank and cap buildings by landmarks + road-corridor proximity instead of area alone.
+
+    Pure area cutoffs drop 95%+ of private-sector ``house`` footprints and leave
+    rural/peri-urban roadsides empty. This deterministic ranking keeps:
+    1. Landmarks, named buildings, multi-story blocks (``>= 3`` levels),
+       civic/commercial/industrial/apartment archetypes, and large (``>= 240 m^2``) structures;
+    2. Roadside buildings inside ``corridor_radius_m`` (streetfront row within
+       ``35 m`` ahead of deeper parcels, non-sheds ahead of sheds);
+    3. Remaining interior footprints by descending area.
+    """
+    items = list(buildings)
+    if bounds is not None:
+        min_x, min_y, max_x, max_y = bounds
+        items = [
+            b
+            for b in items
+            if (c := _building_center_xy(b)) and min_x <= c[0] <= max_x and min_y <= c[1] <= max_y
+        ]
+    if max_buildings is None or len(items) <= max_buildings:
+        return items
+    if max_buildings <= 0:
+        return []
+
+    road_pts_list: list[np.ndarray] = []
+    for road in roads:
+        if not getattr(road, "drivable", True):
+            continue
+        pts = np.asarray(getattr(road, "points", ()), dtype=np.float64)
+        if pts.ndim != 2 or pts.shape[0] < 2:
+            continue
+        # Resample segments at <= 15 m so long straight highways never create distance blind spots.
+        deltas = np.diff(pts[:, :2], axis=0)
+        lens = np.hypot(deltas[:, 0], deltas[:, 1])
+        road_pts_list.append(pts[:, :2])
+        long_idx = np.flatnonzero(lens > 15.0)
+        for idx in long_idx:
+            steps = int(math.ceil(float(lens[idx]) / 15.0))
+            ts = np.linspace(0.0, 1.0, steps + 1)[1:-1]
+            interp = pts[idx : idx + 1, :2] + ts[:, None] * (pts[idx + 1 : idx + 2, :2] - pts[idx : idx + 1, :2])
+            road_pts_list.append(interp)
+
+    distances = np.full(len(items), 1e9, dtype=np.float64)
+    if road_pts_list:
+        all_road_pts = np.vstack(road_pts_list)
+        centroids = np.asarray([_building_center_xy(b) for b in items], dtype=np.float64)
+        try:
+            from scipy.spatial import cKDTree
+
+            tree = cKDTree(all_road_pts)
+            distances, _ = tree.query(centroids)
+        except Exception:  # pragma: no cover - scipy is standard in runtime
+            distances = np.full(len(items), 0.0, dtype=np.float64)
+
+    eff_radius = max(1.0, float(corridor_radius_m))
+    streetfront_m = min(35.0, eff_radius * 0.5)
+
+    def _sort_key(idx_and_b: tuple[int, Any]) -> tuple[Any, ...]:
+        idx, b = idx_and_b
+        area = float(getattr(b, "area_m2", 0.0))
+        levels = float(getattr(b, "levels", 1.0) or 1.0)
+        klass = str(getattr(b, "klass", "") or getattr(b, "archetype", "") or "").lower()
+        btag = str(getattr(b, "building_tag", "") or "").lower()
+        has_name = bool(getattr(b, "name", None))
+        is_major = (
+            klass in _LANDMARK_ARCHETYPES
+            or btag in _LANDMARK_BUILDING_TAGS
+            or levels >= 3.0
+            or area >= 240.0
+            or has_name
+        )
+        dist = float(distances[idx])
+        osm_id = int(getattr(b, "osm_id", idx))
+        if is_major:
+            return (0, 0, 0, -round(area, 2), osm_id)
+        is_shed = 1 if (klass in {"shed", "garage"} or btag in {"shed", "garage", "garages"}) else 0
+        if dist <= eff_radius:
+            band = 0 if dist <= streetfront_m else 1
+            return (1, band, is_shed, -min(round(area, 1), 300.0), round(dist, 1), osm_id)
+        return (2, is_shed, 0, -round(area, 2), osm_id)
+
+    ranked = sorted(enumerate(items), key=_sort_key)
+    return [b for _, b in ranked[:max_buildings]]
+
+
 # ---------------------------------------------------------------------------
 # Small file writers
 # ---------------------------------------------------------------------------
@@ -233,15 +397,21 @@ def _clip_ground_decal_roads_to_bounds(
             coords = list(part.coords)
             if len(coords) < 2 or part.length < 0.5:
                 continue
-            dedup: list[list[float]] = []
-            for c in coords:
-                cx, cy = round(float(c[0]), 5), round(float(c[1]), 5)
-                cz = round(float(c[2]) if len(c) >= 3 else float(raw_nodes[0][2]), 5)
-                if dedup and math.hypot(cx - dedup[-1][0], cy - dedup[-1][1]) < 0.15:
-                    continue
-                dedup.append([cx, cy, cz, width])
-            if len(dedup) < 2:
+            raw_xyz = np.asarray(
+                [
+                    [
+                        round(float(c[0]), 5),
+                        round(float(c[1]), 5),
+                        round(float(c[2]) if len(c) >= 3 else float(raw_nodes[0][2]), 5),
+                    ]
+                    for c in coords
+                ],
+                dtype=np.float64,
+            )
+            clean_xyz = sanitize_road_nodes(raw_xyz, min_spacing_m=0.5, reversal_dot=-0.65)
+            if clean_xyz.shape[0] < 2:
                 continue
+            dedup = [[float(p[0]), float(p[1]), float(p[2]), width] for p in clean_xyz]
             seg_len = sum(
                 math.hypot(dedup[i + 1][0] - dedup[i][0], dedup[i + 1][1] - dedup[i][1])
                 for i in range(len(dedup) - 1)
@@ -597,6 +767,7 @@ def build_level(
     max_decal_node_spacing_m: float = 40.0,
     max_buildings: int | None = None,
     building_simplify_m: float = 1.0,
+    asset_manifest: str | Path | None = None,
     force_download: bool = False,
 ) -> BuildResult:
     """Build a complete BeamNG level from open geodata.
@@ -707,10 +878,31 @@ def build_level(
             warnings.append(f"railway extraction failed: {exc}")
     durations["railways"] = time.perf_counter() - stage
 
+    # -- external asset manifest (optional) ---------------------------------
+    raw_manifest_path = asset_manifest if asset_manifest is not None else config.asset_manifest
+    resolved_manifest_path: Path | None = None
+    asset_manifest_obj: Any = None
+    suppressed_osm_ids: set[int] = set()
+    suppression_geoms: list[Any] = []
+    if raw_manifest_path is not None:
+        m_path = Path(raw_manifest_path)
+        if not m_path.is_absolute():
+            m_path = config.root / m_path
+        resolved_manifest_path = m_path
+        try:
+            from ivanovo2beam.assets import load_asset_manifest
+
+            asset_manifest_obj = load_asset_manifest(m_path)
+        except ImportError:
+            warnings.append("asset manifest configured but ivanovo2beam.assets module is unavailable")
+
     # -- building footprints -----------------------------------------------
     eff_max_buildings = max_buildings if max_buildings is not None else config.buildings_max_buildings
+    priority_mode = getattr(config, "buildings_priority_mode", "corridor_aware")
+    use_corridor_priority = priority_mode == "corridor_aware"
     stage = time.perf_counter()
     buildings: list[Any] = []
+    raw_buildings_for_assets: list[Any] = []
     footprint_stats: dict[str, Any] = {}
     if config.buildings_enabled:
         report(0.38, "extracting building footprints")
@@ -719,9 +911,45 @@ def build_level(
             config.projection,
             clip_bounds=clip_bounds,
             simplify_tolerance_m=building_simplify_m,
-            max_buildings=eff_max_buildings,
+            max_buildings=(None if use_corridor_priority else eff_max_buildings),
         )
+        raw_buildings_for_assets = list(buildings)
         footprint_stats = footprints.as_dict()
+        footprint_stats["total_extracted"] = len(buildings)
+        footprint_stats["priority_mode"] = priority_mode
+        if asset_manifest_obj is not None:
+            try:
+                from ivanovo2beam.assets import compute_suppression_plan
+
+                suppressed_osm_ids, suppression_geoms, _prop_rules = compute_suppression_plan(
+                    asset_manifest_obj,
+                    config.projection,
+                    footprints=raw_buildings_for_assets,
+                )
+                if suppressed_osm_ids or suppression_geoms:
+                    try:
+                        from ivanovo2beam.buildings.footprints import filter_suppressed_buildings
+
+                        buildings = filter_suppressed_buildings(
+                            buildings,
+                            suppressed_osm_ids=suppressed_osm_ids,
+                            suppression_geoms=suppression_geoms,
+                        )
+                    except ImportError:
+                        if suppressed_osm_ids:
+                            buildings = [b for b in buildings if int(b.osm_id) not in suppressed_osm_ids]
+            except Exception as exc:
+                warnings.append(f"asset suppression plan failed: {exc}")
+        if use_corridor_priority and eff_max_buildings is not None and len(buildings) > eff_max_buildings:
+            bld_bounds = (origin_x + 2.0, origin_y + 2.0, origin_x + extent - 2.0, origin_y + extent - 2.0)
+            buildings = prioritize_buildings_corridor_aware(
+                buildings,
+                roads,
+                max_buildings=eff_max_buildings,
+                corridor_radius_m=float(getattr(config, "buildings_corridor_radius_m", 100.0)),
+                bounds=bld_bounds,
+            )
+        footprint_stats["selected_buildings"] = len(buildings)
         if footprints.skipped_relations:
             warnings.append(
                 f"{footprints.skipped_relations} multipolygon buildings were skipped; "
@@ -1087,10 +1315,41 @@ def build_level(
 
     # -- buildings ---------------------------------------------------------
     stage = time.perf_counter()
-    building_stats: dict[str, Any] = {"enabled": config.buildings_enabled}
+    building_stats: dict[str, Any] = {"enabled": config.buildings_enabled, "priority_mode": priority_mode}
     if config.buildings_enabled and buildings:
         report(0.82, f"generating {len(buildings)} buildings")
+        explicit_barriers: Any = None
+        if getattr(config, "buildings_generate_fences", True):
+            try:
+                from ivanovo2beam.buildings.fences import extract_osm_barriers
+
+                explicit_barriers = extract_osm_barriers(
+                    osm_data,
+                    config.projection,
+                    clip_bounds=clip_bounds,
+                    roads=roads,
+                )
+            except ImportError:
+                explicit_barriers = None
+            except Exception as exc:
+                warnings.append(f"barrier extraction failed: {exc}")
+                explicit_barriers = None
         bld_bounds = (origin_x + 2.0, origin_y + 2.0, origin_x + extent - 2.0, origin_y + extent - 2.0)
+        optional_export_kwargs = _filter_optional_kwargs(
+            export_buildings,
+            {
+                "suppressed_osm_ids": suppressed_osm_ids or None,
+                "suppression_geoms": suppression_geoms or None,
+                "roads": roads,
+                "explicit_barriers": explicit_barriers,
+                "generate_fences": getattr(config, "buildings_generate_fences", True),
+                "chunk_size_m": float(getattr(config, "buildings_chunk_size_m", 500.0)),
+                "lod_thresholds": tuple(getattr(config, "buildings_lod_thresholds", (600, 200, 14))),
+                "nulldetail_px": int(getattr(config, "buildings_nulldetail_px", 6)),
+                "priority_selection": use_corridor_priority,
+                "generate_textures": True,
+            },
+        )
         building_objects, building_export = export_buildings(
             buildings,
             build,
@@ -1099,6 +1358,7 @@ def build_level(
             max_instances=eff_max_buildings,
             batch_chunks=True,
             terrain_bounds=bld_bounds,
+            **optional_export_kwargs,
         )
         for obj in building_objects:
             tree.add_object(("level_objects", "buildings"), obj)
@@ -1117,6 +1377,37 @@ def build_level(
         if stale_shapes.exists():
             shutil.rmtree(stale_shapes)
     durations["buildings"] = time.perf_counter() - stage
+
+    # -- external geo-pinned assets (optional) -----------------------------
+    stage = time.perf_counter()
+    asset_export_stats_obj: Any = None
+    external_asset_stats: dict[str, Any] = {
+        "enabled": asset_manifest_obj is not None,
+        "manifest": str(resolved_manifest_path) if resolved_manifest_path is not None else None,
+    }
+    if asset_manifest_obj is not None:
+        report(0.84, "exporting geo-pinned external assets")
+        try:
+            from ivanovo2beam.assets import export_external_assets
+
+            ext_objects, asset_export_stats_obj = export_external_assets(
+                asset_manifest_obj,
+                build,
+                level_id=level.id,
+                level_dir=level_dir,
+                projection=config.projection,
+                footprints=raw_buildings_for_assets,
+                cache_dir=config.cache_dir,
+            )
+            for obj in ext_objects:
+                tree.add_object(("level_objects", "external_assets"), obj)
+            if hasattr(asset_export_stats_obj, "as_dict"):
+                external_asset_stats.update(asset_export_stats_obj.as_dict())
+            else:
+                external_asset_stats["placed"] = len(ext_objects)
+        except Exception as exc:
+            warnings.append(f"external asset export failed: {exc}")
+    durations["external_assets"] = time.perf_counter() - stage
 
     # -- vegetation export -------------------------------------------------
     stage = time.perf_counter()
@@ -1259,6 +1550,13 @@ def build_level(
             level.id,
             dem_sources=[dem_path],
         )
+        if asset_export_stats_obj is not None:
+            try:
+                from ivanovo2beam.assets import augment_attribution_manifest
+
+                manifest = augment_attribution_manifest(manifest, asset_export_stats_obj)
+            except ImportError:
+                pass
         write_attribution_files(manifest, level_dir=level_dir, build_dir=config.build_dir)
     except Exception as exc:
         warnings.append(f"attribution manifest generation failed: {exc}")
@@ -1285,6 +1583,7 @@ def build_level(
         "export": export_stats,
         "footprints": footprint_stats,
         "buildings": building_stats,
+        "external_assets": external_asset_stats,
         "vegetation": veg_export_stats,
         "spawn": {
             "x": spawn_for_stats[0],

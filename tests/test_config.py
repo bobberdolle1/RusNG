@@ -311,7 +311,8 @@ class TestProjectConfig:
         assert config.level.grid.square_size_m == pytest.approx(4.0)
         assert config.level.grid.extent_m == pytest.approx(32764.0)
         assert config.buildings_enabled is True
-        assert config.buildings_max_buildings == 12000
+        assert config.buildings_max_buildings == 32000
+        assert config.buildings_priority_mode == "corridor_aware"
         assert config.vegetation_enabled is True
         assert config.vegetation_max_trees == 120000
         assert config.water_enabled is True
