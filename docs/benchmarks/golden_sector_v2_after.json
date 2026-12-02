@@ -1,0 +1,419 @@
+{
+  "timestamp_utc": "2026-12-01T18:35:45.354742+00:00",
+  "level_id": "ivanovo_golden_sector",
+  "mode": "regression",
+  "vehicle": "etk800",
+  "cold_cache": false,
+  "wall_load_to_ready_s": 0.0,
+  "fps_limit_reason": "{\"backgroundCap\":240,\"backgroundActive\":false,\"fpsCap\":0,\"windowFocused\":false,\"vr\":false,\"foregroundCap\":60,\"foregroundActive\":false,\"vsync\":false}",
+  "settings": {
+    "settings_path": "<BEAMNG_USER_DIR>\\settings\\settings.json",
+    "GraphicDisplayResolutions": "1920 1080",
+    "GraphicDisplayModes": "Borderless",
+    "GraphicDisplayRefreshRates": 144,
+    "GraphicAntialiasType": "dlss",
+    "GraphicAntialias": 4,
+    "GraphicOverallQuality": "Ultra",
+    "GraphicTerrainQuality": "High",
+    "GraphicTextureQuality": "Normal",
+    "GraphicMeshQuality": "Ultra",
+    "GraphicShadowsQuality": "High",
+    "GraphicLightingQuality": "Ultra",
+    "GraphicDynReflectionEnabled": true,
+    "GraphicDynReflectionDistance": 250,
+    "GraphicDynMirrorsDistance": 500,
+    "enableMcp": true,
+    "pref_Terrain": {
+      "lodScale": 0.75,
+      "detailScale": 1.5
+    },
+    "pref_TS": {
+      "maxDecalCount": 8000,
+      "detailAdjust": 2,
+      "skipRenderDLs": 0
+    },
+    "pref_Video_displayDevice": "D3D12",
+    "pref_Video_gpu": "NVIDIA GeForce RTX 3080",
+    "resolution_warning": "Active resolution is '1920 1080', not '2560 1440' (1440p target). Set 2560x1440 in BeamNG Display settings before final benchmark."
+  },
+  "nvidia_smi_baseline": null,
+  "static_budget": {
+    "level_id": "ivanovo_golden_sector",
+    "level_dir": "<REPO_ROOT>\\build\\levels\\ivanovo_golden_sector",
+    "zip_path": "<REPO_ROOT>\\build\\ivanovo_golden_sector.zip",
+    "zip_bytes": 48638152,
+    "zip_mib": 46.38,
+    "ter_bytes": 50331771,
+    "ter_mib": 48.0,
+    "terrain_grid_size": 4096,
+    "terrain_square_size_m": 1.0,
+    "decal_roads": 979,
+    "decal_nodes": 13797,
+    "mesh_roads": 0,
+    "forest_items": 45000,
+    "forest_types": 30,
+    "water_blocks": 119,
+    "rivers": 9,
+    "ts_statics": 323,
+    "dae_files": 47,
+    "dae_bytes": 25312065
+  },
+  "extended_static": {
+    "terrain_blocks": 1,
+    "ground_covers": 8,
+    "decal_roads_over_objects_true": 4,
+    "decal_roads_over_objects_false": 975,
+    "ground_mesh_statics": 0
+  },
+  "scene_probe": {
+    "decal_roads_over_objects_true": 4,
+    "spawn_pos": [
+      7605.0639648438,
+      -8258.87109375,
+      104.09824371338
+    ],
+    "decal_roads_missing_material": 0,
+    "road_props_count": 283,
+    "water_block_count": 119,
+    "terrain_blocks": [
+      {
+        "min": [
+          7135.880859375,
+          -11504.350585938,
+          96.040832519531
+        ],
+        "name": "theTerrain",
+        "squareSize": 1,
+        "pos": [
+          7135.880859375,
+          -11504.350585938,
+          88.04118347168
+        ],
+        "max": [
+          11231.880859375,
+          -7408.3505859375,
+          152.10542297363
+        ]
+      }
+    ],
+    "river_count": 9,
+    "ts_static_count": 334,
+    "groundcovers": [
+      {
+        "name": "gc_meadow_grass_close",
+        "maxElements": 34000
+      },
+      {
+        "name": "gc_meadow_grass_distant",
+        "maxElements": 46000
+      },
+      {
+        "name": "gc_tall_roadside_grass",
+        "maxElements": 32000
+      },
+      {
+        "name": "gc_field_grass",
+        "maxElements": 30000
+      },
+      {
+        "name": "gc_wildflowers",
+        "maxElements": 16000
+      },
+      {
+        "name": "gc_forest_undergrowth",
+        "maxElements": 32000
+      },
+      {
+        "name": "gc_low_scrub",
+        "maxElements": 10000
+      },
+      {
+        "name": "gc_3d_foliage_close",
+        "maxElements": 10000
+      }
+    ],
+    "decal_roads_total": 979,
+    "decal_roads_over_objects_false": 975,
+    "buildings_count": 36,
+    "ground_mesh_sample_boxes": {},
+    "groundcover_count": 8
+  },
+  "zfighting_and_materials": {
+    "decal_road_count": 979,
+    "decal_bias_max": 0.0049999998882413,
+    "decal_bias_min": 0.0015000000130385,
+    "over_objects_sample": [
+      {
+        "bias": 0.0020000000949949,
+        "name": "way274102985",
+        "mat": "road_asphalt_2lane",
+        "pri": 13
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way274102985_mark_1",
+        "mat": "m_line_white_discontinue",
+        "pri": 2
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way274102985_line_left",
+        "mat": "m_line_white",
+        "pri": 1
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way274102985_line_right",
+        "mat": "m_line_white",
+        "pri": 1
+      }
+    ],
+    "decal_bias_zero_count": 0
+  },
+  "surface_collision_probes": [
+    {
+      "terrain_z": 101.8948,
+      "x": 7600,
+      "ray1_minus_terrain_m": 0.002,
+      "y": -8178,
+      "ray1_hit_z": 101.8968,
+      "label": "p152_west_approach"
+    },
+    {
+      "ray2_hit_z": 100.3895,
+      "terrain_z": 100.3892,
+      "x": 7944,
+      "ray1_minus_terrain_m": 6.471,
+      "y": -8306,
+      "ray1_hit_z": 106.8602,
+      "double_layer_gap_m": 6.4707,
+      "label": "uvod_bridge_deck"
+    },
+    {
+      "terrain_z": 107.4154,
+      "x": 8348,
+      "ray1_minus_terrain_m": -0.0,
+      "y": -8464.4,
+      "ray1_hit_z": 107.4154,
+      "label": "kokhma_se_junc"
+    },
+    {
+      "terrain_z": 104.785,
+      "x": 8250,
+      "ray1_minus_terrain_m": 0.0006,
+      "y": -8420,
+      "ray1_hit_z": 104.7856,
+      "label": "open_meadow"
+    }
+  ],
+  "navgraph_probes": [
+    {
+      "label": "spawn",
+      "center": [
+        7605.1,
+        -8258.9,
+        104.1
+      ],
+      "node_count": 51,
+      "zero_z_nodes": 0,
+      "min_z": 103.07,
+      "max_z": 107.12,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "uvod_bridge",
+      "center": [
+        7944.0,
+        -8306.0,
+        109.0
+      ],
+      "node_count": 27,
+      "zero_z_nodes": 0,
+      "min_z": 103.27,
+      "max_z": 115.92,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "kokhma_junc",
+      "center": [
+        8348.0,
+        -8464.4,
+        107.5
+      ],
+      "node_count": 50,
+      "zero_z_nodes": 0,
+      "min_z": 102.58,
+      "max_z": 118.98,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    }
+  ],
+  "end_to_end_nav_path": {
+    "path_length_km": 0.818,
+    "end_label": "kokhma_junc",
+    "end_node": "way2743908071",
+    "connected": true,
+    "start_node": "way274102986_07",
+    "path_nodes": 21,
+    "start_label": "spawn"
+  },
+  "drive_legs": [
+    {
+      "leg": "p152_eastbound",
+      "reached_target": false,
+      "distance_km": 0.987,
+      "duration_s": 50.16,
+      "samples": 295,
+      "max_speed_kmh": 95.56,
+      "avg_speed_kmh": 71.04,
+      "min_vz": -1.069,
+      "max_vz": 1.575,
+      "p99_abs_vz": 1.514,
+      "peak_vz_pos": [
+        7882.1,
+        -8305.7,
+        105.5
+      ],
+      "min_z_seen": 103.37,
+      "damage_sum": 0,
+      "damage_events": []
+    },
+    {
+      "leg": "p152_westbound",
+      "reached_target": false,
+      "distance_km": 1.005,
+      "duration_s": 50.09,
+      "samples": 298,
+      "max_speed_kmh": 95.45,
+      "avg_speed_kmh": 72.64,
+      "min_vz": -1.583,
+      "max_vz": 1.019,
+      "p99_abs_vz": 1.486,
+      "peak_vz_pos": [
+        7875.5,
+        -8299.6,
+        105.1
+      ],
+      "min_z_seen": 103.37,
+      "damage_sum": 0,
+      "damage_events": []
+    }
+  ],
+  "drive_totals": {
+    "legs_count": 2,
+    "total_distance_km": 1.992,
+    "max_speed_kmh": 95.56,
+    "max_damage_sum": 0,
+    "max_abs_vz": 1.583
+  },
+  "perf_summary": {
+    "sample_count": 25,
+    "fps_avg": 136.55,
+    "fps_1pct_low": 118.96,
+    "fps_min_sampled": 119.73,
+    "frametime_avg_ms": 7.32,
+    "frametime_1pct_ms": 8.41,
+    "cpu_ms_avg": 4.64,
+    "gpu_ms_avg": 9.54,
+    "perf_render_ms_avg": 2.0,
+    "perf_shadows_ms_avg": 0.68,
+    "perf_reflections_ms_avg": 0.73,
+    "perf_post_render_ms_avg": 0.05,
+    "perf_lua_ms_avg": 1.52,
+    "perf_physics_nodes_ms_avg": 0.08,
+    "terrain_draw_calls_avg": 246.2,
+    "terrain_draw_calls_max": 286,
+    "forest_items_rendered_avg": 0.0,
+    "forest_items_rendered_max": 0,
+    "draw_calls_avg": null,
+    "draw_calls_max": null,
+    "polys_avg": null,
+    "polys_max": null,
+    "vram_peak_mib": null,
+    "vram_avg_mib": null,
+    "proc_ram_peak_mib": null,
+    "proc_private_peak_mib": null,
+    "proc_total_ram_peak_mib": null,
+    "pass_60fps_target": true
+  },
+  "stabilization": null,
+  "log_metrics": {
+    "world_ready_s": 40.6187,
+    "load_stages_s": {
+      "engine.loading.stage.Terrain::TerrainBlock": {
+        "count": 1,
+        "seconds": 6.887
+      },
+      "engine.loading.stage.Environment::ScatterSky": {
+        "count": 1,
+        "seconds": 0.041
+      },
+      "engine.loading.stage.Environment::WaterBlock": {
+        "count": 119,
+        "seconds": 0.012
+      },
+      "engine.loading.stage.Environment::GroundCover": {
+        "count": 8,
+        "seconds": 0.09
+      },
+      "engine.loading.stage.Forest::Forest": {
+        "count": 1,
+        "seconds": 0.809
+      },
+      "engine.loading.stage.Meshes::TSStatic": {
+        "count": 323,
+        "seconds": 3.077
+      },
+      "engine.loading.stage.Roads::DecalRoad": {
+        "count": 979,
+        "seconds": 0.117
+      }
+    },
+    "forest_items_loaded": 45000,
+    "forest_types_loaded": 30,
+    "static_collision_verts": 924152,
+    "static_collision_tris": 1242265,
+    "static_collision_mb": 50.84,
+    "physics_instances": 48016,
+    "physics_memory_mb": 42.65,
+    "free_ram_at_spawn_gb": 17.252,
+    "total_error_lines": 269,
+    "total_warning_lines": 84,
+    "stock_error_lines": 269,
+    "level_error_lines": 0,
+    "decal_road_batch_errors": 0,
+    "level_error_samples": [],
+    "level_warning_samples": [],
+    "signal_hits": {}
+  },
+  "screenshots_captured": [
+    "ivanovo_golden_sector_regression_view1_p152_kokhma_junc.png",
+    "ivanovo_golden_sector_regression_view2_uvod_bridge.png",
+    "ivanovo_golden_sector_regression_view4_tjunc_closeup.png",
+    "ivanovo_golden_sector_regression_spawn_road.png",
+    "ivanovo_golden_sector_regression_corridor_aerial.png"
+  ]
+}

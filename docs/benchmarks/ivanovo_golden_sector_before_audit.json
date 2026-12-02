@@ -1,0 +1,346 @@
+{
+  "timestamp_utc": "2026-12-01T12:51:16.579207+00:00",
+  "level_id": "ivanovo_golden_sector",
+  "mode": "offline-audit",
+  "static_budget": {
+    "level_id": "ivanovo_golden_sector",
+    "level_dir": "<REPO_ROOT>\\build\\levels\\ivanovo_golden_sector",
+    "zip_path": "<REPO_ROOT>\\build\\ivanovo_golden_sector.zip",
+    "zip_bytes": 37623296,
+    "zip_mib": 35.88,
+    "ter_bytes": 50331771,
+    "ter_mib": 48.0,
+    "terrain_grid_size": 4096,
+    "terrain_square_size_m": 1.0,
+    "decal_roads": 979,
+    "decal_nodes": 13827,
+    "mesh_roads": 0,
+    "forest_items": 45000,
+    "forest_types": 30,
+    "water_blocks": 119,
+    "rivers": 9,
+    "ts_statics": 310,
+    "dae_files": 34,
+    "dae_bytes": 3684252
+  },
+  "extended_static": {
+    "terrain_blocks": 1,
+    "ground_covers": 8,
+    "decal_roads_over_objects_true": 4,
+    "decal_roads_over_objects_false": 975,
+    "ground_mesh_statics": 0
+  },
+  "coverage_audit": {
+    "level_id": "ivanovo_golden_sector",
+    "materials": {
+      "present": true,
+      "count": 15,
+      "bytes": 12480,
+      "keys": [
+        "bld_brick_industrial",
+        "bld_brick_khrushchevka",
+        "bld_brick_residential",
+        "bld_concrete_panel",
+        "bld_plaster_civic",
+        "bld_roof_metal",
+        "bld_roof_metal_green",
+        "bld_roof_metal_red",
+        "bld_roof_slate",
+        "bld_roof_tar",
+        "bld_wood_blue",
+        "bld_wood_ochre",
+        "bld_wood_sage",
+        "bld_wood_shed",
+        "bld_wood_wall"
+      ]
+    },
+    "building_dae_count": 23,
+    "landmark_dae_count": 0,
+    "building_dae_mib": 2.99,
+    "total_visual_tris": 26524,
+    "total_colmesh_tris": 15142,
+    "chunks_with_colmesh": 23,
+    "dae_parse_errors": 0,
+    "used_materials": [
+      "bld_brick_industrial",
+      "bld_brick_khrushchevka",
+      "bld_brick_residential",
+      "bld_concrete_panel",
+      "bld_plaster_civic",
+      "bld_roof_metal",
+      "bld_roof_metal_green",
+      "bld_roof_metal_red",
+      "bld_roof_slate",
+      "bld_roof_tar",
+      "bld_wood_blue",
+      "bld_wood_ochre",
+      "bld_wood_sage",
+      "bld_wood_shed",
+      "bld_wood_wall"
+    ],
+    "lod_nodes": [
+      "nulldetail6"
+    ],
+    "ts_static_building_items": 23,
+    "ts_static_collision_types": {
+      "Collision Mesh": 23
+    },
+    "provenance": {},
+    "zone_coverage": {
+      "golden_sector_private": {
+        "focus_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "audit_radius_m": 250.0,
+        "nearby_chunks": 3,
+        "nearby_visual_tris": 10288,
+        "nearby_colmesh_tris": 5763,
+        "chunks": [
+          {
+            "dae": "chunk_11_-12.dae",
+            "dist_m": 279.4,
+            "collisionType": "Collision Mesh",
+            "bytes": 431581,
+            "visual_tris": 3828,
+            "colmesh_tris": 2144
+          },
+          {
+            "dae": "chunk_11_-11.dae",
+            "dist_m": 512.5,
+            "collisionType": "Collision Mesh",
+            "bytes": 506117,
+            "visual_tris": 4522,
+            "colmesh_tris": 2520
+          },
+          {
+            "dae": "chunk_12_-12.dae",
+            "dist_m": 677.9,
+            "collisionType": "Collision Mesh",
+            "bytes": 218722,
+            "visual_tris": 1938,
+            "colmesh_tris": 1099
+          }
+        ]
+      }
+    },
+    "osm_coverage": {
+      "available": true,
+      "pbf_file": "ivanovo_oblast-latest.osm.pbf",
+      "osm_buildings_extracted": 1444,
+      "osm_buildings_in_terrain_bounds": 1443,
+      "config_max_buildings": null,
+      "estimated_selected_buildings": 1443,
+      "coverage_pct": 100.0,
+      "class_distribution": {
+        "house": 946,
+        "yes": 400,
+        "commercial": 43,
+        "apartments": 25,
+        "garage": 15,
+        "school": 5,
+        "church": 3,
+        "shed": 3,
+        "industrial": 2,
+        "hospital": 1
+      },
+      "zones": {
+        "golden_sector_private": {
+          "zone_bounds": [
+            8500.0,
+            -8500.0,
+            9000.0,
+            -8000.0
+          ],
+          "radius_m": 250.0,
+          "osm_buildings_in_zone": 198,
+          "by_class": {
+            "house": 140,
+            "yes": 58
+          }
+        },
+        "ivanovo_multistory": {
+          "zone_bounds": [
+            1000.0,
+            -1000.0,
+            1500.0,
+            -500.0
+          ],
+          "radius_m": 250.0,
+          "osm_buildings_in_zone": 0,
+          "by_class": {}
+        },
+        "shuya_historic_lowrise": {
+          "zone_bounds": [
+            24500.0,
+            -16500.0,
+            25000.0,
+            -16000.0
+          ],
+          "radius_m": 250.0,
+          "osm_buildings_in_zone": 0,
+          "by_class": {}
+        },
+        "industrial_textile_warehouse": {
+          "zone_bounds": [
+            -1000.0,
+            1000.0,
+            -500.0,
+            1500.0
+          ],
+          "radius_m": 250.0,
+          "osm_buildings_in_zone": 0,
+          "by_class": {}
+        }
+      }
+    }
+  },
+  "camera_poses": {
+    "golden_sector_private": [
+      {
+        "pose_id": "driver_eye_fwd",
+        "kind": "driver_eye",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 1.35,
+        "target_xy": [
+          8746.663243946889,
+          -8402.231873820061
+        ],
+        "target_z_offset": 1.35,
+        "fov": 65.0,
+        "heading_deg": 234.1
+      },
+      {
+        "pose_id": "driver_eye_rev",
+        "kind": "driver_eye",
+        "cam_xy": [
+          8761.322552865284,
+          -8381.980832808917
+        ],
+        "cam_z_offset": 1.35,
+        "target_xy": [
+          8793.573032485752,
+          -8337.428542584397
+        ],
+        "target_z_offset": 1.35,
+        "fov": 65.0,
+        "heading_deg": 54.10000000000002
+      },
+      {
+        "pose_id": "sidewalk",
+        "kind": "sidewalk",
+        "cam_xy": [
+          8772.631026930452,
+          -8359.346233819384
+        ],
+        "cam_z_offset": 1.7,
+        "target_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "target_z_offset": 2.5,
+        "fov": 62.0,
+        "heading_deg": 194.8570155926138
+      },
+      {
+        "pose_id": "facade_closeup",
+        "kind": "facade_closeup",
+        "cam_xy": [
+          8766.984511694138,
+          -8367.389030011618
+        ],
+        "cam_z_offset": 2.08,
+        "target_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "target_z_offset": 2.08,
+        "fov": 52.0,
+        "heading_deg": 194.85701559261366
+      },
+      {
+        "pose_id": "aerial_oblique",
+        "kind": "aerial",
+        "cam_xy": [
+          8852.042558470694,
+          -8344.825150058086
+        ],
+        "cam_z_offset": 75.0,
+        "target_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "target_z_offset": 2.0,
+        "fov": 62.0,
+        "heading_deg": 194.85701559261366
+      },
+      {
+        "pose_id": "heading_000",
+        "kind": "multi_heading",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 2.2,
+        "target_xy": [
+          8818.05,
+          -8365.78
+        ],
+        "target_z_offset": 2.2,
+        "fov": 65.0,
+        "heading_deg": 0.0
+      },
+      {
+        "pose_id": "heading_090",
+        "kind": "multi_heading",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 2.2,
+        "target_xy": [
+          8773.05,
+          -8320.78
+        ],
+        "target_z_offset": 2.2,
+        "fov": 65.0,
+        "heading_deg": 90.0
+      },
+      {
+        "pose_id": "heading_180",
+        "kind": "multi_heading",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 2.2,
+        "target_xy": [
+          8728.05,
+          -8365.78
+        ],
+        "target_z_offset": 2.2,
+        "fov": 65.0,
+        "heading_deg": 180.0
+      },
+      {
+        "pose_id": "heading_270",
+        "kind": "multi_heading",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 2.2,
+        "target_xy": [
+          8773.05,
+          -8410.78
+        ],
+        "target_z_offset": 2.2,
+        "fov": 65.0,
+        "heading_deg": 270.0
+      }
+    ]
+  }
+}

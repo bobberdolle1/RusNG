@@ -53,3 +53,7 @@ desktop.ini
 # External third-party assets & local manifests (never commit proprietary files)
 assets_external/
 assets_external/**
+
+# Raw uncompressed screenshot dumps (keep curated compressed gallery in git)
+docs/benchmarks/screenshots/before/
+docs/benchmarks/screenshots/after/

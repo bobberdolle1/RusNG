@@ -1,0 +1,2211 @@
+{
+  "timestamp_utc": "2026-12-01T16:37:40.494313+00:00",
+  "level_id": "ivanovo_shuya_v2",
+  "mode": "zones-live",
+  "phase": "before",
+  "vehicle": "etk800",
+  "cold_cache": false,
+  "wall_load_to_ready_s": 0.0,
+  "fps_limit_reason": "{\"backgroundCap\":240,\"backgroundActive\":false,\"fpsCap\":0,\"windowFocused\":false,\"vr\":false,\"foregroundCap\":60,\"foregroundActive\":false,\"vsync\":false}",
+  "settings": {
+    "settings_path": "<BEAMNG_USER_DIR>\\settings\\settings.json",
+    "GraphicDisplayResolutions": "1920 1080",
+    "GraphicDisplayModes": "Borderless",
+    "GraphicDisplayRefreshRates": 144,
+    "GraphicAntialiasType": "dlss",
+    "GraphicAntialias": 4,
+    "GraphicOverallQuality": "Ultra",
+    "GraphicTerrainQuality": "High",
+    "GraphicTextureQuality": "Normal",
+    "GraphicMeshQuality": "Ultra",
+    "GraphicShadowsQuality": "High",
+    "GraphicLightingQuality": "Ultra",
+    "GraphicDynReflectionEnabled": true,
+    "GraphicDynReflectionDistance": 250,
+    "GraphicDynMirrorsDistance": 500,
+    "enableMcp": true,
+    "pref_Terrain": {
+      "lodScale": 0.75,
+      "detailScale": 1.5
+    },
+    "pref_TS": {
+      "maxDecalCount": 8000,
+      "detailAdjust": 2,
+      "skipRenderDLs": 0
+    },
+    "pref_Video_displayDevice": "D3D12",
+    "pref_Video_gpu": "NVIDIA GeForce RTX 3080",
+    "resolution_warning": "Active resolution is '1920 1080', not '2560 1440' (1440p target). Set 2560x1440 in BeamNG Display settings before final benchmark."
+  },
+  "nvidia_smi_baseline": null,
+  "static_budget": {
+    "level_id": "ivanovo_shuya_v2",
+    "level_dir": "<REPO_ROOT>\\build\\levels\\ivanovo_shuya_v2",
+    "zip_path": "<REPO_ROOT>\\build\\ivanovo_shuya_v2.zip",
+    "zip_bytes": 168044159,
+    "zip_mib": 160.26,
+    "ter_bytes": 201326715,
+    "ter_mib": 192.0,
+    "terrain_grid_size": 8192,
+    "terrain_square_size_m": 4.0,
+    "decal_roads": 40601,
+    "decal_nodes": 452396,
+    "mesh_roads": 0,
+    "forest_items": 120000,
+    "forest_types": 32,
+    "water_blocks": 1859,
+    "rivers": 157,
+    "ts_statics": 12464,
+    "dae_files": 1030,
+    "dae_bytes": 68130208
+  },
+  "extended_static": {
+    "terrain_blocks": 1,
+    "ground_covers": 8,
+    "decal_roads_over_objects_true": 235,
+    "decal_roads_over_objects_false": 40366,
+    "ground_mesh_statics": 0
+  },
+  "coverage_audit": {
+    "level_id": "ivanovo_shuya_v2",
+    "materials": {
+      "present": true,
+      "count": 15,
+      "bytes": 12480,
+      "keys": [
+        "bld_brick_industrial",
+        "bld_brick_khrushchevka",
+        "bld_brick_residential",
+        "bld_concrete_panel",
+        "bld_plaster_civic",
+        "bld_roof_metal",
+        "bld_roof_metal_green",
+        "bld_roof_metal_red",
+        "bld_roof_slate",
+        "bld_roof_tar",
+        "bld_wood_blue",
+        "bld_wood_ochre",
+        "bld_wood_sage",
+        "bld_wood_shed",
+        "bld_wood_wall"
+      ]
+    },
+    "building_dae_count": 457,
+    "landmark_dae_count": 0,
+    "building_dae_mib": 32.74,
+    "total_visual_tris": 277998,
+    "total_colmesh_tris": 177479,
+    "chunks_with_colmesh": 457,
+    "dae_parse_errors": 0,
+    "used_materials": [
+      "bld_brick_industrial",
+      "bld_brick_khrushchevka",
+      "bld_brick_residential",
+      "bld_concrete_panel",
+      "bld_plaster_civic",
+      "bld_roof_metal",
+      "bld_roof_metal_green",
+      "bld_roof_metal_red",
+      "bld_roof_slate",
+      "bld_roof_tar",
+      "bld_wood_blue",
+      "bld_wood_ochre",
+      "bld_wood_sage",
+      "bld_wood_shed",
+      "bld_wood_wall"
+    ],
+    "lod_nodes": [
+      "nulldetail6"
+    ],
+    "ts_static_building_items": 457,
+    "ts_static_collision_types": {
+      "Collision Mesh": 457
+    },
+    "provenance": {},
+    "zone_coverage": {
+      "golden_sector_private": {
+        "focus_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "audit_radius_m": 250.0,
+        "nearby_chunks": 3,
+        "nearby_visual_tris": 568,
+        "nearby_colmesh_tris": 334,
+        "chunks": [
+          {
+            "dae": "chunk_11_-12.dae",
+            "dist_m": 279.4,
+            "collisionType": "Collision Mesh",
+            "bytes": 25120,
+            "visual_tris": 110,
+            "colmesh_tris": 66
+          },
+          {
+            "dae": "chunk_11_-11.dae",
+            "dist_m": 512.5,
+            "collisionType": "Collision Mesh",
+            "bytes": 14992,
+            "visual_tris": 54,
+            "colmesh_tris": 30
+          },
+          {
+            "dae": "chunk_12_-12.dae",
+            "dist_m": 677.9,
+            "collisionType": "Collision Mesh",
+            "bytes": 51405,
+            "visual_tris": 404,
+            "colmesh_tris": 238
+          }
+        ]
+      },
+      "ivanovo_multistory": {
+        "focus_xy": [
+          1363.88,
+          -722.59
+        ],
+        "audit_radius_m": 250.0,
+        "nearby_chunks": 4,
+        "nearby_visual_tris": 11280,
+        "nearby_colmesh_tris": 7299,
+        "chunks": [
+          {
+            "dae": "chunk_1_-1.dae",
+            "dist_m": 421.8,
+            "collisionType": "Collision Mesh",
+            "bytes": 392927,
+            "visual_tris": 3476,
+            "colmesh_tris": 2310
+          },
+          {
+            "dae": "chunk_1_-2.dae",
+            "dist_m": 468.0,
+            "collisionType": "Collision Mesh",
+            "bytes": 215277,
+            "visual_tris": 1890,
+            "colmesh_tris": 1213
+          },
+          {
+            "dae": "chunk_2_-1.dae",
+            "dist_m": 618.1,
+            "collisionType": "Collision Mesh",
+            "bytes": 366971,
+            "visual_tris": 3228,
+            "colmesh_tris": 2071
+          },
+          {
+            "dae": "chunk_2_-2.dae",
+            "dist_m": 650.5,
+            "collisionType": "Collision Mesh",
+            "bytes": 300188,
+            "visual_tris": 2686,
+            "colmesh_tris": 1705
+          }
+        ]
+      },
+      "shuya_historic_lowrise": {
+        "focus_xy": [
+          24811.84,
+          -16258.66
+        ],
+        "audit_radius_m": 250.0,
+        "nearby_chunks": 4,
+        "nearby_visual_tris": 9304,
+        "nearby_colmesh_tris": 5585,
+        "chunks": [
+          {
+            "dae": "chunk_33_-22.dae",
+            "dist_m": 340.5,
+            "collisionType": "Collision Mesh",
+            "bytes": 339992,
+            "visual_tris": 2998,
+            "colmesh_tris": 1797
+          },
+          {
+            "dae": "chunk_32_-22.dae",
+            "dist_m": 456.8,
+            "collisionType": "Collision Mesh",
+            "bytes": 254472,
+            "visual_tris": 2278,
+            "colmesh_tris": 1320
+          },
+          {
+            "dae": "chunk_33_-23.dae",
+            "dist_m": 691.3,
+            "collisionType": "Collision Mesh",
+            "bytes": 266320,
+            "visual_tris": 2336,
+            "colmesh_tris": 1412
+          },
+          {
+            "dae": "chunk_32_-23.dae",
+            "dist_m": 755.4,
+            "collisionType": "Collision Mesh",
+            "bytes": 192098,
+            "visual_tris": 1692,
+            "colmesh_tris": 1056
+          }
+        ]
+      },
+      "industrial_textile_warehouse": {
+        "focus_xy": [
+          -607.9,
+          1377.4
+        ],
+        "audit_radius_m": 250.0,
+        "nearby_chunks": 4,
+        "nearby_visual_tris": 11280,
+        "nearby_colmesh_tris": 7043,
+        "chunks": [
+          {
+            "dae": "chunk_-1_1.dae",
+            "dist_m": 343.4,
+            "collisionType": "Collision Mesh",
+            "bytes": 326940,
+            "visual_tris": 2948,
+            "colmesh_tris": 1827
+          },
+          {
+            "dae": "chunk_-1_2.dae",
+            "dist_m": 549.4,
+            "collisionType": "Collision Mesh",
+            "bytes": 345875,
+            "visual_tris": 3152,
+            "colmesh_tris": 1999
+          },
+          {
+            "dae": "chunk_-2_1.dae",
+            "dist_m": 575.4,
+            "collisionType": "Collision Mesh",
+            "bytes": 320860,
+            "visual_tris": 2880,
+            "colmesh_tris": 1812
+          },
+          {
+            "dae": "chunk_-2_2.dae",
+            "dist_m": 717.6,
+            "collisionType": "Collision Mesh",
+            "bytes": 257849,
+            "visual_tris": 2300,
+            "colmesh_tris": 1405
+          }
+        ]
+      }
+    },
+    "osm_coverage": {
+      "available": false,
+      "reason": "skipped (pass --with-osm)"
+    }
+  },
+  "scene_probe": {
+    "decal_roads_over_objects_true": 235,
+    "spawn_pos": [
+      4125.3745117188,
+      -5043.2016601562,
+      124.59928131104
+    ],
+    "decal_roads_missing_material": 0,
+    "road_props_count": 11772,
+    "water_block_count": 1859,
+    "terrain_blocks": [
+      {
+        "min": [
+          -4484.5693359375,
+          -24791.427734375,
+          81.500335693359
+        ],
+        "name": "theTerrain",
+        "squareSize": 4,
+        "pos": [
+          -4484.5693359375,
+          -24791.427734375,
+          73.5
+        ],
+        "max": [
+          28283.4296875,
+          7976.572265625,
+          173.22723388672
+        ]
+      }
+    ],
+    "river_count": 157,
+    "ts_static_count": 12475,
+    "groundcovers": [
+      {
+        "name": "gc_meadow_grass_close",
+        "maxElements": 34000
+      },
+      {
+        "name": "gc_meadow_grass_distant",
+        "maxElements": 46000
+      },
+      {
+        "name": "gc_tall_roadside_grass",
+        "maxElements": 32000
+      },
+      {
+        "name": "gc_field_grass",
+        "maxElements": 30000
+      },
+      {
+        "name": "gc_wildflowers",
+        "maxElements": 16000
+      },
+      {
+        "name": "gc_forest_undergrowth",
+        "maxElements": 32000
+      },
+      {
+        "name": "gc_low_scrub",
+        "maxElements": 10000
+      },
+      {
+        "name": "gc_3d_foliage_close",
+        "maxElements": 10000
+      }
+    ],
+    "decal_roads_total": 40601,
+    "decal_roads_over_objects_false": 40366,
+    "buildings_count": 457,
+    "ground_mesh_sample_boxes": {},
+    "groundcover_count": 8
+  },
+  "zfighting_and_materials": {
+    "decal_road_count": 40601,
+    "decal_bias_max": 0.0049999998882413,
+    "decal_bias_min": 0.0015000000130385,
+    "over_objects_sample": [
+      {
+        "bias": 0.0020000000949949,
+        "name": "way488516208_0",
+        "mat": "road_asphalt_2lane",
+        "pri": 12
+      },
+      {
+        "bias": 0.0020000000949949,
+        "name": "way488516208_1",
+        "mat": "road_asphalt_2lane",
+        "pri": 12
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way488516208_0_mark_1",
+        "mat": "m_line_white_discontinue",
+        "pri": 2
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way488516208_0_mark_2",
+        "mat": "m_line_white_discontinue",
+        "pri": 2
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way488516208_0_line_left",
+        "mat": "m_line_white",
+        "pri": 1
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way488516208_0_line_right",
+        "mat": "m_line_white",
+        "pri": 1
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way488516208_1_mark_1",
+        "mat": "m_line_white_discontinue",
+        "pri": 2
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way488516208_1_mark_2",
+        "mat": "m_line_white_discontinue",
+        "pri": 2
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way488516208_1_line_left",
+        "mat": "m_line_white",
+        "pri": 1
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way488516208_1_line_right",
+        "mat": "m_line_white",
+        "pri": 1
+      },
+      {
+        "bias": 0.0020000000949949,
+        "name": "way744360222",
+        "mat": "road_asphalt_2lane",
+        "pri": 12
+      },
+      {
+        "bias": 0.0049999998882413,
+        "name": "way744360222_mark_1",
+        "mat": "m_line_white_discontinue",
+        "pri": 2
+      }
+    ],
+    "decal_bias_zero_count": 0
+  },
+  "surface_collision_probes": [
+    {
+      "terrain_z": 124.4005,
+      "x": 4125.3745117188,
+      "ray1_minus_terrain_m": -0.0,
+      "y": -5043.2016601562,
+      "ray1_hit_z": 124.4005,
+      "label": "spawn_road"
+    },
+    {
+      "terrain_z": 131.2733,
+      "x": 4198.3591060219,
+      "ray1_minus_terrain_m": -0.0049,
+      "y": -821.31272375747,
+      "ray1_hit_z": 131.2684,
+      "label": "ivanovo_exit"
+    },
+    {
+      "terrain_z": 115.4948,
+      "x": 6198.619140625,
+      "ray1_minus_terrain_m": -0.0,
+      "y": -6718.4501953125,
+      "ray1_hit_z": 115.4948,
+      "label": "kokhma_west"
+    },
+    {
+      "terrain_z": 127.8813,
+      "x": 7944.2079476531,
+      "ray1_minus_terrain_m": 0.0051,
+      "y": -6225.0828317115,
+      "ray1_hit_z": 127.8865,
+      "label": "uvod_bridge"
+    },
+    {
+      "terrain_z": 127.289,
+      "x": 8347.4526367188,
+      "ray1_minus_terrain_m": -0.0,
+      "y": -6814.4514160156,
+      "ray1_hit_z": 127.289,
+      "label": "kokhma_junc"
+    },
+    {
+      "terrain_z": 113.491,
+      "x": 11487.280736832,
+      "ray1_minus_terrain_m": 0.0,
+      "y": -10159.044126318,
+      "ray1_hit_z": 113.491,
+      "label": "corridor_11km"
+    },
+    {
+      "terrain_z": 123.6614,
+      "x": 15030.11328125,
+      "ray1_minus_terrain_m": -0.0001,
+      "y": -20434.384765625,
+      "ray1_hit_z": 123.6612,
+      "label": "corridor_15km"
+    },
+    {
+      "terrain_z": 143.5007,
+      "x": 4045.3745117188,
+      "ray1_minus_terrain_m": 0.0002,
+      "y": -5163.2016601562,
+      "ray1_hit_z": 143.5009,
+      "label": "offroad_south"
+    },
+    {
+      "terrain_z": 123.8687,
+      "x": 4475.3745117188,
+      "ray1_minus_terrain_m": -0.0006,
+      "y": -4693.2016601562,
+      "ray1_hit_z": 123.8682,
+      "label": "offroad_far"
+    }
+  ],
+  "navgraph_probes": [
+    {
+      "label": "spawn",
+      "center": [
+        4125.4,
+        -5043.2,
+        124.6
+      ],
+      "node_count": 56,
+      "zero_z_nodes": 0,
+      "min_z": 121.53,
+      "max_z": 126.0,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "ivanovo_exit",
+      "center": [
+        4198.4,
+        -821.3,
+        131.3
+      ],
+      "node_count": 112,
+      "zero_z_nodes": 0,
+      "min_z": 128.64,
+      "max_z": 132.43,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "kokhma_west",
+      "center": [
+        6198.6,
+        -6718.5,
+        115.5
+      ],
+      "node_count": 100,
+      "zero_z_nodes": 0,
+      "min_z": 109.5,
+      "max_z": 122.92,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "uvod_bridge",
+      "center": [
+        7944.2,
+        -6225.1,
+        127.8
+      ],
+      "node_count": 68,
+      "zero_z_nodes": 0,
+      "min_z": 126.99,
+      "max_z": 128.91,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "kokhma_junc",
+      "center": [
+        8347.5,
+        -6814.5,
+        127.3
+      ],
+      "node_count": 134,
+      "zero_z_nodes": 0,
+      "min_z": 126.12,
+      "max_z": 133.42,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "corridor_11km",
+      "center": [
+        11487.3,
+        -10159.0,
+        113.5
+      ],
+      "node_count": 54,
+      "zero_z_nodes": 0,
+      "min_z": 112.74,
+      "max_z": 126.23,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "corridor_15km",
+      "center": [
+        15030.1,
+        -20434.4,
+        123.7
+      ],
+      "node_count": 4,
+      "zero_z_nodes": 0,
+      "min_z": 123.66,
+      "max_z": 124.33,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "corridor_18km",
+      "center": [
+        18497.2,
+        147.4,
+        103.7
+      ],
+      "node_count": 15,
+      "zero_z_nodes": 0,
+      "min_z": 98.6,
+      "max_z": 105.71,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "shuya_approach",
+      "center": [
+        21799.8,
+        -18714.9,
+        109.5
+      ],
+      "node_count": 45,
+      "zero_z_nodes": 0,
+      "min_z": 107.39,
+      "max_z": 117.0,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    },
+    {
+      "label": "shuya_city",
+      "center": [
+        23707.7,
+        -14574.6,
+        106.8
+      ],
+      "node_count": 18,
+      "zero_z_nodes": 0,
+      "min_z": 105.29,
+      "max_z": 107.57,
+      "raw_keys": [
+        "closestRoad",
+        "nodeCount",
+        "nodes",
+        "center",
+        "linkCount",
+        "returned",
+        "bbox"
+      ]
+    }
+  ],
+  "end_to_end_nav_path": {
+    "path_length_km": 25.225,
+    "end_label": "shuya_city",
+    "end_node": "way56026815_012",
+    "connected": true,
+    "start_node": "way48328464241",
+    "path_nodes": 487,
+    "start_label": "spawn"
+  },
+  "arch_zones": {
+    "golden_sector_private": {
+      "label": "Zone 1: Golden Sector Private Sector (Kokhma SE)",
+      "category": "private_sector",
+      "focus_xy": [
+        8745.72,
+        -8373.03
+      ],
+      "road_xy": [
+        8773.05,
+        -8365.78
+      ],
+      "poses": [
+        {
+          "pose_id": "driver_eye_fwd",
+          "kind": "driver_eye",
+          "cam_pos": [
+            8773.05,
+            -8365.78,
+            129.08
+          ],
+          "target_pos": [
+            8746.66,
+            -8402.23,
+            129.08
+          ],
+          "fov": 65.0,
+          "screenshot": "golden_sector_private_driver_eye_fwd.png"
+        },
+        {
+          "pose_id": "driver_eye_rev",
+          "kind": "driver_eye",
+          "cam_pos": [
+            8761.32,
+            -8381.98,
+            129.06
+          ],
+          "target_pos": [
+            8793.57,
+            -8337.43,
+            129.35
+          ],
+          "fov": 65.0,
+          "screenshot": "golden_sector_private_driver_eye_rev.png"
+        },
+        {
+          "pose_id": "sidewalk",
+          "kind": "sidewalk",
+          "cam_pos": [
+            8772.63,
+            -8359.35,
+            129.38
+          ],
+          "target_pos": [
+            8745.72,
+            -8373.03,
+            129.76
+          ],
+          "fov": 62.0,
+          "screenshot": "golden_sector_private_sidewalk.png"
+        },
+        {
+          "pose_id": "facade_closeup",
+          "kind": "facade_closeup",
+          "cam_pos": [
+            8766.98,
+            -8367.39,
+            129.77
+          ],
+          "target_pos": [
+            8745.72,
+            -8373.03,
+            129.34
+          ],
+          "fov": 52.0,
+          "screenshot": "golden_sector_private_facade_closeup.png"
+        },
+        {
+          "pose_id": "aerial_oblique",
+          "kind": "aerial",
+          "cam_pos": [
+            8852.04,
+            -8344.83,
+            203.36
+          ],
+          "target_pos": [
+            8745.72,
+            -8373.03,
+            129.26
+          ],
+          "fov": 62.0,
+          "screenshot": "golden_sector_private_aerial_oblique.png"
+        },
+        {
+          "pose_id": "heading_000",
+          "kind": "multi_heading",
+          "cam_pos": [
+            8773.05,
+            -8365.78,
+            129.93
+          ],
+          "target_pos": [
+            8818.05,
+            -8365.78,
+            130.6
+          ],
+          "fov": 65.0,
+          "screenshot": "golden_sector_private_heading_000.png"
+        },
+        {
+          "pose_id": "heading_090",
+          "kind": "multi_heading",
+          "cam_pos": [
+            8773.05,
+            -8365.78,
+            129.93
+          ],
+          "target_pos": [
+            8773.05,
+            -8320.78,
+            130.14
+          ],
+          "fov": 65.0,
+          "screenshot": "golden_sector_private_heading_090.png"
+        },
+        {
+          "pose_id": "heading_180",
+          "kind": "multi_heading",
+          "cam_pos": [
+            8773.05,
+            -8365.78,
+            129.93
+          ],
+          "target_pos": [
+            8728.05,
+            -8365.78,
+            128.96
+          ],
+          "fov": 65.0,
+          "screenshot": "golden_sector_private_heading_180.png"
+        },
+        {
+          "pose_id": "heading_270",
+          "kind": "multi_heading",
+          "cam_pos": [
+            8773.05,
+            -8365.78,
+            129.93
+          ],
+          "target_pos": [
+            8773.05,
+            -8410.78,
+            130.32
+          ],
+          "fov": 65.0,
+          "screenshot": "golden_sector_private_heading_270.png"
+        }
+      ],
+      "perf_summary": {
+        "sample_count": 9,
+        "fps_avg": 185.45,
+        "fps_1pct_low": 140.82,
+        "fps_min_sampled": 118.73,
+        "frametime_avg_ms": 5.39,
+        "frametime_1pct_ms": 7.1,
+        "cpu_ms_avg": 5.26,
+        "gpu_ms_avg": 4.23,
+        "perf_render_ms_avg": 3.48,
+        "perf_shadows_ms_avg": 0.44,
+        "perf_reflections_ms_avg": 0.07,
+        "perf_post_render_ms_avg": 0.0,
+        "perf_lua_ms_avg": 6.71,
+        "perf_physics_nodes_ms_avg": 0.18,
+        "terrain_draw_calls_avg": 181.8,
+        "terrain_draw_calls_max": 194,
+        "forest_items_rendered_avg": 0.0,
+        "forest_items_rendered_max": 0,
+        "draw_calls_avg": null,
+        "draw_calls_max": null,
+        "polys_avg": null,
+        "polys_max": null,
+        "vram_peak_mib": null,
+        "vram_avg_mib": null,
+        "proc_ram_peak_mib": null,
+        "proc_private_peak_mib": null,
+        "proc_total_ram_peak_mib": null,
+        "pass_60fps_target": true
+      },
+      "frame_dt_stats": {
+        "frames_total": 3355,
+        "frametime_avg_ms": 5.48,
+        "frametime_min_ms": 4.31,
+        "frametime_p50_ms": 5.06,
+        "frametime_p90_ms": 7.01,
+        "frametime_p95_ms": 8.33,
+        "frametime_p99_ms": 9.02,
+        "frametime_p999_ms": 10.17,
+        "frametime_max_ms": 10.71,
+        "fps_avg_exact": 182.46,
+        "fps_p50_exact": 197.65,
+        "fps_1pct_low_exact": 110.91,
+        "fps_0_1pct_low_exact": 98.3,
+        "hitches_gt_33ms": 0,
+        "hitches_gt_50ms": 0,
+        "hitches_gt_100ms": 0,
+        "histogram": {
+          "lt_4ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "4_to_8ms": {
+            "count": 3150,
+            "pct": 93.89
+          },
+          "8_to_12ms": {
+            "count": 205,
+            "pct": 6.11
+          },
+          "12_to_16_7ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "16_7_to_25ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "25_to_33_3ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "33_3_to_50ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "50_to_100ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "ge_100ms": {
+            "count": 0,
+            "pct": 0.0
+          }
+        }
+      },
+      "camera_spin": {
+        "zone": "spin_golden_sector_private",
+        "pos": [
+          8773.0,
+          -8365.8,
+          143.7
+        ],
+        "total_deg": 720.0,
+        "step_deg": 15.0,
+        "duration_s": 6.91,
+        "frame_dt_stats": {
+          "frames_total": 1161,
+          "frametime_avg_ms": 5.97,
+          "frametime_p50_ms": 5.38,
+          "frametime_p95_ms": 8.6,
+          "frametime_p99_ms": 8.8,
+          "frametime_p999_ms": 8.9,
+          "frametime_max_ms": 8.97,
+          "fps_avg_exact": 167.4,
+          "fps_1pct_low_exact": 113.62,
+          "fps_0_1pct_low_exact": 112.33,
+          "hitches_gt_33ms": 0,
+          "hitches_gt_50ms": 0,
+          "hitches_gt_100ms": 0
+        },
+        "telemetry_pre": {
+          "t_rel_s": 26.28,
+          "fps_inst": 178.046825,
+          "poly_count": -1,
+          "veh_pos": [
+            4125.3745117188,
+            -5043.2016601562,
+            124.59928131104
+          ],
+          "terrain_draw_calls": 191,
+          "forest_items_rendered": 0,
+          "draw_calls": -1,
+          "fps_p95": 182.698452,
+          "veh_speed_ms": 1.52143041048e-05,
+          "cpu_ms": 5.4812,
+          "forest_cells_rendered": 0,
+          "shadow_draw_calls": 0,
+          "vram_usage": 3595420370,
+          "sys_avail_bytes": 13038571520,
+          "gpu_avail_bytes": 5826977792,
+          "terrain_cells": 191,
+          "shadow_polys": 0,
+          "forest_items_batched": 0,
+          "fps_p99": 166.580601,
+          "forest_total_cells": 0,
+          "state_changes": -1,
+          "gpu_wait_ms": 0.1341,
+          "gpu_ms": 4.265984,
+          "fps_min": 44.927466,
+          "fps_uncap": 178.116594,
+          "fps_avg": 205.807584,
+          "perf_render_ms": 2.6574000000039,
+          "perf_shadows_ms": 0.32040000000677,
+          "perf_reflections_ms": 0,
+          "perf_post_render_ms": 0.00020000000233722,
+          "perf_lua_ms": 0.29109999999832,
+          "perf_physics_nodes_ms": 0.13599999999769
+        },
+        "telemetry_post": {
+          "t_rel_s": 33.26,
+          "fps_inst": 212.332257,
+          "poly_count": -1,
+          "veh_pos": [
+            4125.3745117188,
+            -5043.2016601562,
+            124.59928131104
+          ],
+          "terrain_draw_calls": 189,
+          "forest_items_rendered": 0,
+          "draw_calls": -1,
+          "fps_p95": 165.166402,
+          "veh_speed_ms": 2.1470703782818e-05,
+          "cpu_ms": 4.6028,
+          "forest_cells_rendered": 0,
+          "shadow_draw_calls": 0,
+          "vram_usage": 3707667870,
+          "sys_avail_bytes": 12969189376,
+          "gpu_avail_bytes": 5757714432,
+          "terrain_cells": 189,
+          "shadow_polys": 0,
+          "forest_items_batched": 0,
+          "fps_p99": 158.260401,
+          "forest_total_cells": 0,
+          "state_changes": -1,
+          "gpu_wait_ms": 0.1061,
+          "gpu_ms": 4.265984,
+          "fps_min": 139.35923,
+          "fps_uncap": 212.404418,
+          "fps_avg": 192.284042,
+          "perf_render_ms": 3.3212999999961,
+          "perf_shadows_ms": 0.5243999999891,
+          "perf_reflections_ms": 0,
+          "perf_post_render_ms": 0.0002999999964004,
+          "perf_lua_ms": 10.261200000002,
+          "perf_physics_nodes_ms": 0.5206999999956
+        }
+      }
+    },
+    "ivanovo_multistory": {
+      "label": "Zone 2: Ivanovo Multi-Story (Sovetskaya / Krasnogvardeyskaya)",
+      "category": "multistory_apartment",
+      "focus_xy": [
+        1363.88,
+        -722.59
+      ],
+      "road_xy": [
+        1338.38,
+        -735.97
+      ],
+      "poses": [
+        {
+          "pose_id": "driver_eye_fwd",
+          "kind": "driver_eye",
+          "cam_pos": [
+            1338.38,
+            -735.97,
+            128.96
+          ],
+          "target_pos": [
+            1354.43,
+            -693.93,
+            128.62
+          ],
+          "fov": 65.0,
+          "screenshot": "ivanovo_multistory_driver_eye_fwd.png"
+        },
+        {
+          "pose_id": "driver_eye_rev",
+          "kind": "driver_eye",
+          "cam_pos": [
+            1345.51,
+            -717.29,
+            128.82
+          ],
+          "target_pos": [
+            1325.89,
+            -768.67,
+            128.9
+          ],
+          "fov": 65.0,
+          "screenshot": "ivanovo_multistory_driver_eye_rev.png"
+        },
+        {
+          "pose_id": "sidewalk",
+          "kind": "sidewalk",
+          "cam_pos": [
+            1340.57,
+            -742.29,
+            129.29
+          ],
+          "target_pos": [
+            1363.88,
+            -722.59,
+            134.05
+          ],
+          "fov": 62.0,
+          "screenshot": "ivanovo_multistory_sidewalk.png"
+        },
+        {
+          "pose_id": "facade_closeup",
+          "kind": "facade_closeup",
+          "cam_pos": [
+            1340.86,
+            -734.67,
+            131.58
+          ],
+          "target_pos": [
+            1363.88,
+            -722.59,
+            133.63
+          ],
+          "fov": 52.0,
+          "screenshot": "ivanovo_multistory_facade_closeup.png"
+        },
+        {
+          "pose_id": "aerial_oblique",
+          "kind": "aerial",
+          "cam_pos": [
+            1253.19,
+            -780.67,
+            212.33
+          ],
+          "target_pos": [
+            1363.88,
+            -722.59,
+            130.1
+          ],
+          "fov": 62.0,
+          "screenshot": "ivanovo_multistory_aerial_oblique.png"
+        },
+        {
+          "pose_id": "heading_000",
+          "kind": "multi_heading",
+          "cam_pos": [
+            1338.38,
+            -735.97,
+            129.81
+          ],
+          "target_pos": [
+            1383.38,
+            -735.97,
+            129.32
+          ],
+          "fov": 65.0,
+          "screenshot": "ivanovo_multistory_heading_000.png"
+        },
+        {
+          "pose_id": "heading_090",
+          "kind": "multi_heading",
+          "cam_pos": [
+            1338.38,
+            -735.97,
+            129.81
+          ],
+          "target_pos": [
+            1338.38,
+            -690.97,
+            172.1
+          ],
+          "fov": 65.0,
+          "screenshot": "ivanovo_multistory_heading_090.png"
+        },
+        {
+          "pose_id": "heading_180",
+          "kind": "multi_heading",
+          "cam_pos": [
+            1338.38,
+            -735.97,
+            129.81
+          ],
+          "target_pos": [
+            1293.38,
+            -735.97,
+            130.12
+          ],
+          "fov": 65.0,
+          "screenshot": "ivanovo_multistory_heading_180.png"
+        },
+        {
+          "pose_id": "heading_270",
+          "kind": "multi_heading",
+          "cam_pos": [
+            1338.38,
+            -735.97,
+            129.81
+          ],
+          "target_pos": [
+            1338.38,
+            -780.97,
+            129.92
+          ],
+          "fov": 65.0,
+          "screenshot": "ivanovo_multistory_heading_270.png"
+        }
+      ],
+      "perf_summary": {
+        "sample_count": 9,
+        "fps_avg": 208.23,
+        "fps_1pct_low": 157.22,
+        "fps_min_sampled": 125.14,
+        "frametime_avg_ms": 4.8,
+        "frametime_1pct_ms": 6.36,
+        "cpu_ms_avg": 4.68,
+        "gpu_ms_avg": 4.27,
+        "perf_render_ms_avg": 2.93,
+        "perf_shadows_ms_avg": 0.53,
+        "perf_reflections_ms_avg": 0.08,
+        "perf_post_render_ms_avg": 0.0,
+        "perf_lua_ms_avg": 5.3,
+        "perf_physics_nodes_ms_avg": 0.2,
+        "terrain_draw_calls_avg": 173.3,
+        "terrain_draw_calls_max": 203,
+        "forest_items_rendered_avg": 0.0,
+        "forest_items_rendered_max": 0,
+        "draw_calls_avg": null,
+        "draw_calls_max": null,
+        "polys_avg": null,
+        "polys_max": null,
+        "vram_peak_mib": null,
+        "vram_avg_mib": null,
+        "proc_ram_peak_mib": null,
+        "proc_private_peak_mib": null,
+        "proc_total_ram_peak_mib": null,
+        "pass_60fps_target": true
+      },
+      "frame_dt_stats": {
+        "frames_total": 3620,
+        "frametime_avg_ms": 5.11,
+        "frametime_min_ms": 3.42,
+        "frametime_p50_ms": 4.9,
+        "frametime_p90_ms": 6.68,
+        "frametime_p95_ms": 6.93,
+        "frametime_p99_ms": 7.42,
+        "frametime_p999_ms": 8.96,
+        "frametime_max_ms": 9.09,
+        "fps_avg_exact": 195.63,
+        "fps_p50_exact": 204.15,
+        "fps_1pct_low_exact": 134.76,
+        "fps_0_1pct_low_exact": 111.58,
+        "hitches_gt_33ms": 0,
+        "hitches_gt_50ms": 0,
+        "hitches_gt_100ms": 0,
+        "histogram": {
+          "lt_4ms": {
+            "count": 512,
+            "pct": 14.14
+          },
+          "4_to_8ms": {
+            "count": 3084,
+            "pct": 85.19
+          },
+          "8_to_12ms": {
+            "count": 24,
+            "pct": 0.66
+          },
+          "12_to_16_7ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "16_7_to_25ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "25_to_33_3ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "33_3_to_50ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "50_to_100ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "ge_100ms": {
+            "count": 0,
+            "pct": 0.0
+          }
+        }
+      },
+      "camera_spin": {
+        "zone": "spin_ivanovo_multistory",
+        "pos": [
+          1338.4,
+          -736.0,
+          143.6
+        ],
+        "total_deg": 720.0,
+        "step_deg": 15.0,
+        "duration_s": 7.0,
+        "frame_dt_stats": {
+          "frames_total": 1297,
+          "frametime_avg_ms": 5.42,
+          "frametime_p50_ms": 5.02,
+          "frametime_p95_ms": 7.55,
+          "frametime_p99_ms": 7.76,
+          "frametime_p999_ms": 7.79,
+          "frametime_max_ms": 7.8,
+          "fps_avg_exact": 184.51,
+          "fps_1pct_low_exact": 128.85,
+          "fps_0_1pct_low_exact": 128.34,
+          "hitches_gt_33ms": 0,
+          "hitches_gt_50ms": 0,
+          "hitches_gt_100ms": 0
+        },
+        "telemetry_pre": {
+          "t_rel_s": 54.77,
+          "fps_inst": 198.499347,
+          "poly_count": -1,
+          "veh_pos": [
+            4125.3745117188,
+            -5043.2016601562,
+            124.59928131104
+          ],
+          "terrain_draw_calls": 177,
+          "forest_items_rendered": 0,
+          "draw_calls": -1,
+          "fps_p95": 129.182276,
+          "veh_speed_ms": 2.9592070981313e-05,
+          "cpu_ms": 4.9226,
+          "forest_cells_rendered": 0,
+          "shadow_draw_calls": 0,
+          "vram_usage": 3776738166,
+          "sys_avail_bytes": 12759154688,
+          "gpu_avail_bytes": 5672443904,
+          "terrain_cells": 177,
+          "shadow_polys": 0,
+          "forest_items_batched": 0,
+          "fps_p99": 113.391543,
+          "forest_total_cells": 0,
+          "state_changes": -1,
+          "gpu_wait_ms": 0.1143,
+          "gpu_ms": 4.265984,
+          "fps_min": 106.481526,
+          "fps_uncap": 198.574239,
+          "fps_avg": 180.195007,
+          "perf_render_ms": 3.4429999999759,
+          "perf_shadows_ms": 0.53730000000485,
+          "perf_reflections_ms": 0,
+          "perf_post_render_ms": 0.00030000001061126,
+          "perf_lua_ms": 9.1079999999977,
+          "perf_physics_nodes_ms": 0.17050000001007
+        },
+        "telemetry_post": {
+          "t_rel_s": 61.82,
+          "fps_inst": 202.576782,
+          "poly_count": -1,
+          "veh_pos": [
+            4125.3745117188,
+            -5043.2016601562,
+            124.59928131104
+          ],
+          "terrain_draw_calls": 179,
+          "forest_items_rendered": 0,
+          "draw_calls": -1,
+          "fps_p95": 126.860081,
+          "veh_speed_ms": 1.9603103597767e-05,
+          "cpu_ms": 4.8151,
+          "forest_cells_rendered": 0,
+          "shadow_draw_calls": 0,
+          "vram_usage": 3790797718,
+          "sys_avail_bytes": 13140000768,
+          "gpu_avail_bytes": 5672443904,
+          "terrain_cells": 179,
+          "shadow_polys": 0,
+          "forest_items_batched": 0,
+          "fps_p99": 115.229937,
+          "forest_total_cells": 0,
+          "state_changes": -1,
+          "gpu_wait_ms": 0.1203,
+          "gpu_ms": 4.265984,
+          "fps_min": 110.669659,
+          "fps_uncap": 202.654783,
+          "fps_avg": 146.227354,
+          "perf_render_ms": 3.4005000000121,
+          "perf_shadows_ms": 0.60459999998841,
+          "perf_reflections_ms": 0,
+          "perf_post_render_ms": 0.00019999998812636,
+          "perf_lua_ms": 9.0946999999915,
+          "perf_physics_nodes_ms": 0.16920000000198
+        }
+      }
+    },
+    "shuya_historic_lowrise": {
+      "label": "Zone 3: Shuya Historic & Low-Rise (Lenin Sq / Gostiny Dvor)",
+      "category": "historic_lowrise",
+      "focus_xy": [
+        24811.84,
+        -16258.66
+      ],
+      "road_xy": [
+        24790.55,
+        -16243.19
+      ],
+      "poses": [
+        {
+          "pose_id": "driver_eye_fwd",
+          "kind": "driver_eye",
+          "cam_pos": [
+            24790.55,
+            -16243.19,
+            109.28
+          ],
+          "target_pos": [
+            24799.83,
+            -16287.22,
+            109.16
+          ],
+          "fov": 65.0,
+          "screenshot": "shuya_historic_lowrise_driver_eye_fwd.png"
+        },
+        {
+          "pose_id": "driver_eye_rev",
+          "kind": "driver_eye",
+          "cam_pos": [
+            24794.67,
+            -16262.76,
+            109.25
+          ],
+          "target_pos": [
+            24783.33,
+            -16208.94,
+            109.56
+          ],
+          "fov": 65.0,
+          "screenshot": "shuya_historic_lowrise_driver_eye_rev.png"
+        },
+        {
+          "pose_id": "sidewalk",
+          "kind": "sidewalk",
+          "cam_pos": [
+            24793.75,
+            -16237.23,
+            109.62
+          ],
+          "target_pos": [
+            24811.84,
+            -16258.66,
+            118.37
+          ],
+          "fov": 62.0,
+          "screenshot": "shuya_historic_lowrise_sidewalk.png"
+        },
+        {
+          "pose_id": "facade_closeup",
+          "kind": "facade_closeup",
+          "cam_pos": [
+            24794.04,
+            -16245.73,
+            110.83
+          ],
+          "target_pos": [
+            24811.84,
+            -16258.66,
+            118.14
+          ],
+          "fov": 52.0,
+          "screenshot": "shuya_historic_lowrise_facade_closeup.png"
+        },
+        {
+          "pose_id": "aerial_oblique",
+          "kind": "aerial",
+          "cam_pos": [
+            24718.81,
+            -16191.06,
+            185.29
+          ],
+          "target_pos": [
+            24811.84,
+            -16258.66,
+            117.22
+          ],
+          "fov": 62.0,
+          "screenshot": "shuya_historic_lowrise_aerial_oblique.png"
+        },
+        {
+          "pose_id": "heading_000",
+          "kind": "multi_heading",
+          "cam_pos": [
+            24790.55,
+            -16243.19,
+            110.13
+          ],
+          "target_pos": [
+            24835.55,
+            -16243.19,
+            119.31
+          ],
+          "fov": 65.0,
+          "screenshot": "shuya_historic_lowrise_heading_000.png"
+        },
+        {
+          "pose_id": "heading_090",
+          "kind": "multi_heading",
+          "cam_pos": [
+            24790.55,
+            -16243.19,
+            110.13
+          ],
+          "target_pos": [
+            24790.55,
+            -16198.19,
+            110.32
+          ],
+          "fov": 65.0,
+          "screenshot": "shuya_historic_lowrise_heading_090.png"
+        },
+        {
+          "pose_id": "heading_180",
+          "kind": "multi_heading",
+          "cam_pos": [
+            24790.55,
+            -16243.19,
+            110.13
+          ],
+          "target_pos": [
+            24745.55,
+            -16243.19,
+            123.06
+          ],
+          "fov": 65.0,
+          "screenshot": "shuya_historic_lowrise_heading_180.png"
+        },
+        {
+          "pose_id": "heading_270",
+          "kind": "multi_heading",
+          "cam_pos": [
+            24790.55,
+            -16243.19,
+            110.13
+          ],
+          "target_pos": [
+            24790.55,
+            -16288.19,
+            109.76
+          ],
+          "fov": 65.0,
+          "screenshot": "shuya_historic_lowrise_heading_270.png"
+        }
+      ],
+      "perf_summary": {
+        "sample_count": 9,
+        "fps_avg": 208.41,
+        "fps_1pct_low": 174.76,
+        "fps_min_sampled": 159.61,
+        "frametime_avg_ms": 4.8,
+        "frametime_1pct_ms": 5.72,
+        "cpu_ms_avg": 4.19,
+        "gpu_ms_avg": 4.27,
+        "perf_render_ms_avg": 2.56,
+        "perf_shadows_ms_avg": 0.45,
+        "perf_reflections_ms_avg": 0.0,
+        "perf_post_render_ms_avg": 0.0,
+        "perf_lua_ms_avg": 5.55,
+        "perf_physics_nodes_ms_avg": 0.2,
+        "terrain_draw_calls_avg": 167.9,
+        "terrain_draw_calls_max": 180,
+        "forest_items_rendered_avg": 0.0,
+        "forest_items_rendered_max": 0,
+        "draw_calls_avg": null,
+        "draw_calls_max": null,
+        "polys_avg": null,
+        "polys_max": null,
+        "vram_peak_mib": null,
+        "vram_avg_mib": null,
+        "proc_ram_peak_mib": null,
+        "proc_private_peak_mib": null,
+        "proc_total_ram_peak_mib": null,
+        "pass_60fps_target": true
+      },
+      "frame_dt_stats": {
+        "frames_total": 3718,
+        "frametime_avg_ms": 4.96,
+        "frametime_min_ms": 4.01,
+        "frametime_p50_ms": 4.83,
+        "frametime_p90_ms": 5.99,
+        "frametime_p95_ms": 6.69,
+        "frametime_p99_ms": 7.03,
+        "frametime_p999_ms": 7.85,
+        "frametime_max_ms": 8.05,
+        "fps_avg_exact": 201.65,
+        "fps_p50_exact": 206.97,
+        "fps_1pct_low_exact": 142.25,
+        "fps_0_1pct_low_exact": 127.38,
+        "hitches_gt_33ms": 0,
+        "hitches_gt_50ms": 0,
+        "hitches_gt_100ms": 0,
+        "histogram": {
+          "lt_4ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "4_to_8ms": {
+            "count": 3717,
+            "pct": 99.97
+          },
+          "8_to_12ms": {
+            "count": 1,
+            "pct": 0.03
+          },
+          "12_to_16_7ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "16_7_to_25ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "25_to_33_3ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "33_3_to_50ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "50_to_100ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "ge_100ms": {
+            "count": 0,
+            "pct": 0.0
+          }
+        }
+      },
+      "camera_spin": {
+        "zone": "spin_shuya_historic_lowrise",
+        "pos": [
+          24790.5,
+          -16243.2,
+          123.9
+        ],
+        "total_deg": 720.0,
+        "step_deg": 15.0,
+        "duration_s": 6.84,
+        "frame_dt_stats": {
+          "frames_total": 1378,
+          "frametime_avg_ms": 4.96,
+          "frametime_p50_ms": 4.77,
+          "frametime_p95_ms": 6.19,
+          "frametime_p99_ms": 6.64,
+          "frametime_p999_ms": 6.69,
+          "frametime_max_ms": 6.7,
+          "fps_avg_exact": 201.43,
+          "fps_1pct_low_exact": 150.56,
+          "fps_0_1pct_low_exact": 149.48,
+          "hitches_gt_33ms": 0,
+          "hitches_gt_50ms": 0,
+          "hitches_gt_100ms": 0
+        },
+        "telemetry_pre": {
+          "t_rel_s": 83.32,
+          "fps_inst": 228.749188,
+          "poly_count": -1,
+          "veh_pos": [
+            4125.3745117188,
+            -5043.2016601562,
+            124.59928131104
+          ],
+          "terrain_draw_calls": 151,
+          "forest_items_rendered": 0,
+          "draw_calls": -1,
+          "fps_p95": 201.34499,
+          "veh_speed_ms": 3.0893368469614e-05,
+          "cpu_ms": 2.9497,
+          "forest_cells_rendered": 0,
+          "shadow_draw_calls": 0,
+          "vram_usage": 3905222822,
+          "sys_avail_bytes": 13683191808,
+          "gpu_avail_bytes": 5518008320,
+          "terrain_cells": 151,
+          "shadow_polys": 0,
+          "forest_items_batched": 0,
+          "fps_p99": 185.477141,
+          "forest_total_cells": 0,
+          "state_changes": -1,
+          "gpu_wait_ms": 1.421,
+          "gpu_ms": 4.265984,
+          "fps_min": 171.797689,
+          "fps_uncap": 327.085967,
+          "fps_avg": 229.363887,
+          "perf_render_ms": 1.43300000002,
+          "perf_shadows_ms": 0.30550000002449,
+          "perf_reflections_ms": 0,
+          "perf_post_render_ms": 0.00019999998812636,
+          "perf_lua_ms": 0.26440000002026,
+          "perf_physics_nodes_ms": 0.14140000001817
+        },
+        "telemetry_post": {
+          "t_rel_s": 90.23,
+          "fps_inst": 245.176147,
+          "poly_count": -1,
+          "veh_pos": [
+            4125.3745117188,
+            -5043.2016601562,
+            124.59928131104
+          ],
+          "terrain_draw_calls": 154,
+          "forest_items_rendered": 0,
+          "draw_calls": -1,
+          "fps_p95": 192.097118,
+          "veh_speed_ms": 5.0123276446524e-05,
+          "cpu_ms": 2.9392,
+          "forest_cells_rendered": 0,
+          "shadow_draw_calls": 0,
+          "vram_usage": 3937154778,
+          "sys_avail_bytes": 13678239744,
+          "gpu_avail_bytes": 5500809216,
+          "terrain_cells": 154,
+          "shadow_polys": 0,
+          "forest_items_batched": 0,
+          "fps_p99": 186.441947,
+          "forest_total_cells": 0,
+          "state_changes": -1,
+          "gpu_wait_ms": 1.1385,
+          "gpu_ms": 4.265984,
+          "fps_min": 177.822036,
+          "fps_uncap": 328.245505,
+          "fps_avg": 213.121049,
+          "perf_render_ms": 1.957899999951,
+          "perf_shadows_ms": 0.51239999999098,
+          "perf_reflections_ms": 0,
+          "perf_post_render_ms": 0.00030000001061126,
+          "perf_lua_ms": 0.59849999999528,
+          "perf_physics_nodes_ms": 0.24789999997665
+        }
+      }
+    },
+    "industrial_textile_warehouse": {
+      "label": "Zone 4: Industrial Mill & Garage Zone (Gromoboya / Slesarny)",
+      "category": "industrial",
+      "focus_xy": [
+        -607.9,
+        1377.4
+      ],
+      "road_xy": [
+        -646.27,
+        1355.1
+      ],
+      "poses": [
+        {
+          "pose_id": "driver_eye_fwd",
+          "kind": "driver_eye",
+          "cam_pos": [
+            -646.27,
+            1355.1,
+            116.44
+          ],
+          "target_pos": [
+            -620.39,
+            1318.28,
+            116.43
+          ],
+          "fov": 65.0,
+          "screenshot": "industrial_textile_warehouse_driver_eye_fwd.png"
+        },
+        {
+          "pose_id": "driver_eye_rev",
+          "kind": "driver_eye",
+          "cam_pos": [
+            -634.77,
+            1338.74,
+            116.59
+          ],
+          "target_pos": [
+            -666.4,
+            1383.74,
+            116.43
+          ],
+          "fov": 65.0,
+          "screenshot": "industrial_textile_warehouse_driver_eye_rev.png"
+        },
+        {
+          "pose_id": "sidewalk",
+          "kind": "sidewalk",
+          "cam_pos": [
+            -646.4,
+            1366.55,
+            137.55
+          ],
+          "target_pos": [
+            -607.9,
+            1377.4,
+            140.4
+          ],
+          "fov": 62.0,
+          "screenshot": "industrial_textile_warehouse_sidewalk.png"
+        },
+        {
+          "pose_id": "facade_closeup",
+          "kind": "facade_closeup",
+          "cam_pos": [
+            -635.57,
+            1361.32,
+            139.85
+          ],
+          "target_pos": [
+            -607.9,
+            1377.4,
+            140.08
+          ],
+          "fov": 52.0,
+          "screenshot": "industrial_textile_warehouse_facade_closeup.png"
+        },
+        {
+          "pose_id": "aerial_oblique",
+          "kind": "aerial",
+          "cam_pos": [
+            -724.62,
+            1309.56,
+            188.13
+          ],
+          "target_pos": [
+            -607.9,
+            1377.4,
+            137.85
+          ],
+          "fov": 62.0,
+          "screenshot": "industrial_textile_warehouse_aerial_oblique.png"
+        },
+        {
+          "pose_id": "heading_000",
+          "kind": "multi_heading",
+          "cam_pos": [
+            -646.27,
+            1355.1,
+            117.29
+          ],
+          "target_pos": [
+            -601.27,
+            1355.1,
+            138.05
+          ],
+          "fov": 65.0,
+          "screenshot": "industrial_textile_warehouse_heading_000.png"
+        },
+        {
+          "pose_id": "heading_090",
+          "kind": "multi_heading",
+          "cam_pos": [
+            -646.27,
+            1355.1,
+            117.29
+          ],
+          "target_pos": [
+            -646.27,
+            1400.1,
+            136.09
+          ],
+          "fov": 65.0,
+          "screenshot": "industrial_textile_warehouse_heading_090.png"
+        },
+        {
+          "pose_id": "heading_180",
+          "kind": "multi_heading",
+          "cam_pos": [
+            -646.27,
+            1355.1,
+            117.29
+          ],
+          "target_pos": [
+            -691.27,
+            1355.1,
+            112.82
+          ],
+          "fov": 65.0,
+          "screenshot": "industrial_textile_warehouse_heading_180.png"
+        },
+        {
+          "pose_id": "heading_270",
+          "kind": "multi_heading",
+          "cam_pos": [
+            -646.27,
+            1355.1,
+            117.29
+          ],
+          "target_pos": [
+            -646.27,
+            1310.1,
+            109.76
+          ],
+          "fov": 65.0,
+          "screenshot": "industrial_textile_warehouse_heading_270.png"
+        }
+      ],
+      "perf_summary": {
+        "sample_count": 9,
+        "fps_avg": 187.15,
+        "fps_1pct_low": 172.48,
+        "fps_min_sampled": 108.95,
+        "frametime_avg_ms": 5.34,
+        "frametime_1pct_ms": 5.8,
+        "cpu_ms_avg": 5.35,
+        "gpu_ms_avg": 4.27,
+        "perf_render_ms_avg": 3.29,
+        "perf_shadows_ms_avg": 0.58,
+        "perf_reflections_ms_avg": 0.18,
+        "perf_post_render_ms_avg": 0.0,
+        "perf_lua_ms_avg": 8.0,
+        "perf_physics_nodes_ms_avg": 0.18,
+        "terrain_draw_calls_avg": 177.4,
+        "terrain_draw_calls_max": 197,
+        "forest_items_rendered_avg": 0.0,
+        "forest_items_rendered_max": 0,
+        "draw_calls_avg": null,
+        "draw_calls_max": null,
+        "polys_avg": null,
+        "polys_max": null,
+        "vram_peak_mib": null,
+        "vram_avg_mib": null,
+        "proc_ram_peak_mib": null,
+        "proc_private_peak_mib": null,
+        "proc_total_ram_peak_mib": null,
+        "pass_60fps_target": true
+      },
+      "frame_dt_stats": {
+        "frames_total": 3517,
+        "frametime_avg_ms": 5.26,
+        "frametime_min_ms": 4.17,
+        "frametime_p50_ms": 4.71,
+        "frametime_p90_ms": 6.75,
+        "frametime_p95_ms": 8.96,
+        "frametime_p99_ms": 9.9,
+        "frametime_p999_ms": 12.73,
+        "frametime_max_ms": 12.83,
+        "fps_avg_exact": 190.13,
+        "fps_p50_exact": 212.42,
+        "fps_1pct_low_exact": 100.98,
+        "fps_0_1pct_low_exact": 78.57,
+        "hitches_gt_33ms": 0,
+        "hitches_gt_50ms": 0,
+        "hitches_gt_100ms": 0,
+        "histogram": {
+          "lt_4ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "4_to_8ms": {
+            "count": 3301,
+            "pct": 93.86
+          },
+          "8_to_12ms": {
+            "count": 199,
+            "pct": 5.66
+          },
+          "12_to_16_7ms": {
+            "count": 17,
+            "pct": 0.48
+          },
+          "16_7_to_25ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "25_to_33_3ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "33_3_to_50ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "50_to_100ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "ge_100ms": {
+            "count": 0,
+            "pct": 0.0
+          }
+        }
+      },
+      "camera_spin": {
+        "zone": "spin_industrial_textile_warehouse",
+        "pos": [
+          -646.3,
+          1355.1,
+          131.1
+        ],
+        "total_deg": 720.0,
+        "step_deg": 15.0,
+        "duration_s": 6.82,
+        "frame_dt_stats": {
+          "frames_total": 1251,
+          "frametime_avg_ms": 5.45,
+          "frametime_p50_ms": 4.73,
+          "frametime_p95_ms": 8.15,
+          "frametime_p99_ms": 8.55,
+          "frametime_p999_ms": 8.8,
+          "frametime_max_ms": 8.81,
+          "fps_avg_exact": 183.46,
+          "fps_1pct_low_exact": 116.95,
+          "fps_0_1pct_low_exact": 113.65,
+          "hitches_gt_33ms": 0,
+          "hitches_gt_50ms": 0,
+          "hitches_gt_100ms": 0
+        },
+        "telemetry_pre": {
+          "t_rel_s": 111.8,
+          "fps_inst": 180.303628,
+          "poly_count": -1,
+          "veh_pos": [
+            4125.3745117188,
+            -5043.2016601562,
+            124.59928131104
+          ],
+          "terrain_draw_calls": 177,
+          "forest_items_rendered": 0,
+          "draw_calls": -1,
+          "fps_p95": 115.264474,
+          "veh_speed_ms": 2.5561244862297e-05,
+          "cpu_ms": 5.356,
+          "forest_cells_rendered": 0,
+          "shadow_draw_calls": 0,
+          "vram_usage": 3940388670,
+          "sys_avail_bytes": 13546561536,
+          "gpu_avail_bytes": 5467111424,
+          "terrain_cells": 177,
+          "shadow_polys": 0,
+          "forest_items_batched": 0,
+          "fps_p99": 104.264413,
+          "forest_total_cells": 0,
+          "state_changes": -1,
+          "gpu_wait_ms": 0.1893,
+          "gpu_ms": 4.265984,
+          "fps_min": 92.974819,
+          "fps_uncap": 180.368671,
+          "fps_avg": 144.105135,
+          "perf_render_ms": 4.3813000000057,
+          "perf_shadows_ms": 0.44650000000956,
+          "perf_reflections_ms": 0,
+          "perf_post_render_ms": 0.00049999999873762,
+          "perf_lua_ms": 0.33299999998349,
+          "perf_physics_nodes_ms": 0.18449999998893
+        },
+        "telemetry_post": {
+          "t_rel_s": 118.7,
+          "fps_inst": 187.557432,
+          "poly_count": -1,
+          "veh_pos": [
+            4125.3745117188,
+            -5043.2016601562,
+            124.59928894043
+          ],
+          "terrain_draw_calls": 177,
+          "forest_items_rendered": 0,
+          "draw_calls": -1,
+          "fps_p95": 107.941241,
+          "veh_speed_ms": 2.0528489494464e-05,
+          "cpu_ms": 5.1368,
+          "forest_cells_rendered": 0,
+          "shadow_draw_calls": 0,
+          "vram_usage": 3954128722,
+          "sys_avail_bytes": 13485604864,
+          "gpu_avail_bytes": 5467111424,
+          "terrain_cells": 177,
+          "shadow_polys": 0,
+          "forest_items_batched": 0,
+          "fps_p99": 92.947165,
+          "forest_total_cells": 0,
+          "state_changes": -1,
+          "gpu_wait_ms": 0.1941,
+          "gpu_ms": 4.265984,
+          "fps_min": 88.935534,
+          "fps_uncap": 187.631335,
+          "fps_avg": 130.763618,
+          "perf_render_ms": 3.5984999999812,
+          "perf_shadows_ms": 0.43959999999288,
+          "perf_reflections_ms": 0,
+          "perf_post_render_ms": 0.00040000000467444,
+          "perf_lua_ms": 0.31870000000822,
+          "perf_physics_nodes_ms": 0.14769999998521
+        }
+      }
+    }
+  },
+  "drive_legs": [],
+  "stabilization": null,
+  "log_metrics": {
+    "world_ready_s": 46.24889,
+    "load_stages_s": {
+      "engine.loading.stage.Terrain::TerrainBlock": {
+        "count": 1,
+        "seconds": 1.723
+      },
+      "engine.loading.stage.Environment::ScatterSky": {
+        "count": 1,
+        "seconds": 0.044
+      },
+      "engine.loading.stage.Environment::WaterBlock": {
+        "count": 1859,
+        "seconds": 0.133
+      },
+      "engine.loading.stage.Environment::GroundCover": {
+        "count": 8,
+        "seconds": 0.075
+      },
+      "engine.loading.stage.Forest::Forest": {
+        "count": 1,
+        "seconds": 0.678
+      },
+      "engine.loading.stage.Meshes::TSStatic": {
+        "count": 12464,
+        "seconds": 5.154
+      },
+      "engine.loading.stage.Roads::DecalRoad": {
+        "count": 40601,
+        "seconds": 3.608
+      },
+      "engine.loading.stage.Other::River": {
+        "count": 157,
+        "seconds": 0.113
+      }
+    },
+    "forest_items_loaded": 120000,
+    "forest_types_loaded": 32,
+    "static_collision_verts": 2953688,
+    "static_collision_tris": 4100427,
+    "static_collision_mb": 166.66,
+    "physics_instances": 142607,
+    "physics_memory_mb": 140.78,
+    "free_ram_at_spawn_gb": 15.248,
+    "total_error_lines": 226,
+    "total_warning_lines": 88,
+    "stock_error_lines": 207,
+    "level_error_lines": 19,
+    "decal_road_batch_errors": 19,
+    "level_error_samples": [
+      "52.35428|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by 26416.016 m (local axis value 2",
+      "52.35432|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by 26401.959 m (local axis value 2",
+      "52.35434|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by 26402.29 m (local axis value 28",
+      "52.35436|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by 26402.287 m (local axis value 2",
+      "52.36047|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by -269.32983 m (local axis value ",
+      "52.36471|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by inf m (local axis value inf). w",
+      "52.36474|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by inf m (local axis value inf). w",
+      "52.45720|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'y' by inf m (local axis value inf). w",
+      "52.45724|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'y' by 587264.06 m (local axis value 5",
+      "52.51940|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'y' by 6337.329 m (local axis value 83",
+      "52.51945|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'y' by 6344.994 m (local axis value 83",
+      "52.51947|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'y' by 6346.8975 m (local axis value 8",
+      "52.51982|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'y' by 71665.09 m (local axis value 73",
+      "52.51991|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by inf m (local axis value inf). w",
+      "52.51993|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by inf m (local axis value inf). w",
+      "52.61299|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'y' by 159296.34 m (local axis value 1",
+      "52.64316|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by 2104.8892 m (local axis value 4",
+      "52.64320|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by 2107.5396 m (local axis value 4",
+      "52.80681|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [road_asphalt_2lane] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by 112167.3 m (local axis value 11"
+    ],
+    "level_warning_samples": [],
+    "signal_hits": {
+      "SceneStaticDecalRoadManager": 19
+    }
+  }
+}

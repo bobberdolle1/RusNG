@@ -1,0 +1,329 @@
+{
+  "timestamp_utc": "2026-12-01T18:32:05.274083+00:00",
+  "level_id": "ivanovo_golden_sector",
+  "mode": "offline-audit",
+  "static_budget": {
+    "level_id": "ivanovo_golden_sector",
+    "level_dir": "<REPO_ROOT>\\build\\levels\\ivanovo_golden_sector",
+    "zip_path": "<REPO_ROOT>\\build\\ivanovo_golden_sector.zip",
+    "zip_bytes": 48638152,
+    "zip_mib": 46.38,
+    "ter_bytes": 50331771,
+    "ter_mib": 48.0,
+    "terrain_grid_size": 4096,
+    "terrain_square_size_m": 1.0,
+    "decal_roads": 979,
+    "decal_nodes": 13797,
+    "mesh_roads": 0,
+    "forest_items": 45000,
+    "forest_types": 30,
+    "water_blocks": 119,
+    "rivers": 9,
+    "ts_statics": 323,
+    "dae_files": 47,
+    "dae_bytes": 25312065
+  },
+  "extended_static": {
+    "terrain_blocks": 1,
+    "ground_covers": 8,
+    "decal_roads_over_objects_true": 4,
+    "decal_roads_over_objects_false": 975,
+    "ground_mesh_statics": 0
+  },
+  "coverage_audit": {
+    "level_id": "ivanovo_golden_sector",
+    "materials": {
+      "present": true,
+      "count": 20,
+      "bytes": 20576,
+      "keys": [
+        "bld_atlas_facade",
+        "bld_atlas_fence",
+        "bld_atlas_strips",
+        "bld_brick_industrial",
+        "bld_brick_khrushchevka",
+        "bld_brick_residential",
+        "bld_concrete_panel",
+        "bld_courtyard_pad",
+        "bld_plaster_civic",
+        "bld_plinth_stone",
+        "bld_roof_metal",
+        "bld_roof_metal_green",
+        "bld_roof_metal_red",
+        "bld_roof_slate",
+        "bld_roof_tar",
+        "bld_wood_blue",
+        "bld_wood_ochre",
+        "bld_wood_sage",
+        "bld_wood_shed",
+        "bld_wood_wall"
+      ]
+    },
+    "building_dae_count": 36,
+    "landmark_dae_count": 0,
+    "building_dae_mib": 23.62,
+    "max_chunk_dae_mib": 3.33,
+    "total_visual_tris": 288088,
+    "max_chunk_visual_tris": 39692,
+    "total_colmesh_tris": 35782,
+    "total_mat_batches": 451,
+    "max_chunk_mat_batches": 18,
+    "chunks_with_colmesh": 36,
+    "dae_parse_errors": 0,
+    "used_materials": [
+      "bld_atlas_facade",
+      "bld_atlas_fence",
+      "bld_atlas_strips",
+      "bld_brick_industrial",
+      "bld_brick_residential",
+      "bld_plaster_civic",
+      "bld_plinth_stone",
+      "bld_roof_metal",
+      "bld_roof_metal_green",
+      "bld_roof_metal_red",
+      "bld_roof_slate",
+      "bld_roof_tar",
+      "bld_wood_blue",
+      "bld_wood_ochre",
+      "bld_wood_sage",
+      "bld_wood_wall"
+    ],
+    "lod_nodes": [
+      "nulldetail6"
+    ],
+    "ts_static_building_items": 36,
+    "ts_static_collision_types": {
+      "Collision Mesh": 36
+    },
+    "provenance": {},
+    "zone_coverage": {
+      "golden_sector_private": {
+        "focus_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "audit_radius_m": 250.0,
+        "nearby_chunks": 7,
+        "nearby_visual_tris": 131710,
+        "nearby_colmesh_tris": 16791,
+        "chunks": [
+          {
+            "dae": "chunk_17_-17.dae",
+            "dist_m": 123.1,
+            "collisionType": "Collision Mesh",
+            "bytes": 3490489,
+            "visual_tris": 39692,
+            "colmesh_tris": 5046,
+            "mat_batches": 15
+          },
+          {
+            "dae": "chunk_17_-18.dae",
+            "dist_m": 377.0,
+            "collisionType": "Collision Mesh",
+            "bytes": 1009727,
+            "visual_tris": 12232,
+            "colmesh_tris": 1508,
+            "mat_batches": 18
+          },
+          {
+            "dae": "chunk_16_-17.dae",
+            "dist_m": 510.8,
+            "collisionType": "Collision Mesh",
+            "bytes": 2153850,
+            "visual_tris": 25058,
+            "colmesh_tris": 3196,
+            "mat_batches": 17
+          },
+          {
+            "dae": "chunk_18_-17.dae",
+            "dist_m": 519.1,
+            "collisionType": "Collision Mesh",
+            "bytes": 2036441,
+            "visual_tris": 23632,
+            "colmesh_tris": 3036,
+            "mat_batches": 18
+          },
+          {
+            "dae": "chunk_17_-16.dae",
+            "dist_m": 623.0,
+            "collisionType": "Collision Mesh",
+            "bytes": 1643336,
+            "visual_tris": 19046,
+            "colmesh_tris": 2480,
+            "mat_batches": 17
+          },
+          {
+            "dae": "chunk_18_-18.dae",
+            "dist_m": 629.6,
+            "collisionType": "Collision Mesh",
+            "bytes": 605064,
+            "visual_tris": 7190,
+            "colmesh_tris": 935,
+            "mat_batches": 18
+          },
+          {
+            "dae": "chunk_16_-16.dae",
+            "dist_m": 796.2,
+            "collisionType": "Collision Mesh",
+            "bytes": 410559,
+            "visual_tris": 4860,
+            "colmesh_tris": 590,
+            "mat_batches": 16
+          }
+        ]
+      }
+    },
+    "osm_coverage": {
+      "available": false,
+      "reason": "skipped (pass --with-osm)"
+    }
+  },
+  "camera_poses": {
+    "golden_sector_private": [
+      {
+        "pose_id": "driver_eye_fwd",
+        "kind": "driver_eye",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 1.35,
+        "target_xy": [
+          8746.663243946889,
+          -8402.231873820061
+        ],
+        "target_z_offset": 1.35,
+        "fov": 65.0,
+        "heading_deg": 234.1
+      },
+      {
+        "pose_id": "driver_eye_rev",
+        "kind": "driver_eye",
+        "cam_xy": [
+          8761.322552865284,
+          -8381.980832808917
+        ],
+        "cam_z_offset": 1.35,
+        "target_xy": [
+          8793.573032485752,
+          -8337.428542584397
+        ],
+        "target_z_offset": 1.35,
+        "fov": 65.0,
+        "heading_deg": 54.10000000000002
+      },
+      {
+        "pose_id": "sidewalk",
+        "kind": "sidewalk",
+        "cam_xy": [
+          8772.631026930452,
+          -8359.346233819384
+        ],
+        "cam_z_offset": 1.7,
+        "target_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "target_z_offset": 2.5,
+        "fov": 62.0,
+        "heading_deg": 194.8570155926138
+      },
+      {
+        "pose_id": "facade_closeup",
+        "kind": "facade_closeup",
+        "cam_xy": [
+          8766.984511694138,
+          -8367.389030011618
+        ],
+        "cam_z_offset": 2.08,
+        "target_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "target_z_offset": 2.08,
+        "fov": 52.0,
+        "heading_deg": 194.85701559261366
+      },
+      {
+        "pose_id": "aerial_oblique",
+        "kind": "aerial",
+        "cam_xy": [
+          8852.042558470694,
+          -8344.825150058086
+        ],
+        "cam_z_offset": 75.0,
+        "target_xy": [
+          8745.72,
+          -8373.03
+        ],
+        "target_z_offset": 2.0,
+        "fov": 62.0,
+        "heading_deg": 194.85701559261366
+      },
+      {
+        "pose_id": "heading_000",
+        "kind": "multi_heading",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 2.2,
+        "target_xy": [
+          8818.05,
+          -8365.78
+        ],
+        "target_z_offset": 2.2,
+        "fov": 65.0,
+        "heading_deg": 0.0
+      },
+      {
+        "pose_id": "heading_090",
+        "kind": "multi_heading",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 2.2,
+        "target_xy": [
+          8773.05,
+          -8320.78
+        ],
+        "target_z_offset": 2.2,
+        "fov": 65.0,
+        "heading_deg": 90.0
+      },
+      {
+        "pose_id": "heading_180",
+        "kind": "multi_heading",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 2.2,
+        "target_xy": [
+          8728.05,
+          -8365.78
+        ],
+        "target_z_offset": 2.2,
+        "fov": 65.0,
+        "heading_deg": 180.0
+      },
+      {
+        "pose_id": "heading_270",
+        "kind": "multi_heading",
+        "cam_xy": [
+          8773.05,
+          -8365.78
+        ],
+        "cam_z_offset": 2.2,
+        "target_xy": [
+          8773.05,
+          -8410.78
+        ],
+        "target_z_offset": 2.2,
+        "fov": 65.0,
+        "heading_deg": 270.0
+      }
+    ]
+  }
+}
