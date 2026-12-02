@@ -50,6 +50,19 @@ Hardware: **AMD Ryzen 5 7500F / NVIDIA GeForce RTX 3080 10 GB / 31.6 GB RAM**,
 > **`2560×1440`** output is **`NOT_TESTED`** (`resolution_warning` recorded in
 > benchmark JSONs).
 
+### 33 km Corridor (`ivanovo_shuya_v2`) Russian Architecture V1 (`93f4635`) vs Stabilization (`b8025a2`)
+
+| Metric | Stabilization Checkpoint (`b8025a2`, `12k` boxes) | Russian Architecture V1 (`93f4635`, `32k` + PBR + fences) | Change |
+|---|---|---|---|
+| Building coverage / `.dae` tris | `12,000` (`28.85%`) / `277,998` tris | **`31,985` (`76.94%`) / `7.86M` vis (`759k` col)** | `+166.5%` buildings (`max 19` batches/chunk) |
+| Load time (`world_ready_s`, cold) | `64.18 s` | `95.03 s` | `0` bindless errors |
+| **Urban Ivanovo** (`arch_v1_comparison.json`) | `99.72 / 80.04 FPS` | **`135.98 / 99.73 FPS`** (`dtReal p99=10.14 ms`) | **`136.36%`** (`0` hitches) |
+| **Urban Shuya** (`arch_v1_comparison.json`) | `111.16 / 88.18 FPS` | **`138.82 / 104.79 FPS`** (`dtReal p99=10.23 ms`) | **`124.88%`** (`0` hitches) |
+| **Rural Р152** (`arch_v1_comparison.json`) | `106.53 / 87.62 FPS` | **`125.81 / 103.14 FPS`** (`dtReal p99=10.38 ms`) | **`118.10%`** (`0` hitches) |
+| **4 Visual Zones** (`zones_after` vs `zones_before`) | `185.45` / `208.23` / `208.41` / `187.15 FPS` | **`183.55`** / **`194.23`** / **`189.25`** / **`186.24 FPS`** | `90.8–99.5%`, `0` spin hitches |
+| DXGI VRAM peak (`arch_v1_comparison.json`) | `3,840.1 MiB` | **`4,270.0 MiB`** (`3,939–4,241 MiB` across zones) | Well within `<= 8,192 MiB` |
+| Static / Physics collision (`beamng.log`) | `166.66 MB` / `140.78 MB` | **`192.06 MB`** (`4.68M` tris) / **`160.73 MB`** | Only `+15%` for `2.7×` buildings |
+
 ### 33 km Corridor (`ivanovo_shuya_v2`) Stabilization: Before (`9f0fc11`) vs Final After (`7985014`)
 
 | Metric | Before (`stabilization_before.json`, Cold) | Final After (`stabilization_after.json`, Cold) | Change |

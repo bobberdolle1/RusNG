@@ -20,8 +20,8 @@ Live D3D12 benchmarking across four terrain architectures ([`p3_scaling_study.md
 
 | Phase | Name | Primary Scope | Key Output |
 |---|---|---|---|
-| **1** | Corridor Stabilization & Optimization | Fix `DecalRoad` packing errors, cut bloat/hitches, verify unbroken round-trip driveability, clean level picker | Production-stable `ivanovo_shuya_v2` |
-| **2** | Procedural Realistic Russian Architecture | Parametrized Russian houses (`наличники`), `хрущёвки`/`брежневки`, brick factories, fences, courtyards, landmark hooks | `buildings/` grammar + asset atlas + landmark registry |
+| **1** | Corridor Stabilization & Optimization | Fix `DecalRoad` packing errors, cut bloat/hitches, verify unbroken round-trip driveability, clean level picker | **Done (`b8025a2`)** + `way493492348` / bridge fixes (`93f4635`) |
+| **2** | Procedural Realistic Russian Architecture | Parametrized Russian houses (`наличники`), `хрущёвки`/`брежневки`, brick factories, fences, courtyards, landmark hooks | **V1 Done (`93f4635`)**: `buildings/` grammar, PBR atlases, fences, `assets/` `ExternalAssetIR` |
 | **3** | Full Russian Road System (PDD & GOST) | Complete GOST markings, Cyrillic signs, overhead gantries, traffic lights, turn lanes, intersection priorities | `roads/pdd.py`, dynamic sign atlas, signal phases |
 | **4** | Urban & Highway Infrastructure + Urban Environment | Sidewalks, physical & dropped curbs (`бордюры`), parking pockets, embankments, bus bays, lighting, power/catenary lines | Dedicated `urban/` subsystem + night lighting |
 | **5** | Street Names, Settlement Labels & POI Markers | Settlement entry boards, river plates, street plaques, in-game POI / BigMap / QuickTravel markers | Bilingual/Cyrillic POI & navigation overlay |
