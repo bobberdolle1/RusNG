@@ -1549,6 +1549,25 @@ class TestGoldenSectorRoadOverhaul:
         assert float(np.max(np.abs(slopes))) < 0.095
         assert np.all(slopes <= 0.005)
 
+    def test_bridge_lane_markings_disable_improved_spline_and_tighten_break_angle(self) -> None:
+        pts_3d = np.array([[float(i * 2), 0.0, 12.0] for i in range(60)], dtype=np.float64)
+        bridge_road = self._road(
+            488516208,
+            pts_3d[:, :2],
+            highway="trunk",
+            width_m=14.0,
+            lanes=4,
+            oneway=True,
+            bridge=True,
+        )
+        markings = generate_lane_markings(bridge_road, "test_level", pts_3d)
+        assert markings
+        for m in markings:
+            assert m["overObjects"] is True
+            assert m["improvedSpline"] is False
+            assert m["breakAngle"] == pytest.approx(0.5)
+
+
 
 
 
