@@ -272,6 +272,7 @@ def road_width_m(
     lanes: int,
     *,
     lane_width_m: float = DEFAULT_LANE_WIDTH_M,
+    oneway: bool = False,
 ) -> float:
     """Return the carriageway width implied by a class and lane count.
 
@@ -279,11 +280,14 @@ def road_width_m(
         spec: Class defaults from the region config.
         lanes: Lane count.
         lane_width_m: Width assumed per lane.
+        oneway: Whether the way is one-way; prevents single-lane splits from
+            inheriting multi-lane two-way class defaults (e.g. ``10 m``).
 
     Returns:
-        Width in metres: at least the class width, and at least ``lanes`` lanes
-        wide.
+        Width in metres.
     """
+    if oneway and 0 < lanes < spec.lanes:
+        return min(spec.width_m, max(4.5, lanes * lane_width_m))
     return max(spec.width_m, lanes * lane_width_m)
 
 
@@ -719,13 +723,14 @@ def extract_roads(
         if clipped.shape[0] < 2:
             continue
 
-        lanes = parse_lanes(way.tags.get("lanes")) or spec.lanes
-        width = parse_width(way.tags.get("width")) or road_width_m(spec, lanes)
-        surface = (way.tags.get("surface") or spec.surface).strip().lower()
-        maxspeed = parse_maxspeed_kph(way.tags.get("maxspeed")) or spec.speed_kph
         oneway_tag = (way.tags.get("oneway") or "").strip().lower()
         if oneway_tag == "-1":
             clipped = np.ascontiguousarray(clipped[::-1])
+        is_oneway = oneway_tag in _TRUTHY or oneway_tag == "-1"
+        lanes = parse_lanes(way.tags.get("lanes")) or spec.lanes
+        width = parse_width(way.tags.get("width")) or road_width_m(spec, lanes, oneway=is_oneway)
+        surface = (way.tags.get("surface") or spec.surface).strip().lower()
+        maxspeed = parse_maxspeed_kph(way.tags.get("maxspeed")) or spec.speed_kph
         access = (way.tags.get("access") or "").strip().lower()
         service = (way.tags.get("service") or "").strip().lower()
         layer_text = way.tags.get("layer") or "0"
@@ -738,7 +743,7 @@ def extract_roads(
             width_m=width,
             lanes=lanes,
             surface=surface,
-            oneway=oneway_tag in _TRUTHY or oneway_tag == "-1",
+            oneway=is_oneway,
             bridge=is_truthy(way.tags.get("bridge"))
             or (way.tags.get("bridge") or "").strip().lower() in {"viaduct", "boardwalk"},
             tunnel=is_truthy(way.tags.get("tunnel"))

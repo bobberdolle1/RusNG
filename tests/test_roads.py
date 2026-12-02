@@ -107,6 +107,11 @@ class TestRoadWidth:
         # 6 lanes at 3.5 m is 21 m, wider than the 6 m class default.
         assert road_width_m(spec, 6) == pytest.approx(21.0)
 
+    def test_single_lane_oneway_split_uses_narrow_width(self) -> None:
+        spec = DEFAULT_ROAD_CLASSES["primary"]
+        assert road_width_m(spec, 1, oneway=True) == pytest.approx(4.5)
+        assert road_width_m(spec, 1, oneway=False) == pytest.approx(spec.width_m)
+
 
 class TestDecalMaterial:
     def test_surface_overrides_class(self) -> None:
