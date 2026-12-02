@@ -1,0 +1,1334 @@
+"""Road System V1 P8/P9 Offline & Live D3D12 QA Harness and IR Visualizer.
+
+Provides:
+1. Pinpointed 6 representative P9 reference polygons inside ``ivanovo_shuya_v2``
+   with real world coordinates, bounding boxes, and OSM IDs.
+2. Offline static & road-system budget audit (``--dry-run`` / ``--mode offline-audit``):
+   validates DecalRoad / marking / bridge spline flags (``a9f0b34``), ``TSStatic``
+   road-prop counts, material counts, and per-polygon spatial density.
+3. SVG + JSON IR / scene visualizer (``--inspect-ir``): consumes ``RoadNetworkIR``
+   when ``ivanovo2beam.roads.semantics`` is available, or falls back cleanly to
+   ``extract_roads`` + ``OsmData`` + built ``items.level.json``.
+4. Live D3D12 runner (``--mode all`` / ``--mode polygons-live``) via Host Bridge
+   (``127.0.0.1:29300``) + BeamNG MCP, plus budget comparison against
+   ``docs/benchmarks/arch_v1_after.json`` (85% FPS retention, <= 8,192 MiB VRAM,
+   0 spin hitches > 33.33 ms, 0 level / DecalRoad batch errors).
+
+Never modifies protected baseline files:
+``stabilization_after.json``, ``stabilization_before.json``,
+``golden_sector_v2_regression.json``, ``arch_v1_after.json``,
+or ``arch_v1_comparison.json``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import html
+import json
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+SRC_DIR = REPO_ROOT / "src"
+for _p in (SCRIPTS_DIR, SRC_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from beamng_host_bridge import BeamNgBridgeClient  # noqa: E402
+from benchmark_level import (  # noqa: E402
+    DEFAULT_BEAMNG_EXE,
+    DEFAULT_MCP_URL,
+    DEFAULT_USER_DIR,
+    BeamNgMcpClient,
+    inspect_settings,
+    inspect_static_budget,
+    query_nvidia_smi,
+)
+from qa_arch_benchmark import (  # noqa: E402
+    MAX_SPIN_HITCHES_GT_33MS,
+    MAX_VRAM_MIB,
+    MIN_FPS_RETENTION_RATIO,
+    VisualTestZone,
+    _extract_corridor_metrics,
+    audit_level_coverage,
+    run_zone_visual_and_perf,
+)
+from qa_scaling_experiment import (  # noqa: E402
+    anonymize_obj,
+    classify_beamng_log,
+    discover_p152_waypoints,
+    inspect_extended_static,
+    probe_end_to_end_nav_path,
+    probe_navgraph_points,
+    probe_scene_lua,
+    probe_surface_and_double_collision,
+    probe_zfighting_and_materials,
+    run_stabilization_suite,
+)
+
+PROTECTED_BASELINES = frozenset(
+    {
+        "stabilization_after.json",
+        "stabilization_before.json",
+        "golden_sector_v2_regression.json",
+        "arch_v1_after.json",
+        "arch_v1_comparison.json",
+    }
+)
+
+DEFAULT_ARCH_V1_BASELINE = REPO_ROOT / "docs" / "benchmarks" / "arch_v1_after.json"
+DEFAULT_STABILIZATION_BASELINE = REPO_ROOT / "docs" / "benchmarks" / "stabilization_after.json"
+
+
+@dataclass(slots=True)
+class P9Polygon:
+    """Reference QA polygon inside ``ivanovo_shuya_v2`` for Road System V1."""
+
+    polygon_id: str
+    label: str
+    category: str
+    level_ids: list[str]
+    bounds_xy: tuple[float, float, float, float]
+    focus_xy: tuple[float, float]
+    road_xy: tuple[float, float]
+    heading_deg: float = 0.0
+    z_hint: float = 115.0
+    osm_way_ids: list[int] = field(default_factory=list)
+    osm_node_ids: list[int] = field(default_factory=list)
+    osm_relation_ids: list[int] = field(default_factory=list)
+    features_expected: list[str] = field(default_factory=list)
+    notes: str = ""
+
+    @property
+    def center_xy(self) -> tuple[float, float]:
+        x0, y0, x1, y1 = self.bounds_xy
+        return (0.5 * (x0 + x1), 0.5 * (y0 + y1))
+
+    @property
+    def span_xy(self) -> tuple[float, float]:
+        x0, y0, x1, y1 = self.bounds_xy
+        return (x1 - x0, y1 - y0)
+
+    def contains_xy(self, x: float, y: float, pad_m: float = 0.0) -> bool:
+        x0, y0, x1, y1 = self.bounds_xy
+        return (x0 - pad_m) <= x <= (x1 + pad_m) and (y0 - pad_m) <= y <= (y1 + pad_m)
+
+
+#: 6 representative P9 reference polygons inside ``ivanovo_shuya_v2``.
+DEFAULT_P9_POLYGONS: list[P9Polygon] = [
+    P9Polygon(
+        polygon_id="p9_golden_sector",
+        label="P9-1: Kokhma SE / Р152 Bridge & Private Sector",
+        category="bridge_highway_private",
+        level_ids=["ivanovo_golden_sector", "ivanovo_shuya_v2"],
+        bounds_xy=(7750.0, -8600.0, 9000.0, -8050.0),
+        focus_xy=(8348.0, -8464.4),
+        road_xy=(7944.0, -8306.0),
+        heading_deg=339.0,
+        z_hint=109.0,
+        osm_way_ids=[274102985, 274670196, 183586213, 274670200, 118651329],
+        osm_node_ids=[2807290288, 2791266352],
+        features_expected=["bridge_markings", "priority_junction", "private_sector_access", "crosswalk"],
+        notes="Uvod bridge way274102985, Kokhma SE junction (8348, -8464.4), private sector (8745.7, -8373.0).",
+    ),
+    P9Polygon(
+        polygon_id="p9_r152_highway",
+        label="P9-2: Р152 (24К-260) Overtaking, Ramps & Directional Signs",
+        category="highway_overtaking_ramps",
+        level_ids=["ivanovo_shuya_v2"],
+        bounds_xy=(11500.0, -11050.0, 12450.0, -10150.0),
+        focus_xy=(12242.0, -10794.0),
+        road_xy=(11908.4, -10539.1),
+        heading_deg=321.0,
+        z_hint=115.0,
+        osm_way_ids=[
+            98706825,
+            1247305286,
+            1247305287,
+            1247305288,
+            206480267,
+            206480270,
+            206480278,
+            206480272,
+            206480275,
+            206480266,
+            206480268,
+            206480273,
+            206480274,
+            206480277,
+            206480280,
+        ],
+        osm_node_ids=[12757724629, 8583373996, 7510651795, 2164879707, 11595172267],
+        features_expected=["overtaking_lane_split", "twin_bridges", "interchange_ramps", "directional_signs"],
+        notes="Dual-carriageway 24K-260 1<->2 lane splits, twin bridges, interchange loops, maxspeed=70 sign.",
+    ),
+    P9Polygon(
+        polygon_id="p9_ivanovo_junction",
+        label="P9-3: Ivanovo Multi-Lane Signalized Urban Intersection",
+        category="multilane_signalized_junction",
+        level_ids=["ivanovo_shuya_v2"],
+        bounds_xy=(790.0, 440.0, 1290.0, 940.0),
+        focus_xy=(1041.3, 696.6),
+        road_xy=(1053.3, 696.8),
+        heading_deg=264.0,
+        z_hint=120.0,
+        osm_way_ids=[
+            488311966,
+            1218718488,
+            477935830,
+            477935831,
+            1217995058,
+            110404661,
+            113155523,
+            488311965,
+            488311973,
+            266287498,
+        ],
+        osm_node_ids=[506236214, 4806272275, 4724791984, 5369890919, 11271708194, 1157456847, 6561819730],
+        osm_relation_ids=[18236969, 18236972, 16552187, 16552188, 16552189, 16552190, 16552191],
+        features_expected=["turn_lanes", "asymmetric_lanes", "traffic_signals", "signalized_crosswalks", "restrictions"],
+        notes="Sheremetevsky Pr / 8 Marta / Naberezhnaya: 5-lane + 3+2 asymmetric approaches, Sokovsky bridge.",
+    ),
+    P9Polygon(
+        polygon_id="p9_kokhma_transition",
+        label="P9-4: Kokhma Urban-to-Rural Threshold (5.23.1 / 5.24.1)",
+        category="settlement_speed_transition",
+        level_ids=["ivanovo_shuya_v2"],
+        bounds_xy=(8750.0, -9150.0, 9400.0, -8600.0),
+        focus_xy=(9018.4, -8847.1),
+        road_xy=(8850.3, -8752.1),
+        heading_deg=331.0,
+        z_hint=112.0,
+        osm_way_ids=[183586213, 1433152669, 1433223710, 1433152677, 1433152674, 1433152673, 438283442],
+        osm_node_ids=[
+            12757724624,
+            12757724625,
+            12757724626,
+            12757724627,
+            12757724628,
+            13172605233,
+            13172605234,
+            13172605235,
+        ],
+        features_expected=["city_limit_5_23_5_24", "speed_transition_50_70_90", "signalized_crosswalk", "bus_stops"],
+        notes="Kokhma/Bogdanikha 5.23.1/5.24.1 threshold, bus bay platforms, 50->70->RU:rural transition.",
+    ),
+    P9Polygon(
+        polygon_id="p9_shuya_historic",
+        label="P9-5: Shuya Historic Low-Rise & Narrow Oneway Fabric",
+        category="historic_narrow_oneway",
+        level_ids=["ivanovo_shuya_v2"],
+        bounds_xy=(24400.0, -16550.0, 25050.0, -16000.0),
+        focus_xy=(24811.84, -16258.66),
+        road_xy=(24790.55, -16243.19),
+        heading_deg=281.9,
+        z_hint=106.8,
+        osm_way_ids=[
+            152417934,
+            152417935,
+            152417936,
+            26995615,
+            53793467,
+            99184763,
+            114445038,
+            55677092,
+            55350642,
+            186039864,
+        ],
+        osm_node_ids=[12625229540, 12636191003, 1967360930, 5546574616, 7692930108, 1296198065],
+        features_expected=["oneway_grid", "narrow_urban_streets", "crosswalks", "bus_stops"],
+        notes="Shuya Lenin Sq / Gostiny Dvor historic low-rise, narrow one-way streets & pedestrian crossings.",
+    ),
+    P9Polygon(
+        polygon_id="p9_complex_split_roundabout",
+        label="P9-6: Complex One-Way Split Interchange (way55544193 / 24К-172)",
+        category="complex_oneway_split",
+        level_ids=["ivanovo_shuya_v2"],
+        bounds_xy=(18000.0, -14560.0, 18420.0, -14220.0),
+        focus_xy=(18170.75, -14331.42),
+        road_xy=(18187.78, -14342.24),
+        heading_deg=214.0,
+        z_hint=124.0,
+        osm_way_ids=[
+            55544193,
+            105513736,
+            1247305283,
+            49922863,
+            49922862,
+            54678807,
+            55544190,
+            55544192,
+            55602060,
+            214801540,
+        ],
+        osm_node_ids=[698074201, 698074200, 295895151, 295895134, 698074193, 698074194],
+        osm_relation_ids=[3153758, 3153759],
+        features_expected=["oneway_1lane_width", "gore_clearance", "guardrail_clearance", "only_straight_on_restriction"],
+        notes="P0 way55544193 / way1247305283 1-lane one-way split from way105513736 into 24K-172.",
+    ),
+]
+
+
+def ensure_safe_output_path(out_path: Path) -> None:
+    """Guard protected baseline checkpoints from accidental overwrite."""
+    if out_path.name in PROTECTED_BASELINES:
+        raise ValueError(
+            f"Refusing to overwrite protected baseline {out_path.name}; specify a different --out path."
+        )
+
+
+def load_p9_polygons(polygons_json: Path | None) -> list[P9Polygon]:
+    """Load P9 polygon specs from JSON or return ``DEFAULT_P9_POLYGONS``."""
+    if polygons_json is None:
+        return list(DEFAULT_P9_POLYGONS)
+    payload = json.loads(polygons_json.read_text(encoding="utf-8"))
+    raw_list = payload.get("polygons", payload) if isinstance(payload, dict) else payload
+    out: list[P9Polygon] = []
+    for item in raw_list:
+        bounds = tuple(float(v) for v in item["bounds_xy"])
+        if len(bounds) != 4:
+            raise ValueError(f"Polygon {item.get('polygon_id')} bounds_xy must have 4 numbers")
+        out.append(
+            P9Polygon(
+                polygon_id=str(item["polygon_id"]),
+                label=str(item.get("label", item["polygon_id"])),
+                category=str(item.get("category", "general")),
+                level_ids=list(item.get("level_ids") or ["ivanovo_shuya_v2"]),
+                bounds_xy=(bounds[0], bounds[1], bounds[2], bounds[3]),
+                focus_xy=(float(item["focus_xy"][0]), float(item["focus_xy"][1])),
+                road_xy=(float(item["road_xy"][0]), float(item["road_xy"][1])),
+                heading_deg=float(item.get("heading_deg", 0.0)),
+                z_hint=float(item.get("z_hint", 115.0)),
+                osm_way_ids=[int(x) for x in item.get("osm_way_ids", ())],
+                osm_node_ids=[int(x) for x in item.get("osm_node_ids", ())],
+                osm_relation_ids=[int(x) for x in item.get("osm_relation_ids", ())],
+                features_expected=[str(x) for x in item.get("features_expected", ())],
+                notes=str(item.get("notes", "")),
+            )
+        )
+    return out
+
+
+def polygon_to_visual_zone(poly: P9Polygon) -> VisualTestZone:
+    """Convert a ``P9Polygon`` into a ``VisualTestZone`` for live camera/spin QA."""
+    return VisualTestZone(
+        zone_id=poly.polygon_id,
+        label=poly.label,
+        category=poly.category,
+        level_ids=list(poly.level_ids),
+        focus_xy=poly.focus_xy,
+        road_xy=poly.road_xy,
+        heading_deg=poly.heading_deg,
+        z_hint=poly.z_hint,
+        facade_dist_m=24.0,
+        facade_height_m=5.0,
+        aerial_dist_m=120.0,
+        aerial_height_m=80.0,
+        audit_radius_m=250.0,
+        zone_bounds=poly.bounds_xy,
+        notes=poly.notes,
+    )
+
+
+def _iter_level_items(level_dir: Path) -> list[tuple[str, dict[str, Any]]]:
+    """Read all ``items.level.json`` objects tagged by MissionGroup folder name."""
+    items: list[tuple[str, dict[str, Any]]] = []
+    main_dir = level_dir / "main"
+    if not main_dir.is_dir():
+        return items
+    for fpath in sorted(main_dir.rglob("items.level.json")):
+        group = fpath.parent.name
+        for line in fpath.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(obj, dict):
+                items.append((group, obj))
+    return items
+
+
+def _classify_road_prop(obj: dict[str, Any]) -> str:
+    """Classify a ``road_props`` ``TSStatic`` into sign/signal/pole/guardrail/bus_stop/other."""
+    name = str(obj.get("name") or "").lower()
+    shape = str(obj.get("shapeName") or "").lower()
+    if "guardrail" in name or "guardrail" in shape:
+        return "guardrail"
+    if "signal" in name or "traffic_light" in name or "trafficlight" in shape:
+        return "traffic_signal"
+    if "bus" in name or "shelter" in shape:
+        return "bus_stop"
+    if "pole" in name or "pole" in shape:
+        return "pole"
+    if "sign" in name or "sign" in shape or "traf_" in shape or "gost" in shape:
+        return "sign"
+    return "other"
+
+
+def inspect_road_system_static(
+    level_dir: Path,
+    polygons: list[P9Polygon],
+) -> dict[str, Any]:
+    """Audit built DecalRoads, bridge markings (``a9f0b34``), TSStatics, and materials."""
+    if not level_dir.is_dir():
+        raise FileNotFoundError(f"Level directory does not exist: {level_dir}")
+
+    items = _iter_level_items(level_dir)
+    decal_total = 0
+    decal_nodes_total = 0
+    decal_surfaces = 0
+    decal_markings = 0
+    decal_edges = 0
+    bridge_surfaces = 0
+    bridge_markings = 0
+    bridge_marking_issues: list[dict[str, Any]] = []
+    way55544193_audit: dict[str, Any] = {}
+
+    ts_total = 0
+    ts_by_group: dict[str, int] = {}
+    road_prop_counts: dict[str, int] = {}
+    decal_materials: dict[str, int] = {}
+
+    per_poly: dict[str, dict[str, Any]] = {
+        p.polygon_id: {
+            "bounds_xy": list(p.bounds_xy),
+            "decal_surfaces": 0,
+            "decal_markings": 0,
+            "decal_edges": 0,
+            "bridge_markings": 0,
+            "bridge_marking_issues": 0,
+            "ts_statics": 0,
+            "road_props": {},
+            "way_1lane_wide_warnings": [],
+        }
+        for p in polygons
+    }
+
+    for group, obj in items:
+        cls = obj.get("class")
+        name = str(obj.get("name") or "")
+        if cls == "DecalRoad":
+            decal_total += 1
+            nodes = obj.get("nodes") or []
+            decal_nodes_total += len(nodes)
+            mat = str(obj.get("material") or "")
+            if mat:
+                decal_materials[mat] = decal_materials.get(mat, 0) + 1
+
+            is_edge = "_edge_" in name
+            is_mark = "_mark_" in name or "_line_" in name
+            over_obj = bool(obj.get("overObjects"))
+            if is_edge:
+                decal_edges += 1
+            elif is_mark:
+                decal_markings += 1
+            else:
+                decal_surfaces += 1
+
+            if over_obj:
+                if is_mark:
+                    bridge_markings += 1
+                    imp_spline = obj.get("improvedSpline", True)
+                    brk = float(obj.get("breakAngle", 99.0) or 99.0)
+                    xs = [float(n[0]) for n in nodes] if nodes else [0.0]
+                    ys = [float(n[1]) for n in nodes] if nodes else [0.0]
+                    span = max(max(xs) - min(xs), max(ys) - min(ys))
+                    if imp_spline is not False or brk > 0.5 or span > 180.0:
+                        bridge_marking_issues.append(
+                            {
+                                "name": name,
+                                "material": mat,
+                                "improvedSpline": imp_spline,
+                                "breakAngle": brk,
+                                "bbox_span_m": round(span, 2),
+                                "nodes": len(nodes),
+                            }
+                        )
+                elif not is_edge:
+                    bridge_surfaces += 1
+
+            if name == "way55544193":
+                widths = [round(float(n[3]), 2) for n in nodes if len(n) >= 4]
+                way55544193_audit = {
+                    "name": name,
+                    "material": mat,
+                    "oneWay": obj.get("oneWay"),
+                    "lanesLeft": obj.get("lanesLeft"),
+                    "lanesRight": obj.get("lanesRight"),
+                    "width_m": widths[0] if widths else None,
+                    "n_nodes": len(nodes),
+                }
+
+            if nodes:
+                # Check polygon overlap via first/mid/last sample
+                sample_pts = (nodes[0], nodes[len(nodes) // 2], nodes[-1])
+                w0 = float(nodes[0][3]) if len(nodes[0]) >= 4 else 0.0
+                oneway_1lane = bool(obj.get("oneWay")) and int(obj.get("lanesLeft") or 0) == 0 and int(obj.get("lanesRight") or 0) == 1
+                for poly in polygons:
+                    if any(poly.contains_xy(float(pt[0]), float(pt[1])) for pt in sample_pts):
+                        pd = per_poly[poly.polygon_id]
+                        if is_edge:
+                            pd["decal_edges"] += 1
+                        elif is_mark:
+                            pd["decal_markings"] += 1
+                            if over_obj:
+                                pd["bridge_markings"] += 1
+                                if obj.get("improvedSpline", True) is not False or float(obj.get("breakAngle", 99.0) or 99.0) > 0.5:
+                                    pd["bridge_marking_issues"] += 1
+                        else:
+                            pd["decal_surfaces"] += 1
+                            if oneway_1lane and w0 >= 8.0:
+                                pd["way_1lane_wide_warnings"].append({"name": name, "width_m": w0})
+
+        elif cls == "TSStatic":
+            ts_total += 1
+            ts_by_group[group] = ts_by_group.get(group, 0) + 1
+            pos = obj.get("position") or []
+            pcat = _classify_road_prop(obj) if group == "road_props" else None
+            if pcat is not None:
+                road_prop_counts[pcat] = road_prop_counts.get(pcat, 0) + 1
+            if len(pos) >= 2:
+                px, py = float(pos[0]), float(pos[1])
+                for poly in polygons:
+                    if poly.contains_xy(px, py):
+                        pd = per_poly[poly.polygon_id]
+                        pd["ts_statics"] += 1
+                        if pcat is not None:
+                            rp = pd["road_props"]
+                            rp[pcat] = rp.get(pcat, 0) + 1
+
+    # Count materials defined in art/shapes/**/main.materials.json
+    mat_files: dict[str, int] = {}
+    shapes_dir = level_dir / "art" / "shapes"
+    if shapes_dir.is_dir():
+        for mf in sorted(shapes_dir.rglob("main.materials.json")):
+            try:
+                mdata = json.loads(mf.read_text(encoding="utf-8"))
+                if isinstance(mdata, dict):
+                    rel = str(mf.relative_to(shapes_dir)).replace("\\", "/")
+                    mat_files[rel] = len(mdata)
+            except Exception:
+                continue
+
+    return {
+        "decal_roads_total": decal_total,
+        "decal_nodes_total": decal_nodes_total,
+        "decal_surfaces": decal_surfaces,
+        "decal_markings": decal_markings,
+        "decal_edges": decal_edges,
+        "decal_materials": dict(sorted(decal_materials.items())),
+        "bridge_surfaces": bridge_surfaces,
+        "bridge_markings": bridge_markings,
+        "bridge_marking_issue_count": len(bridge_marking_issues),
+        "bridge_marking_issue_samples": bridge_marking_issues[:16],
+        "way55544193_static": way55544193_audit,
+        "ts_statics_total": ts_total,
+        "ts_statics_by_group": dict(sorted(ts_by_group.items())),
+        "road_prop_counts": dict(sorted(road_prop_counts.items())),
+        "material_definitions_by_file": mat_files,
+        "total_defined_materials": sum(mat_files.values()),
+        "polygons": per_poly,
+    }
+
+
+def _collect_polygon_ir_payload(
+    poly: P9Polygon,
+    *,
+    osm_data: Any | None = None,
+    projection: Any | None = None,
+    road_ir: Any | None = None,
+    roads: list[Any] | None = None,
+    level_items: list[tuple[str, dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Extract structured IR / road / marking / sign / junction geometry inside ``poly``."""
+    x0, y0, x1, y1 = poly.bounds_xy
+    segments_out: list[dict[str, Any]] = []
+    junctions_out: list[dict[str, Any]] = []
+    crosswalks_out: list[dict[str, Any]] = []
+    bus_stops_out: list[dict[str, Any]] = []
+    signs_out: list[dict[str, Any]] = []
+    props_out: list[dict[str, Any]] = []
+    decal_markings_out: list[dict[str, Any]] = []
+
+    if road_ir is not None:
+        # Consume RoadNetworkIR from ivanovo2beam.roads.semantics when present.
+        for seg in getattr(road_ir, "segments", ()):
+            pts_xy = [(float(p[0]), float(p[1])) for p in getattr(seg, "points_xy", ())]
+            if not any(poly.contains_xy(px, py, pad_m=20.0) for px, py in pts_xy):
+                continue
+            role_val = getattr(seg.role, "value", str(seg.role))
+            ozs = [
+                {
+                    "s0_m": float(z.s0_m),
+                    "s1_m": float(z.s1_m),
+                    "center_marking": str(z.center_marking),
+                    "allow_forward": bool(z.allow_forward),
+                    "allow_backward": bool(z.allow_backward),
+                }
+                for z in getattr(seg, "overtaking_zones", ())
+            ]
+            mzs = [
+                {
+                    "s0_m": float(m.s0_m),
+                    "s1_m": float(m.s1_m),
+                    "gost_code": str(m.gost_code),
+                    "placement": str(m.placement),
+                }
+                for m in getattr(seg, "marking_zones", ())
+            ]
+            segments_out.append(
+                {
+                    "segment_id": str(seg.segment_id),
+                    "osm_way_id": int(seg.osm_way_id),
+                    "highway": str(seg.highway),
+                    "role": role_val,
+                    "width_m": float(seg.width_m),
+                    "lanes_forward": int(seg.lanes_forward),
+                    "lanes_backward": int(seg.lanes_backward),
+                    "oneway": bool(seg.oneway),
+                    "bridge": bool(seg.bridge),
+                    "paved": bool(seg.paved),
+                    "speed_limit_kph": float(seg.speed_limit_kph),
+                    "in_settlement": bool(seg.in_settlement),
+                    "points_xy": [[round(px, 2), round(py, 2)] for px, py in pts_xy],
+                    "overtaking_zones": ozs,
+                    "marking_zones": mzs,
+                }
+            )
+        for junc in getattr(road_ir, "junctions", ()):
+            jx, jy = float(junc.xy[0]), float(junc.xy[1])
+            if not poly.contains_xy(jx, jy, pad_m=20.0):
+                continue
+            kind_val = getattr(junc.kind, "value", str(junc.kind))
+            junctions_out.append(
+                {
+                    "junction_id": str(junc.junction_id),
+                    "node_id": int(junc.node_id),
+                    "xy": [round(jx, 2), round(jy, 2)],
+                    "kind": kind_val,
+                    "signalized": bool(junc.signalized),
+                    "approaches": len(getattr(junc, "approaches", ())),
+                    "turn_restrictions": len(getattr(junc, "turn_restrictions", ())),
+                }
+            )
+        for cw in getattr(road_ir, "crosswalks", ()):
+            cx, cy = float(cw.xy[0]), float(cw.xy[1])
+            if poly.contains_xy(cx, cy, pad_m=20.0):
+                crosswalks_out.append({"xy": [round(cx, 2), round(cy, 2)], "signalized": bool(getattr(cw, "signalized", False))})
+        for bs in getattr(road_ir, "bus_stops", ()):
+            bx, by = float(bs.xy[0]), float(bs.xy[1])
+            if poly.contains_xy(bx, by, pad_m=20.0):
+                bus_stops_out.append({"xy": [round(bx, 2), round(by, 2)], "name": str(getattr(bs, "name", ""))})
+    elif roads:
+        # Adapter fallback over extract_roads() before/without semantics.py
+        node_degree: dict[tuple[int, int], int] = {}
+        for r in roads:
+            pts = [(float(p[0]), float(p[1])) for p in r.points]
+            if not any(poly.contains_xy(px, py, pad_m=20.0) for px, py in pts):
+                continue
+            for pt in pts:
+                k = (round(pt[0] * 2), round(pt[1] * 2))
+                node_degree[k] = node_degree.get(k, 0) + 1
+            segments_out.append(
+                {
+                    "segment_id": f"way{r.osm_id}",
+                    "osm_way_id": int(r.osm_id),
+                    "highway": str(r.highway),
+                    "role": "bridge" if r.bridge else str(r.highway),
+                    "width_m": float(r.width_m),
+                    "lanes_forward": int(r.lanes) if r.oneway else max(1, int(r.lanes) // 2),
+                    "lanes_backward": 0 if r.oneway else max(1, int(r.lanes) - int(r.lanes) // 2),
+                    "oneway": bool(r.oneway),
+                    "bridge": bool(r.bridge),
+                    "paved": str(r.material_key) in ("asphalt", "concrete"),
+                    "speed_limit_kph": float(r.maxspeed_kph),
+                    "in_settlement": float(r.maxspeed_kph) <= 60.0,
+                    "points_xy": [[round(px, 2), round(py, 2)] for px, py in pts],
+                    "overtaking_zones": [],
+                    "marking_zones": [],
+                }
+            )
+        for k, deg in node_degree.items():
+            if deg >= 3:
+                jx, jy = k[0] * 0.5, k[1] * 0.5
+                if poly.contains_xy(jx, jy):
+                    junctions_out.append(
+                        {
+                            "junction_id": f"node_{k[0]}_{k[1]}",
+                            "node_id": 0,
+                            "xy": [round(jx, 2), round(jy, 2)],
+                            "kind": "inferred_intersection",
+                            "signalized": False,
+                            "approaches": deg,
+                            "turn_restrictions": 0,
+                        }
+                    )
+
+    # Enrich with OSM tagged nodes (traffic_signals, crossing, bus_stop, city_limit, maxspeed, give_way)
+    if osm_data is not None and projection is not None:
+        for nid, tags in getattr(osm_data, "node_tags", {}).items():
+            coord = osm_data.nodes.get(nid)
+            if coord is None:
+                continue
+            wx, wy = projection.geo_to_world(coord[0], coord[1])
+            if not poly.contains_xy(wx, wy, pad_m=15.0):
+                continue
+            hw = tags.get("highway", "")
+            ts = tags.get("traffic_sign", "")
+            if hw == "crossing":
+                crosswalks_out.append(
+                    {"node_id": int(nid), "xy": [round(wx, 2), round(wy, 2)], "signalized": tags.get("crossing") == "traffic_signals"}
+                )
+            elif hw == "bus_stop" or tags.get("public_transport") == "platform":
+                bus_stops_out.append({"node_id": int(nid), "xy": [round(wx, 2), round(wy, 2)], "name": tags.get("name", "")})
+            elif hw in ("traffic_signals", "give_way", "stop") or ts:
+                signs_out.append(
+                    {
+                        "node_id": int(nid),
+                        "xy": [round(wx, 2), round(wy, 2)],
+                        "kind": ts or hw,
+                        "label": tags.get("maxspeed") or tags.get("name") or ts or hw,
+                    }
+                )
+
+    # Enrich with built level items if available
+    if level_items:
+        for group, obj in level_items:
+            cls = obj.get("class")
+            name = str(obj.get("name") or "")
+            if cls == "TSStatic" and group == "road_props":
+                pos = obj.get("position") or []
+                if len(pos) >= 2 and poly.contains_xy(float(pos[0]), float(pos[1])):
+                    props_out.append(
+                        {
+                            "name": name,
+                            "kind": _classify_road_prop(obj),
+                            "xy": [round(float(pos[0]), 2), round(float(pos[1]), 2)],
+                        }
+                    )
+            elif cls == "DecalRoad" and ("_mark_" in name or "_line_" in name):
+                nodes = obj.get("nodes") or []
+                if nodes and any(poly.contains_xy(float(n[0]), float(n[1])) for n in nodes):
+                    decal_markings_out.append(
+                        {
+                            "name": name,
+                            "material": str(obj.get("material") or ""),
+                            "pts": [[round(float(n[0]), 2), round(float(n[1]), 2)] for n in nodes],
+                        }
+                    )
+
+    return {
+        "polygon_id": poly.polygon_id,
+        "label": poly.label,
+        "category": poly.category,
+        "bounds_xy": [x0, y0, x1, y1],
+        "focus_xy": list(poly.focus_xy),
+        "road_xy": list(poly.road_xy),
+        "osm_way_ids": list(poly.osm_way_ids),
+        "osm_node_ids": list(poly.osm_node_ids),
+        "osm_relation_ids": list(poly.osm_relation_ids),
+        "features_expected": list(poly.features_expected),
+        "counts": {
+            "segments": len(segments_out),
+            "junctions": len(junctions_out),
+            "crosswalks": len(crosswalks_out),
+            "bus_stops": len(bus_stops_out),
+            "signs_and_signals": len(signs_out),
+            "built_road_props": len(props_out),
+            "built_decal_markings": len(decal_markings_out),
+        },
+        "segments": segments_out,
+        "junctions": junctions_out,
+        "crosswalks": crosswalks_out,
+        "bus_stops": bus_stops_out,
+        "signs_and_signals": signs_out,
+        "built_road_props": props_out,
+        "built_decal_markings": decal_markings_out,
+    }
+
+
+def render_polygon_ir_svg(ir_payload: dict[str, Any], *, width_px: int = 960, height_px: int = 720) -> str:
+    """Render an annotated top-down SVG visualization of one P9 polygon's road IR."""
+    x0, y0, x1, y1 = (float(v) for v in ir_payload["bounds_xy"])
+    pad_m = 20.0
+    vx0, vy0 = x0 - pad_m, y0 - pad_m
+    vx1, vy1 = x1 + pad_m, y1 + pad_m
+    span_x = max(1.0, vx1 - vx0)
+    span_y = max(1.0, vy1 - vy0)
+
+    margin = 48.0
+    draw_w = width_px - 2.0 * margin
+    draw_h = height_px - 2.0 * margin - 24.0
+    scale = min(draw_w / span_x, draw_h / span_y)
+    ox = margin + 0.5 * (draw_w - span_x * scale)
+    oy = margin + 24.0 + 0.5 * (draw_h - span_y * scale)
+
+    def sx(wx: float) -> float:
+        return ox + (wx - vx0) * scale
+
+    def sy(wy: float) -> float:
+        # Flip Y so North (+Y) is up in SVG
+        return oy + (vy1 - wy) * scale
+
+    lines: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width_px}" height="{height_px}" viewBox="0 0 {width_px} {height_px}">',
+        '  <rect width="100%" height="100%" fill="#11161d"/>',
+        f'  <text x="20" y="28" fill="#e6edf3" font-family="Consolas,monospace" font-size="16" font-weight="bold">{html.escape(ir_payload["label"])}</text>',
+        f'  <text x="20" y="46" fill="#8b949e" font-family="Consolas,monospace" font-size="11">bounds=({x0:.0f},{y0:.0f})..({x1:.0f},{y1:.0f}) | segments={ir_payload["counts"]["segments"]} junctions={ir_payload["counts"]["junctions"]} crossings={ir_payload["counts"]["crosswalks"]} signs={ir_payload["counts"]["signs_and_signals"]}</text>',
+    ]
+
+    # Polygon bounding box
+    bx0, by0 = sx(x0), sy(y1)
+    bw, bh = (x1 - x0) * scale, (y1 - y0) * scale
+    lines.append(
+        f'  <rect x="{bx0:.1f}" y="{by0:.1f}" width="{bw:.1f}" height="{bh:.1f}" fill="#161d26" stroke="#30363d" stroke-width="1.5" stroke-dasharray="6,4"/>'
+    )
+
+    # 1) Road carriageways
+    for seg in ir_payload["segments"]:
+        pts = seg["points_xy"]
+        if len(pts) < 2:
+            continue
+        pstr = " ".join(f"{sx(px):.1f},{sy(py):.1f}" for px, py in pts)
+        w_px = max(2.0, float(seg["width_m"]) * scale)
+        if not seg["paved"]:
+            col = "#6e5638"
+        elif seg["bridge"]:
+            col = "#566a82"
+        elif seg["highway"] in ("trunk", "primary", "motorway"):
+            col = "#36414f"
+        else:
+            col = "#2a313b"
+        lines.append(
+            f'  <polyline points="{pstr}" fill="none" stroke="{col}" stroke-width="{w_px:.2f}" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>'
+        )
+        # Centerline / one-way accent
+        accent = "#58a6ff" if seg["oneway"] else "#d29922"
+        dash = ' stroke-dasharray="5,4"' if (seg["lanes_forward"] + seg["lanes_backward"] <= 2 and not seg["oneway"]) else ""
+        lines.append(
+            f'  <polyline points="{pstr}" fill="none" stroke="{accent}" stroke-width="1.2"{dash} opacity="0.85"/>'
+        )
+
+    # 2) Built DecalRoad markings overlay (if present)
+    for mk in ir_payload.get("built_decal_markings", ()):
+        pts = mk["pts"]
+        if len(pts) < 2:
+            continue
+        pstr = " ".join(f"{sx(px):.1f},{sy(py):.1f}" for px, py in pts)
+        dash = ' stroke-dasharray="3,3"' if "discontinue" in mk["material"] else ""
+        lines.append(
+            f'  <polyline points="{pstr}" fill="none" stroke="#f0f6fc" stroke-width="1.0"{dash} opacity="0.7"/>'
+        )
+
+    # 3) Built road props (guardrails, poles, signs)
+    prop_colors = {"guardrail": "#f85149", "pole": "#d2a8ff", "sign": "#3fb950", "bus_stop": "#ffa657", "traffic_signal": "#ff7b72"}
+    for pr in ir_payload.get("built_road_props", ()):
+        px, py = pr["xy"]
+        col = prop_colors.get(pr["kind"], "#8b949e")
+        lines.append(f'  <circle cx="{sx(px):.1f}" cy="{sy(py):.1f}" r="2.6" fill="{col}" opacity="0.85"/>')
+
+    # 4) Crosswalks, bus stops, signs/signals, junctions, focus anchor
+    for cw in ir_payload["crosswalks"]:
+        cx, cy = cw["xy"]
+        col = "#ff7b72" if cw.get("signalized") else "#f2cc60"
+        lines.append(f'  <rect x="{sx(cx)-3.5:.1f}" y="{sy(cy)-3.5:.1f}" width="7" height="7" fill="{col}" stroke="#0d1117" stroke-width="1"/>')
+
+    for bs in ir_payload["bus_stops"]:
+        bx, by = bs["xy"]
+        lines.append(f'  <circle cx="{sx(bx):.1f}" cy="{sy(by):.1f}" r="4.5" fill="#ffa657" stroke="#0d1117" stroke-width="1"/>')
+
+    for sg in ir_payload["signs_and_signals"]:
+        gx, gy = sg["xy"]
+        lines.append(f'  <polygon points="{sx(gx):.1f},{sy(gy)-5:.1f} {sx(gx)+4.5:.1f},{sy(gy)+4:.1f} {sx(gx)-4.5:.1f},{sy(gy)+4:.1f}" fill="#3fb950" stroke="#0d1117" stroke-width="1"/>')
+
+    for jc in ir_payload["junctions"]:
+        jx, jy = jc["xy"]
+        col = "#ff7b72" if jc.get("signalized") else "#a371f7"
+        lines.append(f'  <circle cx="{sx(jx):.1f}" cy="{sy(jy):.1f}" r="5.5" fill="none" stroke="{col}" stroke-width="2"/>')
+
+    fx, fy = ir_payload["focus_xy"]
+    lines.append(f'  <circle cx="{sx(fx):.1f}" cy="{sy(fy):.1f}" r="6" fill="none" stroke="#ff4d4f" stroke-width="2"/>')
+    lines.append(f'  <line x1="{sx(fx)-9:.1f}" y1="{sy(fy):.1f}" x2="{sx(fx)+9:.1f}" y2="{sy(fy):.1f}" stroke="#ff4d4f" stroke-width="1.5"/>')
+    lines.append(f'  <line x1="{sx(fx):.1f}" y1="{sy(fy)-9:.1f}" x2="{sx(fx):.1f}" y2="{sy(fy)+9:.1f}" stroke="#ff4d4f" stroke-width="1.5"/>')
+
+    # Scale bar (100 m)
+    bar_m = 100.0 if span_x >= 350.0 else 50.0
+    bar_px = bar_m * scale
+    lines.append(f'  <line x1="20" y1="{height_px-18}" x2="{20+bar_px:.1f}" y2="{height_px-18}" stroke="#e6edf3" stroke-width="2"/>')
+    lines.append(f'  <text x="{26+bar_px:.1f}" y="{height_px-14}" fill="#e6edf3" font-family="Consolas,monospace" font-size="11">{bar_m:.0f} m</text>')
+    lines.append("</svg>")
+    return "\n".join(lines) + "\n"
+
+
+def inspect_polygons_ir(
+    polygons: list[P9Polygon],
+    *,
+    out_dir: Path,
+    config_path: Path | None = None,
+    level_dir: Path | None = None,
+    osm_pbf: Path | None = None,
+    with_osm: bool = True,
+) -> dict[str, Any]:
+    """Generate per-polygon IR JSON + SVG visualizations into ``out_dir``."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    osm_data = None
+    projection = None
+    road_ir = None
+    roads: list[Any] | None = None
+
+    if with_osm and config_path is not None and config_path.is_file():
+        from ivanovo2beam.config import ProjectConfig
+        from ivanovo2beam.gis.projection import BBox
+        from ivanovo2beam.osm.pbf import parse_osm_pbf
+        from ivanovo2beam.roads.network import extract_roads
+
+        cfg = ProjectConfig.load(config_path)
+        projection = cfg.projection
+        pbf_files = [osm_pbf] if (osm_pbf is not None and osm_pbf.is_file()) else sorted(cfg.cache_path("osm").glob("*.osm.pbf"))
+        if pbf_files:
+            xs = [v for p in polygons for v in (p.bounds_xy[0], p.bounds_xy[2])]
+            ys = [v for p in polygons for v in (p.bounds_xy[1], p.bounds_xy[3])]
+            w, s = projection.world_to_geo(min(xs) - 250.0, min(ys) - 250.0)
+            e, n = projection.world_to_geo(max(xs) + 250.0, max(ys) + 250.0)
+            osm_data = parse_osm_pbf(pbf_files[0], bbox=BBox(w, s, e, n))
+            roads = extract_roads(osm_data, projection, cfg.roads)
+            with contextlib.suppress(ImportError):
+                from ivanovo2beam.roads.semantics import build_road_network_ir
+
+                road_ir = build_road_network_ir(osm_data, projection, cfg.roads, roads=roads)
+
+    level_items = _iter_level_items(level_dir) if (level_dir is not None and level_dir.is_dir()) else None
+
+    summary: dict[str, Any] = {
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+        "used_road_network_ir": road_ir is not None,
+        "used_osm_pbf": osm_data is not None,
+        "used_built_level": level_items is not None,
+        "polygons": {},
+    }
+
+    for poly in polygons:
+        payload = _collect_polygon_ir_payload(
+            poly,
+            osm_data=osm_data,
+            projection=projection,
+            road_ir=road_ir,
+            roads=roads,
+            level_items=level_items,
+        )
+        json_path = out_dir / f"{poly.polygon_id}_ir.json"
+        svg_path = out_dir / f"{poly.polygon_id}_ir.svg"
+        json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        svg_path.write_text(render_polygon_ir_svg(payload), encoding="utf-8")
+        summary["polygons"][poly.polygon_id] = {
+            "counts": payload["counts"],
+            "json": json_path.name,
+            "svg": svg_path.name,
+        }
+
+    (out_dir / "p9_ir_summary.json").write_text(
+        json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return summary
+
+
+def compare_road_system_reports(
+    baseline_path: Path,
+    candidate_path: Path,
+) -> dict[str, Any]:
+    """Compare candidate Road System V1 report against ``arch_v1_after.json`` budgets."""
+    base_raw = json.loads(baseline_path.read_text(encoding="utf-8"))
+    cand_raw = json.loads(candidate_path.read_text(encoding="utf-8"))
+    base = _extract_corridor_metrics(base_raw)
+    cand = _extract_corridor_metrics(cand_raw)
+
+    checks: list[dict[str, Any]] = []
+    for metric, gate_name in (
+        ("urban_ivanovo_fps", "urban_ivanovo_fps_retention"),
+        ("urban_shuya_fps", "urban_shuya_fps_retention"),
+        ("rural_p152_fps", "rural_p152_fps_retention"),
+        ("roundtrip_fps", "roundtrip_fps_retention"),
+        ("perf_summary_fps", "perf_summary_fps_retention"),
+    ):
+        bv, cv = base.get(metric), cand.get(metric)
+        if bv and cv:
+            ratio = cv / bv
+            checks.append(
+                {
+                    "gate": gate_name,
+                    "baseline": bv,
+                    "candidate": cv,
+                    "ratio_pct": round(100.0 * ratio, 2),
+                    "target": f">= {MIN_FPS_RETENTION_RATIO * 100:.0f}%",
+                    "passed": ratio >= MIN_FPS_RETENTION_RATIO,
+                }
+            )
+
+    vram_candidates = [v for v in (cand.get("vram_peak_mib"), cand.get("dxgi_vram_peak_mib")) if isinstance(v, (int, float))]
+    p9_hitches = 0
+    for pz in (cand_raw.get("p9_zones_live") or {}).values():
+        if not isinstance(pz, dict):
+            continue
+        pzp = pz.get("perf_summary") or {}
+        if isinstance(pzp.get("vram_peak_mib"), (int, float)):
+            vram_candidates.append(float(pzp["vram_peak_mib"]))
+        if isinstance(pzp.get("dxgi_vram_peak_mib"), (int, float)):
+            vram_candidates.append(float(pzp["dxgi_vram_peak_mib"]))
+        p9_hitches += int((pz.get("frame_dt_stats") or {}).get("hitches_gt_33ms", 0))
+        pz_spin = pz.get("camera_spin") or {}
+        p9_hitches += int((pz_spin.get("frame_dt_stats") or {}).get("hitches_gt_33ms", 0))
+        for key in ("telemetry_pre", "telemetry_post"):
+            snap = pz_spin.get(key) or {}
+            if isinstance(snap.get("nv_vram_used_mib"), (int, float)):
+                vram_candidates.append(float(snap["nv_vram_used_mib"]))
+            if isinstance(snap.get("vram_usage"), (int, float)) and snap["vram_usage"] > 0:
+                vram_candidates.append(float(snap["vram_usage"]) / (1024.0 * 1024.0))
+
+    if vram_candidates:
+        vram_peak = max(vram_candidates)
+        checks.append(
+            {
+                "gate": "vram_peak_le_8gib",
+                "baseline": base.get("dxgi_vram_peak_mib") or base.get("vram_peak_mib"),
+                "candidate": round(vram_peak, 1),
+                "target": f"<= {MAX_VRAM_MIB:.0f} MiB",
+                "passed": vram_peak <= MAX_VRAM_MIB,
+            }
+        )
+
+    spin_hitches = int(cand.get("spin_hitches_gt_33ms") or 0) + int(cand.get("zone_hitches_gt_33ms") or 0) + p9_hitches
+    checks.append(
+        {
+            "gate": "zero_spin_hitches_gt_33ms",
+            "baseline": int(base.get("spin_hitches_gt_33ms") or 0) + int(base.get("zone_hitches_gt_33ms") or 0),
+            "candidate": spin_hitches,
+            "target": f"== {MAX_SPIN_HITCHES_GT_33MS}",
+            "passed": spin_hitches <= MAX_SPIN_HITCHES_GT_33MS,
+        }
+    )
+
+    if cand.get("level_error_lines") is not None:
+        checks.append(
+            {
+                "gate": "zero_level_errors",
+                "baseline": base.get("level_error_lines"),
+                "candidate": cand["level_error_lines"],
+                "target": "== 0",
+                "passed": cand["level_error_lines"] == 0,
+            }
+        )
+
+    if cand.get("decal_road_batch_errors") is not None:
+        checks.append(
+            {
+                "gate": "zero_decal_road_batch_errors",
+                "baseline": base.get("decal_road_batch_errors"),
+                "candidate": cand["decal_road_batch_errors"],
+                "target": "== 0",
+                "passed": cand["decal_road_batch_errors"] == 0,
+            }
+        )
+
+    # Extra Road System V1 budget telemetry (DecalRoad, TSStatic, materials, collision, RAM, load time)
+    b_stat = base_raw.get("static_budget") or {}
+    c_stat = cand_raw.get("static_budget") or {}
+    b_log = base_raw.get("log_metrics") or {}
+    c_log = cand_raw.get("log_metrics") or {}
+    c_road = cand_raw.get("road_system_static") or {}
+
+    if c_road.get("bridge_marking_issue_count") is not None:
+        checks.append(
+            {
+                "gate": "zero_static_bridge_marking_issues",
+                "baseline": None,
+                "candidate": c_road["bridge_marking_issue_count"],
+                "target": "== 0",
+                "passed": c_road["bridge_marking_issue_count"] == 0,
+            }
+        )
+
+    telemetry_deltas = {
+        "decal_roads": {"baseline": b_stat.get("decal_roads"), "candidate": c_stat.get("decal_roads")},
+        "ts_statics": {"baseline": b_stat.get("ts_statics"), "candidate": c_stat.get("ts_statics")},
+        "defined_materials": {"baseline": None, "candidate": c_road.get("total_defined_materials")},
+        "static_collision_mb": {"baseline": b_log.get("static_collision_mb"), "candidate": c_log.get("static_collision_mb")},
+        "physics_memory_mb": {"baseline": b_log.get("physics_memory_mb"), "candidate": c_log.get("physics_memory_mb")},
+        "free_ram_at_spawn_gb": {"baseline": b_log.get("free_ram_at_spawn_gb"), "candidate": c_log.get("free_ram_at_spawn_gb")},
+        "world_ready_s": {"baseline": b_log.get("world_ready_s"), "candidate": c_log.get("world_ready_s")},
+    }
+
+    all_passed = all(c["passed"] for c in checks) if checks else False
+    return {
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+        "baseline_metrics": base,
+        "candidate_metrics": cand,
+        "telemetry_deltas": telemetry_deltas,
+        "checks": checks,
+        "all_gates_passed": all_passed,
+    }
+
+
+def _resolve_level_paths(
+    level_id: str,
+    user_dir: Path,
+    config_path: Path | None,
+) -> tuple[Path | None, Path | None, Path | None]:
+    build_dir = REPO_ROOT / "build" / "levels" / level_id
+    installed_dir = user_dir / "levels" / level_id
+    target_dir = build_dir if build_dir.is_dir() else (installed_dir if installed_dir.is_dir() else None)
+
+    zip_path = REPO_ROOT / "build" / f"{level_id}.zip"
+    if not zip_path.is_file():
+        alt_zip = user_dir / "mods" / f"{level_id}.zip"
+        zip_path = alt_zip if alt_zip.is_file() else None
+
+    cfg_path = config_path
+    if cfg_path is None:
+        cand = REPO_ROOT / "configs" / ("golden_sector.yaml" if level_id == "ivanovo_golden_sector" else f"{level_id}.yaml")
+        if cand.is_file():
+            cfg_path = cand
+    return target_dir, zip_path, cfg_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="RusNG Road System V1 P8/P9 QA & IR visualizer.")
+    parser.add_argument(
+        "--mode",
+        choices=("offline-audit", "inspect-ir", "polygons-live", "all", "compare"),
+        default="offline-audit",
+        help="Execution mode (use --dry-run to validate offline without BeamNG)",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Alias for offline audit + IR inspection without BeamNG")
+    parser.add_argument("--inspect-ir", action="store_true", help="Emit per-polygon SVG + JSON IR visualizations")
+    parser.add_argument("--level", default="ivanovo_shuya_v2", help="Target BeamNG level ID")
+    parser.add_argument("--level-dir", type=Path, default=None, help="Explicit path to built level directory")
+    parser.add_argument("--config", type=Path, default=None, help="Project YAML config path")
+    parser.add_argument("--polygons-json", type=Path, default=None, help="Optional JSON overriding P9 polygons")
+    parser.add_argument("--polygon", action="append", default=[], help="Filter to specific polygon_id(s)")
+    parser.add_argument("--with-osm", action="store_true", help="Include OSM PBF extraction during offline/IR audit")
+    parser.add_argument("--osm-pbf", type=Path, default=None, help="Optional explicit .osm.pbf path")
+    parser.add_argument("--out", type=Path, default=None, help="Output report JSON path")
+    parser.add_argument("--ir-out-dir", type=Path, default=REPO_ROOT / "build" / "qa_road_system_ir")
+    parser.add_argument("--baseline", type=Path, default=DEFAULT_ARCH_V1_BASELINE, help="Baseline JSON for --mode compare")
+    parser.add_argument("--after", type=Path, default=None, help="Candidate JSON for --mode compare")
+    parser.add_argument("--user-dir", type=Path, default=DEFAULT_USER_DIR)
+    parser.add_argument("--beamng-exe", type=Path, default=DEFAULT_BEAMNG_EXE)
+    parser.add_argument("--mcp-url", default=DEFAULT_MCP_URL)
+    parser.add_argument("--vehicle", default="etk800")
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--cold", action="store_true")
+    parser.add_argument("--no-restart", action="store_true")
+    parser.add_argument("--roundtrip", action="store_true")
+    parser.add_argument("--no-spin", action="store_true")
+    parser.add_argument("--load-timeout", type=float, default=240.0)
+    parser.add_argument("--screenshot-dir", type=Path, default=REPO_ROOT / "docs" / "benchmarks" / "screenshots")
+    parser.add_argument("--keep-running", action="store_true")
+    args = parser.parse_args(argv)
+
+    polygons = load_p9_polygons(args.polygons_json)
+    if args.polygon:
+        wanted = set(args.polygon)
+        polygons = [p for p in polygons if p.polygon_id in wanted]
+        if not polygons:
+            raise SystemExit(f"No matching P9 polygons for {sorted(wanted)}")
+
+    if args.mode == "compare":
+        if args.after is None:
+            raise SystemExit("--after is required for --mode compare")
+        out_path = args.out or (REPO_ROOT / "docs" / "benchmarks" / "road_system_v1_comparison.json")
+        ensure_safe_output_path(out_path)
+        cmp_res = compare_road_system_reports(args.baseline, args.after)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(cmp_res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(json.dumps(cmp_res, indent=2, ensure_ascii=False))
+        return 0 if cmp_res["all_gates_passed"] else 2
+
+    target_dir, zip_path, cfg_path = _resolve_level_paths(args.level, args.user_dir, args.config)
+    if args.level_dir is not None:
+        target_dir = args.level_dir
+
+    effective_mode = "offline-audit" if args.dry_run else args.mode
+
+    if args.inspect_ir or effective_mode == "inspect-ir":
+        ir_summary = inspect_polygons_ir(
+            polygons,
+            out_dir=args.ir_out_dir,
+            config_path=cfg_path,
+            level_dir=target_dir,
+            osm_pbf=args.osm_pbf,
+            with_osm=bool(args.with_osm or effective_mode == "inspect-ir"),
+        )
+        print(f"IR_VISUALS_WRITTEN: {args.ir_out_dir} ({len(ir_summary['polygons'])} polygons)", flush=True)
+        if effective_mode == "inspect-ir" and not args.dry_run:
+            return 0
+
+    if effective_mode == "offline-audit":
+        out_path = args.out or (REPO_ROOT / "docs" / "benchmarks" / f"{args.level}_road_system_offline.json")
+        ensure_safe_output_path(out_path)
+        static_budget = inspect_static_budget(args.level, target_dir, zip_path)
+        ext_static = inspect_extended_static(target_dir)
+        road_static = inspect_road_system_static(target_dir, polygons) if (target_dir and target_dir.is_dir()) else {}
+        cov = (
+            audit_level_coverage(
+                args.level,
+                target_dir,
+                [polygon_to_visual_zone(p) for p in polygons],
+                config_path=cfg_path,
+                with_osm=bool(args.with_osm),
+            )
+            if (target_dir and target_dir.is_dir())
+            else {}
+        )
+        report = {
+            "timestamp_utc": datetime.now(UTC).isoformat(),
+            "level_id": args.level,
+            "mode": "dry-run" if args.dry_run else "offline-audit",
+            "p9_polygons": [asdict(p) for p in polygons],
+            "static_budget": asdict(static_budget),
+            "extended_static": ext_static,
+            "road_system_static": road_static,
+            "coverage_audit": cov,
+        }
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            json.dumps(anonymize_obj(report, args.user_dir, args.beamng_exe), indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(f"OFFLINE_REPORT_WRITTEN: {out_path}", flush=True)
+        return 0
+
+    # Live modes: polygons-live / all
+    out_path = args.out or (REPO_ROOT / "docs" / "benchmarks" / f"{args.level}_road_system_live.json")
+    ensure_safe_output_path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    bridge = BeamNgBridgeClient()
+    health = bridge.get("/health", timeout=5.0)
+    if not health.get("ok"):
+        raise RuntimeError(
+            "BeamNG Host Bridge is offline at http://127.0.0.1:29300; "
+            "start `scripts/beamng_host_bridge.py serve` on host or run `--dry-run`."
+        )
+
+    if target_dir is None or not target_dir.is_dir():
+        raise FileNotFoundError(f"Level directory not found for {args.level}")
+
+    static_budget = inspect_static_budget(args.level, target_dir, zip_path)
+    ext_static = inspect_extended_static(target_dir)
+    road_static = inspect_road_system_static(target_dir, polygons)
+    settings_info = inspect_settings(args.user_dir)
+    nv_baseline = query_nvidia_smi()
+
+    t0 = time.perf_counter()
+    mcp_url = args.mcp_url
+    status = bridge.get("/status", timeout=10.0)
+    if args.no_restart and status.get("running") and status.get("mcp_ready") and status.get("current_level") == args.level:
+        mcp_url = str(status.get("mcp_url") or mcp_url)
+        wall_ready_s = 0.0
+    else:
+        rst_res = bridge.post(
+            "/beamng/restart",
+            {
+                "level_id": args.level,
+                "vehicle": args.vehicle,
+                "install": bool(args.install),
+                "clear_cache": bool(args.cold or args.install),
+                "wait_ready": True,
+                "timeout_s": args.load_timeout,
+            },
+            timeout=args.load_timeout + 45.0,
+        )
+        start_res = rst_res.get("start") or {}
+        wall_ready_s = float(start_res.get("world_ready_s") or start_res.get("wall_ready_s") or 0.0)
+        if start_res.get("mcp_url"):
+            mcp_url = str(start_res["mcp_url"])
+
+    mcp = BeamNgMcpClient(url=mcp_url, timeout=15.0)
+    if not mcp.initialize():
+        raise RuntimeError(f"Failed to connect to BeamNG MCP at {mcp_url}")
+
+    time.sleep(2.5)
+    with contextlib.suppress(Exception):
+        mcp.call_tool("set_ui_state", {"route": "play"})
+        time.sleep(0.5)
+
+    scene_info = probe_scene_lua(mcp)
+    zfighting_audit = probe_zfighting_and_materials(mcp)
+    plan = discover_p152_waypoints(mcp, "regression" if args.level == "ivanovo_golden_sector" else "p2", scene_info)
+    surface_probes = probe_surface_and_double_collision(mcp, plan["probe_points"])
+    navgraph_probes = probe_navgraph_points(mcp, plan["navgraph_anchors"])
+    end_to_end_path = probe_end_to_end_nav_path(mcp, plan["navgraph_anchors"])
+
+    zones = [polygon_to_visual_zone(p) for p in polygons]
+    p9_zones = run_zone_visual_and_perf(
+        mcp,
+        level_id=args.level,
+        zones=zones,
+        screenshot_dir=args.screenshot_dir,
+        phase="road_system_v1",
+        t0=t0,
+        spin_stress=not args.no_spin,
+    )
+
+    stabilization_data: dict[str, Any] | None = None
+    if effective_mode == "all":
+        stabilization_data = run_stabilization_suite(
+            mcp,
+            level_id=args.level,
+            t0=t0,
+            run_roundtrip=bool(args.roundtrip),
+        )
+
+    if not args.keep_running:
+        with contextlib.suppress(Exception):
+            bridge.post("/beamng/stop", timeout=20.0)
+        time.sleep(1.0)
+
+    log_summary = classify_beamng_log(args.user_dir / "beamng.log", args.user_dir, args.beamng_exe)
+    report = {
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+        "level_id": args.level,
+        "mode": effective_mode,
+        "vehicle": args.vehicle,
+        "wall_load_to_ready_s": wall_ready_s,
+        "settings": settings_info,
+        "nvidia_smi_baseline": nv_baseline,
+        "static_budget": asdict(static_budget),
+        "extended_static": ext_static,
+        "road_system_static": road_static,
+        "p9_polygons": [asdict(p) for p in polygons],
+        "scene_probe": scene_info,
+        "zfighting_and_materials": zfighting_audit,
+        "surface_collision_probes": surface_probes,
+        "navgraph_probes": navgraph_probes,
+        "end_to_end_nav_path": end_to_end_path,
+        "p9_zones_live": p9_zones,
+        "stabilization": stabilization_data,
+        "log_metrics": log_summary,
+    }
+    out_path.write_text(
+        json.dumps(anonymize_obj(report, args.user_dir, args.beamng_exe), indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    print(f"LIVE_REPORT_WRITTEN: {out_path}", flush=True)
+
+    if args.baseline.is_file():
+        cmp_res = compare_road_system_reports(args.baseline, out_path)
+        cmp_out = out_path.with_name(out_path.stem + "_comparison.json")
+        ensure_safe_output_path(cmp_out)
+        cmp_out.write_text(json.dumps(cmp_res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"COMPARISON_WRITTEN: {cmp_out} (passed={cmp_res['all_gates_passed']})", flush=True)
+        return 0 if cmp_res["all_gates_passed"] else 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
