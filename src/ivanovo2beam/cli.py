@@ -333,13 +333,14 @@ def _find_beamng_userdata() -> Path | None:
 def build_parser() -> argparse.ArgumentParser:
     """Construct the argument parser."""
     parser = argparse.ArgumentParser(
-        prog="ivanovo2beam",
+        prog="rusng",
         description=(
-            "Generate a 1:1 scale, drivable BeamNG.drive map from open geodata. "
-            "One metre in the game equals one metre in the real world."
+            "RusNG — Russian World Generator: generate a 1:1 scale, drivable map "
+            "from open geodata (Ivanovo Oblast initial regional profile). "
+            "Legacy internal CLI alias: ivanovo2beam."
         ),
     )
-    parser.add_argument("--version", action="version", version=f"ivanovo2beam {__version__}")
+    parser.add_argument("--version", action="version", version=f"RusNG / ivanovo2beam {__version__}")
     parser.add_argument(
         "-c",
         "--config",

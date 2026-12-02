@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="RusNG monogram emblem">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="road" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="22" fill="url(#bg)" stroke="#334155" stroke-width="2.5"/>
+  <!-- 1:1 topographic grid hairline -->
+  <g stroke="#334155" stroke-width="1" opacity="0.65">
+    <line x1="36" y1="16" x2="36" y2="104"/>
+    <line x1="64" y1="16" x2="64" y2="104"/>
+    <line x1="92" y1="16" x2="92" y2="104"/>
+    <line x1="16" y1="36" x2="112" y2="36"/>
+    <line x1="16" y1="64" x2="112" y2="64"/>
+    <line x1="16" y1="92" x2="112" y2="92"/>
+  </g>
+  <!-- Topographic contour -->
+  <path d="M 20 84 C 34 62, 50 58, 64 48 C 78 38, 92 26, 108 24" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+  <!-- Procedural highway ribbon -->
+  <path d="M 22 98 C 44 96, 52 74, 68 60 C 82 47, 90 30, 106 26" fill="none" stroke="url(#road)" stroke-width="7" stroke-linecap="round"/>
+  <path d="M 22 98 C 44 96, 52 74, 68 60 C 82 47, 90 30, 106 26" fill="none" stroke="#0F172A" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>
+  <!-- Geodetic origin crosshair -->
+  <circle cx="68" cy="60" r="4.5" fill="#F8FAFC" stroke="#1D4ED8" stroke-width="2"/>
+  <!-- Minimalist tricolor bar -->
+  <rect x="24" y="108" width="26.6" height="4" rx="1.5" fill="#F8FAFC"/>
+  <rect x="50.7" y="108" width="26.6" height="4" rx="1.5" fill="#2563EB"/>
+  <rect x="77.3" y="108" width="26.7" height="4" rx="1.5" fill="#DC2626"/>
+</svg>

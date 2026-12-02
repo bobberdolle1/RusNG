@@ -1,4 +1,6 @@
-# Architecture
+# RusNG Architecture
+
+> **Brand & Internal Compatibility:** Public project identity is **RusNG — Russian World Generator** (`rusng` CLI), with Ivanovo Oblast serving as Regional Profile #1. The internal Python package `src/ivanovo2beam/` retains its module name during active feature phases (see [`migration_rusng.md`](migration_rusng.md)).
 
 ## The shape of the problem
 

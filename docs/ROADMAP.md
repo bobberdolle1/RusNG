@@ -1,7 +1,7 @@
-# `ivanovo2beam` Long-Term Development Roadmap
+# RusNG — Russian World Generator: Long-Term Roadmap
 
-**Project:** Reproducible 1:1 GIS → BeamNG.drive (and future multi-sim) generator for Ivanovo Oblast & Central Russia  
-**Current Production Baseline:** `ivanovo_shuya_v2` (`8192 × 8192 @ 4.0 m`, `32.764 × 32.764 km`, `1,073.5 km²`, Single `TerrainBlock`, shared Transverse Mercator origin `[40.97393, 56.99987]`)  
+**Project:** **RusNG** (*Russian World Generator*, internal compatible package `ivanovo2beam`; [`migration plan`](migration_rusng.md)) — reproducible 1:1 GIS → BeamNG.drive (and future Assetto Corsa) generator across Russian regions  
+**Initial Regional Profile:** **Ivanovo Oblast** — `ivanovo_shuya_v2` (`8192 × 8192 @ 4.0 m`, `32.764 × 32.764 km`, `1,073.5 km²`, Single `TerrainBlock`, shared Transverse Mercator origin `[40.97393, 56.99987]`)  
 **Regression Baseline:** `ivanovo_golden_sector` (`4096 × 4096 @ 1.0 m`, `4.095 × 4.095 km`, Kokhma SE / Р152 Uvod crossing)
 
 ---

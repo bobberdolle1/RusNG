@@ -1,5 +1,6 @@
-# Project Status — Russian Architecture V1, Asset Pipeline & Stabilized 33 km Corridor (`ivanovo_shuya_v2`)
+# RusNG Project Status — Regional Profile #1: Ivanovo Oblast (`ivanovo_shuya_v2` & `ivanovo_golden_sector`)
 
+**Project:** **RusNG — Russian World Generator** (`ivanovo2beam` compatibility package; rollback checkpoint `pre-rusng-458e4e7`)  
 **Date:** 2026-12-02  
 **Baseline:** `ivanovo_golden_sector` (`configs/golden_sector.yaml` — Kokhma SE / Р152 `24К-260` Uvod River Crossing, `4096×4096 @ 1.0 m`)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  

@@ -11,6 +11,11 @@ release at all.
 
 ## [Unreleased]
 
+### Changed (RusNG Rebranding)
+- **Rebranded project publicly to `RusNG — Russian World Generator`** with Ivanovo Oblast designated as the first regional profile:
+  - Added minimal original SVG visual identity assets ([`docs/assets/rusng_logo.svg`](docs/assets/rusng_logo.svg), [`docs/assets/rusng_banner.svg`](docs/assets/rusng_banner.svg)) and [`docs/migration_rusng.md`](docs/migration_rusng.md) preserving `ivanovo2beam` internal package, configs, QA scripts, caches, and level IDs (`pre-rusng-458e4e7` rollback tag).
+  - Updated `README.md`, `docs/ROADMAP.md`, `docs/STATUS.md`, `docs/architecture.md`, `docs/performance.md`, `pyproject.toml` (adding `rusng` CLI script alongside `ivanovo2beam`), and user-facing `LEVEL_METADATA` titles in `src/ivanovo2beam/beamng/level.py`.
+
 ### Added
 - **Russian Architecture V1 — Procedural Buildings, PBR Atlases, Private-Sector Fences & Universal External Asset Import (`b8025a2` → `93f4635`)**:
   - **Architectural Research & 4 Visual Reference Zones ([`docs/research/russian_architecture.md`](docs/research/russian_architecture.md))**: Full census of cached OSM corridor (`42,114` extracted / `41,569` in-bounds footprints, showing `max_buildings=12000` dropped `71.5%` including `94.9%` of private houses), Russian architectural grammar spec, and 4 verified `500 × 500 m` visual benchmark zones (`golden_sector_private`, `ivanovo_multistory`, `shuya_historic_lowrise`, `industrial_textile_warehouse`).

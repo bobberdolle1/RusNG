@@ -39,7 +39,7 @@ roads:
 
 level:
   id: ivanovo_golden_sector
-  title: "Ivanovo 1:1 - Golden Sector (Kokhma SE / Р152 Uvod Crossing)"
+  title: "RusNG: Ivanovo 1:1 - Golden Sector (Kokhma SE / Р152 Uvod Crossing)"
   center: [41.12500, 56.91500]
   spawn: [41.10000, 56.92700]
   terrain:

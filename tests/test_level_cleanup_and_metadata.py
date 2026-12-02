@@ -33,7 +33,8 @@ class TestLevelMetadataAndPreviews:
             "1:1 scale map of Ivanovo Oblast generated from OpenStreetMap and Copernicus DEM. Build extent 32.76 km.",
             extent_m=32764.0,
         )
-        assert info["title"] == "Ivanovo - Kokhma - Shuya Corridor 1:1 (Р152)"
+        assert info["title"] == "RusNG: Ivanovo - Kokhma - Shuya Corridor 1:1 (Р152)"
+        assert "RusNG" in info["description"]
         assert "32.8 x 32.8 km" in info["description"]
         assert "82 bridges" in info["description"]
         assert info["country"] == "Russia"

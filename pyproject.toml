@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ivanovo2beam"
 version = "0.1.0"
-description = "Reproducible GIS -> BeamNG.drive pipeline that generates a 1:1-scale drivable map of Ivanovo Oblast from open geodata"
+description = "RusNG — Russian World Generator: reproducible 1:1 GIS -> driving simulator pipeline (Ivanovo Oblast initial regional profile)"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
-authors = [{ name = "ivanovo2beam contributors" }]
-keywords = ["beamng", "gis", "openstreetmap", "dem", "map-generator", "ivanovo"]
+authors = [{ name = "RusNG contributors" }]
+keywords = ["beamng", "rusng", "gis", "openstreetmap", "dem", "map-generator", "russia", "ivanovo"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
@@ -49,11 +49,12 @@ all = [
 ]
 
 [project.scripts]
+rusng = "ivanovo2beam.cli:main"
 ivanovo2beam = "ivanovo2beam.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/bobberdolle1/ivanovo2beam"
-Issues = "https://github.com/bobberdolle1/ivanovo2beam/issues"
+Homepage = "https://github.com/bobberdolle1/RusNG"
+Issues = "https://github.com/bobberdolle1/RusNG/issues"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

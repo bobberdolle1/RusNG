@@ -1,21 +1,26 @@
-# ivanovo2beam
+<p align="center">
+  <img src="docs/assets/rusng_banner.svg" alt="RusNG — Russian World Generator" width="880" />
+</p>
 
-**A reproducible GIS → BeamNG.drive pipeline that turns open geodata into a
-drivable, true 1:1 scale map of Ivanovo Oblast, Russia.**
+# RusNG — Russian World Generator
+
+**A reproducible 1:1 GIS → BeamNG.drive (and future multi-sim) world generator turning open geodata into realistic Russian terrain, road networks, architecture, and infrastructure.**
+
+> **Regional Profile #1:** **Ivanovo Oblast** (`ivanovo_shuya_v2` 32.764 × 32.764 km corridor & `ivanovo_golden_sector` 4.095 × 4.095 km benchmark). Internal Python package compatibility alias: `ivanovo2beam` (see [`docs/migration_rusng.md`](docs/migration_rusng.md)).
 
 One metre in the game world equals one metre in the real world. Not
 approximately — measurably, and asserted by tests against independent
 WGS84 geodesics.
 
 ```bash
-git clone https://github.com/bobberdolle1/ivanovo2beam.git
-cd ivanovo2beam
+git clone https://github.com/bobberdolle1/RusNG.git
+cd RusNG
 python -m venv .venv && .venv\Scripts\activate
 pip install -e ".[all]"
 
-ivanovo2beam download --config configs/golden_sector.yaml
-ivanovo2beam build    --config configs/golden_sector.yaml
-ivanovo2beam install  --config configs/golden_sector.yaml --beamng "<BeamNG_userdata_dir>"
+rusng download --config configs/golden_sector.yaml   # or python -m ivanovo2beam
+rusng build    --config configs/golden_sector.yaml
+rusng install  --config configs/golden_sector.yaml --beamng "<BeamNG_userdata_dir>"
 ```
 
 ---
@@ -119,12 +124,12 @@ tooling itself is platform-neutral and CI builds levels on Linux.
 ## Commands
 
 ```bash
-ivanovo2beam info      # what the config describes, including projected scale error
-ivanovo2beam download  # fetch and cache DEM + OSM only
-ivanovo2beam build     # full build → build/levels/<id> + build/<id>.zip
-ivanovo2beam package   # re-package an existing build
-ivanovo2beam validate  # structural checks on a built level
-ivanovo2beam install   # copy the level into BeamNG's user data folder
+rusng info      # (or ivanovo2beam info)     what the config describes, including projected scale error
+rusng download  # (or ivanovo2beam download) fetch and cache DEM + OSM only
+rusng build     # (or ivanovo2beam build)    full build → build/levels/<id> + build/<id>.zip
+rusng package   # (or ivanovo2beam package)  re-package an existing build
+rusng validate  # (or ivanovo2beam validate) structural checks on a built level
+rusng install   # (or ivanovo2beam install)  copy the level into BeamNG's user data folder
 ```
 
 Every stage caches under `.cache/`, so a re-run after a failure only redoes what

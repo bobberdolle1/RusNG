@@ -1,6 +1,6 @@
-# Performance & Runtime Budgets
+# RusNG Performance & Runtime Budgets
 
-This document tracks `ivanovo2beam` runtime budgets, engine optimizations, and
+This document tracks **RusNG** (*Russian World Generator*, internal package `ivanovo2beam`) runtime budgets, engine optimizations, and
 measured BeamNG.drive D3D12 benchmark results.
 
 ## Measurement methodology
