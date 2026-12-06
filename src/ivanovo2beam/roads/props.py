@@ -25,6 +25,12 @@ import numpy as np
 
 from ivanovo2beam.beamng.level import stable_uuid
 from ivanovo2beam.roads.build import CarriagewayIndex, build_carriageway_index, sample_points_z
+from ivanovo2beam.roads.semantics import (
+    JunctionKind,
+    ReservationKind,
+    RoadNetworkIR,
+    SpatialReservationIndex,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ivanovo2beam.gis.projection import RegionProjection
@@ -710,18 +716,41 @@ def add_roadside_props_to_scene(
     projection: RegionProjection | None = None,
     group_path: Sequence[str] = ROAD_PROPS_GROUP,
     carriageway_index: CarriagewayIndex | None = None,
+    network_ir: RoadNetworkIR | None = None,
+    reservation_index: SpatialReservationIndex | None = None,
 ) -> dict[str, int]:
     """Place Russian road signs, poles, bus stops, and W-beam guardrails.
 
-    Global stock assets (signs, poles, bus stops) work without ``level_dir``.
-    Procedural localized W-beam guardrails (``отбойники``) are emitted on bridge
-    approaches and steep embankments whenever ``level_dir`` is provided.
+    When ``network_ir`` is provided, uses the Phase P4/P5 GOST R 52290 &
+    dynamic Cyrillic signage system (:mod:`ivanovo2beam.roads.signage`) and
+    registers all props against ``SpatialReservationIndex``. Legacy calls
+    without ``network_ir`` preserve stock ``SIGN_SHAPES`` placement.
     """
     parent_name = group_path[-1] if group_path else "road_props"
     idx = carriageway_index if carriageway_index is not None else build_carriageway_index(roads)
+    res_idx: SpatialReservationIndex | None = (
+        reservation_index
+        if reservation_index is not None
+        else (network_ir.urban.reservation_index if network_ir is not None else None)
+    )
     dedupe = _SpatialDedupe()
     counts = {"signs": 0, "poles": 0, "bus_stops": 0, "guardrails": 0}
     prop_seq = 0
+
+    _blocked_prop_kinds = (
+        ReservationKind.CARRIAGEWAY.value,
+        ReservationKind.BRIDGE.value,
+        ReservationKind.GUARDRAIL.value,
+        ReservationKind.BUILDING.value,
+        ReservationKind.FENCE.value,
+        ReservationKind.CROSSWALK.value,
+        ReservationKind.ISLAND.value,
+        ReservationKind.RAIL_CROSSING.value,
+        ReservationKind.SIGN.value,
+        ReservationKind.SIGNAL.value,
+        ReservationKind.GANTRY.value,
+        ReservationKind.POLE.value,
+    )
 
     def _emit_stock(
         category: str,
@@ -733,6 +762,11 @@ def add_roadside_props_to_scene(
         yaw: float,
         min_sep: float,
         any_sep: float = 2.2,
+        *,
+        res_kind: str = ReservationKind.POLE.value,
+        res_radius: float = 0.40,
+        res_clearance: float = 0.35,
+        blocked_kinds: tuple[str, ...] = _blocked_prop_kinds,
     ) -> bool:
         nonlocal prop_seq
         if not _in_terrain_bounds(x, y, build):
@@ -741,6 +775,17 @@ def add_roadside_props_to_scene(
             return False
         if not dedupe.allow("_any", x, y, any_sep):
             return False
+        if res_idx is not None:
+            if not res_idx.try_reserve_prop(
+                f"prop_{key_tag}_{prop_seq + 1}",
+                res_kind,
+                x,
+                y,
+                res_radius,
+                min_clearance_m=res_clearance,
+                blocked_kinds=blocked_kinds,
+            ):
+                return False
         prop_seq += 1
         obj = _make_tsstatic(
             tree.level_id,
@@ -771,124 +816,164 @@ def add_roadside_props_to_scene(
                 jkey = (round(float(p_end[0]) * 2.0), round(float(p_end[1]) * 2.0))
                 junc_arms.setdefault(jkey, []).append((road, at_end, dx / dlen, dy / dlen))
 
-    # 1. Signs (speed limit, junction priority/give-way, sharp bends, bridges)
-    for road in drivable_roads:
-        if road.bridge or road.highway not in _SIGNED_HIGHWAYS:
-            continue
-        pts = road.points
-        _, cum = _polyline_cum_len(pts)
-        total_len = float(cum[-1])
-        if total_len < 30.0:
-            continue
-        shoulder_off = road.half_width_m + 1.25
-
-        # Speed limit sign (3.24) near start (facing forward travel)
-        sx, sy, tx, ty = _sample_polyline_at(pts, cum, min(18.0, total_len * 0.25))
-        rx, ry = sx + ty * shoulder_off, sy - tx * shoulder_off
-        if _is_shoulder_clear(rx, ry, road.osm_id, road.layer, idx, margin_m=0.8):
-            gz = _sample_z(rx, ry, build) - 0.05
-            if _emit_stock("speed", f"spd_{road.osm_id}", SIGN_SHAPES[_speed_sign_key(road.maxspeed_kph)], rx, ry, gz, _sign_yaw_for_travel(tx, ty), 55.0):
-                counts["signs"] += 1
-
-        # Reverse-direction speed sign on long two-way highways
-        if not road.oneway and total_len >= 160.0 and road.highway in _LIT_HIGHWAYS:
-            sx2, sy2, tx2, ty2 = _sample_polyline_at(pts, cum, total_len - 18.0)
-            lx2, ly2 = sx2 - ty2 * shoulder_off, sy2 + tx2 * shoulder_off
-            if _is_shoulder_clear(lx2, ly2, road.osm_id, road.layer, idx, margin_m=0.8):
-                gz = _sample_z(lx2, ly2, build) - 0.05
-                if _emit_stock("speed", f"spdr_{road.osm_id}", SIGN_SHAPES[_speed_sign_key(road.maxspeed_kph)], lx2, ly2, gz, _sign_yaw_for_travel(-tx2, -ty2), 55.0):
-                    counts["signs"] += 1
-
-        # Sharp bend warning signs on curves >= 35 deg
-        if pts.shape[0] >= 3 and road.highway in _LIT_HIGHWAYS:
-            for vi in range(1, pts.shape[0] - 1):
-                v0 = pts[vi - 1]
-                v1 = pts[vi]
-                v2 = pts[vi + 1]
-                ax, ay = float(v1[0] - v0[0]), float(v1[1] - v0[1])
-                bx, by = float(v2[0] - v1[0]), float(v2[1] - v1[1])
-                la, lb = math.hypot(ax, ay), math.hypot(bx, by)
-                if la < 8.0 or lb < 8.0:
-                    continue
-                cross = (ax * by - ay * bx) / (la * lb)
-                dot = (ax * bx + ay * by) / (la * lb)
-                if dot > math.cos(math.radians(38.0)):
-                    continue
-                warn_d = max(5.0, float(cum[vi]) - 32.0)
-                wx, wy, wtx, wty = _sample_polyline_at(pts, cum, warn_d)
-                prx, pry = wx + wty * shoulder_off, wy - wtx * shoulder_off
-                if _is_shoulder_clear(prx, pry, road.osm_id, road.layer, idx, margin_m=0.8):
-                    sign_k = "warn_bend_l" if cross > 0 else "warn_bend_r"
-                    gz = _sample_z(prx, pry, build) - 0.05
-                    if _emit_stock("warn_bend", f"bend_{road.osm_id}", SIGN_SHAPES[sign_k], prx, pry, gz, _sign_yaw_for_travel(wtx, wty), 90.0):
-                        counts["signs"] += 1
-
-    # Priority / Give-Way signs at junctions & Bridge warning signs
-    # Map osm_id -> Road priority for interior T-junction checks
-    prio_by_id = {r.osm_id: r.priority for r in drivable_roads}
-
-    def _max_intersecting_priority(x: float, y: float, owner_id: int, layer: int) -> int:
-        best_p = 0
-        cell = (math.floor(x / idx.cell_size_m), math.floor(y / idx.cell_size_m))
-        for si in idx.grid.get(cell, ()):
-            seg = idx.segments[si]
-            if seg.owner_id == owner_id or seg.layer != layer:
-                continue
-            dx, dy = seg.bx - seg.ax, seg.by - seg.ay
-            len2 = dx * dx + dy * dy
-            t = max(0.0, min(1.0, ((x - seg.ax) * dx + (y - seg.ay) * dy) / len2)) if len2 > 0.0 else 0.0
-            dist = math.hypot(seg.ax + t * dx - x, seg.ay + t * dy - y)
-            if dist <= seg.half_width + 1.5:
-                best_p = max(best_p, prio_by_id.get(seg.owner_id, 0))
-        return best_p
-
-    for arms in junc_arms.values():
-        max_prio = max(r.priority for r, _, _, _ in arms)
-        for road, at_end, dx_in, dy_in in arms:
-            if road.bridge:
+    # 1. Signs (P4/P5 GOST when network_ir is provided, else legacy stock SIGN_SHAPES)
+    if network_ir is None:
+        for road in drivable_roads:
+            if road.bridge or road.highway not in _SIGNED_HIGHWAYS:
                 continue
             pts = road.points
             _, cum = _polyline_cum_len(pts)
             total_len = float(cum[-1])
-            if total_len < 20.0:
+            if total_len < 30.0:
                 continue
-            p_end = pts[-1] if at_end else pts[0]
-            eff_max_prio = max(max_prio, _max_intersecting_priority(float(p_end[0]), float(p_end[1]), road.osm_id, road.layer))
-            # Outbound travel toward junction is (-dx_in, -dy_in)
-            tx, ty = -dx_in, -dy_in
-            dist_from_end = min(11.0, total_len * 0.4)
-            s_pos = (total_len - dist_from_end) if at_end else dist_from_end
-            sx, sy, _, _ = _sample_polyline_at(pts, cum, s_pos)
-            shoulder_off = road.half_width_m + 1.15
-            rx, ry = sx + ty * shoulder_off, sy - tx * shoulder_off
-            if not _is_shoulder_clear(rx, ry, road.osm_id, road.layer, idx, margin_m=0.8):
-                continue
+            shoulder_off = road.half_width_m + 1.25
 
-            # Check if opposite arm is a bridge -> emit bridge sign 28m before portal
-            partner_bridge = any(r.bridge for r, _, _, _ in arms if r.osm_id != road.osm_id)
-            if partner_bridge and total_len >= 32.0:
-                b_pos = (total_len - min(32.0, total_len * 0.7)) if at_end else min(32.0, total_len * 0.7)
-                bx, by, _, _ = _sample_polyline_at(pts, cum, b_pos)
-                brx, bry = bx + ty * shoulder_off, by - tx * shoulder_off
-                if _is_shoulder_clear(brx, bry, road.osm_id, road.layer, idx, margin_m=0.8):
-                    gz = _sample_z(brx, bry, build) - 0.05
-                    if _emit_stock("bridge_sign", f"brs_{road.osm_id}", SIGN_SHAPES["bridge"], brx, bry, gz, _sign_yaw_for_travel(tx, ty), 35.0):
+            # Speed limit sign (3.24) near start (facing forward travel)
+            sx, sy, tx, ty = _sample_polyline_at(pts, cum, min(18.0, total_len * 0.25))
+            rx, ry = sx + ty * shoulder_off, sy - tx * shoulder_off
+            if _is_shoulder_clear(rx, ry, road.osm_id, road.layer, idx, margin_m=0.8):
+                gz = _sample_z(rx, ry, build) - 0.05
+                if _emit_stock("speed", f"spd_{road.osm_id}", SIGN_SHAPES[_speed_sign_key(road.maxspeed_kph)], rx, ry, gz, _sign_yaw_for_travel(tx, ty), 55.0, res_kind=ReservationKind.SIGN.value):
+                    counts["signs"] += 1
+
+            # Reverse-direction speed sign on long two-way highways
+            if not road.oneway and total_len >= 160.0 and road.highway in _LIT_HIGHWAYS:
+                sx2, sy2, tx2, ty2 = _sample_polyline_at(pts, cum, total_len - 18.0)
+                lx2, ly2 = sx2 - ty2 * shoulder_off, sy2 + tx2 * shoulder_off
+                if _is_shoulder_clear(lx2, ly2, road.osm_id, road.layer, idx, margin_m=0.8):
+                    gz = _sample_z(lx2, ly2, build) - 0.05
+                    if _emit_stock("speed", f"spdr_{road.osm_id}", SIGN_SHAPES[_speed_sign_key(road.maxspeed_kph)], lx2, ly2, gz, _sign_yaw_for_travel(-tx2, -ty2), 55.0, res_kind=ReservationKind.SIGN.value):
                         counts["signs"] += 1
 
-            is_t_or_multi = len(arms) >= 3 or eff_max_prio > road.priority
-            if not is_t_or_multi:
-                continue
-            gz = _sample_z(rx, ry, build) - 0.05
-            if road.priority <= eff_max_prio - 15 and road.highway in _SIGNED_HIGHWAYS | {"residential", "unclassified"}:
-                sk = "stop" if road.width_m < 6.0 else "give_way"
-                if _emit_stock("priority", f"gw_{road.osm_id}", SIGN_SHAPES[sk], rx, ry, gz, _sign_yaw_for_travel(tx, ty), 18.0):
-                    counts["signs"] += 1
-            elif len(arms) >= 3 and road.priority == eff_max_prio and road.highway in _LIT_HIGHWAYS:
-                if _emit_stock("priority_main", f"pr_{road.osm_id}", SIGN_SHAPES["priority_road"], rx, ry, gz, _sign_yaw_for_travel(tx, ty), 75.0):
-                    counts["signs"] += 1
+            # Sharp bend warning signs on curves >= 35 deg
+            if pts.shape[0] >= 3 and road.highway in _LIT_HIGHWAYS:
+                for vi in range(1, pts.shape[0] - 1):
+                    v0 = pts[vi - 1]
+                    v1 = pts[vi]
+                    v2 = pts[vi + 1]
+                    ax, ay = float(v1[0] - v0[0]), float(v1[1] - v0[1])
+                    bx, by = float(v2[0] - v1[0]), float(v2[1] - v1[1])
+                    la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+                    if la < 8.0 or lb < 8.0:
+                        continue
+                    cross = (ax * by - ay * bx) / (la * lb)
+                    dot = (ax * bx + ay * by) / (la * lb)
+                    if dot > math.cos(math.radians(38.0)):
+                        continue
+                    warn_d = max(5.0, float(cum[vi]) - 32.0)
+                    wx, wy, wtx, wty = _sample_polyline_at(pts, cum, warn_d)
+                    prx, pry = wx + wty * shoulder_off, wy - wtx * shoulder_off
+                    if _is_shoulder_clear(prx, pry, road.osm_id, road.layer, idx, margin_m=0.8):
+                        sign_k = "warn_bend_l" if cross > 0 else "warn_bend_r"
+                        gz = _sample_z(prx, pry, build) - 0.05
+                        if _emit_stock("warn_bend", f"bend_{road.osm_id}", SIGN_SHAPES[sign_k], prx, pry, gz, _sign_yaw_for_travel(wtx, wty), 90.0, res_kind=ReservationKind.SIGN.value):
+                            counts["signs"] += 1
 
-    # 2. OSM Crosswalk Signs & Bus Stops (placed before periodic poles so stops are never displaced)
-    if osm_data is not None and projection is not None:
+    # Priority / Give-Way signs at junctions & Bridge warning signs (legacy path)
+    if network_ir is None:
+        prio_by_id = {r.osm_id: r.priority for r in drivable_roads}
+
+        def _max_intersecting_priority(x: float, y: float, owner_id: int, layer: int) -> int:
+            best_p = 0
+            cell = (math.floor(x / idx.cell_size_m), math.floor(y / idx.cell_size_m))
+            for si in idx.grid.get(cell, ()):
+                seg = idx.segments[si]
+                if seg.owner_id == owner_id or seg.layer != layer:
+                    continue
+                dx, dy = seg.bx - seg.ax, seg.by - seg.ay
+                len2 = dx * dx + dy * dy
+                t = max(0.0, min(1.0, ((x - seg.ax) * dx + (y - seg.ay) * dy) / len2)) if len2 > 0.0 else 0.0
+                dist = math.hypot(seg.ax + t * dx - x, seg.ay + t * dy - y)
+                if dist <= seg.half_width + 1.5:
+                    best_p = max(best_p, prio_by_id.get(seg.owner_id, 0))
+            return best_p
+
+        for arms in junc_arms.values():
+            max_prio = max(r.priority for r, _, _, _ in arms)
+            for road, at_end, dx_in, dy_in in arms:
+                if road.bridge:
+                    continue
+                pts = road.points
+                _, cum = _polyline_cum_len(pts)
+                total_len = float(cum[-1])
+                if total_len < 20.0:
+                    continue
+                p_end = pts[-1] if at_end else pts[0]
+                eff_max_prio = max(max_prio, _max_intersecting_priority(float(p_end[0]), float(p_end[1]), road.osm_id, road.layer))
+                tx, ty = -dx_in, -dy_in
+                dist_from_end = min(11.0, total_len * 0.4)
+                s_pos = (total_len - dist_from_end) if at_end else dist_from_end
+                sx, sy, _, _ = _sample_polyline_at(pts, cum, s_pos)
+                shoulder_off = road.half_width_m + 1.15
+                rx, ry = sx + ty * shoulder_off, sy - tx * shoulder_off
+                if not _is_shoulder_clear(rx, ry, road.osm_id, road.layer, idx, margin_m=0.8):
+                    continue
+
+                partner_bridge = any(r.bridge for r, _, _, _ in arms if r.osm_id != road.osm_id)
+                if partner_bridge and total_len >= 32.0:
+                    b_pos = (total_len - min(32.0, total_len * 0.7)) if at_end else min(32.0, total_len * 0.7)
+                    bx, by, _, _ = _sample_polyline_at(pts, cum, b_pos)
+                    brx, bry = bx + ty * shoulder_off, by - tx * shoulder_off
+                    if _is_shoulder_clear(brx, bry, road.osm_id, road.layer, idx, margin_m=0.8):
+                        gz = _sample_z(brx, bry, build) - 0.05
+                        if _emit_stock("bridge_sign", f"brs_{road.osm_id}", SIGN_SHAPES["bridge"], brx, bry, gz, _sign_yaw_for_travel(tx, ty), 35.0, res_kind=ReservationKind.SIGN.value):
+                            counts["signs"] += 1
+
+                is_t_or_multi = len(arms) >= 3 or eff_max_prio > road.priority
+                if not is_t_or_multi:
+                    continue
+                gz = _sample_z(rx, ry, build) - 0.05
+                if road.priority <= eff_max_prio - 15 and road.highway in _SIGNED_HIGHWAYS | {"residential", "unclassified"}:
+                    sk = "stop" if road.width_m < 6.0 else "give_way"
+                    if _emit_stock("priority", f"gw_{road.osm_id}", SIGN_SHAPES[sk], rx, ry, gz, _sign_yaw_for_travel(tx, ty), 18.0, res_kind=ReservationKind.SIGN.value):
+                        counts["signs"] += 1
+                elif len(arms) >= 3 and road.priority == eff_max_prio and road.highway in _LIT_HIGHWAYS:
+                    if _emit_stock("priority_main", f"pr_{road.osm_id}", SIGN_SHAPES["priority_road"], rx, ry, gz, _sign_yaw_for_travel(tx, ty), 75.0, res_kind=ReservationKind.SIGN.value):
+                        counts["signs"] += 1
+
+    # 2. OSM Crosswalk Signs & Bus Stops
+    if network_ir is not None:
+        # Bus stop shelters from RoadNetworkIR (5.16 signs are emitted by signage.py)
+        shelter_blocked = (
+            ReservationKind.CARRIAGEWAY.value,
+            ReservationKind.BRIDGE.value,
+            ReservationKind.GUARDRAIL.value,
+            ReservationKind.BUILDING.value,
+            ReservationKind.FENCE.value,
+            ReservationKind.CROSSWALK.value,
+            ReservationKind.ISLAND.value,
+            ReservationKind.RAIL_CROSSING.value,
+            ReservationKind.POLE.value,
+        )
+        for bs in network_ir.bus_stops:
+            if not bs.has_shelter:
+                continue
+            seg = network_ir.get_segment(bs.segment_id)
+            if seg is None or seg.bridge:
+                continue
+            tx, ty = bs.tangent_xy
+            out_dir = (-ty, tx) if bs.side == "left" else (ty, -tx)
+            in_dir = (-out_dir[0], -out_dir[1])
+            bx = bs.xy[0] + out_dir[0] * 0.6
+            by = bs.xy[1] + out_dir[1] * 0.6
+            if _is_prop_clear_of_all_roads(bx, by, idx, margin_m=1.2):
+                gz = _sample_z(bx, by, build) - 0.02
+                if _emit_stock(
+                    "bus_stop",
+                    f"bus_{bs.stop_id}",
+                    BUS_STOP_SHELTER,
+                    bx,
+                    by,
+                    gz,
+                    _inward_x_neg_yaw(in_dir[0], in_dir[1]),
+                    60.0,
+                    res_kind=ReservationKind.BUS_STOP.value,
+                    res_radius=0.8,
+                    res_clearance=0.4,
+                    blocked_kinds=shelter_blocked,
+                ):
+                    counts["bus_stops"] += 1
+    elif osm_data is not None and projection is not None:
         paved_candidates = [r for r in drivable_roads if not r.bridge and r.highway in _SIGNED_HIGHWAYS]
         cand_cell = 32.0
         cand_grid: dict[tuple[int, int], list[tuple[Road, float, float, float, float]]] = {}
@@ -972,52 +1057,53 @@ def add_roadside_props_to_scene(
         _, cum = _polyline_cum_len(pts)
         total_len = float(cum[-1])
 
-        if road.highway == "residential":
-            # Thin residential utility poles: skip unnamed courtyard/dacha loops & short stubs
-            if not road.name or road.width_m < 6.0 or total_len < 130.0:
-                continue
-            spacing = 135.0
-            dedupe_dist = 95.0
-            pole_cat = "pole_wood"
-        elif road.highway == "tertiary":
-            if total_len < 85.0:
-                continue
-            spacing = 100.0
-            dedupe_dist = 80.0
-            pole_cat = "pole_wood"
-        elif road.highway == "secondary":
-            if total_len < 100.0:
-                continue
-            spacing = 95.0
-            dedupe_dist = 65.0
-            pole_cat = "pole_lit"
-        else:
-            if "_link" in road.highway and total_len < 75.0:
-                continue
-            spacing = 70.0
-            dedupe_dist = 54.0
-            pole_cat = "pole_lit"
+    # Helper to validate guardrail point & mesh clearance against all carriageways + IR forks
+    _fork_nodes_xy: list[tuple[float, float]] = []
+    if network_ir is not None:
+        for j in network_ir.junctions:
+            if j.kind in {
+                JunctionKind.ONEWAY_SPLIT_MERGE.value,
+                JunctionKind.T_JUNCTION.value,
+                JunctionKind.FOUR_WAY.value,
+                JunctionKind.MULTILANE.value,
+                JunctionKind.ROUNDABOUT.value,
+            }:
+                _fork_nodes_xy.append(j.xy)
+        # Ensure CarriagewayIndex also covers any RoadSegmentIR not already in `roads`
+        if carriageway_index is None:
+            known_ids = {r.osm_id for r in drivable_roads}
+            for seg_ir in network_ir.segments:
+                if seg_ir.drivable and not seg_ir.tunnel and seg_ir.osm_way_id not in known_ids and seg_ir.points_xy.shape[0] >= 2:
+                    idx.add_polyline(
+                        seg_ir.points_xy,
+                        half_width_m=seg_ir.half_width_m,
+                        owner_id=seg_ir.osm_way_id,
+                        layer=seg_ir.layer,
+                        highway=seg_ir.highway,
+                    )
 
-        if total_len < spacing:
-            continue
-        pole_shape = POLE_LIGHT_SINGLE if is_lit else POLE_WOOD_OLD
-        pole_off = road.half_width_m + (1.65 if is_lit else 2.1)
-        z_embed = 0.15 if is_lit else 0.05
-        d = 22.0
-        while d <= total_len - 22.0:
-            px, py, tx, ty = _sample_polyline_at(pts, cum, d)
-            # Right shoulder: inward normal toward road center is left normal (-ty, tx)
-            sx = px + ty * pole_off
-            sy = py - tx * pole_off
-            if _is_prop_clear_of_all_roads(sx, sy, idx, margin_m=1.2):
-                gz = _sample_z(sx, sy, build) - z_embed
-                yaw = _inward_x_pos_yaw(-ty, tx)
-                if _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0):
-                    counts["poles"] += 1
-            d += spacing
+    def _guardrail_point_ok(gx: float, gy: float) -> bool:
+        if not _is_prop_clear_of_all_roads(gx, gy, idx, margin_m=0.45):
+            return False
+        if _fork_nodes_xy and any((gx - fx) ** 2 + (gy - fy) ** 2 < 36.0 for fx, fy in _fork_nodes_xy):
+            return False
+        if res_idx is not None and not res_idx.is_clear(
+            gx,
+            gy,
+            0.45,
+            kinds=(
+                ReservationKind.CARRIAGEWAY.value,
+                ReservationKind.BRIDGE.value,
+                ReservationKind.CROSSWALK.value,
+                ReservationKind.ISLAND.value,
+            ),
+        ):
+            return False
+        return True
 
-    # 4. Procedural continuous W-beam guardrails (отбойники) on bridge approaches & steep curves
-    if level_dir is not None:
+    def _emit_all_guardrails() -> None:
+        if level_dir is None:
+            return
         props_dir = level_dir / "art" / "shapes" / "road_props"
         mat_written = False
         gr_seq = 0
@@ -1026,17 +1112,16 @@ def add_roadside_props_to_scene(
             nonlocal mat_written, gr_seq
             if run_xy.shape[0] < 2:
                 return
-            # Validate every segment and vertex span clears all drivable carriageways
             valid_runs: list[list[tuple[float, float]]] = []
             curr: list[tuple[float, float]] = []
             for k_pt in range(run_xy.shape[0]):
                 pt = (float(run_xy[k_pt, 0]), float(run_xy[k_pt, 1]))
-                if not _is_prop_clear_of_all_roads(pt[0], pt[1], idx, margin_m=0.25):
+                if not _guardrail_point_ok(pt[0], pt[1]):
                     if len(curr) >= 3:
                         valid_runs.append(curr)
                     curr = []
                     continue
-                if curr and not _segment_clear_of_all_roads(curr[-1], pt, idx, margin_m=0.20):
+                if curr and not _segment_clear_of_all_roads(curr[-1], pt, idx, margin_m=0.40):
                     if len(curr) >= 3:
                         valid_runs.append(curr)
                     curr = [pt]
@@ -1057,6 +1142,13 @@ def add_roadside_props_to_scene(
                 mesh = build_wbeam_guardrail_mesh(pts_3d, inward_side=inward_side, localize=True)
                 if not mesh.triangles:
                     continue
+                # Post-mesh vertex safety check: no guardrail vertex may intrude inside any carriageway
+                ox_m, oy_m, _ = mesh.origin
+                if any(
+                    not _is_prop_clear_of_all_roads(ox_m + vx, oy_m + vy, idx, margin_m=0.05)
+                    for vx, vy, _ in mesh.positions
+                ):
+                    continue
                 if not mat_written:
                     emit_road_props_materials(level_dir, tree.level_id)
                     mat_written = True
@@ -1064,6 +1156,14 @@ def add_roadside_props_to_scene(
                 mesh_name = f"guardrail_{tag}_{gr_seq}"
                 dae_path = props_dir / f"{mesh_name}.dae"
                 export_guardrail_dae(dae_path, mesh, mesh_name)
+                if res_idx is not None:
+                    res_idx.reserve_polyline(
+                        mesh_name,
+                        ReservationKind.GUARDRAIL.value,
+                        v_arr,
+                        0.40,
+                        owner_id=str(road.osm_id),
+                    )
                 obj = _make_tsstatic(
                     tree.level_id,
                     key=mesh_name,
@@ -1098,19 +1198,18 @@ def add_roadside_props_to_scene(
                     if app_len < 8.0:
                         continue
                     max_back = min(28.0, app_len - 1.5)
-                    off = app_road.half_width_m + 0.45
+                    off = app_road.half_width_m + 0.55
                     ds_vals = np.linspace(max_back, 1.5, max(3, int(round((max_back - 1.5) / 3.0)) + 1))
                     for side_sign in (-1.0, 1.0):
                         samples: list[tuple[float, float]] = []
                         for ds in ds_vals:
                             s_d = (app_len - float(ds)) if app_at_end else float(ds)
                             cx, cy, tx, ty = _sample_polyline_at(app_pts, app_cum, s_d)
-                            # Travel direction toward bridge portal
                             ttx, tty = (tx, ty) if app_at_end else (-tx, -ty)
                             lnx, lny = -tty, ttx
                             gx = cx + side_sign * off * lnx
                             gy = cy + side_sign * off * lny
-                            if _in_terrain_bounds(gx, gy, build) and _is_prop_clear_of_all_roads(gx, gy, idx, margin_m=0.25):
+                            if _in_terrain_bounds(gx, gy, build) and _guardrail_point_ok(gx, gy):
                                 samples.append((gx, gy))
                             elif len(samples) >= 3:
                                 break
@@ -1119,8 +1218,7 @@ def add_roadside_props_to_scene(
                         if len(samples) >= 3:
                             _emit_guardrail_run(np.asarray(samples, dtype=np.float64), road, inward_side=-side_sign, tag=f"br{road.osm_id}")
                 elif len(app_arms) == 0:
-                    # Fallback for disconnected bridge portals
-                    off = road.half_width_m + 0.45
+                    off = road.half_width_m + 0.55
                     vx, vy = float(p0[0] - p_in[0]), float(p0[1] - p_in[1])
                     vlen = math.hypot(vx, vy)
                     if vlen <= 1e-6:
@@ -1134,7 +1232,7 @@ def add_roadside_props_to_scene(
                             cy = float(p0[1]) + uy * float(ds) + side_sign * off * ny
                             if not _in_terrain_bounds(cx, cy, build):
                                 continue
-                            if _is_prop_clear_of_all_roads(cx, cy, idx, margin_m=0.25):
+                            if _guardrail_point_ok(cx, cy):
                                 samples.append((cx, cy))
                             elif len(samples) >= 3:
                                 break
@@ -1155,7 +1253,7 @@ def add_roadside_props_to_scene(
             step = 4.0
             n_s = max(2, int(total_len / step) + 1)
             ds_arr = np.linspace(0.0, total_len, n_s)
-            off = road.half_width_m + 0.55
+            off = road.half_width_m + 0.60
             for side_sign in (-1.0, 1.0):
                 run: list[tuple[float, float]] = []
                 for k, d in enumerate(ds_arr):
@@ -1178,10 +1276,9 @@ def add_roadside_props_to_scene(
                         _, _, txp, typ = _sample_polyline_at(pts, cum, float(ds_arr[k - 1]))
                         _, _, txn, tyn = _sample_polyline_at(pts, cum, float(ds_arr[k + 1]))
                         turn_cross = txp * tyn - typ * txn
-                        # Positive cross = left turn -> outer side is right (-1.0)
                         if (turn_cross > 0.08 and side_sign < 0.0) or (turn_cross < -0.08 and side_sign > 0.0):
                             sharp_outer = True
-                    if (steep_drop or sharp_outer) and _is_prop_clear_of_all_roads(gx, gy, idx, margin_m=0.25):
+                    if (steep_drop or sharp_outer) and _guardrail_point_ok(gx, gy):
                         run.append((gx, gy))
                     else:
                         if len(run) >= 5:
@@ -1189,6 +1286,81 @@ def add_roadside_props_to_scene(
                         run = []
                 if len(run) >= 5:
                     _emit_guardrail_run(np.asarray(run, dtype=np.float64), road, inward_side=-side_sign, tag=f"emb{road.osm_id}")
+
+    if network_ir is not None:
+        # Place guardrails first so signs & poles reserve clear of them, then P4/P5 GOST signage
+        _emit_all_guardrails()
+        from ivanovo2beam.roads.signage import place_gost_signage_for_network
+
+        _, sig_stats = place_gost_signage_for_network(
+            tree,
+            network_ir,
+            build,
+            level_dir=level_dir,
+            osm_data=osm_data,
+            projection=projection,
+            group_path=group_path,
+            carriageway_index=idx,
+            reservation_index=res_idx,
+        )
+        counts["signs"] += int(sig_stats.get("signs", 0))
+
+    # 3. Streetlights & Utility Poles (step clear of signs, guardrails & bus stops via any_sep=5.0)
+    for road in drivable_roads:
+        if road.bridge:
+            continue
+        is_lit = road.highway in _LIT_HIGHWAYS
+        is_util = road.highway in _UTILITY_POLE_HIGHWAYS
+        if not is_lit and not is_util:
+            continue
+        pts = road.points
+        _, cum = _polyline_cum_len(pts)
+        total_len = float(cum[-1])
+
+        if road.highway == "residential":
+            if not road.name or road.width_m < 6.0 or total_len < 130.0:
+                continue
+            spacing = 135.0
+            dedupe_dist = 95.0
+            pole_cat = "pole_wood"
+        elif road.highway == "tertiary":
+            if total_len < 85.0:
+                continue
+            spacing = 100.0
+            dedupe_dist = 80.0
+            pole_cat = "pole_wood"
+        elif road.highway == "secondary":
+            if total_len < 100.0:
+                continue
+            spacing = 95.0
+            dedupe_dist = 65.0
+            pole_cat = "pole_lit"
+        else:
+            if "_link" in road.highway and total_len < 75.0:
+                continue
+            spacing = 70.0
+            dedupe_dist = 54.0
+            pole_cat = "pole_lit"
+
+        if total_len < spacing:
+            continue
+        pole_shape = POLE_LIGHT_SINGLE if is_lit else POLE_WOOD_OLD
+        pole_off = road.half_width_m + (1.65 if is_lit else 2.1)
+        z_embed = 0.15 if is_lit else 0.05
+        d = 22.0
+        while d <= total_len - 22.0:
+            px, py, tx, ty = _sample_polyline_at(pts, cum, d)
+            sx = px + ty * pole_off
+            sy = py - tx * pole_off
+            if _is_prop_clear_of_all_roads(sx, sy, idx, margin_m=1.2):
+                gz = _sample_z(sx, sy, build) - z_embed
+                yaw = _inward_x_pos_yaw(-ty, tx)
+                if _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
+                    counts["poles"] += 1
+            d += spacing
+
+    if network_ir is None:
+        _emit_all_guardrails()
 
     return counts
 
