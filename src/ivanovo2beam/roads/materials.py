@@ -1,16 +1,21 @@
 """BeamNG decal road and marking material library.
 
 Defines PBR materials for road surfaces (asphalt, concrete, dirt, gravel)
-and lane markings (white/yellow solid, dashed, double) referencing BeamNG's
-shipped DDS/PNG assets by path without copying asset bytes.
+and Russian GOST R 51256 / 52289 road markings, reusing BeamNG's shipped
+DDS/PNG assets by path where appropriate and deterministically synthesizing
+GOST-specific marking textures under ``levels/<id>/art/road/``.
 """
 
 from __future__ import annotations
 
 import copy
 import json
+import zlib
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+from PIL import Image, ImageDraw
 
 from ivanovo2beam.beamng.level import stable_uuid
 
@@ -382,19 +387,331 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
     ):
         materials[alias_name] = _alias_material(materials[source_name], alias_name, level_id)
 
+    # Russian GOST R 51256 / 52289 procedural marking materials
+    for mat_name, tex_stem, annotation in _GOST_MARKING_SPECS:
+        materials[mat_name] = _build_gost_marking_material(level_id, mat_name, tex_stem, annotation)
+
+    materials["m_line_white_1_11"] = _alias_material(
+        materials["m_line_white_1_11_forward"], "m_line_white_1_11", level_id
+    )
+
     return materials
 
 
+_GOST_WHITE_RGB = (234, 234, 230)
+_GOST_YELLOW_RGB = (232, 174, 28)
+
+_GOST_MARKING_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("m_line_white_double", "t_gost_1_3_double", "SOLID_LINE"),
+    ("m_line_white_approach", "t_gost_1_6_approach", "DASHED_LINE"),
+    ("m_line_white_1_11_forward", "t_gost_1_11_forward", "SOLID_LINE"),
+    ("m_line_white_1_11_backward", "t_gost_1_11_backward", "SOLID_LINE"),
+    ("m_marking_bus_A", "t_gost_1_23_1_bus_a", "ROAD_MARKING"),
+    ("m_marking_stopline", "t_gost_1_12_stopline", "SOLID_LINE"),
+    ("m_marking_yield_triangles", "t_gost_1_13_yield", "ROAD_MARKING"),
+    ("m_marking_zebra_white", "t_gost_1_14_zebra_white", "ROAD_MARKING"),
+    ("m_marking_zebra_bicolour", "t_gost_1_14_zebra_bicolour", "ROAD_MARKING"),
+    ("m_marking_island_hatch", "t_gost_1_16_hatch", "ROAD_MARKING"),
+    ("m_marking_arrow_straight", "t_gost_1_18_straight", "ROAD_MARKING"),
+    ("m_marking_arrow_left", "t_gost_1_18_left", "ROAD_MARKING"),
+    ("m_marking_arrow_right", "t_gost_1_18_right", "ROAD_MARKING"),
+    ("m_marking_arrow_straight_left", "t_gost_1_18_straight_left", "ROAD_MARKING"),
+    ("m_marking_arrow_straight_right", "t_gost_1_18_straight_right", "ROAD_MARKING"),
+    ("m_marking_arrow_left_right", "t_gost_1_18_left_right", "ROAD_MARKING"),
+)
+
+
+def _build_gost_marking_material(
+    level_id: str,
+    mat_name: str,
+    tex_stem: str,
+    annotation: str,
+) -> dict[str, Any]:
+    """Build a BeamNG DecalRoad material referencing synthesized GOST PNG maps."""
+    tex_root = f"/levels/{level_id}/art/road"
+    return {
+        "name": mat_name,
+        "mapTo": mat_name,
+        "class": "Material",
+        "persistentId": stable_uuid(level_id, "Material", mat_name),
+        "Stages": [
+            {
+                "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
+                "baseColorFactor": [0.95, 0.95, 0.94, 0.92],
+                "baseColorMap": f"{tex_root}/{tex_stem}_b.png",
+                "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
+                "opacityFactor": 0.85,
+                "opacityMap": f"{tex_root}/{tex_stem}_o.png",
+                "roughnessMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_r.data.dds",
+            },
+            {},
+            {},
+            {},
+        ],
+        "alphaRef": 96,
+        "annotation": annotation,
+        "castShadows": False,
+        "groundType": "ASPHALT",
+        "materialTag0": "RoadAndPath",
+        "materialTag1": "beamng",
+        "specularStrength0": "0",
+        "translucent": True,
+        "translucentZWrite": True,
+        "version": 1.5,
+    }
+
+
+def _apply_paint_wear(
+    color_rgb: np.ndarray,
+    alpha_mask: np.ndarray,
+    seed_key: str,
+) -> tuple[Image.Image, Image.Image]:
+    """Apply subtle deterministic asphalt wear & micro-speckle to paint masks."""
+    rng = np.random.default_rng(zlib.crc32(seed_key.encode("utf-8")) & 0xFFFFFFFF)
+    h, w = alpha_mask.shape
+    mask_f = alpha_mask.astype(np.float32) / 255.0
+
+    # Low-frequency + fine-grain deterministic wear modulation inside painted regions
+    fine = rng.normal(0.0, 0.06, size=(h, w)).astype(np.float32)
+    coarse_h, coarse_w = max(4, h // 8), max(4, w // 8)
+    coarse = rng.uniform(-0.08, 0.06, size=(coarse_h, coarse_w)).astype(np.float32)
+    coarse_up = np.asarray(
+        Image.fromarray(((coarse + 0.1) * 1000.0).clip(0, 255).astype(np.uint8), mode="L").resize(
+            (w, h), Image.Resampling.BILINEAR
+        ),
+        dtype=np.float32,
+    ) / 1000.0 - 0.1
+
+    alpha_mod = np.clip(mask_f * (0.92 + fine + coarse_up), 0.0, 1.0)
+    # Zero out tiny stray values outside paint
+    alpha_mod[mask_f < 0.05] = 0.0
+    alpha_u8 = np.rint(alpha_mod * 255.0).astype(np.uint8)
+
+    val_jitter = rng.integers(-6, 6, size=(h, w, 1), dtype=np.int16)
+    rgb_worn = np.clip(color_rgb.astype(np.int16) + val_jitter, 0, 255).astype(np.uint8)
+    rgba = np.dstack((rgb_worn, alpha_u8))
+    return Image.fromarray(rgba, mode="RGBA"), Image.fromarray(alpha_u8, mode="L")
+
+
+def _new_canvas(w: int, h: int, scale: int = 2) -> tuple[Image.Image, Image.Image, ImageDraw.ImageDraw, ImageDraw.ImageDraw]:
+    """Create supersampled RGB color and grayscale opacity canvases."""
+    rgb_img = Image.new("RGB", (w * scale, h * scale), _GOST_WHITE_RGB)
+    mask_img = Image.new("L", (w * scale, h * scale), 0)
+    return rgb_img, mask_img, ImageDraw.Draw(rgb_img), ImageDraw.Draw(mask_img)
+
+
+def _downsample_canvas(rgb_img: Image.Image, mask_img: Image.Image, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
+    rgb_ds = rgb_img.resize((w, h), Image.Resampling.LANCZOS)
+    mask_ds = mask_img.resize((w, h), Image.Resampling.LANCZOS)
+    return np.asarray(rgb_ds, dtype=np.uint8), np.asarray(mask_ds, dtype=np.uint8)
+
+
+def _draw_arrow_polys(
+    draw_m: ImageDraw.ImageDraw,
+    w: int,
+    h: int,
+    kind: str,
+) -> None:
+    """Draw GOST 1.18 arrow silhouette (p0/tail at top v=0 -> p1/tip at bottom v=1)."""
+    cx = w * 0.50
+    hw_stem = w * 0.085
+    y_bot = h * 0.08
+    y_top = h * 0.92
+
+    # Base vertical stem (needed for straight, straight_left, straight_right, or split stem)
+    if "straight" in kind:
+        draw_m.rectangle([cx - hw_stem, y_bot, cx + hw_stem, h * 0.72], fill=255)
+        draw_m.polygon(
+            [
+                (cx - w * 0.24, h * 0.68),
+                (cx + w * 0.24, h * 0.68),
+                (cx, y_top),
+            ],
+            fill=255,
+        )
+    else:
+        draw_m.rectangle([cx - hw_stem, y_bot, cx + hw_stem, h * 0.56], fill=255)
+
+    for side in ("left", "right"):
+        if side not in kind:
+            continue
+        sgn = -1.0 if side == "left" else 1.0
+        # Curved/angled turn branch branching from lower stem outward toward u=0 (left) or u=1 (right)
+        tip_x = cx + sgn * w * 0.42
+        tip_y = h * 0.66 if "straight" in kind else h * 0.76
+        neck_x = cx + sgn * w * 0.23
+        neck_y = h * 0.54 if "straight" in kind else h * 0.62
+        stem_y0 = h * 0.34 if "straight" in kind else h * 0.38
+        stem_y1 = h * 0.50 if "straight" in kind else h * 0.56
+        # Branch arm
+        draw_m.polygon(
+            [
+                (cx, stem_y0),
+                (cx, stem_y1),
+                (neck_x, neck_y + h * 0.05),
+                (neck_x, neck_y - h * 0.05),
+            ],
+            fill=255,
+        )
+        # Turn arrowhead
+        perp_x = -sgn * w * 0.03
+        head_back_x = neck_x - sgn * w * 0.02
+        draw_m.polygon(
+            [
+                (head_back_x + perp_x, tip_y + h * 0.10),
+                (head_back_x + perp_x, tip_y - h * 0.14),
+                (tip_x, tip_y),
+            ],
+            fill=255,
+        )
+
+
+def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
+    """Deterministically synthesize ``(base_rgba, opacity_l)`` for one GOST texture."""
+    if tex_stem == "t_gost_1_3_double":
+        w, h = 128, 256
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        dm.rectangle([int(sw * 0.06), 0, int(sw * 0.36), sh], fill=255)
+        dm.rectangle([int(sw * 0.64), 0, int(sw * 0.94), sh], fill=255)
+    elif tex_stem == "t_gost_1_6_approach":
+        w, h = 64, 256
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        # 3:1 stroke-to-gap ratio
+        dm.rectangle([int(sw * 0.16), 0, int(sw * 0.84), int(sh * 0.75)], fill=255)
+    elif tex_stem in {"t_gost_1_11_forward", "t_gost_1_11_backward"}:
+        w, h = 128, 256
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        solid_box = (int(sw * 0.60), int(sw * 0.92)) if tex_stem.endswith("forward") else (int(sw * 0.08), int(sw * 0.40))
+        dash_box = (int(sw * 0.08), int(sw * 0.40)) if tex_stem.endswith("forward") else (int(sw * 0.60), int(sw * 0.92))
+        dm.rectangle([solid_box[0], 0, solid_box[1], sh], fill=255)
+        dm.rectangle([dash_box[0], int(sh * 0.05), dash_box[1], int(sh * 0.40)], fill=255)
+        dm.rectangle([dash_box[0], int(sh * 0.55), dash_box[1], int(sh * 0.90)], fill=255)
+    elif tex_stem == "t_gost_1_12_stopline":
+        w, h = 128, 128
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        dm.rectangle([int(sw * 0.04), 0, int(sw * 0.96), sh], fill=255)
+    elif tex_stem == "t_gost_1_13_yield":
+        w, h = 128, 128
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        # Triangles point toward u=0 (approaching vehicles) with bases at u=1 (junction)
+        for y0, y1 in ((0.06, 0.44), (0.56, 0.94)):
+            ym = 0.5 * (y0 + y1)
+            dm.polygon(
+                [
+                    (int(sw * 0.94), int(sh * y0)),
+                    (int(sw * 0.94), int(sh * y1)),
+                    (int(sw * 0.06), int(sh * ym)),
+                ],
+                fill=255,
+            )
+    elif tex_stem == "t_gost_1_14_zebra_white":
+        w, h = 128, 256
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        dm.rectangle([int(sw * 0.04), int(sh * 0.04), int(sw * 0.96), int(sh * 0.48)], fill=255)
+    elif tex_stem == "t_gost_1_14_zebra_bicolour":
+        w, h = 128, 512
+        rgb_img, mask_img, dc, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        # Alternating white and high-visibility yellow zebra bars
+        dm.rectangle([int(sw * 0.04), int(sh * 0.02), int(sw * 0.96), int(sh * 0.24)], fill=255)
+        dc.rectangle([0, int(sh * 0.45), sw, int(sh * 0.85)], fill=_GOST_YELLOW_RGB)
+        dm.rectangle([int(sw * 0.04), int(sh * 0.52), int(sw * 0.96), int(sh * 0.74)], fill=255)
+    elif tex_stem == "t_gost_1_16_hatch":
+        w, h = 256, 256
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        # Seamless 45-degree diagonal hatch stripes across periodic tile
+        stripe_w = int(sw * 0.14)
+        for offset in range(-sh, sw + sh, int(sw * 0.5)):
+            dm.polygon(
+                [
+                    (offset, 0),
+                    (offset + stripe_w, 0),
+                    (offset + stripe_w - sh, sh),
+                    (offset - sh, sh),
+                ],
+                fill=255,
+            )
+    elif tex_stem == "t_gost_1_23_1_bus_a":
+        w, h = 128, 256
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        sw, sh = w * 2, h * 2
+        # Bold Cyrillic 'А' (feet at v=0.12 near driver, apex at v=0.88 ahead)
+        dm.polygon(
+            [
+                (int(sw * 0.18), int(sh * 0.12)),
+                (int(sw * 0.34), int(sh * 0.12)),
+                (int(sw * 0.56), int(sh * 0.88)),
+                (int(sw * 0.44), int(sh * 0.88)),
+            ],
+            fill=255,
+        )
+        dm.polygon(
+            [
+                (int(sw * 0.66), int(sh * 0.12)),
+                (int(sw * 0.82), int(sh * 0.12)),
+                (int(sw * 0.56), int(sh * 0.88)),
+                (int(sw * 0.44), int(sh * 0.88)),
+            ],
+            fill=255,
+        )
+        dm.rectangle([int(sw * 0.28), int(sh * 0.36), int(sw * 0.72), int(sh * 0.48)], fill=255)
+    elif tex_stem.startswith("t_gost_1_18_"):
+        w, h = 128, 512
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        _draw_arrow_polys(dm, w * 2, h * 2, tex_stem.removeprefix("t_gost_1_18_"))
+    else:  # pragma: no cover - defensive fallback
+        w, h = 64, 64
+        rgb_img, mask_img, _, dm = _new_canvas(w, h)
+        dm.rectangle([0, 0, w * 2, h * 2], fill=255)
+
+    color_arr, mask_arr = _downsample_canvas(rgb_img, mask_img, w, h)
+    return _apply_paint_wear(color_arr, mask_arr, tex_stem)
+
+
+def write_gost_marking_textures(level_dir: Path) -> list[Path]:
+    """Synthesize and write GOST marking PNGs under ``art/road/``.
+
+    Args:
+        level_dir: Root directory of the level.
+
+    Returns:
+        Sorted list of written texture file paths.
+    """
+    road_dir = level_dir / "art" / "road"
+    road_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    seen_stems: set[str] = set()
+    for _, tex_stem, _ in _GOST_MARKING_SPECS:
+        if tex_stem in seen_stems:
+            continue
+        seen_stems.add(tex_stem)
+        rgba_img, opacity_img = _synthesize_gost_texture(tex_stem)
+        base_path = road_dir / f"{tex_stem}_b.png"
+        op_path = road_dir / f"{tex_stem}_o.png"
+        rgba_img.save(base_path, format="PNG")
+        opacity_img.save(op_path, format="PNG")
+        written.extend((base_path, op_path))
+    return written
+
+
 def write_road_materials(level_dir: Path, level_id: str) -> list[Path]:
-    """Write road materials to ``art/road/main.materials.json``.
+    """Write road materials to ``art/road/main.materials.json`` and GOST PNGs.
 
     Args:
         level_dir: Root directory of the level.
         level_id: Level identifier.
 
     Returns:
-        List of written paths.
+        List containing the written ``main.materials.json`` path.
     """
+    write_gost_marking_textures(level_dir)
     materials = build_road_materials_json(level_id)
     text = json.dumps(materials, indent=2, ensure_ascii=False) + "\n"
 
