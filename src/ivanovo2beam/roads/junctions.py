@@ -1,0 +1,2725 @@
+"""P6 Russian Intersection Topology, Traffic Signal Assets & P7 Urban Serialization.
+
+Builds on :mod:`ivanovo2beam.roads.semantics` (:class:`RoadNetworkIR`) to deliver:
+
+1. **P6 Intersection Geometry & Topology Builder** (:func:`build_intersection_models`):
+   Processes all ``RoadNetworkIR.junctions`` (``t_junction``, ``four_way``,
+   ``multilane``, ``oneway_split_merge``, ``roundabout``, ``rail_crossing``,
+   ``simple``) into :class:`IntersectionModelIR` records with approach priority
+   hierarchies (``MAIN`` / ``YIELD`` / ``STOP`` / ``SIGNAL``), explicit vs
+   inferred provenance (:class:`ConfidenceLevel`), turn pockets, splitter /
+   channelizing / central islands, crosswalk clearances, ``1.12`` / ``1.13`` stop
+   lines, and exhaustive maneuver conflict matrices.
+2. **Russian Traffic Light Assets, Placement & Controller Pilot**:
+   - Clean-room procedural COLLADA 1.4.1 ``.dae`` shapes + PNG lens textures +
+     ``main.materials.json`` under ``art/shapes/signals/`` for:
+     - **Т.1** (3-aspect vertical vehicle head)
+     - **Т.1.л / Т.1.п / Т.1.лп** (vehicle heads with lateral green turn-arrow
+       section(s) and mandatory white contrast backboard screen)
+     - **П.1** (2-aspect pedestrian head with standing/walking silhouettes)
+     - Post mounts (narrow 1-lane streets) vs galvanized ``Г-образная опора``
+       L-cantilever mounts (``>= 2`` incoming lanes or width ``>= 7.0 m``),
+       each with ``LOD0`` / ``LOD1`` / ``nulldetail`` and a lightweight
+       ``Colmesh-1`` pole box collider (``12 <= tris <= 24``).
+   - Conflict-free deterministic :class:`SignalControllerPlan` timelines per
+     ГОСТ Р 52289-2019 (``red_yellow_s = 2.0``, ``green_s``,
+     ``green_blink_s = 3.0 @ 0.5 s``, ``yellow_s = 3.0``, ``all_red_s >= 1.0``),
+     verifying **zero** concurrent conflicting greens across vehicle maneuvers
+     and pedestrian ``П.1`` crosswalks.
+   - Reservation-safe pole placement via
+     :meth:`SpatialReservationIndex.try_reserve_prop` and BeamNG ``0.40``
+     ``lightsBasicEU`` / ``trafficSignals.json`` + Phase 6 ``traffic_interface.json``
+     export (honestly documenting BeamNG's unused ``useCurrentLane`` limit).
+3. **P7 Urban Infrastructure Interface Serializer** (:func:`export_urban_interface`):
+   Serializes :class:`UrbanExportIR` (carriageway edges, crosswalks, junction &
+   island polygons, sidewalk corridors, driveway anchors, bus bays, and updated
+   spatial reservations) for downstream ``src/ivanovo2beam/urban/``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from xml.sax.saxutils import escape
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from ivanovo2beam.beamng.level import stable_uuid
+from ivanovo2beam.roads.props import yaw_to_rot_matrix
+from ivanovo2beam.roads.semantics import (
+    BusBayAnchorIR,
+    CarriagewayEdgeIR,
+    ConfidenceLevel,
+    ConflictPairIR,
+    ControlType,
+    DrivewayAnchorIR,
+    IslandIR,
+    JunctionApproachIR,
+    JunctionIR,
+    JunctionKind,
+    LaneDirection,
+    ManeuverIR,
+    PedestrianCrossingIR,
+    ReservationKind,
+    RoadNetworkIR,
+    RoadSegmentIR,
+    RuleProvenance,
+    SidewalkCorridorIR,
+    SignalGroupIR,
+    SpatialReservation,
+    SpatialReservationIndex,
+    StopLineIR,
+    TurnRestrictionIR,
+    UrbanExportIR,
+)
+
+__all__ = [
+    "CANTILEVER_LANE_THRESHOLD",
+    "CANTILEVER_WIDTH_THRESHOLD_M",
+    "DEFAULT_ALL_RED_S",
+    "DEFAULT_GREEN_BLINK_HALF_PERIOD_S",
+    "DEFAULT_GREEN_BLINK_S",
+    "DEFAULT_PLANNER_STOP_CLEARANCE_M",
+    "DEFAULT_RED_YELLOW_S",
+    "DEFAULT_YELLOW_S",
+    "MAX_COLMESH_TRIS",
+    "MIN_ALL_RED_S",
+    "MIN_CROSSWALK_MARGIN_M",
+    "MIN_PEDESTRIAN_TRAJECTORY_CLEARANCE_M",
+    "ApproachControlIR",
+    "CrosswalkGeometryIR",
+    "IntersectionModelIR",
+    "PlacedSignalProp",
+    "SignalConflictError",
+    "SignalControllerPlan",
+    "SignalGeometrySpec",
+    "SignalMeshData",
+    "SignalPhaseState",
+    "SignalPlacementReport",
+    "TurnPocketIR",
+    "build_intersection_models",
+    "build_signal_controller_plan",
+    "build_signal_mesh",
+    "emit_signal_assets",
+    "emit_signal_materials",
+    "emit_signal_textures",
+    "export_beamng_traffic_signals",
+    "export_signal_dae",
+    "export_urban_interface",
+    "place_traffic_signals",
+    "select_mount_style",
+    "select_signal_type",
+    "serialize_urban_interface",
+    "verify_controller_conflict_free",
+]
+
+# --------------------------------------------------------------------------- #
+# GOST R 52289-2019 & Engine Constants
+# --------------------------------------------------------------------------- #
+
+_FIXED_TIMESTAMP = "2026-01-01T00:00:00Z"
+
+#: Upstream AI stop clearance before physical GOST 1.12 stop line (ccd2beam lesson).
+DEFAULT_PLANNER_STOP_CLEARANCE_M = 2.5
+#: Minimum setback from stop line to crosswalk edge.
+MIN_CROSSWALK_MARGIN_M = 1.0
+#: Minimum clearance between pedestrian crossing trajectories and active turns.
+MIN_PEDESTRIAN_TRAJECTORY_CLEARANCE_M = 2.0
+
+#: GOST R 52289-2019 signal timing defaults (seconds).
+DEFAULT_RED_YELLOW_S = 2.0
+DEFAULT_GREEN_S = 20.0
+DEFAULT_MINOR_GREEN_S = 14.0
+DEFAULT_PED_GREEN_S = 14.0
+DEFAULT_GREEN_BLINK_S = 3.0
+DEFAULT_GREEN_BLINK_HALF_PERIOD_S = 0.5
+DEFAULT_YELLOW_S = 3.0
+DEFAULT_ALL_RED_S = 1.5
+MIN_ALL_RED_S = 1.0
+
+#: Cantilever trigger criteria (Г-образная опора).
+CANTILEVER_LANE_THRESHOLD = 2
+CANTILEVER_WIDTH_THRESHOLD_M = 7.0
+
+#: Colmesh triangle cap for signal pole proxies (box = 12 tris).
+MAX_COLMESH_TRIS = 24
+
+SIGNAL_SHAPES_REL_DIR = "art/shapes/signals"
+SIGNAL_SCENE_GROUP = "road_props"
+
+MAT_SIGNAL_HOUSING = "rusng_signal_housing"
+MAT_SIGNAL_POLE = "rusng_signal_pole_galv"
+MAT_SIGNAL_BACKBOARD = "rusng_signal_backboard"
+MAT_SIGNAL_RED = "rusng_signal_red"
+MAT_SIGNAL_YELLOW = "rusng_signal_yellow"
+MAT_SIGNAL_GREEN = "rusng_signal_green"
+MAT_SIGNAL_ARROW_LEFT = "rusng_signal_arrow_left"
+MAT_SIGNAL_ARROW_RIGHT = "rusng_signal_arrow_right"
+MAT_SIGNAL_PED_RED = "rusng_signal_ped_red"
+MAT_SIGNAL_PED_GREEN = "rusng_signal_ped_green"
+
+_BLOCKED_PROP_KINDS: tuple[str, ...] = (
+    ReservationKind.CARRIAGEWAY.value,
+    ReservationKind.CROSSWALK.value,
+    ReservationKind.BRIDGE.value,
+    ReservationKind.GUARDRAIL.value,
+    ReservationKind.BUILDING.value,
+    ReservationKind.FENCE.value,
+    ReservationKind.SIGN.value,
+    ReservationKind.SIGNAL.value,
+    ReservationKind.POLE.value,
+    ReservationKind.BUS_STOP.value,
+    ReservationKind.ISLAND.value,
+    ReservationKind.RAIL_CROSSING.value,
+    ReservationKind.GANTRY.value,
+    ReservationKind.DRIVEWAY.value,
+)
+
+_DEDICATED_LEFT_TOKENS = frozenset({"left", "slight_left", "sharp_left"})
+_DEDICATED_RIGHT_TOKENS = frozenset({"right", "slight_right", "sharp_right"})
+
+_SUPPORTED_SIGNAL_ASSETS: tuple[tuple[str, str, str], ...] = (
+    ("T.1", "post", "t1_post.dae"),
+    ("T.1", "cantilever", "t1_cantilever.dae"),
+    ("T.1.l", "post", "t1_l_post.dae"),
+    ("T.1.l", "cantilever", "t1_l_cantilever.dae"),
+    ("T.1.p", "post", "t1_p_post.dae"),
+    ("T.1.p", "cantilever", "t1_p_cantilever.dae"),
+    ("T.1.lp", "post", "t1_lp_post.dae"),
+    ("T.1.lp", "cantilever", "t1_lp_cantilever.dae"),
+    ("P.1", "post", "p1_post.dae"),
+)
+
+
+class SignalConflictError(ValueError):
+    """Raised when a signal controller plan permits conflicting concurrent greens."""
+
+
+# --------------------------------------------------------------------------- #
+# P6 Intersection Geometry & Topology IR
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class TurnPocketIR:
+    """Dedicated turn pocket or gore taper on a junction approach."""
+
+    pocket_id: str
+    segment_id: str
+    lane_index: int
+    turn_kind: str
+    length_m: float
+    lateral_offset_m: float
+    confidence: ConfidenceLevel
+    provenance: RuleProvenance
+
+
+@dataclass(frozen=True, slots=True)
+class CrosswalkGeometryIR:
+    """Enriched crosswalk geometry attached to an intersection approach."""
+
+    crossing_id: str
+    segment_id: str
+    xy: tuple[float, float]
+    heading_xy: tuple[float, float]
+    width_m: float
+    polygon_xy: tuple[tuple[float, float], ...]
+    gost_code: str
+    has_signals: bool
+    curb_cut_width_m: float
+    stop_line_clearance_m: float | None = None
+    approach_segment_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ApproachControlIR:
+    """Control, lane pocket, stop-line, and mount metadata for one junction arm."""
+
+    segment_id: str
+    osm_way_id: int
+    at_end: bool
+    bearing_deg: float
+    dir_xy: tuple[float, float]
+    road_role: str
+    highway: str
+    lanes_in: int
+    lanes_out: int
+    width_m: float
+    priority_rank: int
+    control: str
+    confidence: ConfidenceLevel
+    provenance: RuleProvenance
+    mount_style: str
+    turn_pockets: tuple[TurnPocketIR, ...] = ()
+    stop_line: StopLineIR | None = None
+    ai_stop_xy: tuple[float, float] | None = None
+    ai_stop_clearance_m: float = DEFAULT_PLANNER_STOP_CLEARANCE_M
+    crosswalks: tuple[CrosswalkGeometryIR, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class IntersectionModelIR:
+    """Complete P6 intersection geometry, priority hierarchy, and conflict model."""
+
+    junction_id: str
+    node_id: int
+    xy: tuple[float, float]
+    z: float
+    kind: str
+    signalized: bool
+    priority_hierarchy: tuple[str, ...]
+    priority_confidence: ConfidenceLevel
+    provenance: RuleProvenance
+    approaches: tuple[ApproachControlIR, ...]
+    maneuvers: tuple[ManeuverIR, ...]
+    turn_restrictions: tuple[TurnRestrictionIR, ...]
+    conflict_pairs: tuple[ConflictPairIR, ...]
+    conflict_matrix: dict[str, tuple[str, ...]]
+    islands: tuple[IslandIR, ...]
+    stop_lines: tuple[StopLineIR, ...]
+    crosswalks: tuple[CrosswalkGeometryIR, ...]
+    polygon_xy: tuple[tuple[float, float], ...] = ()
+
+
+# --------------------------------------------------------------------------- #
+# Signal Assets & Controller Plan IR
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(slots=True)
+class SignalSubmesh:
+    """One named visual node/material group inside a traffic signal COLLADA file."""
+
+    node_name: str
+    material_name: str
+    triangles: list[tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]] = field(
+        default_factory=list
+    )
+
+
+@dataclass(slots=True)
+class SignalMeshData:
+    """Procedural COLLADA mesh container for a Russian traffic signal."""
+
+    signal_type: str
+    mount_style: str
+    positions: list[tuple[float, float, float]] = field(default_factory=list)
+    normals: list[tuple[float, float, float]] = field(default_factory=list)
+    uvs: list[tuple[float, float]] = field(default_factory=list)
+    lod0_submeshes: list[SignalSubmesh] = field(default_factory=list)
+    lod1_submeshes: list[SignalSubmesh] = field(default_factory=list)
+    col_positions: list[tuple[float, float, float]] = field(default_factory=list)
+    col_normals: list[tuple[float, float, float]] = field(default_factory=list)
+    col_triangles: list[tuple[tuple[int, int], tuple[int, int], tuple[int, int]]] = field(
+        default_factory=list
+    )
+    channels: tuple[str, ...] = ()
+    has_backboard: bool = False
+    lens_diameter_m: float = 0.20
+    cantilever_reach_m: float = 0.0
+
+    @property
+    def lod0_tris(self) -> int:
+        return sum(len(sm.triangles) for sm in self.lod0_submeshes)
+
+    @property
+    def lod1_tris(self) -> int:
+        return sum(len(sm.triangles) for sm in self.lod1_submeshes)
+
+    @property
+    def colmesh_tris(self) -> int:
+        return len(self.col_triangles)
+
+
+@dataclass(frozen=True, slots=True)
+class SignalGeometrySpec:
+    """Descriptor for an exported shared signal COLLADA shape."""
+
+    asset_key: str
+    signal_type: str
+    mount_style: str
+    rel_shape_path: str
+    lens_diameter_m: float
+    lod0_tris: int
+    lod1_tris: int
+    colmesh_tris: int
+    channels: tuple[str, ...]
+    has_backboard: bool
+    cantilever_reach_m: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class SignalPhaseState:
+    """One conflict-free phase inside a GOST Р 52289-2019 signal cycle."""
+
+    phase_index: int
+    name: str
+    approach_segment_ids: tuple[str, ...]
+    maneuver_ids: tuple[str, ...]
+    pedestrian_crossing_ids: tuple[str, ...]
+    active_arrows: tuple[str, ...]
+    red_yellow_s: float
+    green_s: float
+    green_blink_s: float
+    green_blink_half_period_s: float
+    yellow_s: float
+    all_red_s: float
+    is_pedestrian_only: bool = False
+    hide_before_reveal_channels: tuple[str, ...] = ()
+
+    @property
+    def total_duration_s(self) -> float:
+        if self.is_pedestrian_only:
+            return self.green_s + self.green_blink_s + self.all_red_s
+        return self.red_yellow_s + self.green_s + self.green_blink_s + self.yellow_s + self.all_red_s
+
+
+@dataclass(frozen=True, slots=True)
+class SignalControllerPlan:
+    """Deterministic conflict-free controller plan for one signalized intersection."""
+
+    controller_id: str
+    junction_id: str
+    node_id: int
+    cycle_s: float
+    phases: tuple[SignalPhaseState, ...]
+    signal_groups: tuple[SignalGroupIR, ...]
+    pedestrian_crossing_ids: tuple[str, ...]
+    verified_conflict_free: bool
+    provenance: RuleProvenance
+
+
+@dataclass(frozen=True, slots=True)
+class PlacedSignalProp:
+    """One placed vehicle or pedestrian traffic signal TSStatic instance."""
+
+    signal_id: str
+    junction_id: str
+    segment_id: str
+    crossing_id: str | None
+    signal_type: str
+    mount_style: str
+    shape_name: str
+    x: float
+    y: float
+    z: float
+    yaw_rad: float
+    dir_xy: tuple[float, float]
+    controller_id: str
+    phase_indices: tuple[int, ...]
+    stop_line_xy: tuple[float, float] | None
+    ai_stop_xy: tuple[float, float] | None
+    tsstatic: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class SignalPlacementReport:
+    """Combined output of traffic signal asset export, controller planning & placement."""
+
+    placed_signals: tuple[PlacedSignalProp, ...]
+    tsstatic_objects: tuple[dict[str, Any], ...]
+    controllers: tuple[SignalControllerPlan, ...]
+    skipped_reasons: tuple[str, ...]
+    assets: dict[tuple[str, str], SignalGeometrySpec]
+    materials_path: Path | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Geometry Helpers
+# --------------------------------------------------------------------------- #
+
+
+def select_mount_style(lanes_in: int, width_m: float) -> str:
+    """Select ``cantilever`` (Г-образная опора) or ``post`` mount per approach geometry."""
+    if lanes_in >= CANTILEVER_LANE_THRESHOLD or width_m >= CANTILEVER_WIDTH_THRESHOLD_M:
+        return "cantilever"
+    return "post"
+
+
+def _seg_dir_towards_junction(app: JunctionApproachIR) -> tuple[float, float]:
+    """Return unit vector along incoming traffic toward the junction node."""
+    return (-app.dir_xy[0], -app.dir_xy[1])
+
+
+def _seg_cross_2d(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    q1: tuple[float, float],
+    q2: tuple[float, float],
+) -> tuple[float, float] | None:
+    """Return intersection point of segments p1-p2 and q1-q2 if strictly crossing."""
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = q1
+    x4, y4 = q2
+    denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+    if abs(denom) < 1e-9:
+        return None
+    t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom
+    u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denom
+    if 0.02 < t < 0.98 and 0.02 < u < 0.98:
+        return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+    return None
+
+
+def _compute_circle_polygon(cx: float, cy: float, radius_m: float, n_pts: int = 12) -> tuple[tuple[float, float], ...]:
+    pts = []
+    for i in range(n_pts):
+        ang = 2.0 * math.pi * i / n_pts
+        pts.append((round(cx + radius_m * math.cos(ang), 3), round(cy + radius_m * math.sin(ang), 3)))
+    return tuple(pts)
+
+
+def _derive_turn_pockets(
+    seg: RoadSegmentIR | None,
+    app: JunctionApproachIR,
+) -> tuple[TurnPocketIR, ...]:
+    if seg is None or app.lanes_in <= 0:
+        return ()
+    in_dir = LaneDirection.FORWARD.value if app.at_end else LaneDirection.BACKWARD.value
+    in_lanes = [ln for ln in seg.lanes if ln.direction in {in_dir, LaneDirection.BIDIRECTIONAL.value}]
+    if not in_lanes:
+        return ()
+
+    pockets: list[TurnPocketIR] = []
+    for ln in in_lanes:
+        turns = set(ln.turn_allowances)
+        if not turns:
+            continue
+        t_kind: str | None = None
+        if turns <= _DEDICATED_LEFT_TOKENS:
+            t_kind = "left"
+        elif turns <= _DEDICATED_RIGHT_TOKENS:
+            t_kind = "right"
+        if t_kind is not None:
+            prov = ln.turn_provenance or ln.provenance
+            pocket_len = min(max(20.0, seg.length_m * 0.35), 45.0)
+            lat_off = (ln.direction_index + 0.5) * ln.width_m
+            pockets.append(
+                TurnPocketIR(
+                    pocket_id=f"pkt_{seg.segment_id}_L{ln.index}",
+                    segment_id=seg.segment_id,
+                    lane_index=ln.index,
+                    turn_kind=t_kind,
+                    length_m=round(pocket_len, 2),
+                    lateral_offset_m=round(lat_off, 2),
+                    confidence=prov.confidence,
+                    provenance=prov,
+                )
+            )
+    return tuple(pockets)
+
+
+def _ensure_islands_for_junction(
+    junc: JunctionIR,
+    network: RoadNetworkIR,
+    approaches: Sequence[ApproachControlIR],
+) -> tuple[IslandIR, ...]:
+    islands = list(junc.islands)
+    existing_kinds = {isl.kind for isl in islands}
+    jx, jy = junc.xy
+
+    if junc.kind == JunctionKind.ONEWAY_SPLIT_MERGE.value and len(approaches) >= 3:
+        # Classify diverge (1.16.2) vs merge (1.16.3) and update/synthesize gore island.
+        out_oneways = [a for a in approaches if a.lanes_out > 0 and a.lanes_in == 0]
+        in_oneways = [a for a in approaches if a.lanes_in > 0 and a.lanes_out == 0]
+        is_merge = len(in_oneways) >= 2 and len(out_oneways) <= 1
+        gost_code = "1.16.3" if is_merge else "1.16.2"
+        if not islands:
+            pair = in_oneways[:2] if len(in_oneways) >= 2 else out_oneways[:2]
+            if len(pair) < 2:
+                sorted_a = sorted(approaches, key=lambda a: a.bearing_deg)
+                best = min(
+                    ((sorted_a[i], sorted_a[(i + 1) % len(sorted_a)]) for i in range(len(sorted_a))),
+                    key=lambda ab: (ab[1].bearing_deg - ab[0].bearing_deg) % 360.0,
+                )
+                pair = [best[0], best[1]]
+            aa, ab = pair[0], pair[1]
+            mx = 0.5 * (aa.dir_xy[0] + ab.dir_xy[0])
+            my = 0.5 * (aa.dir_xy[1] + ab.dir_xy[1])
+            ml = math.hypot(mx, my) or 1.0
+            mx, my = mx / ml, my / ml
+            islands.append(
+                IslandIR(
+                    island_id=f"isl_{junc.node_id}_gore",
+                    polygon_xy=(
+                        (round(jx + mx * 2.5, 3), round(jy + my * 2.5, 3)),
+                        (round(jx + aa.dir_xy[0] * 10.0, 3), round(jy + aa.dir_xy[1] * 10.0, 3)),
+                        (round(jx + ab.dir_xy[0] * 10.0, 3), round(jy + ab.dir_xy[1] * 10.0, 3)),
+                    ),
+                    kind="splitter",
+                    gost_code=gost_code,
+                    provenance=RuleProvenance(
+                        "gost_r_51256",
+                        ConfidenceLevel.INFERRED,
+                        f"Oneway {'merge' if is_merge else 'split'} gore island {gost_code}",
+                        junc.node_id,
+                    ),
+                )
+            )
+        elif is_merge and islands[0].gost_code != "1.16.3":
+            i0 = islands[0]
+            islands[0] = IslandIR(
+                island_id=i0.island_id,
+                polygon_xy=i0.polygon_xy,
+                kind=i0.kind,
+                gost_code="1.16.3",
+                provenance=RuleProvenance(
+                    "gost_r_51256",
+                    ConfidenceLevel.INFERRED,
+                    "Oneway merge gore island 1.16.3",
+                    junc.node_id,
+                ),
+            )
+
+    elif junc.kind == JunctionKind.ROUNDABOUT.value:
+        # Compute central roundabout island from connected roundabout ring segments if available.
+        ring_pts: list[tuple[float, float]] = []
+        for a in approaches:
+            seg = network.get_segment(a.segment_id)
+            if seg is not None and seg.roundabout:
+                for p in seg.points_xy:
+                    ring_pts.append((float(p[0]), float(p[1])))
+        if "roundabout_center" not in existing_kinds:
+            if len(ring_pts) >= 4:
+                arr = np.asarray(ring_pts, dtype=np.float64)
+                cx = float(arr[:, 0].mean())
+                cy = float(arr[:, 1].mean())
+                dists = np.hypot(arr[:, 0] - cx, arr[:, 1] - cy)
+                rad = max(3.5, float(np.median(dists)) - 3.0)
+            else:
+                cx, cy, rad = jx, jy, 4.5
+            islands.append(
+                IslandIR(
+                    island_id=f"isl_{junc.node_id}_rb_center",
+                    polygon_xy=_compute_circle_polygon(cx, cy, rad, n_pts=12),
+                    kind="roundabout_center",
+                    gost_code="1.16.1",
+                    provenance=RuleProvenance(
+                        "gost_r_51256",
+                        ConfidenceLevel.INFERRED,
+                        "Roundabout central island",
+                        junc.node_id,
+                    ),
+                )
+            )
+        # Add splitter nose at wide incoming non-roundabout approach
+        if "splitter" not in existing_kinds:
+            for a in approaches:
+                seg = network.get_segment(a.segment_id)
+                if seg is not None and not seg.roundabout and a.lanes_in >= 1 and a.width_m >= 6.0:
+                    lx, ly = -a.dir_xy[1], a.dir_xy[0]
+                    islands.append(
+                        IslandIR(
+                            island_id=f"isl_{junc.node_id}_rb_split_{a.segment_id}",
+                            polygon_xy=(
+                                (round(jx + a.dir_xy[0] * 3.0, 3), round(jy + a.dir_xy[1] * 3.0, 3)),
+                                (round(jx + a.dir_xy[0] * 9.0 + lx * 0.8, 3), round(jy + a.dir_xy[1] * 9.0 + ly * 0.8, 3)),
+                                (round(jx + a.dir_xy[0] * 9.0 - lx * 0.8, 3), round(jy + a.dir_xy[1] * 9.0 - ly * 0.8, 3)),
+                            ),
+                            kind="splitter",
+                            gost_code="1.16.1",
+                            provenance=RuleProvenance(
+                                "gost_r_51256",
+                                ConfidenceLevel.INFERRED,
+                                "Roundabout entry splitter island 1.16.1",
+                                junc.node_id,
+                            ),
+                        )
+                    )
+                    break
+
+    elif junc.kind == JunctionKind.MULTILANE.value and "median_splitter" not in existing_kinds:
+        for a in approaches:
+            if a.lanes_in + a.lanes_out >= 4 and a.width_m >= 12.0:
+                lx, ly = -a.dir_xy[1], a.dir_xy[0]
+                islands.append(
+                    IslandIR(
+                        island_id=f"isl_{junc.node_id}_med_{a.segment_id}",
+                        polygon_xy=(
+                            (round(jx + a.dir_xy[0] * 4.5 + lx * 0.6, 3), round(jy + a.dir_xy[1] * 4.5 + ly * 0.6, 3)),
+                            (round(jx + a.dir_xy[0] * 14.0 + lx * 0.6, 3), round(jy + a.dir_xy[1] * 14.0 + ly * 0.6, 3)),
+                            (round(jx + a.dir_xy[0] * 14.0 - lx * 0.6, 3), round(jy + a.dir_xy[1] * 14.0 - ly * 0.6, 3)),
+                            (round(jx + a.dir_xy[0] * 4.5 - lx * 0.6, 3), round(jy + a.dir_xy[1] * 4.5 - ly * 0.6, 3)),
+                        ),
+                        kind="median_splitter",
+                        gost_code="1.16.1",
+                        provenance=RuleProvenance(
+                            "gost_r_51256",
+                            ConfidenceLevel.INFERRED,
+                            "Multilane median channelizing island 1.16.1",
+                            junc.node_id,
+                        ),
+                    )
+                )
+                break
+
+    return tuple(islands)
+
+
+def _refine_stop_line_for_approach(
+    junc: JunctionIR,
+    app: JunctionApproachIR,
+    seg: RoadSegmentIR | None,
+    existing_sl: StopLineIR | None,
+    arm_crosswalks: Sequence[PedestrianCrossingIR],
+) -> tuple[StopLineIR | None, tuple[float, float] | None]:
+    """Ensure 1.12 / 1.13 stop line clears crosswalks by >= 1.0 m and compute AI stop pos."""
+    if app.lanes_in <= 0:
+        return existing_sl, None
+    seg_len = seg.length_m if seg is not None else 50.0
+    if seg is not None:
+        pts = seg.points_xy
+        p0 = (float(pts[-1, 0]), float(pts[-1, 1])) if app.at_end else (float(pts[0, 0]), float(pts[0, 1]))
+    else:
+        p0 = junc.xy
+
+    min_offset = existing_sl.offset_from_junction_m if existing_sl is not None else 0.0
+    if junc.kind == JunctionKind.RAIL_CROSSING.value and app.control in {
+        ControlType.STOP.value,
+        ControlType.SIGNAL.value,
+        ControlType.YIELD.value,
+    }:
+        # GOST R 52289-2019: >= 5.0 m from nearest rail at crossings.
+        min_offset = max(min_offset, 5.5)
+    elif existing_sl is None and app.control in {
+        ControlType.SIGNAL.value,
+        ControlType.STOP.value,
+        ControlType.YIELD.value,
+    }:
+        min_offset = 4.5
+
+    if min_offset <= 0.0:
+        return None, None
+
+    # Push stop line upstream of any crosswalk on this arm by >= MIN_CROSSWALK_MARGIN_M + half crosswalk width
+    for cw in arm_crosswalks:
+        if cw.segment_id == app.segment_id:
+            dist_cw = (seg_len - cw.s_m) if app.at_end else cw.s_m
+        else:
+            dist_cw = math.hypot(cw.xy[0] - p0[0], cw.xy[1] - p0[1])
+        needed = dist_cw + cw.width_m * 0.5 + MIN_CROSSWALK_MARGIN_M + 0.5
+        if min_offset < needed:
+            min_offset = needed
+
+    eff_offset = min(min_offset, max(2.0, seg_len * 0.45))
+    ux, uy = app.dir_xy
+    sx = round(p0[0] + ux * eff_offset, 3)
+    sy = round(p0[1] + uy * eff_offset, 3)
+    gost_sl = "1.13" if app.control == ControlType.YIELD.value else "1.12"
+    sl = StopLineIR(
+        stop_line_id=(existing_sl.stop_line_id if existing_sl is not None else f"sl_{junc.node_id}_{app.segment_id}"),
+        segment_id=app.segment_id,
+        xy=(sx, sy),
+        heading_xy=(-ux, -uy),
+        width_m=(existing_sl.width_m if existing_sl is not None else (app.width_m if seg and seg.oneway else app.width_m * 0.5)),
+        gost_code=gost_sl,
+        offset_from_junction_m=round(eff_offset, 3),
+        provenance=(existing_sl.provenance if existing_sl is not None else app.provenance),
+    )
+    ai_off = min(eff_offset + DEFAULT_PLANNER_STOP_CLEARANCE_M, max(eff_offset, seg_len * 0.65))
+    ai_xy = (round(p0[0] + ux * ai_off, 3), round(p0[1] + uy * ai_off, 3))
+    return sl, ai_xy
+
+
+def build_intersection_models(network: RoadNetworkIR) -> tuple[IntersectionModelIR, ...]:
+    """Build P6 :class:`IntersectionModelIR` records for every junction in ``network``."""
+    cw_by_id = {cw.crossing_id: cw for cw in network.crosswalks}
+    models: list[IntersectionModelIR] = []
+
+    for junc in network.junctions:
+        sl_by_seg = {sl.segment_id: sl for sl in junc.stop_lines}
+        junc_cws_map: dict[str, PedestrianCrossingIR] = {
+            cid: cw_by_id[cid] for cid in junc.crosswalks if cid in cw_by_id
+        }
+        # Also recover crosswalks on split sibling segments of the same OSM way within 25 m
+        # (e.g. when crossing=traffic_signals splits the OSM way at the crossing node).
+        app_way_to_seg = {a.osm_way_id: a.segment_id for a in junc.approaches}
+        if junc.kind != JunctionKind.SIMPLE.value and len(junc.approaches) >= 3:
+            jx, jy = junc.xy
+            for cw in network.crosswalks:
+                if cw.crossing_id in junc_cws_map:
+                    continue
+                cw_seg = network.get_segment(cw.segment_id)
+                if cw_seg is None or cw_seg.osm_way_id not in app_way_to_seg:
+                    continue
+                if math.hypot(cw.xy[0] - jx, cw.xy[1] - jy) <= 25.0:
+                    junc_cws_map[cw.crossing_id] = cw
+
+        junc_cws = list(junc_cws_map.values())
+        cws_by_seg: dict[str, list[PedestrianCrossingIR]] = {}
+        app_seg_ids = {a.segment_id for a in junc.approaches}
+        for cw in junc_cws:
+            if cw.segment_id in app_seg_ids:
+                cws_by_seg.setdefault(cw.segment_id, []).append(cw)
+            else:
+                cw_seg = network.get_segment(cw.segment_id)
+                if cw_seg is not None and cw_seg.osm_way_id in app_way_to_seg:
+                    cws_by_seg.setdefault(app_way_to_seg[cw_seg.osm_way_id], []).append(cw)
+
+        approaches_ctrl: list[ApproachControlIR] = []
+        refined_stop_lines: list[StopLineIR] = []
+        enriched_cws: list[CrosswalkGeometryIR] = []
+        seen_cw_ids: set[str] = set()
+
+        for app in junc.approaches:
+            seg = network.get_segment(app.segment_id)
+            arm_cws = cws_by_seg.get(app.segment_id, [])
+            sl, ai_xy = _refine_stop_line_for_approach(
+                junc,
+                app,
+                seg,
+                sl_by_seg.get(app.segment_id),
+                arm_cws,
+            )
+            if sl is not None:
+                refined_stop_lines.append(sl)
+
+            arm_cw_irs: list[CrosswalkGeometryIR] = []
+            seg_len = seg.length_m if seg is not None else 50.0
+            for cw in arm_cws:
+                if cw.segment_id == app.segment_id:
+                    dist_cw = (seg_len - cw.s_m) if app.at_end else cw.s_m
+                else:
+                    dist_cw = math.hypot(cw.xy[0] - junc.xy[0], cw.xy[1] - junc.xy[1])
+                clearance = None
+                if sl is not None:
+                    clearance = round(sl.offset_from_junction_m - (dist_cw + cw.width_m * 0.5), 3)
+                cw_ir = CrosswalkGeometryIR(
+                    crossing_id=cw.crossing_id,
+                    segment_id=cw.segment_id,
+                    xy=cw.xy,
+                    heading_xy=cw.heading_xy,
+                    width_m=cw.width_m,
+                    polygon_xy=cw.polygon_xy,
+                    gost_code=cw.gost_code,
+                    has_signals=cw.has_signals or junc.signalized,
+                    curb_cut_width_m=cw.curb_cut_width_m,
+                    stop_line_clearance_m=clearance,
+                    approach_segment_id=app.segment_id,
+                )
+                arm_cw_irs.append(cw_ir)
+                if cw.crossing_id not in seen_cw_ids:
+                    seen_cw_ids.add(cw.crossing_id)
+                    enriched_cws.append(cw_ir)
+
+            pockets = _derive_turn_pockets(seg, app)
+            mount_style = (
+                select_mount_style(app.lanes_in, app.width_m)
+                if (junc.signalized and app.lanes_in > 0)
+                else "none"
+            )
+            approaches_ctrl.append(
+                ApproachControlIR(
+                    segment_id=app.segment_id,
+                    osm_way_id=app.osm_way_id,
+                    at_end=app.at_end,
+                    bearing_deg=app.bearing_deg,
+                    dir_xy=app.dir_xy,
+                    road_role=app.road_role,
+                    highway=app.highway,
+                    lanes_in=app.lanes_in,
+                    lanes_out=app.lanes_out,
+                    width_m=app.width_m,
+                    priority_rank=app.priority_rank,
+                    control=app.control,
+                    confidence=app.provenance.confidence,
+                    provenance=app.provenance,
+                    mount_style=mount_style,
+                    turn_pockets=pockets,
+                    stop_line=sl,
+                    ai_stop_xy=ai_xy,
+                    crosswalks=tuple(arm_cw_irs),
+                )
+            )
+
+        # Ensure any junction crosswalk not attached to an approach is still included.
+        for cw in junc_cws:
+            if cw.crossing_id not in seen_cw_ids:
+                seen_cw_ids.add(cw.crossing_id)
+                enriched_cws.append(
+                    CrosswalkGeometryIR(
+                        crossing_id=cw.crossing_id,
+                        segment_id=cw.segment_id,
+                        xy=cw.xy,
+                        heading_xy=cw.heading_xy,
+                        width_m=cw.width_m,
+                        polygon_xy=cw.polygon_xy,
+                        gost_code=cw.gost_code,
+                        has_signals=cw.has_signals or junc.signalized,
+                        curb_cut_width_m=cw.curb_cut_width_m,
+                        stop_line_clearance_m=None,
+                    )
+                )
+
+        # Build exhaustive conflict matrix from ConflictPairIR + right-hand lane-offset 2D check.
+        conflict_pairs = list(junc.conflict_pairs)
+        pair_keys = {(min(cp.maneuver_a_id, cp.maneuver_b_id), max(cp.maneuver_a_id, cp.maneuver_b_id)) for cp in conflict_pairs}
+        app_by_seg = {a.segment_id: a for a in approaches_ctrl}
+        allowed_mans = [m for m in junc.maneuvers if m.allowed]
+        jx, jy = junc.xy
+
+        def _maneuver_chord(man: ManeuverIR) -> tuple[tuple[float, float], tuple[float, float]] | None:
+            a_in = app_by_seg.get(man.from_segment_id)
+            a_out = app_by_seg.get(man.to_segment_id)
+            if a_in is None or a_out is None:
+                return None
+            # Right-hand traffic lateral offset (~half lane = 1.75 m) from arm centerline:
+            # incoming travel is -a_in.dir_xy, so right side of incoming is (-a_in.dir_xy[1], a_in.dir_xy[0]).
+            in_rx, in_ry = -a_in.dir_xy[1], a_in.dir_xy[0]
+            # outgoing travel is +a_out.dir_xy, so right side of outgoing is (a_out.dir_xy[1], -a_out.dir_xy[0]).
+            out_rx, out_ry = a_out.dir_xy[1], -a_out.dir_xy[0]
+            in_lat = min(1.75, max(0.75, a_in.width_m * 0.25))
+            out_lat = min(1.75, max(0.75, a_out.width_m * 0.25))
+            p_start = (jx + a_in.dir_xy[0] * 8.0 + in_rx * in_lat, jy + a_in.dir_xy[1] * 8.0 + in_ry * in_lat)
+            p_end = (jx + a_out.dir_xy[0] * 8.0 + out_rx * out_lat, jy + a_out.dir_xy[1] * 8.0 + out_ry * out_lat)
+            return (p_start, p_end)
+
+        for i in range(len(allowed_mans)):
+            m1 = allowed_mans[i]
+            ch1 = _maneuver_chord(m1)
+            if ch1 is None:
+                continue
+            for j in range(i + 1, len(allowed_mans)):
+                m2 = allowed_mans[j]
+                if m1.from_segment_id == m2.from_segment_id:
+                    continue
+                key = (min(m1.maneuver_id, m2.maneuver_id), max(m1.maneuver_id, m2.maneuver_id))
+                if key in pair_keys:
+                    continue
+                ch2 = _maneuver_chord(m2)
+                if ch2 is None:
+                    continue
+                if m1.to_segment_id == m2.to_segment_id:
+                    pair_keys.add(key)
+                    conflict_pairs.append(ConflictPairIR(m1.maneuver_id, m2.maneuver_id, "merging", (jx, jy)))
+                else:
+                    hit = _seg_cross_2d(ch1[0], ch1[1], ch2[0], ch2[1])
+                    if hit is not None:
+                        pair_keys.add(key)
+                        conflict_pairs.append(ConflictPairIR(m1.maneuver_id, m2.maneuver_id, "crossing", hit))
+
+        c_adj: dict[str, set[str]] = {m.maneuver_id: set() for m in allowed_mans}
+        for cp in conflict_pairs:
+            c_adj.setdefault(cp.maneuver_a_id, set()).add(cp.maneuver_b_id)
+            c_adj.setdefault(cp.maneuver_b_id, set()).add(cp.maneuver_a_id)
+        conflict_matrix = {mid: tuple(sorted(peers)) for mid, peers in c_adj.items()}
+
+        # Priority hierarchy & confidence
+        ctrl_order = {
+            ControlType.SIGNAL.value: 0,
+            ControlType.MAIN.value: 1,
+            ControlType.YIELD.value: 2,
+            ControlType.STOP.value: 3,
+        }
+        sorted_apps = sorted(
+            approaches_ctrl,
+            key=lambda a: (ctrl_order.get(a.control, 9), -a.priority_rank, a.segment_id),
+        )
+        hierarchy = tuple(f"{a.segment_id}:{a.control.upper()}(rank={a.priority_rank})" for a in sorted_apps)
+
+        confs = [a.confidence for a in approaches_ctrl]
+        if any(c == ConfidenceLevel.MANUAL_OVERRIDE for c in confs):
+            prio_conf = ConfidenceLevel.MANUAL_OVERRIDE
+        elif confs and all(c == ConfidenceLevel.EXPLICIT for c in confs):
+            prio_conf = ConfidenceLevel.EXPLICIT
+        else:
+            prio_conf = ConfidenceLevel.INFERRED
+
+        islands = _ensure_islands_for_junction(junc, network, approaches_ctrl)
+
+        models.append(
+            IntersectionModelIR(
+                junction_id=junc.junction_id,
+                node_id=junc.node_id,
+                xy=junc.xy,
+                z=junc.z,
+                kind=junc.kind,
+                signalized=junc.signalized,
+                priority_hierarchy=hierarchy,
+                priority_confidence=prio_conf,
+                provenance=RuleProvenance(
+                    source=junc.provenance.source,
+                    confidence=prio_conf,
+                    reason=f"P6 intersection model ({junc.kind}, confidence={prio_conf.value})",
+                    osm_id=junc.node_id,
+                ),
+                approaches=tuple(approaches_ctrl),
+                maneuvers=junc.maneuvers,
+                turn_restrictions=junc.turn_restrictions,
+                conflict_pairs=tuple(conflict_pairs),
+                conflict_matrix=conflict_matrix,
+                islands=islands,
+                stop_lines=tuple(refined_stop_lines),
+                crosswalks=tuple(enriched_cws),
+                polygon_xy=junc.polygon_xy,
+            )
+        )
+
+    return tuple(models)
+
+
+# --------------------------------------------------------------------------- #
+# Russian Traffic Signal Mesh Synthesis (COLLADA 1.4.1 + <= 24 tri Colmesh-1)
+# --------------------------------------------------------------------------- #
+
+
+def _add_vertex(
+    mesh: SignalMeshData,
+    pos: tuple[float, float, float],
+    norm: tuple[float, float, float],
+    uv: tuple[float, float],
+) -> tuple[int, int, int]:
+    vi = len(mesh.positions)
+    ni = len(mesh.normals)
+    ui = len(mesh.uvs)
+    mesh.positions.append(pos)
+    mesh.normals.append(norm)
+    mesh.uvs.append(uv)
+    return (vi, ni, ui)
+
+
+def _append_box(
+    mesh: SignalMeshData,
+    submesh: SignalSubmesh,
+    cx: float,
+    cy: float,
+    cz: float,
+    hx: float,
+    hy: float,
+    hz: float,
+) -> None:
+    """Append an axis-aligned box (12 triangles) to ``submesh``."""
+    x0, x1 = cx - hx, cx + hx
+    y0, y1 = cy - hy, cy + hy
+    z0, z1 = cz - hz, cz + hz
+    faces = (
+        # (corners in CCW outward order), normal
+        (((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)), (0.0, -1.0, 0.0)),  # -Y front
+        (((x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)), (0.0, 1.0, 0.0)),   # +Y back
+        (((x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)), (-1.0, 0.0, 0.0)),  # -X left
+        (((x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)), (1.0, 0.0, 0.0)),   # +X right
+        (((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)), (0.0, 0.0, 1.0)),   # +Z top
+        (((x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0)), (0.0, 0.0, -1.0)),  # -Z bottom
+    )
+    uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+    for corners, norm in faces:
+        verts = [_add_vertex(mesh, c, norm, u) for c, u in zip(corners, uvs, strict=True)]
+        submesh.triangles.append((verts[0], verts[1], verts[2]))
+        submesh.triangles.append((verts[0], verts[2], verts[3]))
+
+
+def _append_prism_z(
+    mesh: SignalMeshData,
+    submesh: SignalSubmesh,
+    cx: float,
+    cy: float,
+    z0: float,
+    z1: float,
+    radius: float,
+    sides: int = 8,
+) -> None:
+    """Append a vertical n-sided cylinder along Z."""
+    for i in range(sides):
+        a0 = 2.0 * math.pi * i / sides
+        a1 = 2.0 * math.pi * (i + 1) / sides
+        c0, s0 = math.cos(a0), math.sin(a0)
+        c1, s1 = math.cos(a1), math.sin(a1)
+        p00 = (cx + radius * c0, cy + radius * s0, z0)
+        p10 = (cx + radius * c1, cy + radius * s1, z0)
+        p11 = (cx + radius * c1, cy + radius * s1, z1)
+        p01 = (cx + radius * c0, cy + radius * s0, z1)
+        n0 = (c0, s0, 0.0)
+        n1 = (c1, s1, 0.0)
+        v00 = _add_vertex(mesh, p00, n0, (i / sides, 0.0))
+        v10 = _add_vertex(mesh, p10, n1, ((i + 1) / sides, 0.0))
+        v11 = _add_vertex(mesh, p11, n1, ((i + 1) / sides, 1.0))
+        v01 = _add_vertex(mesh, p01, n0, (i / sides, 1.0))
+        submesh.triangles.append((v00, v10, v11))
+        submesh.triangles.append((v00, v11, v01))
+
+
+def _append_prism_x(
+    mesh: SignalMeshData,
+    submesh: SignalSubmesh,
+    x0: float,
+    x1: float,
+    cy: float,
+    cz: float,
+    radius: float,
+    sides: int = 8,
+) -> None:
+    """Append a horizontal n-sided cantilever beam along X."""
+    for i in range(sides):
+        a0 = 2.0 * math.pi * i / sides
+        a1 = 2.0 * math.pi * (i + 1) / sides
+        c0, s0 = math.cos(a0), math.sin(a0)
+        c1, s1 = math.cos(a1), math.sin(a1)
+        p00 = (x0, cy + radius * c0, cz + radius * s0)
+        p10 = (x1, cy + radius * c0, cz + radius * s0)
+        p11 = (x1, cy + radius * c1, cz + radius * s1)
+        p01 = (x0, cy + radius * c1, cz + radius * s1)
+        n0 = (0.0, c0, s0)
+        n1 = (0.0, c1, s1)
+        v00 = _add_vertex(mesh, p00, n0, (0.0, i / sides))
+        v10 = _add_vertex(mesh, p10, n0, (1.0, i / sides))
+        v11 = _add_vertex(mesh, p11, n1, (1.0, (i + 1) / sides))
+        v01 = _add_vertex(mesh, p01, n1, (0.0, (i + 1) / sides))
+        submesh.triangles.append((v00, v10, v11))
+        submesh.triangles.append((v00, v11, v01))
+
+
+def _append_lens_disc(
+    mesh: SignalMeshData,
+    submesh: SignalSubmesh,
+    cx: float,
+    y_front: float,
+    cz: float,
+    radius: float,
+    sides: int = 12,
+) -> None:
+    """Append a circular lens disc facing local ``-Y`` (toward oncoming traffic)."""
+    norm = (0.0, -1.0, 0.0)
+    center = _add_vertex(mesh, (cx, y_front, cz), norm, (0.5, 0.5))
+    ring: list[tuple[int, int, int]] = []
+    for i in range(sides):
+        ang = 2.0 * math.pi * i / sides
+        ca, sa = math.cos(ang), math.sin(ang)
+        px = cx + radius * ca
+        pz = cz + radius * sa
+        uv = (0.5 + 0.48 * ca, 0.5 + 0.48 * sa)
+        ring.append(_add_vertex(mesh, (px, y_front, pz), norm, uv))
+    for i in range(sides):
+        j = (i + 1) % sides
+        # Winding facing -Y
+        submesh.triangles.append((center, ring[i], ring[j]))
+
+
+def _append_visor(
+    mesh: SignalMeshData,
+    submesh: SignalSubmesh,
+    cx: float,
+    y_front: float,
+    cz: float,
+    radius: float,
+    depth: float = 0.18,
+) -> None:
+    """Append a lightweight upper semi-hood sun visor projecting along ``-Y``."""
+    segs = 6
+    y_tip = y_front - depth
+    for i in range(segs):
+        a0 = math.pi * i / segs
+        a1 = math.pi * (i + 1) / segs
+        c0, s0 = math.cos(a0), math.sin(a0)
+        c1, s1 = math.cos(a1), math.sin(a1)
+        p00 = (cx + radius * c0, y_front, cz + radius * s0)
+        p10 = (cx + radius * c1, y_front, cz + radius * s1)
+        p11 = (cx + radius * c1, y_tip, cz + radius * s1 * 0.92)
+        p01 = (cx + radius * c0, y_tip, cz + radius * s0 * 0.92)
+        n0 = (c0, 0.0, s0)
+        n1 = (c1, 0.0, s1)
+        v00 = _add_vertex(mesh, p00, n0, (0.0, 0.0))
+        v10 = _add_vertex(mesh, p10, n1, (1.0, 0.0))
+        v11 = _add_vertex(mesh, p11, n1, (1.0, 1.0))
+        v01 = _add_vertex(mesh, p01, n0, (0.0, 1.0))
+        submesh.triangles.append((v00, v10, v11))
+        submesh.triangles.append((v00, v11, v01))
+
+
+def _set_box_colmesh(mesh: SignalMeshData, hx: float, hy: float, z0: float, z1: float) -> None:
+    """Build a single 12-triangle ``Colmesh-1`` pole box collider (``<= 24`` tris)."""
+    x0, x1 = -hx, hx
+    y0, y1 = -hy, hy
+    faces = (
+        (((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)), (0.0, -1.0, 0.0)),
+        (((x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)), (0.0, 1.0, 0.0)),
+        (((x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)), (-1.0, 0.0, 0.0)),
+        (((x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)), (1.0, 0.0, 0.0)),
+        (((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)), (0.0, 0.0, 1.0)),
+        (((x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0)), (0.0, 0.0, -1.0)),
+    )
+    for corners, norm in faces:
+        ni = len(mesh.col_normals)
+        mesh.col_normals.append(norm)
+        base = len(mesh.col_positions)
+        mesh.col_positions.extend(corners)
+        mesh.col_triangles.append(((base + 0, ni), (base + 1, ni), (base + 2, ni)))
+        mesh.col_triangles.append(((base + 0, ni), (base + 2, ni), (base + 3, ni)))
+
+
+def build_signal_mesh(signal_type: str, mount_style: str) -> SignalMeshData:
+    """Build procedural LOD0/LOD1 + 12-tri ``Colmesh-1`` geometry for a Russian signal."""
+    if signal_type == "P.1":
+        mount_style = "post"
+    is_cantilever = mount_style == "cantilever"
+    lens_d = 0.30 if (is_cantilever and signal_type != "P.1") else 0.20
+    lens_r = lens_d * 0.5
+    cantilever_reach = 4.5 if is_cantilever else 0.0
+    has_left = signal_type in {"T.1.l", "T.1.lp"}
+    has_right = signal_type in {"T.1.p", "T.1.lp"}
+    has_backboard = has_left or has_right
+
+    channels: tuple[str, ...]
+    if signal_type == "P.1":
+        channels = ("ped_red", "ped_green")
+    else:
+        ch = ["main_red", "main_yellow", "main_green"]
+        if has_left:
+            ch.append("left_green")
+        if has_right:
+            ch.append("right_green")
+        channels = tuple(ch)
+
+    mesh = SignalMeshData(
+        signal_type=signal_type,
+        mount_style=mount_style,
+        channels=channels,
+        has_backboard=has_backboard,
+        lens_diameter_m=lens_d,
+        cantilever_reach_m=cantilever_reach,
+    )
+
+    pole_sm = SignalSubmesh("pole_structure", MAT_SIGNAL_POLE)
+    housing_sm = SignalSubmesh("signal_housing", MAT_SIGNAL_HOUSING)
+    backboard_sm = SignalSubmesh("signal_backboard", MAT_SIGNAL_BACKBOARD)
+    lod1_pole_sm = SignalSubmesh("pole_lod1", MAT_SIGNAL_POLE)
+    lod1_housing_sm = SignalSubmesh("housing_lod1", MAT_SIGNAL_HOUSING)
+
+    # Pole & optional Г-образная опора cantilever arm (extending along -X over roadway)
+    if is_cantilever:
+        pole_h = 6.2
+        pole_r = 0.11
+        _append_prism_z(mesh, pole_sm, 0.0, 0.0, 0.0, pole_h, pole_r, sides=8)
+        _append_prism_x(mesh, pole_sm, -cantilever_reach, 0.0, 0.0, 5.75, 0.075, sides=8)
+        _append_box(mesh, lod1_pole_sm, 0.0, 0.0, pole_h * 0.5, pole_r, pole_r, pole_h * 0.5)
+        _append_box(mesh, lod1_pole_sm, -cantilever_reach * 0.5, 0.0, 5.75, cantilever_reach * 0.5, 0.08, 0.08)
+        head_x = -cantilever_reach * 0.65
+        head_cz = 5.25
+        _set_box_colmesh(mesh, 0.13, 0.13, 0.0, 4.5)
+    elif signal_type == "P.1":
+        pole_h = 3.1
+        pole_r = 0.055
+        _append_prism_z(mesh, pole_sm, 0.0, 0.0, 0.0, pole_h, pole_r, sides=8)
+        _append_box(mesh, lod1_pole_sm, 0.0, 0.0, pole_h * 0.5, pole_r, pole_r, pole_h * 0.5)
+        head_x = 0.0
+        head_cz = 2.55
+        _set_box_colmesh(mesh, 0.08, 0.08, 0.0, pole_h)
+    else:
+        pole_h = 3.45
+        pole_r = 0.065
+        _append_prism_z(mesh, pole_sm, 0.0, 0.0, 0.0, pole_h, pole_r, sides=8)
+        _append_box(mesh, lod1_pole_sm, 0.0, 0.0, pole_h * 0.5, pole_r, pole_r, pole_h * 0.5)
+        head_x = 0.0
+        head_cz = 2.85
+        _set_box_colmesh(mesh, 0.09, 0.09, 0.0, pole_h)
+
+    head_cy = -0.18
+    head_hx = lens_r + 0.06
+    head_hy = 0.12
+    y_front = head_cy - head_hy - 0.004
+
+    if signal_type == "P.1":
+        step_z = lens_d + 0.07
+        head_hz = step_z + 0.06
+        _append_box(mesh, housing_sm, head_x, head_cy, head_cz, head_hx, head_hy, head_hz)
+        _append_box(mesh, lod1_housing_sm, head_x, head_cy, head_cz, head_hx, head_hy, head_hz)
+
+        ped_red_sm = SignalSubmesh("ped_red", MAT_SIGNAL_PED_RED)
+        ped_green_sm = SignalSubmesh("ped_green", MAT_SIGNAL_PED_GREEN)
+        for cz_lens, sm in ((head_cz + step_z * 0.5, ped_red_sm), (head_cz - step_z * 0.5, ped_green_sm)):
+            _append_lens_disc(mesh, sm, head_x, y_front, cz_lens, lens_r, sides=12)
+            _append_visor(mesh, housing_sm, head_x, y_front, cz_lens, lens_r + 0.015, depth=0.14)
+        mesh.lod0_submeshes.extend([pole_sm, housing_sm, ped_red_sm, ped_green_sm])
+        mesh.lod1_submeshes.extend([lod1_pole_sm, lod1_housing_sm])
+        return mesh
+
+    # Vehicle head (T.1 / T.1.l / T.1.p / T.1.lp)
+    step_z = lens_d + 0.07
+    head_hz = step_z * 1.5 + 0.04
+    _append_box(mesh, housing_sm, head_x, head_cy, head_cz, head_hx, head_hy, head_hz)
+    _append_box(mesh, lod1_housing_sm, head_x, head_cy, head_cz, head_hx, head_hy, head_hz)
+
+    red_sm = SignalSubmesh("main_red", MAT_SIGNAL_RED)
+    yel_sm = SignalSubmesh("main_yellow", MAT_SIGNAL_YELLOW)
+    grn_sm = SignalSubmesh("main_green", MAT_SIGNAL_GREEN)
+
+    z_top = head_cz + step_z
+    z_mid = head_cz
+    z_bot = head_cz - step_z
+
+    for cz_lens, sm in ((z_top, red_sm), (z_mid, yel_sm), (z_bot, grn_sm)):
+        _append_lens_disc(mesh, sm, head_x, y_front, cz_lens, lens_r, sides=12)
+        _append_visor(mesh, housing_sm, head_x, y_front, cz_lens, lens_r + 0.02, depth=0.20)
+
+    extra_submeshes: list[SignalSubmesh] = []
+    sec_w = lens_d + 0.08
+    if has_left:
+        lx = head_x - (head_hx + sec_w * 0.5)
+        _append_box(mesh, housing_sm, lx, head_cy, z_bot, sec_w * 0.5, head_hy, sec_w * 0.5)
+        left_sm = SignalSubmesh("left_green", MAT_SIGNAL_ARROW_LEFT)
+        _append_lens_disc(mesh, left_sm, lx, y_front, z_bot, lens_r * 0.92, sides=12)
+        _append_visor(mesh, housing_sm, lx, y_front, z_bot, lens_r + 0.015, depth=0.18)
+        extra_submeshes.append(left_sm)
+
+    if has_right:
+        rx = head_x + (head_hx + sec_w * 0.5)
+        _append_box(mesh, housing_sm, rx, head_cy, z_bot, sec_w * 0.5, head_hy, sec_w * 0.5)
+        right_sm = SignalSubmesh("right_green", MAT_SIGNAL_ARROW_RIGHT)
+        _append_lens_disc(mesh, right_sm, rx, y_front, z_bot, lens_r * 0.92, sides=12)
+        _append_visor(mesh, housing_sm, rx, y_front, z_bot, lens_r + 0.015, depth=0.18)
+        extra_submeshes.append(right_sm)
+
+    if has_backboard:
+        # Mandatory GOST Р 52289-2019 white rectangular contrast backboard screen
+        min_x = head_x - head_hx - (sec_w if has_left else 0.0) - 0.10
+        max_x = head_x + head_hx + (sec_w if has_right else 0.0) + 0.10
+        bb_cx = 0.5 * (min_x + max_x)
+        bb_hx = 0.5 * (max_x - min_x)
+        _append_box(mesh, backboard_sm, bb_cx, head_cy + head_hy + 0.02, head_cz, bb_hx, 0.015, head_hz + 0.10)
+
+    mesh.lod0_submeshes.extend([pole_sm, housing_sm, red_sm, yel_sm, grn_sm])
+    mesh.lod0_submeshes.extend(extra_submeshes)
+    if backboard_sm.triangles:
+        mesh.lod0_submeshes.append(backboard_sm)
+    mesh.lod1_submeshes.extend([lod1_pole_sm, lod1_housing_sm])
+    return mesh
+
+
+def _fmt_floats(values: Sequence[float]) -> str:
+    return " ".join(f"{v:.4f}".rstrip("0").rstrip(".") or "0" for v in values)
+
+
+def export_signal_dae(path: Path, mesh: SignalMeshData, name: str) -> SignalGeometrySpec:
+    """Write a BeamNG-compatible COLLADA 1.4.1 ``.dae`` file for a Russian signal."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    safe_name = escape(name)
+
+    pos_str = _fmt_floats([c for p in mesh.positions for c in p])
+    norm_str = _fmt_floats([c for n in mesh.normals for c in n])
+    uv_str = _fmt_floats([c for uv in mesh.uvs for c in uv])
+
+    # Collect unique materials referenced
+    all_submeshes = [*mesh.lod0_submeshes, *mesh.lod1_submeshes]
+    used_mats = sorted({sm.material_name for sm in all_submeshes if sm.triangles})
+
+    effects_xml = "\n".join(
+        f"""    <effect id="{escape(m)}-effect">
+      <profile_COMMON>
+        <technique sid="common">
+          <lambert><diffuse><color>0.5 0.5 0.5 1</color></diffuse></lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>"""
+        for m in used_mats
+    )
+    mats_xml = "\n".join(
+        f"""    <material id="{escape(m)}" name="{escape(m)}">
+      <instance_effect url="#{escape(m)}-effect"/>
+    </material>"""
+        for m in used_mats
+    )
+
+    def _geom_xml(geom_id: str, submeshes: Sequence[SignalSubmesh]) -> str:
+        tri_blocks = []
+        for sm in submeshes:
+            if not sm.triangles:
+                continue
+            p_str = " ".join(f"{vi} {ni} {ui}" for tri in sm.triangles for vi, ni, ui in tri)
+            tri_blocks.append(
+                f"""        <triangles material="{escape(sm.material_name)}" count="{len(sm.triangles)}">
+          <input semantic="VERTEX" source="#{geom_id}-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#{geom_id}-normals" offset="1"/>
+          <input semantic="TEXCOORD" source="#{geom_id}-map-0" offset="2" set="0"/>
+          <p>{p_str}</p>
+        </triangles>"""
+            )
+        tris_joined = "\n".join(tri_blocks)
+        return f"""    <geometry id="{geom_id}" name="{geom_id}">
+      <mesh>
+        <source id="{geom_id}-positions">
+          <float_array id="{geom_id}-positions-array" count="{len(mesh.positions) * 3}">{pos_str}</float_array>
+          <technique_common>
+            <accessor source="#{geom_id}-positions-array" count="{len(mesh.positions)}" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="{geom_id}-normals">
+          <float_array id="{geom_id}-normals-array" count="{len(mesh.normals) * 3}">{norm_str}</float_array>
+          <technique_common>
+            <accessor source="#{geom_id}-normals-array" count="{len(mesh.normals)}" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="{geom_id}-map-0">
+          <float_array id="{geom_id}-map-0-array" count="{len(mesh.uvs) * 2}">{uv_str}</float_array>
+          <technique_common>
+            <accessor source="#{geom_id}-map-0-array" count="{len(mesh.uvs)}" stride="2">
+              <param name="S" type="float"/><param name="T" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="{geom_id}-vertices">
+          <input semantic="POSITION" source="#{geom_id}-positions"/>
+        </vertices>
+{tris_joined}
+      </mesh>
+    </geometry>"""
+
+    # Emit separate geometry per LOD0 submesh so each emissive channel is an
+    # addressable scene sub-node for BeamNG hide-before-reveal / state toggling.
+    geoms_xml_parts: list[str] = []
+    lod0_nodes_xml: list[str] = []
+    for sm in mesh.lod0_submeshes:
+        if not sm.triangles:
+            continue
+        gid = f"{safe_name}-{escape(sm.node_name)}-mesh"
+        geoms_xml_parts.append(_geom_xml(gid, (sm,)))
+        nname = f"{escape(sm.node_name)}_a40"
+        lod0_nodes_xml.append(
+            f"""          <node id="{nname}" name="{nname}" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#{gid}" name="{nname}">
+              <bind_material><technique_common>
+                <instance_material symbol="{escape(sm.material_name)}" target="#{escape(sm.material_name)}"/>
+              </technique_common></bind_material>
+            </instance_geometry>
+          </node>"""
+        )
+
+    lod1_gid = f"{safe_name}-lod1-mesh"
+    geoms_xml_parts.append(_geom_xml(lod1_gid, mesh.lod1_submeshes))
+    lod1_bind = "\n".join(
+        f'                <instance_material symbol="{escape(m)}" target="#{escape(m)}"/>'
+        for m in sorted({sm.material_name for sm in mesh.lod1_submeshes if sm.triangles})
+    )
+    lod1_node_xml = f"""          <node id="{safe_name}_a12" name="{safe_name}_a12" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#{lod1_gid}" name="{safe_name}_a12">
+              <bind_material><technique_common>
+{lod1_bind}
+              </technique_common></bind_material>
+            </instance_geometry>
+          </node>"""
+
+    # Colmesh-1 node
+    c_pos = _fmt_floats([c for p in mesh.col_positions for c in p])
+    c_norm = _fmt_floats([c for n in mesh.col_normals for c in n])
+    c_p = " ".join(f"{vi} {ni}" for tri in mesh.col_triangles for vi, ni in tri)
+    col_gid = f"{safe_name}-colmesh"
+    geoms_xml_parts.append(
+        f"""    <geometry id="{col_gid}" name="{col_gid}">
+      <mesh>
+        <source id="{col_gid}-positions">
+          <float_array id="{col_gid}-positions-array" count="{len(mesh.col_positions) * 3}">{c_pos}</float_array>
+          <technique_common>
+            <accessor source="#{col_gid}-positions-array" count="{len(mesh.col_positions)}" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="{col_gid}-normals">
+          <float_array id="{col_gid}-normals-array" count="{len(mesh.col_normals) * 3}">{c_norm}</float_array>
+          <technique_common>
+            <accessor source="#{col_gid}-normals-array" count="{len(mesh.col_normals)}" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="{col_gid}-vertices">
+          <input semantic="POSITION" source="#{col_gid}-positions"/>
+        </vertices>
+        <triangles count="{len(mesh.col_triangles)}">
+          <input semantic="VERTEX" source="#{col_gid}-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#{col_gid}-normals" offset="1"/>
+          <p>{c_p}</p>
+        </triangles>
+      </mesh>
+    </geometry>"""
+    )
+    col_node_xml = f"""          <node id="Colmesh-1" name="Colmesh-1" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#{col_gid}" name="Colmesh-1"/>
+          </node>"""
+
+    geoms_joined = "\n".join(geoms_xml_parts)
+    lod0_joined = "\n".join(lod0_nodes_xml)
+    xml = f"""<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor><author>ivanovo2beam</author></contributor>
+    <created>{_FIXED_TIMESTAMP}</created>
+    <modified>{_FIXED_TIMESTAMP}</modified>
+    <unit name="meter" meter="1"/>
+    <up_axis>Z_UP</up_axis>
+  </asset>
+  <library_effects>
+{effects_xml}
+  </library_effects>
+  <library_materials>
+{mats_xml}
+  </library_materials>
+  <library_geometries>
+{geoms_joined}
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="base00" name="base00" type="NODE">
+        <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        <node id="start01" name="start01" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+{lod0_joined}
+{lod1_node_xml}
+{col_node_xml}
+        </node>
+        <node id="nulldetail6" name="nulldetail6" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        </node>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>
+"""
+    path.write_bytes(xml.encode("utf-8"))
+    return SignalGeometrySpec(
+        asset_key=name,
+        signal_type=mesh.signal_type,
+        mount_style=mesh.mount_style,
+        rel_shape_path=f"/{SIGNAL_SHAPES_REL_DIR}/{path.name}",
+        lens_diameter_m=mesh.lens_diameter_m,
+        lod0_tris=mesh.lod0_tris,
+        lod1_tris=mesh.lod1_tris,
+        colmesh_tris=mesh.colmesh_tris,
+        channels=mesh.channels,
+        has_backboard=mesh.has_backboard,
+        cantilever_reach_m=mesh.cantilever_reach_m,
+    )
+
+
+def emit_signal_textures(signals_dir: Path) -> dict[str, Path]:
+    """Generate procedural GOST signal lens & silhouette PNG maps under ``signals_dir``."""
+    signals_dir.mkdir(parents=True, exist_ok=True)
+    size = 128
+    out: dict[str, Path] = {}
+
+    def _solid_lens(filename: str, color: tuple[int, int, int]) -> None:
+        img = Image.new("RGB", (size, size), (14, 14, 16))
+        draw = ImageDraw.Draw(img)
+        draw.ellipse((8, 8, size - 8, size - 8), fill=color)
+        p = signals_dir / filename
+        img.save(p, format="PNG")
+        out[filename] = p
+
+    _solid_lens("rusng_lens_red.color.png", (235, 34, 34))
+    _solid_lens("rusng_lens_yellow.color.png", (248, 192, 24))
+    _solid_lens("rusng_lens_green.color.png", (26, 214, 96))
+
+    # Arrow masks (black disc background, bright green GOST arrow)
+    for fname, direction in (("rusng_arrow_left.color.png", -1), ("rusng_arrow_right.color.png", 1)):
+        img = Image.new("RGB", (size, size), (14, 14, 16))
+        draw = ImageDraw.Draw(img)
+        col = (26, 224, 102)
+        if direction < 0:
+            # Left arrow shaft + head
+            draw.rectangle((42, 54, 104, 74), fill=col)
+            draw.polygon(((20, 64), (56, 32), (56, 96)), fill=col)
+        else:
+            draw.rectangle((24, 54, 86, 74), fill=col)
+            draw.polygon(((108, 64), (72, 32), (72, 96)), fill=col)
+        p = signals_dir / fname
+        img.save(p, format="PNG")
+        out[fname] = p
+
+    # Pedestrian standing (red) and walking (green) silhouettes
+    img_pr = Image.new("RGB", (size, size), (14, 14, 16))
+    dr = ImageDraw.Draw(img_pr)
+    r_col = (240, 38, 38)
+    dr.ellipse((54, 18, 74, 38), fill=r_col)
+    dr.rectangle((52, 42, 76, 78), fill=r_col)
+    dr.rectangle((54, 78, 62, 112), fill=r_col)
+    dr.rectangle((66, 78, 74, 112), fill=r_col)
+    p_pr = signals_dir / "rusng_ped_red.color.png"
+    img_pr.save(p_pr, format="PNG")
+    out["rusng_ped_red.color.png"] = p_pr
+
+    img_pg = Image.new("RGB", (size, size), (14, 14, 16))
+    dg = ImageDraw.Draw(img_pg)
+    g_col = (26, 224, 102)
+    dg.ellipse((54, 18, 74, 38), fill=g_col)
+    dg.polygon(((52, 42), (74, 42), (72, 76), (50, 76)), fill=g_col)
+    dg.polygon(((52, 76), (62, 76), (44, 112), (34, 112)), fill=g_col)
+    dg.polygon(((62, 76), (72, 76), (92, 110), (82, 112)), fill=g_col)
+    dg.line(((52, 48), (34, 68)), fill=g_col, width=7)
+    dg.line(((72, 48), (92, 64)), fill=g_col, width=7)
+    p_pg = signals_dir / "rusng_ped_green.color.png"
+    img_pg.save(p_pg, format="PNG")
+    out["rusng_ped_green.color.png"] = p_pg
+
+    return out
+
+
+def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
+    """Emit ``levels/<id>/art/shapes/signals/main.materials.json`` for GOST signals."""
+    signals_dir = level_dir / "art" / "shapes" / "signals"
+    signals_dir.mkdir(parents=True, exist_ok=True)
+    mat_path = signals_dir / "main.materials.json"
+
+    def _pbr(
+        name: str,
+        *,
+        base_color: list[float],
+        metallic: float,
+        roughness: float,
+        emissive_factor: list[float] | None = None,
+        color_map: str | None = None,
+        emissive_nits: int | None = None,
+    ) -> dict[str, Any]:
+        stage0: dict[str, Any] = {
+            "baseColorFactor": base_color,
+            "metallicFactor": metallic,
+            "roughnessFactor": roughness,
+        }
+        if color_map is not None:
+            stage0["baseColorMap"] = color_map
+            stage0["emissiveMap"] = color_map
+        if emissive_factor is not None:
+            stage0["emissiveFactor"] = emissive_factor
+            stage0["instanceDiffuse"] = True
+            stage0["instanceEmissive"] = True
+        if emissive_nits is not None:
+            stage0["emissiveIntensityNits"] = emissive_nits
+        return {
+            "name": name,
+            "mapTo": name,
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", name),
+            "Stages": [stage0, {}, {}, {}],
+            "version": 1.5,
+        }
+
+    doc: dict[str, Any] = {
+        MAT_SIGNAL_HOUSING: _pbr(
+            MAT_SIGNAL_HOUSING, base_color=[0.11, 0.11, 0.12, 1.0], metallic=0.10, roughness=0.68
+        ),
+        MAT_SIGNAL_POLE: _pbr(
+            MAT_SIGNAL_POLE, base_color=[0.74, 0.77, 0.80, 1.0], metallic=0.82, roughness=0.38
+        ),
+        MAT_SIGNAL_BACKBOARD: _pbr(
+            MAT_SIGNAL_BACKBOARD, base_color=[0.94, 0.94, 0.94, 1.0], metallic=0.05, roughness=0.45
+        ),
+        MAT_SIGNAL_RED: _pbr(
+            MAT_SIGNAL_RED,
+            base_color=[0.92, 0.14, 0.14, 1.0],
+            metallic=0.0,
+            roughness=0.22,
+            emissive_factor=[1.0, 0.15, 0.15],
+            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_lens_red.color.png",
+            emissive_nits=5000,
+        ),
+        MAT_SIGNAL_YELLOW: _pbr(
+            MAT_SIGNAL_YELLOW,
+            base_color=[0.97, 0.75, 0.10, 1.0],
+            metallic=0.0,
+            roughness=0.22,
+            emissive_factor=[1.0, 0.78, 0.10],
+            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_lens_yellow.color.png",
+            emissive_nits=5000,
+        ),
+        MAT_SIGNAL_GREEN: _pbr(
+            MAT_SIGNAL_GREEN,
+            base_color=[0.12, 0.86, 0.38, 1.0],
+            metallic=0.0,
+            roughness=0.22,
+            emissive_factor=[0.12, 1.0, 0.42],
+            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_lens_green.color.png",
+            emissive_nits=5000,
+        ),
+        MAT_SIGNAL_ARROW_LEFT: _pbr(
+            MAT_SIGNAL_ARROW_LEFT,
+            base_color=[0.12, 0.90, 0.40, 1.0],
+            metallic=0.0,
+            roughness=0.22,
+            emissive_factor=[0.12, 1.0, 0.42],
+            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_arrow_left.color.png",
+            emissive_nits=5000,
+        ),
+        MAT_SIGNAL_ARROW_RIGHT: _pbr(
+            MAT_SIGNAL_ARROW_RIGHT,
+            base_color=[0.12, 0.90, 0.40, 1.0],
+            metallic=0.0,
+            roughness=0.22,
+            emissive_factor=[0.12, 1.0, 0.42],
+            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_arrow_right.color.png",
+            emissive_nits=5000,
+        ),
+        MAT_SIGNAL_PED_RED: _pbr(
+            MAT_SIGNAL_PED_RED,
+            base_color=[0.95, 0.15, 0.15, 1.0],
+            metallic=0.0,
+            roughness=0.25,
+            emissive_factor=[1.0, 0.15, 0.15],
+            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_ped_red.color.png",
+            emissive_nits=4000,
+        ),
+        MAT_SIGNAL_PED_GREEN: _pbr(
+            MAT_SIGNAL_PED_GREEN,
+            base_color=[0.12, 0.88, 0.40, 1.0],
+            metallic=0.0,
+            roughness=0.25,
+            emissive_factor=[0.12, 1.0, 0.42],
+            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_ped_green.color.png",
+            emissive_nits=4000,
+        ),
+    }
+    mat_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    return mat_path
+
+
+def emit_signal_assets(level_dir: Path, level_id: str) -> dict[tuple[str, str], SignalGeometrySpec]:
+    """Generate shared Russian signal ``.dae`` meshes, textures, and materials."""
+    signals_dir = level_dir / "art" / "shapes" / "signals"
+    emit_signal_textures(signals_dir)
+    emit_signal_materials(level_dir, level_id)
+    specs: dict[tuple[str, str], SignalGeometrySpec] = {}
+    for sig_type, mount_style, fname in _SUPPORTED_SIGNAL_ASSETS:
+        mesh = build_signal_mesh(sig_type, mount_style)
+        if mesh.colmesh_tris > MAX_COLMESH_TRIS:
+            raise AssertionError(
+                f"Colmesh-1 tri budget exceeded for {fname}: {mesh.colmesh_tris} > {MAX_COLMESH_TRIS}"
+            )
+        spec = export_signal_dae(signals_dir / fname, mesh, fname.removesuffix(".dae"))
+        specs[(sig_type, mount_style)] = spec
+    return specs
+
+
+# --------------------------------------------------------------------------- #
+# Signal Type Selection & Conflict-Free Controller Planning
+# --------------------------------------------------------------------------- #
+
+
+def select_signal_type(
+    approach: ApproachControlIR | JunctionApproachIR,
+    seg: RoadSegmentIR | None,
+) -> tuple[str, tuple[str, ...]]:
+    """Select ``T.1``, ``T.1.l``, ``T.1.p``, or ``T.1.lp`` for an incoming approach."""
+    if seg is None:
+        return ("T.1", ())
+    in_dir = LaneDirection.FORWARD.value if approach.at_end else LaneDirection.BACKWARD.value
+    arrows: list[str] = []
+    for ln in seg.lanes:
+        if ln.direction not in {in_dir, LaneDirection.BIDIRECTIONAL.value}:
+            continue
+        turns = set(ln.turn_allowances)
+        if turns and turns <= _DEDICATED_LEFT_TOKENS and "left" not in arrows:
+            arrows.append("left")
+        elif turns and turns <= _DEDICATED_RIGHT_TOKENS and "right" not in arrows:
+            arrows.append("right")
+    if "left" in arrows and "right" in arrows:
+        return ("T.1.lp", ("left", "right"))
+    if "left" in arrows:
+        return ("T.1.l", ("left",))
+    if "right" in arrows:
+        return ("T.1.p", ("right",))
+    return ("T.1", ())
+
+
+def _crosswalk_conflicts_with_maneuver(cw: CrosswalkGeometryIR, man: ManeuverIR) -> bool:
+    """Return True when vehicle maneuver traverses the segment/approach containing ``cw``."""
+    segs = {cw.segment_id}
+    if cw.approach_segment_id:
+        segs.add(cw.approach_segment_id)
+    return man.from_segment_id in segs or man.to_segment_id in segs
+
+
+def verify_controller_conflict_free(
+    plan: SignalControllerPlan,
+    model: IntersectionModelIR,
+) -> None:
+    """Assert zero conflicting concurrent vehicle greens or unsafe ``П.1`` pedestrian phases."""
+    conflict_map = model.conflict_matrix
+    man_by_id = {m.maneuver_id: m for m in model.maneuvers}
+    cw_by_id = {cw.crossing_id: cw for cw in model.crosswalks}
+
+    if not plan.phases:
+        raise SignalConflictError(f"{plan.controller_id}: signal controller has no phases")
+
+    # 1. Validate GOST R 52289-2019 phase timing invariants
+    for ph in plan.phases:
+        if ph.green_s <= 0.0:
+            raise SignalConflictError(f"{plan.controller_id} p{ph.phase_index}: green_s <= 0")
+        if abs(ph.green_blink_s - DEFAULT_GREEN_BLINK_S) > 1e-6:
+            raise SignalConflictError(f"{plan.controller_id} p{ph.phase_index}: green_blink_s must be 3.0")
+        if abs(ph.green_blink_half_period_s - DEFAULT_GREEN_BLINK_HALF_PERIOD_S) > 1e-6:
+            raise SignalConflictError(f"{plan.controller_id} p{ph.phase_index}: blink half-period must be 0.5")
+        if not ph.is_pedestrian_only:
+            if abs(ph.yellow_s - DEFAULT_YELLOW_S) > 1e-6:
+                raise SignalConflictError(f"{plan.controller_id} p{ph.phase_index}: yellow_s must be 3.0")
+            if abs(ph.red_yellow_s - DEFAULT_RED_YELLOW_S) > 1e-6:
+                raise SignalConflictError(f"{plan.controller_id} p{ph.phase_index}: red_yellow_s must be 2.0")
+        if ph.all_red_s < MIN_ALL_RED_S - 1e-6:
+            raise SignalConflictError(f"{plan.controller_id} p{ph.phase_index}: all_red_s < {MIN_ALL_RED_S}")
+
+    # 2. Sample every phase window across the cycle and verify zero simultaneous conflicts
+    t_cursor = 0.0
+    events: list[tuple[float, float, SignalPhaseState]] = []
+    for ph in plan.phases:
+        if ph.is_pedestrian_only:
+            g_start = t_cursor
+            g_end = g_start + ph.green_s + ph.green_blink_s
+        else:
+            g_start = t_cursor + ph.red_yellow_s
+            g_end = g_start + ph.green_s + ph.green_blink_s
+        events.append((g_start, g_end, ph))
+        t_cursor += ph.total_duration_s
+
+    sample_times = sorted({0.5 * (gs + ge) for gs, ge, _ in events} | {gs + 1e-4 for gs, _, _ in events})
+    for t in sample_times:
+        active_mans: list[str] = []
+        active_peds: list[str] = []
+        for gs, ge, ph in events:
+            if gs <= t < ge:
+                active_mans.extend(ph.maneuver_ids)
+                active_peds.extend(ph.pedestrian_crossing_ids)
+
+        for i in range(len(active_mans)):
+            m1 = active_mans[i]
+            peers = conflict_map.get(m1, ())
+            for j in range(i + 1, len(active_mans)):
+                m2 = active_mans[j]
+                if m2 in peers:
+                    raise SignalConflictError(
+                        f"{plan.controller_id} at t={t:.2f}s: conflicting maneuvers {m1} and {m2} concurrently green"
+                    )
+
+        for cid in active_peds:
+            cw = cw_by_id.get(cid)
+            if cw is None:
+                continue
+            for mid in active_mans:
+                man = man_by_id.get(mid)
+                if man is not None and _crosswalk_conflicts_with_maneuver(cw, man):
+                    raise SignalConflictError(
+                        f"{plan.controller_id} at t={t:.2f}s: pedestrian {cid} green conflicts with vehicle {mid}"
+                    )
+
+
+def build_signal_controller_plan(model: IntersectionModelIR) -> SignalControllerPlan:
+    """Build a verified conflict-free ГОСТ Р 52289-2019 :class:`SignalControllerPlan`."""
+    allowed_mans = [m for m in model.maneuvers if m.allowed]
+    conflict_map = model.conflict_matrix
+    app_by_seg = {a.segment_id: a for a in model.approaches}
+
+    # Group non-conflicting maneuvers deterministically, preferring opposing pairs
+    # that share roughly opposite bearings (~180 deg) when conflict-free.
+    unassigned = list(allowed_mans)
+    man_groups: list[list[ManeuverIR]] = []
+
+    def _conflicts_with_group(man: ManeuverIR, grp: Sequence[ManeuverIR]) -> bool:
+        peers = conflict_map.get(man.maneuver_id, ())
+        return any(other.maneuver_id in peers for other in grp)
+
+    def _has_dedicated_arrow(man: ManeuverIR) -> bool:
+        app = app_by_seg.get(man.from_segment_id)
+        if app is None:
+            return False
+        if man.turn_kind in _DEDICATED_LEFT_TOKENS:
+            return any(pk.turn_kind == "left" for pk in app.turn_pockets)
+        if man.turn_kind in _DEDICATED_RIGHT_TOKENS:
+            return any(pk.turn_kind == "right" for pk in app.turn_pockets)
+        return False
+
+    # Sort maneuvers by approach bearing and turn_kind (straight/right before left)
+    turn_order = {
+        "straight": 0,
+        "through": 0,
+        "slight_right": 1,
+        "right": 1,
+        "slight_left": 2,
+        "left": 3,
+        "u_turn": 4,
+    }
+    unassigned.sort(
+        key=lambda m: (
+            turn_order.get(m.turn_kind, 5),
+            round(app_by_seg[m.from_segment_id].bearing_deg, 1) if m.from_segment_id in app_by_seg else 0.0,
+            m.maneuver_id,
+        )
+    )
+
+    while unassigned:
+        seed = unassigned.pop(0)
+        grp = [seed]
+        seed_app = app_by_seg.get(seed.from_segment_id)
+        seed_is_arrow = _has_dedicated_arrow(seed)
+        remaining: list[ManeuverIR] = []
+
+        # Pass 1: group same-arm maneuvers first when arm lacks dedicated turn-arrow pockets
+        # (so single T.1 heads run cleanly split-phased without conflicting opposing straight traffic).
+        # When an arm HAS a dedicated arrow pocket (T.1.l / T.1.p), keep main vs arrow maneuvers
+        # separable so opposing through movements can run together while arrows run in their own phase.
+        after_same: list[ManeuverIR] = []
+        for cand in unassigned:
+            if _conflicts_with_group(cand, grp):
+                after_same.append(cand)
+                continue
+            cand_is_arrow = _has_dedicated_arrow(cand)
+            if cand.from_segment_id == seed.from_segment_id and cand_is_arrow == seed_is_arrow:
+                grp.append(cand)
+            else:
+                after_same.append(cand)
+
+        # Pass 2: fold compatible opposing (~180 deg) maneuvers that do not conflict with grp
+        for cand in after_same:
+            if _conflicts_with_group(cand, grp):
+                remaining.append(cand)
+                continue
+            cand_app = app_by_seg.get(cand.from_segment_id)
+            cand_is_arrow = _has_dedicated_arrow(cand)
+            if seed_app is not None and cand_app is not None and cand_is_arrow == seed_is_arrow:
+                ang_diff = abs(((cand_app.bearing_deg - seed_app.bearing_deg + 180.0) % 360.0) - 180.0)
+                if abs(180.0 - ang_diff) <= 45.0:
+                    grp.append(cand)
+                    continue
+            remaining.append(cand)
+
+        unassigned = remaining
+        man_groups.append(grp)
+
+    # Fallback if intersection has signalized flag but zero modeled maneuvers (e.g., 2-arm midblock signal)
+    if not man_groups:
+        in_segs = tuple(a.segment_id for a in model.approaches if a.lanes_in > 0)
+        phases_list: list[SignalPhaseState] = [
+            SignalPhaseState(
+                phase_index=0,
+                name=f"phase_{model.node_id}_main",
+                approach_segment_ids=in_segs,
+                maneuver_ids=(),
+                pedestrian_crossing_ids=(),
+                active_arrows=(),
+                red_yellow_s=DEFAULT_RED_YELLOW_S,
+                green_s=DEFAULT_GREEN_S,
+                green_blink_s=DEFAULT_GREEN_BLINK_S,
+                green_blink_half_period_s=DEFAULT_GREEN_BLINK_HALF_PERIOD_S,
+                yellow_s=DEFAULT_YELLOW_S,
+                all_red_s=DEFAULT_ALL_RED_S,
+                is_pedestrian_only=False,
+                hide_before_reveal_channels=("main_red", "main_yellow", "main_green"),
+            )
+        ]
+    else:
+        phases_list = []
+        covered_peds: set[str] = set()
+        for idx, grp in enumerate(man_groups):
+            grp_seg_ids = tuple(dict.fromkeys(m.from_segment_id for m in grp))
+            grp_man_ids = tuple(m.maneuver_id for m in grp)
+            arrows: list[str] = []
+            for m in grp:
+                if m.turn_kind in {"left", "slight_left", "sharp_left"} and "left" not in arrows:
+                    # Only treat as extra arrow if approach uses T.1.l / T.1.lp
+                    app = app_by_seg.get(m.from_segment_id)
+                    if app is not None and any(pk.turn_kind == "left" for pk in app.turn_pockets):
+                        arrows.append("left")
+                if m.turn_kind in {"right", "slight_right", "sharp_right"} and "right" not in arrows:
+                    app = app_by_seg.get(m.from_segment_id)
+                    if app is not None and any(pk.turn_kind == "right" for pk in app.turn_pockets):
+                        arrows.append("right")
+
+            # Attach only crosswalks guaranteed conflict-free with all maneuvers in grp
+            safe_peds: list[str] = []
+            for cw in model.crosswalks:
+                if not any(_crosswalk_conflicts_with_maneuver(cw, m) for m in grp):
+                    safe_peds.append(cw.crossing_id)
+                    covered_peds.add(cw.crossing_id)
+
+            max_in_lanes = max((app_by_seg[s].lanes_in for s in grp_seg_ids if s in app_by_seg), default=1)
+            green_dur = DEFAULT_GREEN_S if (idx == 0 or max_in_lanes >= 2) else DEFAULT_MINOR_GREEN_S
+            hide_ch = ["main_red", "main_yellow", "main_green"]
+            if "left" in arrows:
+                hide_ch.append("left_green")
+            if "right" in arrows:
+                hide_ch.append("right_green")
+            if safe_peds:
+                hide_ch.extend(["ped_red", "ped_green"])
+
+            phases_list.append(
+                SignalPhaseState(
+                    phase_index=idx,
+                    name=f"phase_{model.node_id}_v{idx}",
+                    approach_segment_ids=grp_seg_ids,
+                    maneuver_ids=grp_man_ids,
+                    pedestrian_crossing_ids=tuple(safe_peds),
+                    active_arrows=tuple(arrows),
+                    red_yellow_s=DEFAULT_RED_YELLOW_S,
+                    green_s=green_dur,
+                    green_blink_s=DEFAULT_GREEN_BLINK_S,
+                    green_blink_half_period_s=DEFAULT_GREEN_BLINK_HALF_PERIOD_S,
+                    yellow_s=DEFAULT_YELLOW_S,
+                    all_red_s=DEFAULT_ALL_RED_S,
+                    is_pedestrian_only=False,
+                    hide_before_reveal_channels=tuple(hide_ch),
+                )
+            )
+
+        # Dedicated all-pedestrian phase for any crosswalk not safely covered above
+        uncovered_peds = tuple(cw.crossing_id for cw in model.crosswalks if cw.crossing_id not in covered_peds)
+        if uncovered_peds:
+            phases_list.append(
+                SignalPhaseState(
+                    phase_index=len(phases_list),
+                    name=f"phase_{model.node_id}_ped",
+                    approach_segment_ids=(),
+                    maneuver_ids=(),
+                    pedestrian_crossing_ids=uncovered_peds,
+                    active_arrows=(),
+                    red_yellow_s=0.0,
+                    green_s=DEFAULT_PED_GREEN_S,
+                    green_blink_s=DEFAULT_GREEN_BLINK_S,
+                    green_blink_half_period_s=DEFAULT_GREEN_BLINK_HALF_PERIOD_S,
+                    yellow_s=0.0,
+                    all_red_s=DEFAULT_ALL_RED_S,
+                    is_pedestrian_only=True,
+                    hide_before_reveal_channels=("main_red", "main_yellow", "main_green", "ped_red", "ped_green"),
+                )
+            )
+
+    if model.crosswalks and not any(ph.pedestrian_crossing_ids for ph in phases_list):
+        all_cw_ids = tuple(cw.crossing_id for cw in model.crosswalks)
+        phases_list.append(
+            SignalPhaseState(
+                phase_index=len(phases_list),
+                name=f"phase_{model.node_id}_ped",
+                approach_segment_ids=(),
+                maneuver_ids=(),
+                pedestrian_crossing_ids=all_cw_ids,
+                active_arrows=(),
+                red_yellow_s=0.0,
+                green_s=DEFAULT_PED_GREEN_S,
+                green_blink_s=DEFAULT_GREEN_BLINK_S,
+                green_blink_half_period_s=DEFAULT_GREEN_BLINK_HALF_PERIOD_S,
+                yellow_s=0.0,
+                all_red_s=DEFAULT_ALL_RED_S,
+                is_pedestrian_only=True,
+                hide_before_reveal_channels=("main_red", "main_yellow", "main_green", "ped_red", "ped_green"),
+            )
+        )
+
+    cycle_s = round(sum(ph.total_duration_s for ph in phases_list), 3)
+    sig_groups: list[SignalGroupIR] = []
+    for ph in phases_list:
+        red_s = round(max(0.0, cycle_s - (ph.green_s + ph.green_blink_s + ph.yellow_s)), 3)
+        if ph.is_pedestrian_only:
+            sig_type = "P.1"
+        elif "left" in ph.active_arrows and "right" in ph.active_arrows:
+            sig_type = "T.1.lp"
+        elif "left" in ph.active_arrows:
+            sig_type = "T.1.l"
+        elif "right" in ph.active_arrows:
+            sig_type = "T.1.p"
+        else:
+            sig_type = "T.1"
+        sig_groups.append(
+            SignalGroupIR(
+                group_id=f"ctrl_{model.node_id}_g{ph.phase_index}",
+                junction_id=model.junction_id,
+                phase_index=ph.phase_index,
+                approach_segment_ids=ph.approach_segment_ids,
+                maneuver_ids=ph.maneuver_ids,
+                green_s=ph.green_s,
+                yellow_s=ph.yellow_s,
+                red_s=red_s,
+                has_pedestrian_phase=bool(ph.pedestrian_crossing_ids),
+                green_blink_s=ph.green_blink_s,
+                red_yellow_s=ph.red_yellow_s,
+                all_red_s=ph.all_red_s,
+                signal_type=sig_type,
+                extra_arrows=ph.active_arrows,
+                pedestrian_crossing_ids=ph.pedestrian_crossing_ids,
+                provenance=RuleProvenance(
+                    "gost_r_52289",
+                    ConfidenceLevel.INFERRED,
+                    "Conflict-free GOST R 52289-2019 controller phase",
+                    model.node_id,
+                ),
+            )
+        )
+
+    plan = SignalControllerPlan(
+        controller_id=f"ctrl_{model.node_id}",
+        junction_id=model.junction_id,
+        node_id=model.node_id,
+        cycle_s=cycle_s,
+        phases=tuple(phases_list),
+        signal_groups=tuple(sig_groups),
+        pedestrian_crossing_ids=tuple(cw.crossing_id for cw in model.crosswalks),
+        verified_conflict_free=True,
+        provenance=RuleProvenance(
+            "gost_r_52289",
+            ConfidenceLevel.INFERRED,
+            f"Deterministic {len(phases_list)}-phase controller plan",
+            model.node_id,
+        ),
+    )
+    verify_controller_conflict_free(plan, model)
+    return plan
+
+
+# --------------------------------------------------------------------------- #
+# Spatial Reservation Placement & TSStatic Construction
+# --------------------------------------------------------------------------- #
+
+
+def _make_signal_tsstatic(
+    level_id: str,
+    *,
+    key: str,
+    shape_name: str,
+    x: float,
+    y: float,
+    z: float,
+    yaw_rad: float,
+    parent: str,
+    signal_instance: str,
+) -> dict[str, Any]:
+    return {
+        "name": key,
+        "class": "TSStatic",
+        "persistentId": stable_uuid(level_id, "TSStatic", key),
+        "__parent": parent,
+        "position": [round(x, 4), round(y, 4), round(z, 4)],
+        "rotationMatrix": yaw_to_rot_matrix(yaw_rad),
+        "shapeName": shape_name,
+        "scale": [1.0, 1.0, 1.0],
+        "collisionType": "Collision Mesh",
+        "decalType": "None",
+        "meshCulling": True,
+        "useInstanceRenderData": True,
+        "signalInstance": signal_instance,
+    }
+
+
+def _try_place_near(
+    res_index: SpatialReservationIndex,
+    *,
+    reservation_id: str,
+    owner_id: str,
+    base_x: float,
+    base_y: float,
+    out_nx: float,
+    out_ny: float,
+    along_x: float,
+    along_y: float,
+    prop_radius_m: float,
+    min_clearance_m: float,
+) -> tuple[float, float] | None:
+    """Search deterministic lateral + longitudinal offsets via ``try_reserve_prop``."""
+    lat_steps = (0.0, 0.5, 1.0, 1.6, 2.4)
+    long_steps = (0.0, 1.2, -1.2, 2.5, -2.5)
+    for d_long in long_steps:
+        for d_lat in lat_steps:
+            cx = base_x + out_nx * d_lat + along_x * d_long
+            cy = base_y + out_ny * d_lat + along_y * d_long
+            if res_index.try_reserve_prop(
+                reservation_id,
+                ReservationKind.SIGNAL.value,
+                cx,
+                cy,
+                prop_radius_m,
+                min_clearance_m=min_clearance_m,
+                blocked_kinds=_BLOCKED_PROP_KINDS,
+                owner_id=owner_id,
+            ):
+                return (cx, cy)
+    return None
+
+
+def place_traffic_signals(
+    network: RoadNetworkIR,
+    models: Sequence[IntersectionModelIR],
+    *,
+    level_dir: Path | None = None,
+    level_id: str = "ivanovo",
+    parent_group: str = SIGNAL_SCENE_GROUP,
+    elevation_sampler: Callable[[float, float], float] | None = None,
+) -> SignalPlacementReport:
+    """Place Russian ``Т.1`` / ``Т.1.л`` / ``Т.1.п`` / ``П.1`` signals using ``SpatialReservationIndex``."""
+    assets: dict[tuple[str, str], SignalGeometrySpec] = {}
+    materials_path: Path | None = None
+    if level_dir is not None:
+        assets = emit_signal_assets(level_dir, level_id)
+        materials_path = level_dir / "art" / "shapes" / "signals" / "main.materials.json"
+
+    res_index = network.urban.reservation_index
+    placed: list[PlacedSignalProp] = []
+    tsstatics: list[dict[str, Any]] = []
+    controllers: list[SignalControllerPlan] = []
+    skipped: list[str] = []
+
+    def _shape_path(sig_type: str, mount_style: str) -> str:
+        if (sig_type, mount_style) in assets:
+            return assets[(sig_type, mount_style)].rel_shape_path
+        for st, ms, fname in _SUPPORTED_SIGNAL_ASSETS:
+            if st == sig_type and ms == mount_style:
+                return f"/{SIGNAL_SHAPES_REL_DIR}/{fname}"
+        return f"/{SIGNAL_SHAPES_REL_DIR}/t1_post.dae"
+
+    for model in models:
+        if not model.signalized:
+            continue
+        plan = build_signal_controller_plan(model)
+        controllers.append(plan)
+
+        # Vehicle signals on each incoming approach
+        for app in model.approaches:
+            if app.lanes_in <= 0:
+                continue
+            seg = network.get_segment(app.segment_id)
+            sig_type, _ = select_signal_type(app, seg)
+            mount_style = app.mount_style if app.mount_style in {"post", "cantilever"} else select_mount_style(app.lanes_in, app.width_m)
+
+            # Traffic travel vector toward junction is (-app.dir_xy)
+            tx, ty = _seg_dir_towards_junction(app)
+            # Right curb normal when facing travel (tx, ty) is (ty, -tx)
+            right_nx, right_ny = (ty, -tx)
+            # Pole stands downstream of stop line (closer to junction) on right roadside
+            if app.stop_line is not None:
+                sl_x, sl_y = app.stop_line.xy
+                # Downstream 3.5 m toward junction from stop line
+                pole_base_x = sl_x + tx * 3.5 + right_nx * (app.width_m * 0.5 + 0.85)
+                pole_base_y = sl_y + ty * 3.5 + right_ny * (app.width_m * 0.5 + 0.85)
+            else:
+                pole_base_x = model.xy[0] + app.dir_xy[0] * 3.0 + right_nx * (app.width_m * 0.5 + 0.85)
+                pole_base_y = model.xy[1] + app.dir_xy[1] * 3.0 + right_ny * (app.width_m * 0.5 + 0.85)
+
+            sig_id = f"sig_{model.node_id}_{app.segment_id}"
+            pos = _try_place_near(
+                res_index,
+                reservation_id=f"res_{sig_id}",
+                owner_id=app.segment_id,
+                base_x=pole_base_x,
+                base_y=pole_base_y,
+                out_nx=right_nx,
+                out_ny=right_ny,
+                along_x=tx,
+                along_y=ty,
+                prop_radius_m=0.35 if mount_style == "cantilever" else 0.25,
+                min_clearance_m=0.35,
+            )
+            if pos is None:
+                skipped.append(f"{sig_id}: blocked in SpatialReservationIndex")
+                continue
+
+            px, py = pos
+            pz = float(elevation_sampler(px, py)) if elevation_sampler is not None else model.z
+            yaw_rad = math.atan2(-tx, ty)
+            shape = _shape_path(sig_type, mount_style)
+            ph_indices = tuple(
+                ph.phase_index for ph in plan.phases if app.segment_id in ph.approach_segment_ids
+            ) or (0,)
+            ts_obj = _make_signal_tsstatic(
+                level_id,
+                key=sig_id,
+                shape_name=shape,
+                x=px,
+                y=py,
+                z=pz,
+                yaw_rad=yaw_rad,
+                parent=parent_group,
+                signal_instance=f"{plan.controller_id}_g{ph_indices[0]}",
+            )
+            tsstatics.append(ts_obj)
+            placed.append(
+                PlacedSignalProp(
+                    signal_id=sig_id,
+                    junction_id=model.junction_id,
+                    segment_id=app.segment_id,
+                    crossing_id=None,
+                    signal_type=sig_type,
+                    mount_style=mount_style,
+                    shape_name=shape,
+                    x=px,
+                    y=py,
+                    z=pz,
+                    yaw_rad=yaw_rad,
+                    dir_xy=(-tx, -ty),
+                    controller_id=plan.controller_id,
+                    phase_indices=ph_indices,
+                    stop_line_xy=(app.stop_line.xy if app.stop_line is not None else None),
+                    ai_stop_xy=app.ai_stop_xy,
+                    tsstatic=ts_obj,
+                )
+            )
+
+        # Pedestrian П.1 heads at signalized crosswalks
+        for cw in model.crosswalks:
+            seg = network.get_segment(cw.segment_id)
+            half_w = seg.half_width_m if seg is not None else 4.5
+            # Crosswalk spans across roadway perpendicular to cw.heading_xy
+            hx, hy = cw.heading_xy
+            cross_lx, cross_ly = -hy, hx
+            ped_ph = tuple(
+                ph.phase_index for ph in plan.phases if cw.crossing_id in ph.pedestrian_crossing_ids
+            ) or (0,)
+            for side_tag, sign in (("L", 1.0), ("R", -1.0)):
+                # Face opposite side across crosswalk
+                face_x, face_y = -sign * cross_lx, -sign * cross_ly
+                base_x = cw.xy[0] + sign * cross_lx * (half_w + 1.0)
+                base_y = cw.xy[1] + sign * cross_ly * (half_w + 1.0)
+                ped_id = f"ped_{model.node_id}_{cw.crossing_id}_{side_tag}"
+                pos = _try_place_near(
+                    res_index,
+                    reservation_id=f"res_{ped_id}",
+                    owner_id=cw.segment_id,
+                    base_x=base_x,
+                    base_y=base_y,
+                    out_nx=sign * cross_lx,
+                    out_ny=sign * cross_ly,
+                    along_x=hx,
+                    along_y=hy,
+                    prop_radius_m=0.20,
+                    min_clearance_m=0.25,
+                )
+                if pos is None:
+                    skipped.append(f"{ped_id}: blocked in SpatialReservationIndex")
+                    continue
+                px, py = pos
+                pz = float(elevation_sampler(px, py)) if elevation_sampler is not None else model.z
+                # Mesh front faces -Y; to face (face_x, face_y), travel vector is (-face_x, -face_y)
+                yaw_rad = math.atan2(face_x, -face_y)
+                shape = _shape_path("P.1", "post")
+                ts_obj = _make_signal_tsstatic(
+                    level_id,
+                    key=ped_id,
+                    shape_name=shape,
+                    x=px,
+                    y=py,
+                    z=pz,
+                    yaw_rad=yaw_rad,
+                    parent=parent_group,
+                    signal_instance=f"{plan.controller_id}_ped_{ped_ph[0]}",
+                )
+                tsstatics.append(ts_obj)
+                placed.append(
+                    PlacedSignalProp(
+                        signal_id=ped_id,
+                        junction_id=model.junction_id,
+                        segment_id=cw.segment_id,
+                        crossing_id=cw.crossing_id,
+                        signal_type="P.1",
+                        mount_style="post",
+                        shape_name=shape,
+                        x=px,
+                        y=py,
+                        z=pz,
+                        yaw_rad=yaw_rad,
+                        dir_xy=(face_x, face_y),
+                        controller_id=plan.controller_id,
+                        phase_indices=ped_ph,
+                        stop_line_xy=None,
+                        ai_stop_xy=None,
+                        tsstatic=ts_obj,
+                    )
+                )
+
+    return SignalPlacementReport(
+        placed_signals=tuple(placed),
+        tsstatic_objects=tuple(tsstatics),
+        controllers=tuple(controllers),
+        skipped_reasons=tuple(skipped),
+        assets=assets,
+        materials_path=materials_path,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# BeamNG lightsBasicEU / trafficSignals.json & Phase 6 AI Interface Export
+# --------------------------------------------------------------------------- #
+
+
+def export_beamng_traffic_signals(
+    controllers: Sequence[SignalControllerPlan],
+    placed_signals: Sequence[PlacedSignalProp],
+    models: Sequence[IntersectionModelIR],
+    output_dir: str | Path,
+    *,
+    level_id: str = "ivanovo",
+) -> tuple[Path, Path]:
+    """Export BeamNG ``settings/trafficSignals.json`` and Phase 6 ``signals/traffic_interface.json``."""
+    base_dir = Path(output_dir)
+    settings_dir = base_dir / "settings"
+    signals_dir = base_dir / "signals"
+    settings_dir.mkdir(parents=True, exist_ok=True)
+    signals_dir.mkdir(parents=True, exist_ok=True)
+
+    by_ctrl: dict[str, list[PlacedSignalProp]] = {}
+    for sig in placed_signals:
+        by_ctrl.setdefault(sig.controller_id, []).append(sig)
+
+    beamng_controllers: dict[str, Any] = {}
+    beamng_sequences: list[dict[str, Any]] = []
+    beamng_instances: list[dict[str, Any]] = []
+
+    for plan in controllers:
+        phases_doc = []
+        for ph in plan.phases:
+            if ph.is_pedestrian_only:
+                states = [
+                    {"state": "greenTrafficLight", "duration": ph.green_s},
+                    {
+                        "state": "greenFlashingTrafficLight",
+                        "duration": ph.green_blink_s,
+                        "halfPeriodS": ph.green_blink_half_period_s,
+                    },
+                    {"state": "redTrafficLight", "duration": ph.all_red_s},
+                ]
+            else:
+                states = [
+                    {"state": "redYellowTrafficLight", "duration": ph.red_yellow_s},
+                    {"state": "greenTrafficLight", "duration": ph.green_s},
+                    {
+                        "state": "greenFlashingTrafficLight",
+                        "duration": ph.green_blink_s,
+                        "halfPeriodS": ph.green_blink_half_period_s,
+                    },
+                    {"state": "yellowTrafficLight", "duration": ph.yellow_s},
+                    {"state": "redTrafficLight", "duration": ph.all_red_s},
+                ]
+            phases_doc.append(
+                {
+                    "phaseIndex": ph.phase_index,
+                    "name": ph.name,
+                    "isPedestrianOnly": ph.is_pedestrian_only,
+                    "approachSegmentIds": list(ph.approach_segment_ids),
+                    "maneuverIds": list(ph.maneuver_ids),
+                    "pedestrianCrossingIds": list(ph.pedestrian_crossing_ids),
+                    "activeArrows": list(ph.active_arrows),
+                    "states": states,
+                }
+            )
+
+        beamng_controllers[plan.controller_id] = {
+            "name": plan.controller_id,
+            "type": "lightsBasicEU",
+            "junctionId": plan.junction_id,
+            "cycleDuration": plan.cycle_s,
+            "verifiedConflictFree": plan.verified_conflict_free,
+            "phases": phases_doc,
+        }
+        beamng_sequences.append(
+            {
+                "name": f"seq_{plan.controller_id}",
+                "controller": plan.controller_id,
+                "phases": phases_doc,
+            }
+        )
+
+        for sig in by_ctrl.get(plan.controller_id, ()):
+            beamng_instances.append(
+                {
+                    "name": sig.signal_id,
+                    "signalType": sig.signal_type,
+                    "mountStyle": sig.mount_style,
+                    "controller": plan.controller_id,
+                    "sequence": f"seq_{plan.controller_id}",
+                    "phaseIndices": list(sig.phase_indices),
+                    "pos": [round(sig.x, 3), round(sig.y, 3), round(sig.z, 3)],
+                    "dir": [round(sig.dir_xy[0], 5), round(sig.dir_xy[1], 5), 0.0],
+                    "radius": 4.0,
+                    "useCurrentLane": False,
+                    "signalObjects": [sig.signal_id],
+                    "stopLinePos": list(sig.stop_line_xy) if sig.stop_line_xy is not None else None,
+                    "aiStopPos": list(sig.ai_stop_xy) if sig.ai_stop_xy is not None else None,
+                    "aiStopClearanceM": DEFAULT_PLANNER_STOP_CLEARANCE_M,
+                }
+            )
+
+    traffic_signals_path = settings_dir / "trafficSignals.json"
+    traffic_signals_doc = {
+        "schema": "beamng.trafficSignals.lightsBasicEU",
+        "levelId": level_id,
+        "engineNotes": {
+            "useCurrentLaneSupported": False,
+            "beamngVersionAudited": "0.40",
+            "limitation": (
+                "Stock BeamNG 0.40 core_trafficSignals ignores SignalInstance.useCurrentLane "
+                "(SignalInstance:getBestRoad snaps only to nearest road centerline). "
+                "Per-lane T.1.l/T.1.p arrow obedience requires detached lane-level Graphpath "
+                "published via map.reset() in Phase 6."
+            ),
+        },
+        "controllers": beamng_controllers,
+        "sequences": beamng_sequences,
+        "instances": beamng_instances,
+    }
+    traffic_signals_path.write_text(json.dumps(traffic_signals_doc, indent=2), encoding="utf-8")
+
+    # Phase 6 AI / Navgraph traffic_interface.json
+    intersections_doc = []
+    for m in models:
+        intersections_doc.append(
+            {
+                "junctionId": m.junction_id,
+                "nodeId": m.node_id,
+                "kind": m.kind,
+                "xy": [round(m.xy[0], 3), round(m.xy[1], 3)],
+                "signalized": m.signalized,
+                "priorityConfidence": m.priority_confidence.value,
+                "priorityHierarchy": list(m.priority_hierarchy),
+                "approaches": [
+                    {
+                        "segmentId": a.segment_id,
+                        "control": a.control,
+                        "confidence": a.confidence.value,
+                        "lanesIn": a.lanes_in,
+                        "lanesOut": a.lanes_out,
+                        "mountStyle": a.mount_style,
+                        "stopLineXY": list(a.stop_line.xy) if a.stop_line is not None else None,
+                        "stopLineGost": a.stop_line.gost_code if a.stop_line is not None else None,
+                        "aiStopXY": list(a.ai_stop_xy) if a.ai_stop_xy is not None else None,
+                        "aiStopClearanceM": a.ai_stop_clearance_m,
+                        "turnPockets": [
+                            {
+                                "pocketId": pk.pocket_id,
+                                "laneIndex": pk.lane_index,
+                                "turnKind": pk.turn_kind,
+                                "lengthM": pk.length_m,
+                                "confidence": pk.confidence.value,
+                            }
+                            for pk in a.turn_pockets
+                        ],
+                    }
+                    for a in m.approaches
+                ],
+                "maneuvers": [
+                    {
+                        "maneuverId": mn.maneuver_id,
+                        "fromSegmentId": mn.from_segment_id,
+                        "toSegmentId": mn.to_segment_id,
+                        "turnKind": mn.turn_kind,
+                        "allowed": mn.allowed,
+                        "fromLanes": list(mn.from_lanes),
+                        "toLanes": list(mn.to_lanes),
+                        "signalGroupId": mn.signal_group_id,
+                    }
+                    for mn in m.maneuvers
+                ],
+                "conflictMatrix": {k: list(v) for k, v in m.conflict_matrix.items()},
+            }
+        )
+
+    interface_path = signals_dir / "traffic_interface.json"
+    interface_doc = {
+        "schema": "rusng.traffic_interface.v1",
+        "levelId": level_id,
+        "engineLimitations": {
+            "beamngVersion": "0.40",
+            "useCurrentLane": "unused in core_trafficSignals (getBestRoad snaps to single centerline)",
+            "decalRoadNavgraph": "cannot represent parallel same-pair edges or turn:lanes without Phase 6 map.reset()",
+            "aiPlannerStopClearanceM": DEFAULT_PLANNER_STOP_CLEARANCE_M,
+        },
+        "controllers": [
+            {
+                "controllerId": c.controller_id,
+                "junctionId": c.junction_id,
+                "cycleS": c.cycle_s,
+                "verifiedConflictFree": c.verified_conflict_free,
+                "phases": [
+                    {
+                        "phaseIndex": ph.phase_index,
+                        "name": ph.name,
+                        "isPedestrianOnly": ph.is_pedestrian_only,
+                        "maneuverIds": list(ph.maneuver_ids),
+                        "pedestrianCrossingIds": list(ph.pedestrian_crossing_ids),
+                        "activeArrows": list(ph.active_arrows),
+                        "hideBeforeRevealChannels": list(ph.hide_before_reveal_channels),
+                        "timingsS": {
+                            "redYellow": ph.red_yellow_s,
+                            "green": ph.green_s,
+                            "greenBlink": ph.green_blink_s,
+                            "greenBlinkHalfPeriod": ph.green_blink_half_period_s,
+                            "yellow": ph.yellow_s,
+                            "allRed": ph.all_red_s,
+                        },
+                    }
+                    for ph in c.phases
+                ],
+            }
+            for c in controllers
+        ],
+        "intersections": intersections_doc,
+    }
+    interface_path.write_text(json.dumps(interface_doc, indent=2), encoding="utf-8")
+    return traffic_signals_path, interface_path
+
+
+# --------------------------------------------------------------------------- #
+# P7 Urban Infrastructure Interface Serializer
+# --------------------------------------------------------------------------- #
+
+
+def _pts_to_list(arr: np.ndarray | Sequence[tuple[float, float]]) -> list[list[float]]:
+    if isinstance(arr, np.ndarray):
+        return [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in arr]
+    return [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in arr]
+
+
+def _serialize_reservation(res: SpatialReservation) -> dict[str, Any]:
+    return {
+        "reservationId": res.reservation_id,
+        "kind": res.kind,
+        "x": round(res.x, 3),
+        "y": round(res.y, 3),
+        "radiusM": round(res.radius_m, 3),
+        "bbox": [round(v, 3) for v in res.bbox],
+        "layer": res.layer,
+        "ownerId": res.owner_id,
+        "polygonXY": _pts_to_list(res.polygon_xy) if res.polygon_xy else [],
+        "segmentXY": (
+            [
+                [round(res.segment_xy[0][0], 3), round(res.segment_xy[0][1], 3)],
+                [round(res.segment_xy[1][0], 3), round(res.segment_xy[1][1], 3)],
+            ]
+            if res.segment_xy is not None
+            else None
+        ),
+    }
+
+
+def serialize_urban_interface(
+    network_or_urban: RoadNetworkIR | UrbanExportIR,
+    *,
+    intersection_models: Sequence[IntersectionModelIR] = (),
+    signal_report: SignalPlacementReport | None = None,
+) -> dict[str, Any]:
+    """Convert :class:`UrbanExportIR` (or :class:`RoadNetworkIR`) into a JSON-ready P7 dict."""
+    if isinstance(network_or_urban, RoadNetworkIR):
+        urban = network_or_urban.urban
+        network: RoadNetworkIR | None = network_or_urban
+    else:
+        urban = network_or_urban
+        network = None
+
+    counts_by_kind: dict[str, int] = {}
+    for res in urban.reservation_index.reservations:
+        counts_by_kind[res.kind] = counts_by_kind.get(res.kind, 0) + 1
+
+    doc: dict[str, Any] = {
+        "schema": "rusng.urban_interface.v1",
+        "carriagewayEdges": [
+            {
+                "segmentId": e.segment_id,
+                "side": e.side,
+                "pointsXY": _pts_to_list(e.points_xy),
+                "curbOffsetM": round(e.curb_offset_m, 3),
+                "hasCurb": e.has_curb,
+                "bridge": e.bridge,
+                "inSettlement": e.in_settlement,
+                "curbKind": e.curb_kind,
+            }
+            for e in urban.carriageway_edges
+        ],
+        "crosswalkPolys": [_pts_to_list(poly) for poly in urban.crosswalk_polys],
+        "junctionPolys": [_pts_to_list(poly) for poly in urban.junction_polys],
+        "islandPolys": [_pts_to_list(poly) for poly in urban.island_polys],
+        "sidewalkCorridors": [
+            {
+                "corridorId": sw.corridor_id,
+                "segmentId": sw.segment_id,
+                "side": sw.side,
+                "centerlineXY": _pts_to_list(sw.centerline_xy),
+                "widthM": round(sw.width_m, 3),
+                "offsetFromEdgeM": round(sw.offset_from_edge_m, 3),
+            }
+            for sw in urban.sidewalk_corridors
+        ],
+        "drivewayAnchors": [
+            {
+                "anchorId": da.anchor_id,
+                "segmentId": da.segment_id,
+                "xy": [round(da.xy[0], 3), round(da.xy[1], 3)],
+                "tangentXY": [round(da.tangent_xy[0], 5), round(da.tangent_xy[1], 5)],
+                "widthM": round(da.width_m, 3),
+                "kind": da.kind,
+                "curbCutWidthM": round(da.curb_cut_width_m, 3),
+            }
+            for da in urban.driveway_anchors
+        ],
+        "busBayAnchors": [
+            {
+                "bayId": bb.bay_id,
+                "stopId": bb.stop_id,
+                "segmentId": bb.segment_id,
+                "xy": [round(bb.xy[0], 3), round(bb.xy[1], 3)],
+                "tangentXY": [round(bb.tangent_xy[0], 5), round(bb.tangent_xy[1], 5)],
+                "side": bb.side,
+                "bayLengthM": round(bb.bay_length_m, 3),
+                "bayDepthM": round(bb.bay_depth_m, 3),
+            }
+            for bb in urban.bus_bay_anchors
+        ],
+        "reservationSummary": counts_by_kind,
+        "reservedSlots": [_serialize_reservation(r) for r in urban.reservation_index.reservations],
+    }
+
+    if network is not None:
+        doc["crosswalks"] = [
+            {
+                "crossingId": cw.crossing_id,
+                "segmentId": cw.segment_id,
+                "sM": round(cw.s_m, 3),
+                "xy": [round(cw.xy[0], 3), round(cw.xy[1], 3)],
+                "headingXY": [round(cw.heading_xy[0], 5), round(cw.heading_xy[1], 5)],
+                "widthM": round(cw.width_m, 3),
+                "curbCutWidthM": round(cw.curb_cut_width_m, 3),
+                "gostCode": cw.gost_code,
+                "hasSignals": cw.has_signals,
+                "polygonXY": _pts_to_list(cw.polygon_xy),
+            }
+            for cw in network.crosswalks
+        ]
+
+    if intersection_models:
+        doc["intersectionControls"] = [
+            {
+                "junctionId": m.junction_id,
+                "nodeId": m.node_id,
+                "kind": m.kind,
+                "signalized": m.signalized,
+                "priorityConfidence": m.priority_confidence.value,
+                "priorityHierarchy": list(m.priority_hierarchy),
+                "islandPolys": [_pts_to_list(isl.polygon_xy) for isl in m.islands],
+            }
+            for m in intersection_models
+        ]
+
+    if signal_report is not None:
+        doc["placedSignalIds"] = [s.signal_id for s in signal_report.placed_signals]
+
+    return doc
+
+
+def export_urban_interface(
+    network_or_urban: RoadNetworkIR | UrbanExportIR,
+    output_path: str | Path,
+    *,
+    intersection_models: Sequence[IntersectionModelIR] = (),
+    signal_report: SignalPlacementReport | None = None,
+) -> Path:
+    """Serialize P7 :class:`UrbanExportIR` to ``urban_interface.json`` and return its path."""
+    target = Path(output_path)
+    if target.suffix.lower() != ".json":
+        target = target / "urban_interface.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = serialize_urban_interface(
+        network_or_urban,
+        intersection_models=intersection_models,
+        signal_report=signal_report,
+    )
+    target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return target
