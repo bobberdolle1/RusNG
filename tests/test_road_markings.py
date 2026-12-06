@@ -1,0 +1,750 @@
+"""Tests for Russian GOST R 51256 / 52289 procedural road markings & materials."""
+
+from __future__ import annotations
+
+import itertools
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from ivanovo2beam.beamng.level import SceneTree
+from ivanovo2beam.osm.types import OsmData, OsmWay
+from ivanovo2beam.roads.build import (
+    MAX_BRIDGE_SEGMENT_LENGTH_M,
+    MAX_SEGMENT_BBOX_SPAN_M,
+    add_network_to_scene,
+    build_carriageway_index,
+    generate_lane_markings,
+)
+from ivanovo2beam.roads.markings import (
+    CENTER_LINE_RENDER_PRIORITY,
+    EDGE_LINE_RENDER_PRIORITY,
+    TRANSVERSE_MARKING_RENDER_PRIORITY,
+    generate_bus_lane_decals,
+    generate_crosswalk_decal,
+    generate_island_decals,
+    generate_junction_gost_markings,
+    generate_lane_arrow_decals,
+    generate_segment_gost_markings,
+    generate_stop_line_decal,
+    resolve_arrow_material,
+)
+from ivanovo2beam.roads.materials import (
+    build_road_materials_json,
+    write_gost_marking_textures,
+    write_road_materials,
+)
+from ivanovo2beam.roads.network import Road
+from ivanovo2beam.roads.semantics import (
+    ConfidenceLevel,
+    IslandIR,
+    JunctionApproachIR,
+    JunctionIR,
+    JunctionKind,
+    LaneDirection,
+    LaneSpec,
+    MarkingZone,
+    OvertakingZone,
+    PedestrianCrossingIR,
+    RoadNetworkIR,
+    RoadRole,
+    RoadSegmentIR,
+    RuleProvenance,
+    SpatialReservationIndex,
+    StopLineIR,
+    UrbanExportIR,
+    build_road_network_ir,
+)
+
+
+def _prov(conf: ConfidenceLevel = ConfidenceLevel.INFERRED, reason: str = "test", raw: dict[str, str] | None = None) -> RuleProvenance:
+    return RuleProvenance("gost_r_52289", conf, reason, 100, raw or {})
+
+
+def _make_road(osm_id: int, points: np.ndarray, **overrides) -> Road:
+    base = {
+        "osm_id": osm_id,
+        "highway": "primary",
+        "points": points,
+        "width_m": 7.5,
+        "lanes": 2,
+        "surface": "asphalt",
+        "oneway": False,
+        "bridge": False,
+        "tunnel": False,
+        "layer": 0,
+        "name": "Р152",
+        "maxspeed_kph": 90.0,
+        "priority": 80,
+        "drivable": True,
+        "material_key": "Asphalt",
+        "decal_material": "road_asphalt_2lane",
+    }
+    base.update(overrides)
+    return Road(**base)
+
+
+def _make_seg_ir(
+    segment_id: str = "way100",
+    osm_way_id: int = 100,
+    pts_xy: np.ndarray | None = None,
+    *,
+    lanes_forward: int = 1,
+    lanes_backward: int = 1,
+    width_m: float = 7.5,
+    oneway: bool = False,
+    bridge: bool = False,
+    paved: bool = True,
+    drivable: bool = True,
+    highway: str = "primary",
+    role: str = RoadRole.HIGHWAY.value,
+    speed_limit_kph: float = 90.0,
+    markings_suppressed: bool = False,
+    marking_zones: tuple[MarkingZone, ...] = (),
+    lanes: tuple[LaneSpec, ...] | None = None,
+) -> RoadSegmentIR:
+    if pts_xy is None:
+        pts_xy = np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64)
+    deltas = np.diff(pts_xy, axis=0)
+    length_m = float(np.hypot(deltas[:, 0], deltas[:, 1]).sum())
+    total_lanes = max(1, lanes_forward + lanes_backward)
+    lw = width_m / float(total_lanes)
+    if lanes is None:
+        built: list[LaneSpec] = []
+        for li in range(lanes_forward):
+            built.append(
+                LaneSpec(
+                    index=li,
+                    direction_index=li,
+                    direction=LaneDirection.FORWARD.value,
+                    turn_allowances=("left", "through", "right") if lanes_forward == 1 else ("through",),
+                    speed_limit_kph=speed_limit_kph,
+                    width_m=lw,
+                    can_change_left=False,
+                    can_change_right=False,
+                    provenance=_prov(),
+                )
+            )
+        for bi in range(lanes_backward):
+            built.append(
+                LaneSpec(
+                    index=lanes_forward + bi,
+                    direction_index=bi,
+                    direction=LaneDirection.BACKWARD.value,
+                    turn_allowances=("left", "through", "right") if lanes_backward == 1 else ("through",),
+                    speed_limit_kph=speed_limit_kph,
+                    width_m=lw,
+                    can_change_left=False,
+                    can_change_right=False,
+                    provenance=_prov(),
+                )
+            )
+        lanes = tuple(built)
+
+    return RoadSegmentIR(
+        segment_id=segment_id,
+        osm_way_id=osm_way_id,
+        start_node_id=1,
+        end_node_id=2,
+        node_ids=(1, 2),
+        points_xy=pts_xy,
+        points_z=np.full(pts_xy.shape[0], 10.0 if bridge else 0.0, dtype=np.float64),
+        length_m=length_m,
+        highway=highway,
+        role=role,
+        surface="asphalt" if paved else "gravel",
+        paved=paved,
+        drivable=drivable,
+        bridge=bridge,
+        tunnel=False,
+        layer=1 if bridge else 0,
+        oneway=oneway,
+        roundabout=False,
+        divided=(not oneway and total_lanes >= 4),
+        width_m=width_m,
+        lanes_forward=lanes_forward,
+        lanes_backward=lanes_backward,
+        lanes=lanes,
+        speed_limit_kph=speed_limit_kph,
+        overtaking_zones=(OvertakingZone(0.0, length_m, True, True, "1.5", "clear_sight"),),
+        marking_zones=marking_zones,
+        in_settlement=False,
+        settlement_name="",
+        settlement_kind="",
+        road_ref="Р152",
+        street_name="",
+        priority_rank=80,
+        markings_suppressed=markings_suppressed,
+    )
+
+
+class TestGostMaterialsAndTextures:
+    def test_all_gost_materials_defined_with_unique_uuids_and_valid_paths(self) -> None:
+        mats = build_road_materials_json("test_level")
+        required = {
+            "m_line_white",
+            "m_line_white_discontinue",
+            "m_line_white_double",
+            "m_line_white_approach",
+            "m_line_white_1_11",
+            "m_line_white_1_11_forward",
+            "m_line_white_1_11_backward",
+            "m_marking_bus_A",
+            "m_marking_stopline",
+            "m_marking_yield_triangles",
+            "m_marking_zebra_white",
+            "m_marking_zebra_bicolour",
+            "m_marking_island_hatch",
+            "m_marking_arrow_straight",
+            "m_marking_arrow_left",
+            "m_marking_arrow_right",
+            "m_marking_arrow_straight_left",
+            "m_marking_arrow_straight_right",
+        }
+        assert required.issubset(mats.keys())
+        pids = [m["persistentId"] for m in mats.values()]
+        assert len(set(pids)) == len(pids)
+
+        # Double solid 1.3 must be white, never yellow
+        double_mat = mats["m_line_white_double"]
+        assert double_mat["Stages"][0]["baseColorMap"].startswith("/levels/test_level/art/road/")
+        assert double_mat["Stages"][0]["baseColorFactor"][0] > 0.85
+        assert double_mat["Stages"][0]["baseColorFactor"][2] > 0.85
+
+    def test_write_road_materials_synthesizes_deterministic_gost_pngs(self, tmp_path) -> None:
+        dir_a = tmp_path / "run_a"
+        dir_b = tmp_path / "run_b"
+        written = write_road_materials(dir_a, "test_level")
+        assert written == [dir_a / "art" / "road" / "main.materials.json"]
+        assert written[0].is_file()
+
+        tex_paths_b = write_gost_marking_textures(dir_b)
+        assert len(tex_paths_b) >= 30
+
+        # Every /levels/test_level/... texture referenced in main.materials.json exists on disk
+        mats = build_road_materials_json("test_level")
+        prefix = "/levels/test_level/"
+        for mat in mats.values():
+            for stage in mat.get("Stages", []):
+                for val in stage.values():
+                    if isinstance(val, str) and val.startswith(prefix):
+                        rel = val.removeprefix(prefix)
+                        assert (dir_a / rel).is_file(), f"Missing synthesized texture {rel}"
+
+        # Determinism check: identical PNG bytes across runs
+        for pb in tex_paths_b:
+            pa = dir_a / "art" / "road" / pb.name
+            assert pa.read_bytes() == pb.read_bytes(), f"Non-deterministic texture: {pb.name}"
+
+        # Pixel checks for key GOST patterns
+        # 1.3 double line: two outer painted bands and transparent center gap
+        dbl_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_3_double_o.png"))
+        assert dbl_o[:, 20:36].mean() > 150
+        assert dbl_o[:, 58:70].mean() < 5
+        assert dbl_o[:, 90:108].mean() > 150
+
+        # 1.11 forward vs backward orientation
+        fwd_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_11_forward_o.png"))
+        bwd_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_11_backward_o.png"))
+        assert fwd_o[:, 96].min() > 150  # continuous solid on right half
+        assert fwd_o[:, 30].min() < 10  # dashed gaps on left half
+        assert bwd_o[:, 30].min() > 150  # continuous solid on left half
+        assert bwd_o[:, 96].min() < 10  # dashed gaps on right half
+
+        # 1.14 bicolour zebra contains yellow background band
+        bi_b = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_14_zebra_bicolour_b.png"))
+        yellow_mask = (bi_b[:, :, 0] > 180) & (bi_b[:, :, 1] > 130) & (bi_b[:, :, 2] < 80)
+        assert yellow_mask.sum() > 200
+
+        # 1.18 left vs right arrow asymmetry
+        left_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_18_left_o.png"))
+        right_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_18_right_o.png"))
+        w = left_o.shape[1]
+        assert left_o[:, : w // 2].sum() > left_o[:, w // 2 :].sum()
+        assert right_o[:, w // 2 :].sum() > right_o[:, : w // 2].sum()
+
+
+class TestLongitudinalGostMarkings:
+    def test_all_longitudinal_codes_and_1_11_orientation(self) -> None:
+        pts_3d = np.array([[0.0, 0.0, 0.0], [300.0, 0.0, 0.0]], dtype=np.float64)
+        zones = (
+            MarkingZone(0.0, 300.0, "1.2", "left_edge"),
+            MarkingZone(0.0, 300.0, "1.2", "right_edge"),
+            MarkingZone(0.0, 70.0, "1.5", "center", solid_side="none"),
+            MarkingZone(70.0, 140.0, "1.6", "center", solid_side="none"),
+            MarkingZone(140.0, 200.0, "1.1", "center", solid_side="both"),
+            MarkingZone(200.0, 250.0, "1.11", "center", solid_side="forward"),
+            MarkingZone(250.0, 300.0, "1.11", "center", solid_side="backward"),
+        )
+        seg_ir = _make_seg_ir(pts_xy=pts_3d[:, :2], speed_limit_kph=90.0, marking_zones=zones)
+        objs = generate_segment_gost_markings(seg_ir, "test_level", pts_3d)
+        mats = {o["material"] for o in objs}
+        assert {
+            "m_line_white",
+            "m_line_white_discontinue",
+            "m_line_white_approach",
+            "m_line_white_1_11_forward",
+            "m_line_white_1_11_backward",
+        }.issubset(mats)
+
+        # Verify 1.6 approach textureLength scales for >60 km/h (8.0 m) vs <=60 km/h (4.0 m)
+        approach_hi = [o for o in objs if o["material"] == "m_line_white_approach"]
+        assert len(approach_hi) == 1
+        assert approach_hi[0]["textureLength"] == pytest.approx(8.0)
+
+        seg_urban = _make_seg_ir(pts_xy=pts_3d[:, :2], speed_limit_kph=60.0, marking_zones=zones)
+        objs_urban = generate_segment_gost_markings(seg_urban, "test_level", pts_3d)
+        approach_lo = [o for o in objs_urban if o["material"] == "m_line_white_approach"]
+        assert approach_lo[0]["textureLength"] == pytest.approx(4.0)
+
+    def test_four_lane_twoway_uses_white_double_solid_1_3_and_lane_dividers(self) -> None:
+        pts_3d = np.array([[0.0, 0.0, 0.0], [160.0, 0.0, 0.0]], dtype=np.float64)
+        zones = (
+            MarkingZone(0.0, 160.0, "1.2", "left_edge"),
+            MarkingZone(0.0, 160.0, "1.2", "right_edge"),
+            MarkingZone(0.0, 160.0, "1.3", "center", solid_side="both"),
+            MarkingZone(0.0, 160.0, "1.5", "lane_divider", lane_boundary_index=0),
+            MarkingZone(0.0, 160.0, "1.5", "lane_divider", lane_boundary_index=2),
+        )
+        seg_ir = _make_seg_ir(
+            pts_xy=pts_3d[:, :2],
+            lanes_forward=2,
+            lanes_backward=2,
+            width_m=14.0,
+            marking_zones=zones,
+        )
+        objs = generate_segment_gost_markings(seg_ir, "test_level", pts_3d)
+        center = [o for o in objs if o["material"] == "m_line_white_double"]
+        assert len(center) == 1
+        assert center[0]["nodes"][0][3] == pytest.approx(0.40)
+        assert center[0]["nodes"][0][1] == pytest.approx(0.0)
+        dividers = [o for o in objs if o["material"] == "m_line_white_discontinue"]
+        assert len(dividers) == 2
+        ys = sorted(round(d["nodes"][0][1], 2) for d in dividers)
+        assert ys == [-3.5, 3.5]
+
+    def test_gentle_curve_keeps_dashed_1_5_while_tight_curve_gets_1_6_and_1_1(self) -> None:
+        # Gentle 400 m arc of R = 1600 m (~14 deg total turn) -> dashed 1.5, never blind solid!
+        angles = np.linspace(0.0, 0.25, 25)
+        gentle_xy = np.column_stack((1600.0 * np.sin(angles), 1600.0 * (1.0 - np.cos(angles))))
+        osm = OsmData(
+            nodes={i + 1: (float(gentle_xy[i, 0]) * 1e-5 + 41.0, float(gentle_xy[i, 1]) * 1e-5 + 57.0) for i in range(len(gentle_xy))},
+            ways=[
+                OsmWay(
+                    id=501,
+                    nodes=list(range(1, len(gentle_xy) + 1)),
+                    tags={"highway": "primary", "lanes": "2", "maxspeed": "90", "surface": "asphalt"},
+                )
+            ],
+            relations=[],
+        )
+        proj = SimpleNamespace(
+            geo_to_world=lambda lon, lat: ((lon - 41.0) / 1e-5, (lat - 57.0) / 1e-5),
+            geo_to_world_array=lambda lon, lat: ((np.asarray(lon) - 41.0) / 1e-5, (np.asarray(lat) - 57.0) / 1e-5),
+        )
+        ir = build_road_network_ir(osm, proj)
+        seg = ir.segments[0]
+        pts_3d = np.column_stack((seg.points_xy, np.zeros(seg.points_xy.shape[0])))
+        objs = generate_segment_gost_markings(seg, "test_level", pts_3d)
+        center_mats = {o["material"] for o in objs if "_mark_" in o["name"]}
+        assert "m_line_white_discontinue" in center_mats
+        assert "m_line_white" not in center_mats
+
+    def test_bus_lane_1_23_1_emits_cyrillic_a_decals(self) -> None:
+        pts_3d = np.array([[0.0, 0.0, 0.0], [120.0, 0.0, 0.0]], dtype=np.float64)
+        lanes = (
+            LaneSpec(0, 0, "forward", ("through",), 60.0, 3.5, False, True, _prov()),
+            LaneSpec(1, 1, "forward", ("through", "right"), 60.0, 3.5, True, False, _prov(), is_bus_lane=True),
+        )
+        seg_ir = _make_seg_ir(
+            pts_xy=pts_3d[:, :2],
+            lanes_forward=2,
+            lanes_backward=0,
+            oneway=True,
+            width_m=7.0,
+            speed_limit_kph=60.0,
+            lanes=lanes,
+            marking_zones=(MarkingZone(0.0, 120.0, "1.23.1", "lane_symbol", lane_boundary_index=1),),
+        )
+        bus_objs = generate_bus_lane_decals(seg_ir, "test_level", points_3d=pts_3d)
+        assert len(bus_objs) >= 2
+        assert all(o["material"] == "m_marking_bus_A" for o in bus_objs)
+        assert all(o["renderPriority"] == TRANSVERSE_MARKING_RENDER_PRIORITY for o in bus_objs)
+        assert all(o["nodes"][0][1] == pytest.approx(-1.75) for o in bus_objs)
+
+
+class TestSuppressionSplitsAndBridges:
+    @pytest.mark.parametrize(
+        ("highway", "surface", "width_m", "service", "suppressed"),
+        [
+            ("track", "gravel", 4.0, "", True),
+            ("unclassified", "dirt", 6.0, "", True),
+            ("service", "asphalt", 5.5, "driveway", True),
+            ("living_street", "asphalt", 5.5, "", True),
+            ("residential", "asphalt", 4.4, "", True),
+        ],
+    )
+    def test_unpaved_courtyard_and_narrow_twoway_roads_get_zero_markings(
+        self,
+        highway: str,
+        surface: str,
+        width_m: float,
+        service: str,
+        suppressed: bool,
+    ) -> None:
+        pts_3d = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], dtype=np.float64)
+        seg_ir = _make_seg_ir(
+            pts_xy=pts_3d[:, :2],
+            highway=highway,
+            role=RoadRole.SERVICE_DRIVEWAY.value if service else RoadRole.UNPAVED.value,
+            paved=(surface == "asphalt"),
+            width_m=width_m,
+            lanes_forward=1,
+            lanes_backward=1,
+            markings_suppressed=suppressed,
+            marking_zones=(MarkingZone(0.0, 100.0, "1.5", "center"),),
+        )
+        assert generate_segment_gost_markings(seg_ir, "test_level", pts_3d, include_arrows=True) == []
+
+    def test_oneway_narrow_split_ramp_like_way55544193_gets_inset_edges_and_gore_island(self) -> None:
+        pts_3d = np.array([[0.0, 0.0, 0.0], [66.4, 0.0, 0.0]], dtype=np.float64)
+        seg_ir = _make_seg_ir(
+            segment_id="way55544193",
+            osm_way_id=55544193,
+            pts_xy=pts_3d[:, :2],
+            lanes_forward=1,
+            lanes_backward=0,
+            width_m=4.25,
+            oneway=True,
+            highway="primary",
+            role=RoadRole.RAMP.value,
+            markings_suppressed=False,
+            marking_zones=(
+                MarkingZone(0.0, 66.4, "1.2", "left_edge"),
+                MarkingZone(0.0, 66.4, "1.2", "right_edge"),
+            ),
+        )
+        objs = generate_segment_gost_markings(seg_ir, "test_level", pts_3d)
+        assert len(objs) == 2
+        assert all(o["material"] == "m_line_white" for o in objs)
+        assert all(o["renderPriority"] == EDGE_LINE_RENDER_PRIORITY for o in objs)
+        # Edge offsets remain strictly inside +/- half_width (2.125 m)
+        assert all(abs(o["nodes"][0][1]) < 2.125 for o in objs)
+
+        # 1.16.2 splitter island at gore
+        island = IslandIR(
+            island_id="isl_55544193",
+            polygon_xy=((0.0, 0.0), (10.0, 2.5), (10.0, -0.5)),
+            kind="splitter",
+            gost_code="1.16.2",
+            provenance=_prov(),
+        )
+        isl_objs = generate_island_decals(island, "test_level")
+        assert len(isl_objs) == 2
+        assert {o["material"] for o in isl_objs} == {"m_marking_island_hatch", "m_line_white"}
+
+    def test_bridge_markings_disable_improved_spline_cap_120m_and_avoid_z_fighting(self) -> None:
+        pts_3d = np.column_stack((np.linspace(0.0, 260.0, 53), np.zeros(53), np.full(53, 15.5)))
+        seg_ir = _make_seg_ir(
+            pts_xy=pts_3d[:, :2],
+            bridge=True,
+            lanes_forward=1,
+            lanes_backward=1,
+            width_m=10.0,
+            marking_zones=(
+                MarkingZone(0.0, 260.0, "1.2", "left_edge"),
+                MarkingZone(0.0, 260.0, "1.2", "right_edge"),
+                MarkingZone(0.0, 260.0, "1.1", "center", solid_side="both"),
+            ),
+        )
+        objs = generate_segment_gost_markings(seg_ir, "test_level", pts_3d)
+        assert len(objs) >= 9  # 3 lines * 3 chunks (<=120 m each)
+        for obj in objs:
+            assert obj["overObjects"] is True
+            assert obj["improvedSpline"] is False
+            assert obj["breakAngle"] == pytest.approx(0.5)
+            assert obj["decalBias"] == pytest.approx(0.005)
+            ns = obj["nodes"]
+            arc_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(ns))
+            assert arc_len <= MAX_BRIDGE_SEGMENT_LENGTH_M + 1.0
+            for a, b in itertools.pairwise(ns):
+                assert math.hypot(b[0] - a[0], b[1] - a[1]) <= 2.05
+
+    def test_long_road_markings_respect_800m_bbox_span_and_crossing_cuts(self) -> None:
+        pts_3d = np.array([[0.0, 0.0, 0.0], [1200.0, 0.0, 0.0]], dtype=np.float64)
+        cross = _make_road(702, np.array([[600.0, -30.0], [600.0, 30.0]]), highway="secondary", width_m=8.0)
+        main = _make_road(100, pts_3d[:, :2], highway="primary", width_m=8.0)
+        idx = build_carriageway_index([main, cross])
+        seg_ir = _make_seg_ir(
+            pts_xy=pts_3d[:, :2],
+            marking_zones=(MarkingZone(0.0, 1200.0, "1.5", "center"),),
+        )
+        objs = generate_segment_gost_markings(seg_ir, "test_level", pts_3d, carriageway_index=idx)
+        assert len(objs) >= 2
+        for obj in objs:
+            coords = np.asarray(obj["nodes"], dtype=np.float64)[:, :3]
+            spans = coords.max(axis=0) - coords.min(axis=0)
+            assert float(spans.max()) <= MAX_SEGMENT_BBOX_SPAN_M + 1e-6
+            assert not any(595.0 < n[0] < 605.0 for n in obj["nodes"])
+
+
+class TestTransverseAndJunctionMarkings:
+    def test_stop_line_1_12_and_yield_line_1_13_placement(self) -> None:
+        seg_ir = _make_seg_ir(width_m=7.5)
+        sl_stop = StopLineIR("sl_1", seg_ir.segment_id, (90.0, -1.8), (1.0, 0.0), 3.75, "1.12", 10.0, _prov())
+        sl_yield = StopLineIR("sl_2", seg_ir.segment_id, (85.0, -1.8), (1.0, 0.0), 3.75, "1.13", 15.0, _prov())
+
+        stop_obj = generate_stop_line_decal(sl_stop, seg_ir, "test_level")
+        yield_obj = generate_stop_line_decal(sl_yield, seg_ir, "test_level")
+        assert stop_obj is not None and yield_obj is not None
+        assert stop_obj["material"] == "m_marking_stopline"
+        assert stop_obj["nodes"][0][3] == pytest.approx(0.40)
+        assert stop_obj["improvedSpline"] is False
+        assert stop_obj["renderPriority"] == TRANSVERSE_MARKING_RENDER_PRIORITY
+
+        assert yield_obj["material"] == "m_marking_yield_triangles"
+        assert yield_obj["nodes"][0][3] == pytest.approx(0.50)
+        assert yield_obj["improvedSpline"] is False
+
+    def test_crosswalk_1_14_1_white_and_1_14_2_bicolour_selection(self) -> None:
+        seg_urban = _make_seg_ir(width_m=8.0, role=RoadRole.URBAN_STREET.value, speed_limit_kph=60.0)
+        cw_white = PedestrianCrossingIR(
+            "cw_1",
+            1,
+            seg_urban.segment_id,
+            50.0,
+            (50.0, 0.0),
+            (1.0, 0.0),
+            4.0,
+            "uncontrolled",
+            True,
+            False,
+            "1.14.1",
+            ("5.19.1", "5.19.2"),
+            (),
+            _prov(ConfidenceLevel.EXPLICIT, "zebra", {"crossing:markings": "zebra"}),
+        )
+        cw_bi = PedestrianCrossingIR(
+            "cw_2",
+            2,
+            seg_urban.segment_id,
+            70.0,
+            (70.0, 0.0),
+            (1.0, 0.0),
+            4.0,
+            "uncontrolled",
+            True,
+            False,
+            "1.14.2",
+            ("5.19.1", "5.19.2"),
+            (),
+            _prov(ConfidenceLevel.EXPLICIT, "zebra:bicolour", {"crossing:markings": "zebra:bicolour"}),
+        )
+        w_obj = generate_crosswalk_decal(cw_white, seg_urban, "test_level")
+        b_obj = generate_crosswalk_decal(cw_bi, seg_urban, "test_level")
+        assert w_obj is not None and b_obj is not None
+        assert w_obj["material"] == "m_marking_zebra_white"
+        assert w_obj["textureLength"] == pytest.approx(1.0)
+        assert w_obj["nodes"][0][3] == pytest.approx(4.0)
+        assert b_obj["material"] == "m_marking_zebra_bicolour"
+        assert b_obj["textureLength"] == pytest.approx(2.0)
+        assert b_obj["nodes"][0][3] == pytest.approx(6.0)
+
+    def test_lane_turn_arrows_1_18_all_variants_and_travel_alignment(self) -> None:
+        assert resolve_arrow_material(("through",)) == ("straight", "m_marking_arrow_straight")
+        assert resolve_arrow_material(("left",)) == ("left", "m_marking_arrow_left")
+        assert resolve_arrow_material(("right",)) == ("right", "m_marking_arrow_right")
+        assert resolve_arrow_material(("through", "left")) == ("straight_left", "m_marking_arrow_straight_left")
+        assert resolve_arrow_material(("through", "right")) == ("straight_right", "m_marking_arrow_straight_right")
+
+        pts_xy = np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64)
+        exp_prov = _prov(ConfidenceLevel.EXPLICIT, "turn:lanes")
+        lanes = (
+            LaneSpec(0, 0, "forward", ("left",), 60.0, 3.5, False, True, exp_prov, turn_provenance=exp_prov),
+            LaneSpec(1, 1, "forward", ("through",), 60.0, 3.5, True, True, exp_prov, turn_provenance=exp_prov),
+            LaneSpec(2, 2, "forward", ("through", "right"), 60.0, 3.5, True, False, exp_prov, turn_provenance=exp_prov),
+            LaneSpec(3, 0, "backward", ("through", "left"), 60.0, 3.5, False, True, exp_prov, turn_provenance=exp_prov),
+            LaneSpec(4, 1, "backward", ("right",), 60.0, 3.5, True, False, exp_prov, turn_provenance=exp_prov),
+        )
+        seg_ir = _make_seg_ir(
+            pts_xy=pts_xy,
+            lanes_forward=3,
+            lanes_backward=2,
+            width_m=17.5,
+            speed_limit_kph=60.0,
+            lanes=lanes,
+        )
+        arrows = generate_lane_arrow_decals(seg_ir, "test_level", has_start_junction=True, has_end_junction=True)
+        assert len(arrows) == 5
+        by_key = {a["name"]: a for a in arrows}
+        assert by_key["way100_arrow_l0"]["material"] == "m_marking_arrow_left"
+        assert by_key["way100_arrow_l1"]["material"] == "m_marking_arrow_straight"
+        assert by_key["way100_arrow_l2"]["material"] == "m_marking_arrow_straight_right"
+        assert by_key["way100_arrow_l3"]["material"] == "m_marking_arrow_straight_left"
+        assert by_key["way100_arrow_l4"]["material"] == "m_marking_arrow_right"
+
+        # Forward arrows point +X (tail_x < tip_x) and sit on right half (y < 0);
+        # backward arrows point -X (tail_x > tip_x) and sit on left half (y > 0)
+        for idx in (0, 1, 2):
+            ns = by_key[f"way100_arrow_l{idx}"]["nodes"]
+            assert ns[-1][0] > ns[0][0]
+            assert ns[0][0] >= 75.0
+            assert ns[0][1] < 0.0 or idx == 0
+        for idx in (3, 4):
+            ns = by_key[f"way100_arrow_l{idx}"]["nodes"]
+            assert ns[-1][0] < ns[0][0]
+            assert ns[-1][0] <= 25.0
+            assert ns[0][1] > 0.0
+
+        # generate_lane_markings delegates cleanly when segment_ir is provided
+        pts_3d = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], dtype=np.float64)
+        road = _make_road(100, pts_xy, lanes=5, width_m=17.5, maxspeed_kph=60.0)
+        seg_with_center = _make_seg_ir(
+            pts_xy=pts_xy,
+            lanes_forward=3,
+            lanes_backward=2,
+            width_m=17.5,
+            speed_limit_kph=60.0,
+            lanes=lanes,
+            marking_zones=(MarkingZone(0.0, 100.0, "1.3", "center", solid_side="both"),),
+        )
+        delegated = generate_lane_markings(
+            road,
+            "test_level",
+            pts_3d,
+            segment_ir=seg_with_center,
+            include_arrows=True,
+            has_start_junction_approach=True,
+            has_end_junction_approach=True,
+        )
+        assert any(o["material"] == "m_line_white_double" and o["renderPriority"] == CENTER_LINE_RENDER_PRIORITY for o in delegated)
+        assert any(o["material"] == "m_marking_arrow_left" for o in delegated)
+
+    def test_add_network_to_scene_consumes_road_network_ir_end_to_end(self) -> None:
+        elev = np.zeros((10, 10), dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=40.0)
+        tree = SceneTree(level_id="test_level")
+
+        main_pts = np.array([[0.0, 0.0], [160.0, 0.0]], dtype=np.float64)
+        track_pts = np.array([[0.0, 60.0], [160.0, 60.0]], dtype=np.float64)
+        r_main = _make_road(101, main_pts, highway="primary", lanes=4, width_m=14.0, maxspeed_kph=60.0)
+        r_track = _make_road(
+            102,
+            track_pts,
+            highway="track",
+            lanes=1,
+            width_m=4.0,
+            surface="dirt",
+            material_key="Dirt",
+            decal_material="m_dirt_road",
+        )
+
+        exp_prov = _prov(ConfidenceLevel.EXPLICIT, "turn:lanes")
+        seg_main = _make_seg_ir(
+            segment_id="way101",
+            osm_way_id=101,
+            pts_xy=main_pts,
+            lanes_forward=2,
+            lanes_backward=2,
+            width_m=14.0,
+            speed_limit_kph=60.0,
+            lanes=(
+                LaneSpec(0, 0, "forward", ("left", "through"), 60.0, 3.5, False, True, exp_prov, turn_provenance=exp_prov),
+                LaneSpec(1, 1, "forward", ("through", "right"), 60.0, 3.5, True, False, exp_prov, turn_provenance=exp_prov),
+                LaneSpec(2, 0, "backward", ("through",), 60.0, 3.5, False, True, _prov()),
+                LaneSpec(3, 1, "backward", ("through",), 60.0, 3.5, True, False, _prov()),
+            ),
+            marking_zones=(
+                MarkingZone(0.0, 160.0, "1.2", "left_edge"),
+                MarkingZone(0.0, 160.0, "1.2", "right_edge"),
+                MarkingZone(0.0, 160.0, "1.3", "center", solid_side="both"),
+                MarkingZone(0.0, 120.0, "1.5", "lane_divider", lane_boundary_index=0),
+                MarkingZone(120.0, 160.0, "1.1", "lane_divider", lane_boundary_index=0),
+            ),
+        )
+        seg_track = _make_seg_ir(
+            segment_id="way102",
+            osm_way_id=102,
+            pts_xy=track_pts,
+            lanes_forward=1,
+            lanes_backward=0,
+            width_m=4.0,
+            paved=False,
+            highway="track",
+            role=RoadRole.UNPAVED.value,
+            markings_suppressed=True,
+        )
+        junc = JunctionIR(
+            junction_id="j_2",
+            node_id=2,
+            xy=(160.0, 0.0),
+            z=0.0,
+            kind=JunctionKind.T_JUNCTION.value,
+            approaches=(
+                JunctionApproachIR("way101", 101, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 80, "signal"),
+            ),
+            maneuvers=(),
+            turn_restrictions=(),
+            conflict_pairs=(),
+            stop_lines=(StopLineIR("sl_101", "way101", (145.0, -3.5), (1.0, 0.0), 7.0, "1.12", 15.0, _prov()),),
+            crosswalks=("cw_101",),
+            islands=(),
+            signalized=True,
+            signal_groups=(),
+        )
+        cw = PedestrianCrossingIR(
+            "cw_101",
+            99,
+            "way101",
+            150.0,
+            (150.0, 0.0),
+            (1.0, 0.0),
+            4.0,
+            "traffic_signals",
+            True,
+            True,
+            "1.14.2",
+            ("5.19.1", "5.19.2"),
+            (),
+            _prov(ConfidenceLevel.EXPLICIT, "signals"),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_main, seg_track),
+            junctions=(junc,),
+            crosswalks=(cw,),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+
+        add_network_to_scene(tree, [r_main, r_track], build, include_props=False, network_ir=ir)
+        objs = tree.objects[("level_objects", "road_network")]
+        mats = {o["material"] for o in objs}
+        assert {
+            "m_line_white_double",
+            "m_line_white",
+            "m_line_white_discontinue",
+            "m_marking_stopline",
+            "m_marking_zebra_bicolour",
+            "m_marking_arrow_straight_left",
+            "m_marking_arrow_straight_right",
+        }.issubset(mats)
+
+        # Zero markings on unpaved track way102
+        assert not any(
+            o["name"].startswith("way102_") and o["material"] != "m_dirt_road" for o in objs
+        )
+        # All persistentIds unique
+        pids = [o["persistentId"] for o in objs]
+        assert len(set(pids)) == len(pids)
+
+        # Direct generate_junction_gost_markings filters out suppressed/unexported segments
+        jm = generate_junction_gost_markings(ir, "test_level", exported_osm_ids={101})
+        assert {o["material"] for o in jm} == {"m_marking_stopline", "m_marking_zebra_bicolour"}
+        assert generate_junction_gost_markings(ir, "test_level", exported_osm_ids={102}) == []

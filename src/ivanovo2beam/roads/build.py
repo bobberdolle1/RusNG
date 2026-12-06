@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ivanovo2beam.beamng.level import SceneTree
     from ivanovo2beam.config import RoadSettings
     from ivanovo2beam.roads.network import Road
+    from ivanovo2beam.roads.semantics import RoadNetworkIR, RoadSegmentIR
     from ivanovo2beam.terrain.builder import RoadCorridor
 
 #: Corridor half-width used per class, in metres, when the config does not
@@ -1287,9 +1288,19 @@ def generate_lane_markings(
     crossing_margin_m: float = 1.5,
     include_edge_lines: bool | None = None,
     ignored_ids: frozenset[int] | set[int] | None = None,
+    segment_ir: RoadSegmentIR | None = None,
+    s_window_m: tuple[float, float] | None = None,
+    include_arrows: bool = False,
+    include_bus_symbols: bool = True,
+    has_start_junction_approach: bool = False,
+    has_end_junction_approach: bool = False,
 ) -> list[dict[str, object]]:
     """Generate GOST markings for multi-lane roads (lanes >= 4) and wide 2-lane highways.
 
+    When ``segment_ir`` (:class:`~ivanovo2beam.roads.semantics.RoadSegmentIR`)
+    is supplied, markings follow ``segment_ir.marking_zones`` (GOST ``1.1``,
+    ``1.2``, ``1.3``, ``1.5``, ``1.6``, ``1.11``, ``1.23.1``), respect
+    ``markings_suppressed``, and optionally emit ``1.18`` lane-turn arrows.
     White edge lines (``renderPriority=1``) and center/lane dividers
     (``renderPriority=2``) sit above base asphalt (``13..15``) per BeamNG 0.40's
     lower-on-top convention, and are trimmed back from junctions and crossing
@@ -1311,10 +1322,41 @@ def generate_lane_markings(
         crossing_margin_m: Clearance margin outside crossing carriageways.
         include_edge_lines: Emit ``line_left`` / ``line_right`` edge lines. Defaults
             to ``True`` on ``motorway``, ``trunk``, and ``primary`` roads.
+        segment_ir: Optional semantic segment IR driving GOST marking codes.
+        s_window_m: Optional ``(s0, s1)`` arc-length window on ``segment_ir``.
+        include_arrows: Emit GOST ``1.18`` lane-turn arrows from ``LaneSpec``.
+        include_bus_symbols: Emit GOST ``1.23.1`` bus symbols when ``is_bus_lane``.
+        has_start_junction_approach: Whether segment start hits a junction.
+        has_end_junction_approach: Whether segment end hits a junction.
 
     Returns:
         List of overlay DecalRoad scene objects.
     """
+    if segment_ir is not None:
+        from ivanovo2beam.roads.markings import generate_segment_gost_markings
+
+        return generate_segment_gost_markings(
+            segment_ir,
+            level_id,
+            points_3d,
+            parent_key=parent_key or f"way{road.osm_id}",
+            parent=parent,
+            max_segment_length_m=max_segment_length_m,
+            max_bbox_span_m=max_bbox_span_m,
+            carriageway_index=carriageway_index,
+            crossing_margin_m=crossing_margin_m,
+            ignored_ids=ignored_ids,
+            is_start_junction=is_start_junction,
+            is_end_junction=is_end_junction,
+            clip_distance_m=clip_distance_m,
+            s_window_m=s_window_m,
+            include_edge_lines=include_edge_lines,
+            include_arrows=include_arrows,
+            include_bus_symbols=include_bus_symbols,
+            has_start_junction_approach=has_start_junction_approach,
+            has_end_junction_approach=has_end_junction_approach,
+        )
+
     if not _should_generate_markings(road):
         return []
     if not math.isfinite(road.width_m) or road.width_m <= 0.0:
@@ -1358,7 +1400,7 @@ def generate_lane_markings(
     for k in range(1, num_lanes):
         offset = -road.width_m * 0.5 + k * lane_width
         is_center = (num_lanes >= 4) and (not road.oneway) and (k == num_lanes // 2)
-        material = "m_line_white" if is_center else "m_line_white_discontinue"
+        material = "m_line_white_double" if is_center else "m_line_white_discontinue"
         line_specs.append((f"{base_key}_mark_{k}", offset, material, CENTER_LINE_RENDER_PRIORITY))
 
     emit_edges = (road.highway in _MAJOR_MARKING_HIGHWAYS) if include_edge_lines is None else include_edge_lines
@@ -1988,12 +2030,16 @@ def add_network_to_scene(
     osm_data: object | None = None,
     projection: object | None = None,
     include_props: bool = True,
+    network_ir: RoadNetworkIR | None = None,
 ) -> dict[str, int]:
     """Add every road in a network to a level scene as layered DecalRoads.
 
     Exports base surfaces (with ``0 m`` fade at junctions/internal splits and
     ``2 m`` fade at true dead-ends), roadside grass-edge transition decals on
-    ground asphalt roads, and crossing-cut lane/edge markings.
+    ground asphalt roads, and crossing-cut lane/edge markings. When
+    ``network_ir`` (or ``osm_data`` + ``projection``) is provided, consumes
+    ``RoadNetworkIR`` for full GOST R 51256 / 52289 longitudinal, stop/yield,
+    crosswalk, island, arrow, and bus-lane markings.
 
     Args:
         tree: Scene to populate.
@@ -2001,6 +2047,11 @@ def add_network_to_scene(
         build: The built terrain, used to place decals on the graded surface.
         group_path: Group that should own the road objects.
         max_node_spacing_m: Maximum spacing between decal nodes.
+        level_dir: Optional level directory for props/materials.
+        osm_data: Optional OSM extract used for props and IR inference.
+        projection: Optional metric projection paired with ``osm_data``.
+        include_props: Whether to emit roadside props in the same call.
+        network_ir: Optional pre-built :class:`RoadNetworkIR`.
 
     Returns:
         Counts of exported, skipped and total nodes.
@@ -2154,9 +2205,28 @@ def add_network_to_scene(
 
     carriageway_index = build_carriageway_index(roads, points_by_osm_id=points_by_osm_id)
 
+    active_ir: RoadNetworkIR | None = network_ir
+    if (
+        active_ir is None
+        and osm_data is not None
+        and projection is not None
+        and hasattr(osm_data, "ways")
+        and hasattr(projection, "geo_to_world_array")
+    ):
+        from ivanovo2beam.roads.semantics import build_road_network_ir
+
+        elev_fn = (lambda xy: sample_points_z(xy, terrain_arg)) if terrain_arg is not None else None
+        active_ir = build_road_network_ir(
+            osm_data,  # type: ignore[arg-type]
+            projection,  # type: ignore[arg-type]
+            roads=roads,
+            elevation_sampler=elev_fn,
+        )
+
     for road, objs, is_start_junc, is_end_junc in exported_bases:
         emit_edges = _should_generate_edge_decals(road)
-        emit_marks = _should_generate_markings(road)
+        ir_segs = active_ir.segments_by_osm_way.get(road.osm_id, ()) if active_ir is not None else ()
+        emit_marks = bool(ir_segs) or _should_generate_markings(road)
         if not emit_edges and not emit_marks:
             continue
 
@@ -2191,21 +2261,92 @@ def add_network_to_scene(
                     if seg_idx == len(objs) - 1
                     else False
                 )
-                markings = generate_lane_markings(
-                    road,
-                    tree.level_id,
-                    obj_nodes,
-                    is_start_junction=seg_is_start,
-                    is_end_junction=seg_is_end,
-                    parent_key=base_k,
-                    parent=parent_name,
-                    carriageway_index=carriageway_index,
-                    ignored_ids=m_partners,
-                )
+                if ir_segs and active_ir is not None:
+                    from ivanovo2beam.roads.markings import match_segment_irs_for_piece
+
+                    matches = match_segment_irs_for_piece(obj_nodes, ir_segs)
+                    multi_ir = len(matches) > 1
+                    markings = []
+                    for m_idx, (seg_ir, piece_pts, s_win) in enumerate(matches):
+                        j_start = active_ir.get_junction(seg_ir.start_node_id)
+                        j_end = active_ir.get_junction(seg_ir.end_node_id)
+                        sub_key = f"{base_k}_s{m_idx}" if multi_ir else base_k
+                        markings.extend(
+                            generate_lane_markings(
+                                road,
+                                tree.level_id,
+                                piece_pts,
+                                is_start_junction=seg_is_start,
+                                is_end_junction=seg_is_end,
+                                parent_key=sub_key,
+                                parent=parent_name,
+                                carriageway_index=carriageway_index,
+                                ignored_ids=m_partners,
+                                segment_ir=seg_ir,
+                                s_window_m=s_win,
+                                include_arrows=True,
+                                include_bus_symbols=True,
+                                has_start_junction_approach=(j_start is not None and j_start.kind != "simple"),
+                                has_end_junction_approach=(j_end is not None and j_end.kind != "simple"),
+                            )
+                        )
+                else:
+                    markings = generate_lane_markings(
+                        road,
+                        tree.level_id,
+                        obj_nodes,
+                        is_start_junction=seg_is_start,
+                        is_end_junction=seg_is_end,
+                        parent_key=base_k,
+                        parent=parent_name,
+                        carriageway_index=carriageway_index,
+                        ignored_ids=m_partners,
+                    )
                 for mark_obj in markings:
                     tree.add_object(group_path, mark_obj)
                     exported += 1
                     nodes += len(mark_obj["nodes"])  # type: ignore[arg-type]
+
+    if active_ir is not None:
+        from ivanovo2beam.roads.markings import generate_junction_gost_markings
+
+        bridge_polylines: list[tuple[np.ndarray, float]] = [
+            (np.asarray(obj["nodes"], dtype=np.float64)[:, :3], road.half_width_m + 1.0)
+            for road, objs, _, _ in exported_bases
+            if road.bridge
+            for obj in objs
+        ]
+
+        def _ir_z_sampler(xy: np.ndarray) -> np.ndarray:
+            arr = np.asarray(xy, dtype=np.float64)
+            zs = (
+                sample_points_z(arr, terrain_arg)
+                if terrain_arg is not None
+                else np.zeros(arr.shape[0], dtype=np.float64)
+            )
+            if bridge_polylines:
+                for p_idx in range(arr.shape[0]):
+                    px, py = float(arr[p_idx, 0]), float(arr[p_idx, 1])
+                    for b_pts, tol_m in bridge_polylines:
+                        dists = np.hypot(b_pts[:, 0] - px, b_pts[:, 1] - py)
+                        best_i = int(np.argmin(dists))
+                        if float(dists[best_i]) <= tol_m:
+                            zs[p_idx] = float(b_pts[best_i, 2]) - _BRIDGE_DECAL_Z_OFFSET_M
+                            break
+            return zs
+
+        exported_osm_ids = {r.osm_id for r, _, _, _ in exported_bases}
+        junc_markings = generate_junction_gost_markings(
+            active_ir,
+            tree.level_id,
+            exported_osm_ids=exported_osm_ids,
+            z_sampler=_ir_z_sampler,
+            parent=parent_name,
+        )
+        for jm in junc_markings:
+            tree.add_object(group_path, jm)
+            exported += 1
+            nodes += len(jm["nodes"])  # type: ignore[arg-type]
 
     if include_props:
         from ivanovo2beam.roads.props import add_roadside_props_to_scene
