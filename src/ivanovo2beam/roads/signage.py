@@ -102,7 +102,7 @@ GOST_ATLAS_GUTTER_PX = 4
 GOST_P4_MATERIAL = "gost_p4_sign_atlas"
 
 P5_ATLAS_WIDTH = 2048
-P5_ATLAS_HEIGHT = 1024
+P5_ATLAS_HEIGHT = 2048
 P5_ATLAS_GUTTER_PX = 4
 MAX_P5_ATLAS_PAGES = 4
 P5_MATERIAL_PREFIX = "gost_p5_cyrillic_"
@@ -1264,6 +1264,82 @@ def _render_cyrillic_board_image(board: CyrillicBoardSpec, px_w: int, px_h: int)
     return img
 
 
+def _pack_boards_pass(
+    items: Sequence[CyrillicBoardSpec],
+    *,
+    atlas_width: int,
+    atlas_height: int,
+    gutter_px: int,
+    sw_x0: int,
+    sw_y0: int,
+    swatch_size: int,
+    sw_uv: tuple[float, float, float, float],
+    scale: float,
+    max_pages: int | None,
+) -> tuple[PackedCyrillicAtlasResult, bool]:
+    """Shelf-pack ``items`` at ``scale``; returns ``(result, overflowed)``."""
+    pages_imgs: list[Image.Image] = []
+    mat_names: list[str] = []
+    slots: dict[str, PackedBoardSlot] = {}
+
+    cur_page = 0
+    cur_img = Image.new("RGBA", (atlas_width, atlas_height), _COL_GALV)
+    cur_x = gutter_px
+    cur_y = gutter_px
+    shelf_h = 0
+
+    for b in items:
+        pw = max(32, int(round(b.px_width * scale)))
+        ph = max(24, int(round(b.px_height * scale)))
+        max_x_limit = atlas_width - gutter_px
+        if cur_y + ph >= sw_y0 - gutter_px:
+            max_x_limit = min(max_x_limit, sw_x0 - gutter_px)
+
+        if cur_x + pw > max_x_limit:
+            cur_x = gutter_px
+            cur_y += shelf_h + gutter_px
+            shelf_h = 0
+
+        if cur_y + ph > atlas_height - gutter_px:
+            pages_imgs.append(cur_img)
+            mat_names.append(f"{P5_MATERIAL_PREFIX}{cur_page}")
+            cur_page += 1
+            if max_pages is not None and cur_page >= max_pages:
+                return PackedCyrillicAtlasResult(pages=pages_imgs, material_names=mat_names, slots_by_key=slots), True
+            cur_img = Image.new("RGBA", (atlas_width, atlas_height), _COL_GALV)
+            cur_x = gutter_px
+            cur_y = gutter_px
+            shelf_h = 0
+
+        board_img = _render_cyrillic_board_image(b, pw, ph)
+        cur_img.paste(board_img, (cur_x, cur_y))
+        box = (cur_x, cur_y, cur_x + pw, cur_y + ph)
+        uv_rect = (
+            cur_x / atlas_width,
+            1.0 - (cur_y + ph) / atlas_height,
+            (cur_x + pw) / atlas_width,
+            1.0 - cur_y / atlas_height,
+        )
+        mat_name = f"{P5_MATERIAL_PREFIX}{cur_page}"
+        slots[b.content_key] = PackedBoardSlot(
+            board=b,
+            page_index=cur_page,
+            material_name=mat_name,
+            pixel_box=box,
+            uv_rect=uv_rect,
+            steel_uv_rect=sw_uv,
+        )
+        cur_x += pw + gutter_px
+        shelf_h = max(shelf_h, ph)
+
+    pages_imgs.append(cur_img)
+    mat_names.append(f"{P5_MATERIAL_PREFIX}{cur_page}")
+    for page_img in pages_imgs:
+        pdraw = ImageDraw.Draw(page_img)
+        pdraw.rectangle((sw_x0, sw_y0, sw_x0 + swatch_size, sw_y0 + swatch_size), fill=_COL_GALV)
+    return PackedCyrillicAtlasResult(pages=pages_imgs, material_names=mat_names, slots_by_key=slots), False
+
+
 def pack_cyrillic_boards(
     boards: Sequence[CyrillicBoardSpec],
     *,
@@ -1272,10 +1348,11 @@ def pack_cyrillic_boards(
     gutter_px: int = P5_ATLAS_GUTTER_PX,
     max_pages: int = MAX_P5_ATLAS_PAGES,
 ) -> PackedCyrillicAtlasResult:
-    """Shelf-pack unique P5 Cyrillic boards into ``<= max_pages`` ``2048x1024`` atlases.
+    """Shelf-pack unique P5 Cyrillic boards into ``2048x2048`` atlases without dropping boards.
 
-    Reserves a ``32x32`` galvanized swatch in the bottom-right corner of every
-    atlas page so P5 boards require zero extra materials for poles/backplates.
+    Steps down raster scale up to 4 times to fit inside ``max_pages`` material
+    slots, then spills onto additional atlas pages if a very large region
+    still exceeds ``max_pages`` so every referenced board gets a valid slot.
     """
     unique_by_key: dict[str, CyrillicBoardSpec] = {}
     for b in boards:
@@ -1296,78 +1373,38 @@ def pack_cyrillic_boards(
 
     items = sorted(unique_by_key.values(), key=lambda b: (-b.px_height, -b.px_width, b.content_key))
 
-    # Try scale=1.0, stepping down only if needed to fit within max_pages
     scale = 1.0
     for _ in range(4):
-        pages_imgs: list[Image.Image] = []
-        mat_names: list[str] = []
-        slots: dict[str, PackedBoardSlot] = {}
-        overflow = False
-
-        cur_page = 0
-        cur_img = Image.new("RGBA", (atlas_width, atlas_height), _COL_GALV)
-        cur_x = gutter_px
-        cur_y = gutter_px
-        shelf_h = 0
-
-        for b in items:
-            pw = max(32, int(round(b.px_width * scale)))
-            ph = max(24, int(round(b.px_height * scale)))
-            max_x_limit = atlas_width - gutter_px
-            if cur_y + ph >= sw_y0 - gutter_px:
-                max_x_limit = min(max_x_limit, sw_x0 - gutter_px)
-
-            if cur_x + pw > max_x_limit:
-                cur_x = gutter_px
-                cur_y += shelf_h + gutter_px
-                shelf_h = 0
-
-            if cur_y + ph > atlas_height - gutter_px:
-                pages_imgs.append(cur_img)
-                mat_names.append(f"{P5_MATERIAL_PREFIX}{cur_page}")
-                cur_page += 1
-                if cur_page >= max_pages:
-                    overflow = True
-                    break
-                cur_img = Image.new("RGBA", (atlas_width, atlas_height), _COL_GALV)
-                cur_x = gutter_px
-                cur_y = gutter_px
-                shelf_h = 0
-
-            board_img = _render_cyrillic_board_image(b, pw, ph)
-            cur_img.paste(board_img, (cur_x, cur_y))
-            box = (cur_x, cur_y, cur_x + pw, cur_y + ph)
-            uv_rect = (
-                cur_x / atlas_width,
-                1.0 - (cur_y + ph) / atlas_height,
-                (cur_x + pw) / atlas_width,
-                1.0 - cur_y / atlas_height,
-            )
-            mat_name = f"{P5_MATERIAL_PREFIX}{cur_page}"
-            slots[b.content_key] = PackedBoardSlot(
-                board=b,
-                page_index=cur_page,
-                material_name=mat_name,
-                pixel_box=box,
-                uv_rect=uv_rect,
-                steel_uv_rect=sw_uv,
-            )
-            cur_x += pw + gutter_px
-            shelf_h = max(shelf_h, ph)
-
+        result, overflow = _pack_boards_pass(
+            items,
+            atlas_width=atlas_width,
+            atlas_height=atlas_height,
+            gutter_px=gutter_px,
+            sw_x0=sw_x0,
+            sw_y0=sw_y0,
+            swatch_size=swatch_size,
+            sw_uv=sw_uv,
+            scale=scale,
+            max_pages=max_pages,
+        )
         if not overflow:
-            pages_imgs.append(cur_img)
-            mat_names.append(f"{P5_MATERIAL_PREFIX}{cur_page}")
-            # Stamp clean galvanized swatch into bottom-right corner of every page
-            for page_img in pages_imgs:
-                pdraw = ImageDraw.Draw(page_img)
-                pdraw.rectangle((sw_x0, sw_y0, sw_x0 + swatch_size, sw_y0 + swatch_size), fill=_COL_GALV)
-            return PackedCyrillicAtlasResult(pages=pages_imgs, material_names=mat_names, slots_by_key=slots)
-
+            return result
         scale *= 0.78
 
-    # Unreachable for reasonable counts; return best packed prefix
-    return PackedCyrillicAtlasResult(pages=pages_imgs, material_names=mat_names, slots_by_key=slots)
+    # Never drop boards on dense corridor builds: spill onto extra pages at crisp ~0.78x scale.
+    result, _ = _pack_boards_pass(
+        items,
+        atlas_width=atlas_width,
+        atlas_height=atlas_height,
+        gutter_px=gutter_px,
+        sw_x0=sw_x0,
+        sw_y0=sw_y0,
+        swatch_size=swatch_size,
+        sw_uv=sw_uv,
+        scale=0.78,
+        max_pages=None,
+    )
+    return result
 
 
 def emit_p5_cyrillic_atlases(

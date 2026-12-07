@@ -292,6 +292,25 @@ class TestCyrillicP5AtlasPacking:
         sample_dae = next(iter(dae_paths.values()))
         assert _count_colmesh_tris(sample_dae) <= 24
 
+    def test_pack_cyrillic_boards_never_drops_on_page_overflow(self) -> None:
+        from ivanovo2beam.roads.signage import CyrillicBoardSpec
+
+        boards = [
+            CyrillicBoardSpec(
+                board_id=f"b_{i}",
+                gost_code="6.10.1",
+                lines=(f"Населённый пункт {i}",),
+                width_m=2.0,
+                height_m=0.8,
+                px_width=320,
+                px_height=140,
+            )
+            for i in range(60)
+        ]
+        packed = pack_cyrillic_boards(boards, atlas_width=512, atlas_height=512, max_pages=1)
+        assert len(packed.slots_by_key) == 60
+        assert len(packed.pages) >= 2
+
 
 class TestDijkstraAndZeroHallucination:
     def test_dijkstra_distances_and_unnamed_road_zero_hallucination(self) -> None:
