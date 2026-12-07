@@ -1291,11 +1291,12 @@ class TestGoldenSectorRoadOverhaul:
             is_start_junction=False,
             is_end_junction=False,
         )
-        assert len(marks) == 3
+        # 60 m bridge splits each of the 3 marking lines under the 45 m bridge-marking cap
+        assert len(marks) == 6
         for m in marks:
             assert m["overObjects"] is True
             assert m["decalBias"] == pytest.approx(0.005)
-            assert len(m["nodes"]) >= 25
+            assert 2 <= len(m["nodes"]) <= 26
             for a, b in itertools.pairwise(m["nodes"]):
                 step = math.hypot(b[0] - a[0], b[1] - a[1])
                 assert 0.5 <= step <= 2.05

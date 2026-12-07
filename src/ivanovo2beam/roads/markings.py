@@ -46,6 +46,7 @@ __all__ = [
     "CENTER_LINE_RENDER_PRIORITY",
     "DECAL_ROAD_DETAIL",
     "EDGE_LINE_RENDER_PRIORITY",
+    "MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M",
     "MAX_BRIDGE_SEGMENT_LENGTH_M",
     "MAX_SEGMENT_BBOX_SPAN_M",
     "MAX_SEGMENT_LENGTH_M",
@@ -70,6 +71,9 @@ TRANSVERSE_MARKING_RENDER_PRIORITY = 3
 
 MAX_SEGMENT_LENGTH_M = 1500.0
 MAX_BRIDGE_SEGMENT_LENGTH_M = 120.0
+# Narrow 0.15 m bridge markings overflow BeamNG SceneStaticDecalRoadManager batches around 61 nodes;
+# capping marking spans at 45 m (<= 24 nodes at 2 m step) keeps batches compact while base decks stay 120 m.
+MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M = 45.0
 MAX_SEGMENT_BBOX_SPAN_M = 800.0
 DECAL_ROAD_DETAIL = 0.5
 BRIDGE_DECAL_Z_OFFSET_M = 0.50
@@ -492,8 +496,16 @@ def generate_segment_gost_markings(
     z_delta = 0.0 if segment_ir.bridge else 0.01
     is_link_road = segment_ir.highway.endswith("_link")
     skip_minor = segment_ir.highway not in _MINOR_UNCUT_HIGHWAYS
-    eff_seg_len = min(max_segment_length_m, MAX_BRIDGE_SEGMENT_LENGTH_M) if segment_ir.bridge else max_segment_length_m
-    eff_bbox_span = min(max_bbox_span_m, MAX_BRIDGE_SEGMENT_LENGTH_M) if segment_ir.bridge else max_bbox_span_m
+    eff_seg_len = (
+        min(max_segment_length_m, MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M)
+        if segment_ir.bridge
+        else max_segment_length_m
+    )
+    eff_bbox_span = (
+        min(max_bbox_span_m, MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M)
+        if segment_ir.bridge
+        else max_bbox_span_m
+    )
     base_key = parent_key or segment_ir.segment_id
 
     long_zones = [

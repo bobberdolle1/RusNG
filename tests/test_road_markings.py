@@ -14,6 +14,7 @@ from ivanovo2beam.roads._raster import Image
 from ivanovo2beam.beamng.level import SceneTree
 from ivanovo2beam.osm.types import OsmData, OsmWay
 from ivanovo2beam.roads.build import (
+    MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M,
     MAX_BRIDGE_SEGMENT_LENGTH_M,
     MAX_SEGMENT_BBOX_SPAN_M,
     add_network_to_scene,
@@ -749,3 +750,32 @@ class TestTransverseAndJunctionMarkings:
         jm = generate_junction_gost_markings(ir, "test_level", exported_osm_ids={101})
         assert {o["material"] for o in jm} == {"m_marking_stopline", "m_marking_zebra_bicolour"}
         assert generate_junction_gost_markings(ir, "test_level", exported_osm_ids={102}) == []
+
+    def test_bridge_markings_split_under_45m_cap(self):
+        pts_xy = np.column_stack((np.linspace(0.0, 260.0, 27), np.zeros(27)))
+        pts_3d = np.column_stack((pts_xy, np.full(27, 130.0)))
+        road = _make_road(501, pts_xy, highway="primary", bridge=True, layer=1, lanes=4, width_m=13.84)
+        seg_ir = _make_seg_ir(
+            "way501",
+            501,
+            pts_xy,
+            lanes_forward=2,
+            lanes_backward=2,
+            width_m=13.84,
+            bridge=True,
+            marking_zones=(
+                MarkingZone(0.0, 260.0, "1.3", "center"),
+                MarkingZone(0.0, 260.0, "1.2", "left_edge"),
+                MarkingZone(0.0, 260.0, "1.2", "right_edge"),
+            ),
+        )
+
+        gost_decal_objs = generate_segment_gost_markings(seg_ir, "test_level", points_3d=pts_3d)
+        legacy_decal_objs = generate_lane_markings(road, "test_level", points_3d=pts_3d)
+        assert gost_decal_objs and legacy_decal_objs
+        for obj in [*gost_decal_objs, *legacy_decal_objs]:
+            nodes = np.asarray(obj["nodes"], dtype=np.float64)[:, :2]
+            diffs = np.diff(nodes, axis=0)
+            arc_len = float(np.sum(np.hypot(diffs[:, 0], diffs[:, 1])))
+            assert arc_len <= MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M + 1.0
+            assert len(nodes) <= 26

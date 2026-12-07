@@ -75,6 +75,10 @@ MAX_SEGMENT_LENGTH_M = 1500.0
 #: so 16-bit index batches on dense 2 m bridge splines stay compact and never overflow.
 MAX_BRIDGE_SEGMENT_LENGTH_M = 120.0
 
+#: Narrow 0.15 m bridge markings overflow BeamNG SceneStaticDecalRoadManager batches around 61 nodes;
+#: capping marking spans at 45 m (<= 24 nodes at 2 m step) keeps batches compact while base decks stay 120 m.
+MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M = 45.0
+
 #: Drape height (m) added to overObjects=True bridge DecalRoads so downward
 #: projection cleanly hits the bridge deck mesh instead of slipping under/below.
 _BRIDGE_DECAL_Z_OFFSET_M = 0.50
@@ -1414,8 +1418,8 @@ def generate_lane_markings(
     z_delta = 0.0 if road.bridge else 0.01
     is_link_road = road.highway.endswith("_link")
     skip_minor = road.highway not in _MINOR_UNCUT_HIGHWAYS
-    eff_seg_len = min(max_segment_length_m, MAX_BRIDGE_SEGMENT_LENGTH_M) if road.bridge else max_segment_length_m
-    eff_bbox_span = min(max_bbox_span_m, MAX_BRIDGE_SEGMENT_LENGTH_M) if road.bridge else max_bbox_span_m
+    eff_seg_len = min(max_segment_length_m, MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M) if road.bridge else max_segment_length_m
+    eff_bbox_span = min(max_bbox_span_m, MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M) if road.bridge else max_bbox_span_m
     markings: list[dict[str, object]] = []
     for key_prefix, offset, material, priority in line_specs:
         raw_line = np.column_stack(
