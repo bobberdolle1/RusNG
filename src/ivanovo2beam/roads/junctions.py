@@ -47,9 +47,9 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 import numpy as np
-from PIL import Image, ImageDraw
 
 from ivanovo2beam.beamng.level import stable_uuid
+from ivanovo2beam.roads._raster import Image, ImageDraw
 from ivanovo2beam.roads.props import yaw_to_rot_matrix
 from ivanovo2beam.roads.semantics import (
     BusBayAnchorIR,
@@ -1604,6 +1604,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             "version": 1.5,
         }
 
+    sig_tex_root = f"/levels/{level_id}/{SIGNAL_SHAPES_REL_DIR}"
     doc: dict[str, Any] = {
         MAT_SIGNAL_HOUSING: _pbr(
             MAT_SIGNAL_HOUSING, base_color=[0.11, 0.11, 0.12, 1.0], metallic=0.10, roughness=0.68
@@ -1620,7 +1621,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             metallic=0.0,
             roughness=0.22,
             emissive_factor=[1.0, 0.15, 0.15],
-            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_lens_red.color.png",
+            color_map=f"{sig_tex_root}/rusng_lens_red.color.png",
             emissive_nits=5000,
         ),
         MAT_SIGNAL_YELLOW: _pbr(
@@ -1629,7 +1630,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             metallic=0.0,
             roughness=0.22,
             emissive_factor=[1.0, 0.78, 0.10],
-            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_lens_yellow.color.png",
+            color_map=f"{sig_tex_root}/rusng_lens_yellow.color.png",
             emissive_nits=5000,
         ),
         MAT_SIGNAL_GREEN: _pbr(
@@ -1638,7 +1639,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             metallic=0.0,
             roughness=0.22,
             emissive_factor=[0.12, 1.0, 0.42],
-            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_lens_green.color.png",
+            color_map=f"{sig_tex_root}/rusng_lens_green.color.png",
             emissive_nits=5000,
         ),
         MAT_SIGNAL_ARROW_LEFT: _pbr(
@@ -1647,7 +1648,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             metallic=0.0,
             roughness=0.22,
             emissive_factor=[0.12, 1.0, 0.42],
-            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_arrow_left.color.png",
+            color_map=f"{sig_tex_root}/rusng_arrow_left.color.png",
             emissive_nits=5000,
         ),
         MAT_SIGNAL_ARROW_RIGHT: _pbr(
@@ -1656,7 +1657,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             metallic=0.0,
             roughness=0.22,
             emissive_factor=[0.12, 1.0, 0.42],
-            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_arrow_right.color.png",
+            color_map=f"{sig_tex_root}/rusng_arrow_right.color.png",
             emissive_nits=5000,
         ),
         MAT_SIGNAL_PED_RED: _pbr(
@@ -1665,7 +1666,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             metallic=0.0,
             roughness=0.25,
             emissive_factor=[1.0, 0.15, 0.15],
-            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_ped_red.color.png",
+            color_map=f"{sig_tex_root}/rusng_ped_red.color.png",
             emissive_nits=4000,
         ),
         MAT_SIGNAL_PED_GREEN: _pbr(
@@ -1674,7 +1675,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             metallic=0.0,
             roughness=0.25,
             emissive_factor=[0.12, 1.0, 0.42],
-            color_map=f"/{SIGNAL_SHAPES_REL_DIR}/rusng_ped_green.color.png",
+            color_map=f"{sig_tex_root}/rusng_ped_green.color.png",
             emissive_nits=4000,
         ),
     }
@@ -2163,11 +2164,12 @@ def place_traffic_signals(
 
     def _shape_path(sig_type: str, mount_style: str) -> str:
         if (sig_type, mount_style) in assets:
-            return assets[(sig_type, mount_style)].rel_shape_path
+            rel = assets[(sig_type, mount_style)].rel_shape_path
+            return rel if rel.startswith(f"/levels/{level_id}/") else f"/levels/{level_id}{rel}"
         for st, ms, fname in _SUPPORTED_SIGNAL_ASSETS:
             if st == sig_type and ms == mount_style:
-                return f"/{SIGNAL_SHAPES_REL_DIR}/{fname}"
-        return f"/{SIGNAL_SHAPES_REL_DIR}/t1_post.dae"
+                return f"/levels/{level_id}/{SIGNAL_SHAPES_REL_DIR}/{fname}"
+        return f"/levels/{level_id}/{SIGNAL_SHAPES_REL_DIR}/t1_post.dae"
 
     for model in models:
         if not model.signalized:

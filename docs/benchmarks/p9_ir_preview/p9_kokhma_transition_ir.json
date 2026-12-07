@@ -1,0 +1,4218 @@
+{
+  "polygon_id": "p9_kokhma_transition",
+  "label": "P9-4: Kokhma Urban-to-Rural Threshold (5.23.1 / 5.24.1)",
+  "category": "settlement_speed_transition",
+  "bounds_xy": [
+    8750.0,
+    -9150.0,
+    9400.0,
+    -8600.0
+  ],
+  "focus_xy": [
+    9018.4,
+    -8847.1
+  ],
+  "road_xy": [
+    8850.3,
+    -8752.1
+  ],
+  "osm_way_ids": [
+    183586213,
+    1433152669,
+    1433223710,
+    1433152677,
+    1433152674,
+    1433152673,
+    438283442
+  ],
+  "osm_node_ids": [
+    12757724624,
+    12757724625,
+    12757724626,
+    12757724627,
+    12757724628,
+    13172605233,
+    13172605234,
+    13172605235
+  ],
+  "osm_relation_ids": [],
+  "features_expected": [
+    "city_limit_5_23_5_24",
+    "speed_transition_50_70_90",
+    "signalized_crosswalk",
+    "bus_stops"
+  ],
+  "counts": {
+    "segments": 46,
+    "junctions": 21,
+    "crosswalks": 4,
+    "bus_stops": 6,
+    "signs_and_signals": 3,
+    "built_road_props": 24,
+    "built_decal_markings": 18
+  },
+  "segments": [
+    {
+      "segment_id": "way98706827#3",
+      "osm_way_id": 98706827,
+      "highway": "primary",
+      "role": "arterial",
+      "width_m": 4.5,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": true,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 70.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9947.89,
+          -9337.18
+        ],
+        [
+          9386.89,
+          -9039.43
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 635.1182293517924,
+          "center_marking": "none",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 635.1182293517924,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 635.1182293517924,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        }
+      ]
+    },
+    {
+      "segment_id": "way98706827#4",
+      "osm_way_id": 98706827,
+      "highway": "primary",
+      "role": "ramp",
+      "width_m": 4.5,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": true,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 70.0,
+      "in_settlement": false,
+      "points_xy": [
+        [
+          9386.89,
+          -9039.43
+        ],
+        [
+          9246.71,
+          -8965.02
+        ],
+        [
+          9234.46,
+          -8958.51
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 172.57692634182774,
+          "center_marking": "none",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 172.57692634182774,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 172.57692634182774,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        }
+      ]
+    },
+    {
+      "segment_id": "way113688002#0",
+      "osm_way_id": 113688002,
+      "highway": "unclassified",
+      "role": "unpaved",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": false,
+      "speed_limit_kph": 60.0,
+      "in_settlement": false,
+      "points_xy": [
+        [
+          9234.46,
+          -8958.51
+        ],
+        [
+          9232.73,
+          -8962.13
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 4.010809347169941,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way113688002#1",
+      "osm_way_id": 113688002,
+      "highway": "unclassified",
+      "role": "unpaved",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": false,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9232.73,
+          -8962.13
+        ],
+        [
+          9215.34,
+          -9002.41
+        ],
+        [
+          9162.65,
+          -9191.56
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 240.22937258759282,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way183586205#5",
+      "osm_way_id": 183586205,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9140.9,
+          -8561.64
+        ],
+        [
+          9194.5,
+          -8586.54
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.698,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.698,
+          "s1_m": 39.397,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 39.397,
+          "s1_m": 59.095,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.698,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.698,
+          "s1_m": 39.397,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 39.397,
+          "s1_m": 59.095,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way183586205#6",
+      "osm_way_id": 183586205,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9194.5,
+          -8586.54
+        ],
+        [
+          9277.54,
+          -8625.12
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.278,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.278,
+          "s1_m": 67.474,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 67.474,
+          "s1_m": 91.572,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.278,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.278,
+          "s1_m": 67.474,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 67.474,
+          "s1_m": 91.572,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way183586213#0",
+      "osm_way_id": 183586213,
+      "highway": "primary",
+      "role": "arterial",
+      "width_m": 10.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 50.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8856.31,
+          -8756.22
+        ],
+        [
+          8850.34,
+          -8752.12
+        ],
+        [
+          8848.08,
+          -8750.58
+        ],
+        [
+          8841.56,
+          -8746.1
+        ],
+        [
+          8786.83,
+          -8708.58
+        ],
+        [
+          8690.75,
+          -8644.7
+        ],
+        [
+          8615.81,
+          -8603.26
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.673,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.673,
+          "s1_m": 34.428,
+          "center_marking": "1.11",
+          "allow_forward": true,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 34.428,
+          "s1_m": 83.611,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 83.611,
+          "s1_m": 216.405,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 216.405,
+          "s1_m": 265.588,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 265.588,
+          "s1_m": 285.262,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 285.2615590751432,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 285.2615590751432,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.673,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.673,
+          "s1_m": 34.428,
+          "gost_code": "1.11",
+          "placement": "center"
+        },
+        {
+          "s0_m": 34.428,
+          "s1_m": 83.611,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 83.611,
+          "s1_m": 216.405,
+          "gost_code": "1.5",
+          "placement": "center"
+        },
+        {
+          "s0_m": 216.405,
+          "s1_m": 265.588,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 265.588,
+          "s1_m": 285.262,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390809",
+      "osm_way_id": 274390809,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9194.5,
+          -8586.54
+        ],
+        [
+          9250.7,
+          -8480.41
+        ],
+        [
+          9254.84,
+          -8476.96
+        ],
+        [
+          9262.35,
+          -8478.1
+        ],
+        [
+          9264.99,
+          -8473.93
+        ],
+        [
+          9280.98,
+          -8431.13
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.859,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.859,
+          "s1_m": 99.297,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 99.297,
+          "s1_m": 163.841,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 163.841,
+          "s1_m": 183.7,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.859,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.859,
+          "s1_m": 99.297,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 99.297,
+          "s1_m": 163.841,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 163.841,
+          "s1_m": 183.7,
+          "gost_code": "1.6",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390816",
+      "osm_way_id": 274390816,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9140.9,
+          -8561.64
+        ],
+        [
+          9050.48,
+          -8720.61
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.772,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.772,
+          "s1_m": 69.2,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 69.2,
+          "s1_m": 182.886,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.772,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.772,
+          "s1_m": 69.2,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 69.2,
+          "s1_m": 182.886,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390819#0",
+      "osm_way_id": 274390819,
+      "highway": "tertiary",
+      "role": "urban_street",
+      "width_m": 8.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8856.31,
+          -8756.22
+        ],
+        [
+          8875.55,
+          -8721.86
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 39.376,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 39.376,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390819#1",
+      "osm_way_id": 274390819,
+      "highway": "tertiary",
+      "role": "urban_street",
+      "width_m": 8.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8875.55,
+          -8721.86
+        ],
+        [
+          8912.04,
+          -8656.67
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.923,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.923,
+          "s1_m": 54.789,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 54.789,
+          "s1_m": 74.712,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.923,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.923,
+          "s1_m": 54.789,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 54.789,
+          "s1_m": 74.712,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390819#2",
+      "osm_way_id": 274390819,
+      "highway": "tertiary",
+      "role": "urban_street",
+      "width_m": 8.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8912.04,
+          -8656.67
+        ],
+        [
+          8961.16,
+          -8561.63
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.451,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.451,
+          "s1_m": 87.529,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 87.529,
+          "s1_m": 106.98,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.451,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.451,
+          "s1_m": 87.529,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 87.529,
+          "s1_m": 106.98,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390825#0",
+      "osm_way_id": 274390825,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8912.04,
+          -8656.67
+        ],
+        [
+          8678.14,
+          -8506.97
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.836,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.836,
+          "s1_m": 69.427,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 69.427,
+          "s1_m": 208.281,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 208.281,
+          "s1_m": 257.872,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 257.872,
+          "s1_m": 277.708,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.836,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.836,
+          "s1_m": 69.427,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 69.427,
+          "s1_m": 208.281,
+          "gost_code": "1.5",
+          "placement": "center"
+        },
+        {
+          "s0_m": 208.281,
+          "s1_m": 257.872,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 257.872,
+          "s1_m": 277.708,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390829#1",
+      "osm_way_id": 274390829,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8693.6,
+          -9487.96
+        ],
+        [
+          8694.45,
+          -9475.18
+        ],
+        [
+          8687.32,
+          -9420.85
+        ],
+        [
+          8684.06,
+          -9392.41
+        ],
+        [
+          8684.42,
+          -9375.58
+        ],
+        [
+          8686.78,
+          -9361.95
+        ],
+        [
+          8693.97,
+          -9338.64
+        ],
+        [
+          8700.9,
+          -9302.77
+        ],
+        [
+          8710.53,
+          -9275.79
+        ],
+        [
+          8712.43,
+          -9264.82
+        ],
+        [
+          8712.97,
+          -9248.89
+        ],
+        [
+          8720.81,
+          -9221.75
+        ],
+        [
+          8724.97,
+          -9202.75
+        ],
+        [
+          8727.09,
+          -9186.45
+        ],
+        [
+          8738.18,
+          -9146.27
+        ],
+        [
+          8754.36,
+          -9097.01
+        ],
+        [
+          8763.81,
+          -9064.75
+        ],
+        [
+          8771.56,
+          -9030.27
+        ],
+        [
+          8782.5,
+          -9001.9
+        ],
+        [
+          8793.61,
+          -8962.76
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.863,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.863,
+          "s1_m": 69.519,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 69.519,
+          "s1_m": 541.254,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.863,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.863,
+          "s1_m": 69.519,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 69.519,
+          "s1_m": 541.254,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390831#1",
+      "osm_way_id": 274390831,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8953.38,
+          -9348.01
+        ],
+        [
+          8945.61,
+          -9349.66
+        ],
+        [
+          8939.49,
+          -9349.49
+        ],
+        [
+          8914.54,
+          -9339.04
+        ],
+        [
+          8877.73,
+          -9321.98
+        ],
+        [
+          8865.07,
+          -9309.34
+        ],
+        [
+          8866.0,
+          -9293.66
+        ],
+        [
+          8878.41,
+          -9239.16
+        ],
+        [
+          8904.13,
+          -9188.73
+        ],
+        [
+          8909.38,
+          -9182.13
+        ],
+        [
+          8925.58,
+          -9171.35
+        ],
+        [
+          8946.1,
+          -9145.17
+        ],
+        [
+          8951.38,
+          -9138.07
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 297.8087863780711,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way274390843",
+      "osm_way_id": 274390843,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9002.85,
+          -9144.31
+        ],
+        [
+          9000.16,
+          -9153.05
+        ],
+        [
+          8989.57,
+          -9187.73
+        ],
+        [
+          8983.01,
+          -9210.89
+        ],
+        [
+          8991.0,
+          -9251.58
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 110.94739013340732,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way274390852#0",
+      "osm_way_id": 274390852,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9162.65,
+          -9191.56
+        ],
+        [
+          9064.68,
+          -9162.14
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.485,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.485,
+          "s1_m": 82.813,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 82.813,
+          "s1_m": 102.299,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.485,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.485,
+          "s1_m": 82.813,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 82.813,
+          "s1_m": 102.299,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390852#1",
+      "osm_way_id": 274390852,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9064.68,
+          -9162.14
+        ],
+        [
+          9019.31,
+          -9149.06
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 18.887,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 18.887,
+          "s1_m": 28.33,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 28.33,
+          "s1_m": 47.216,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 18.887,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 18.887,
+          "s1_m": 28.33,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 28.33,
+          "s1_m": 47.216,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390852#2",
+      "osm_way_id": 274390852,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9019.31,
+          -9149.06
+        ],
+        [
+          9002.85,
+          -9144.31
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 17.128,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 17.128,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390852#3",
+      "osm_way_id": 274390852,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9002.85,
+          -9144.31
+        ],
+        [
+          8974.59,
+          -9137.71
+        ],
+        [
+          8966.77,
+          -9137.17
+        ],
+        [
+          8951.38,
+          -9138.07
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.008,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.008,
+          "s1_m": 33.264,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 33.264,
+          "s1_m": 52.272,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.008,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.008,
+          "s1_m": 33.264,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 33.264,
+          "s1_m": 52.272,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390852#4",
+      "osm_way_id": 274390852,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8951.38,
+          -9138.07
+        ],
+        [
+          8935.83,
+          -9139.28
+        ],
+        [
+          8913.03,
+          -9137.99
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 38.439,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 38.439,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390852#5",
+      "osm_way_id": 274390852,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8913.03,
+          -9137.99
+        ],
+        [
+          8902.92,
+          -9139.2
+        ],
+        [
+          8894.8,
+          -9140.78
+        ],
+        [
+          8884.03,
+          -9155.16
+        ],
+        [
+          8877.69,
+          -9163.1
+        ],
+        [
+          8864.87,
+          -9173.04
+        ],
+        [
+          8853.03,
+          -9185.61
+        ],
+        [
+          8831.43,
+          -9198.8
+        ],
+        [
+          8826.17,
+          -9204.92
+        ],
+        [
+          8821.92,
+          -9213.57
+        ],
+        [
+          8819.5,
+          -9225.04
+        ],
+        [
+          8809.52,
+          -9293.78
+        ],
+        [
+          8796.8,
+          -9362.1
+        ],
+        [
+          8789.97,
+          -9399.37
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.787,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.787,
+          "s1_m": 148.405,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 148.405,
+          "s1_m": 197.873,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 197.873,
+          "s1_m": 242.395,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 242.395,
+          "s1_m": 291.863,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 291.863,
+          "s1_m": 311.65,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.787,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.787,
+          "s1_m": 148.405,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 148.405,
+          "s1_m": 197.873,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 197.873,
+          "s1_m": 242.395,
+          "gost_code": "1.5",
+          "placement": "center"
+        },
+        {
+          "s0_m": 242.395,
+          "s1_m": 291.863,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 291.863,
+          "s1_m": 311.65,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390857",
+      "osm_way_id": 274390857,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8913.03,
+          -9137.99
+        ],
+        [
+          8894.95,
+          -9122.4
+        ],
+        [
+          8883.87,
+          -9114.44
+        ],
+        [
+          8878.0,
+          -9106.36
+        ],
+        [
+          8880.23,
+          -9093.87
+        ],
+        [
+          8893.15,
+          -9067.91
+        ],
+        [
+          8890.48,
+          -9061.24
+        ],
+        [
+          8884.35,
+          -9057.87
+        ],
+        [
+          8871.04,
+          -9053.88
+        ],
+        [
+          8867.61,
+          -9054.05
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 120.6993513259132,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way274390864#0",
+      "osm_way_id": 274390864,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8944.21,
+          -8809.74
+        ],
+        [
+          8940.09,
+          -8824.57
+        ],
+        [
+          8942.43,
+          -8831.71
+        ],
+        [
+          8963.99,
+          -8845.26
+        ],
+        [
+          8977.45,
+          -8860.65
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.661,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.661,
+          "s1_m": 49.153,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 49.153,
+          "s1_m": 68.814,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.661,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.661,
+          "s1_m": 49.153,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 49.153,
+          "s1_m": 68.814,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way274390864#1",
+      "osm_way_id": 274390864,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8977.45,
+          -8860.65
+        ],
+        [
+          8955.28,
+          -8905.76
+        ],
+        [
+          8943.34,
+          -8921.26
+        ],
+        [
+          8933.1,
+          -8941.61
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.497,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.497,
+          "s1_m": 68.24,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 68.24,
+          "s1_m": 92.612,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.497,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.497,
+          "s1_m": 68.24,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 68.24,
+          "s1_m": 92.612,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way438283442#0",
+      "osm_way_id": 438283442,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 4.25,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": true,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9232.73,
+          -8962.13
+        ],
+        [
+          9245.48,
+          -8998.01
+        ],
+        [
+          9266.23,
+          -9025.71
+        ],
+        [
+          9266.24,
+          -9046.42
+        ],
+        [
+          9294.18,
+          -9061.88
+        ],
+        [
+          9334.85,
+          -9061.22
+        ],
+        [
+          9369.31,
+          -9053.38
+        ],
+        [
+          9384.92,
+          -9042.92
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 220.13837722506767,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way438283442#1",
+      "osm_way_id": 438283442,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 4.25,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": true,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 90.0,
+      "in_settlement": false,
+      "points_xy": [
+        [
+          9384.92,
+          -9042.92
+        ],
+        [
+          9386.89,
+          -9039.43
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 4.0049264799045705,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way448618058",
+      "osm_way_id": 448618058,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8933.1,
+          -8941.61
+        ],
+        [
+          8954.47,
+          -8953.57
+        ],
+        [
+          9107.86,
+          -9032.05
+        ],
+        [
+          9113.93,
+          -9038.4
+        ],
+        [
+          9115.87,
+          -9047.1
+        ],
+        [
+          9097.45,
+          -9106.87
+        ],
+        [
+          9064.68,
+          -9162.14
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 341.2894453864883,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way654760429",
+      "osm_way_id": 654760429,
+      "highway": "track",
+      "role": "unpaved",
+      "width_m": 3.5,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": false,
+      "bridge": false,
+      "paved": false,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9277.54,
+          -8625.12
+        ],
+        [
+          9296.68,
+          -8625.69
+        ],
+        [
+          9315.82,
+          -8609.21
+        ],
+        [
+          9359.73,
+          -8629.79
+        ],
+        [
+          9429.17,
+          -8700.53
+        ],
+        [
+          9452.82,
+          -8722.99
+        ],
+        [
+          9489.97,
+          -8735.71
+        ],
+        [
+          9652.09,
+          -8752.48
+        ],
+        [
+          9669.72,
+          -8749.1
+        ],
+        [
+          9859.98,
+          -8785.34
+        ],
+        [
+          10156.83,
+          -8846.21
+        ],
+        [
+          10202.24,
+          -8846.18
+        ],
+        [
+          10235.25,
+          -8833.8
+        ],
+        [
+          10328.26,
+          -8751.73
+        ],
+        [
+          10463.64,
+          -8634.44
+        ],
+        [
+          10493.64,
+          -8620.18
+        ],
+        [
+          10501.05,
+          -8623.2
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 1366.6018812646355,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way975018590#0",
+      "osm_way_id": 975018590,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8875.55,
+          -8721.86
+        ],
+        [
+          8638.29,
+          -8570.09
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.765,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.765,
+          "s1_m": 69.178,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 69.178,
+          "s1_m": 212.475,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 212.475,
+          "s1_m": 261.888,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 261.888,
+          "s1_m": 281.654,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.765,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.765,
+          "s1_m": 69.178,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 69.178,
+          "s1_m": 212.475,
+          "gost_code": "1.5",
+          "placement": "center"
+        },
+        {
+          "s0_m": 212.475,
+          "s1_m": 261.888,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 261.888,
+          "s1_m": 281.654,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433152669#0",
+      "osm_way_id": 1433152669,
+      "highway": "primary",
+      "role": "arterial",
+      "width_m": 10.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 50.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9025.49,
+          -8850.72
+        ],
+        [
+          9018.37,
+          -8847.13
+        ],
+        [
+          9008.2,
+          -8842.0
+        ],
+        [
+          8944.21,
+          -8809.74
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.164,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.164,
+          "s1_m": 23.956,
+          "center_marking": "1.11",
+          "allow_forward": true,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 23.956,
+          "s1_m": 71.867,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 71.867,
+          "s1_m": 91.031,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 91.03109960662482,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 91.03109960662482,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.164,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.164,
+          "s1_m": 23.956,
+          "gost_code": "1.11",
+          "placement": "center"
+        },
+        {
+          "s0_m": 23.956,
+          "s1_m": 71.867,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 71.867,
+          "s1_m": 91.031,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433152669#1",
+      "osm_way_id": 1433152669,
+      "highway": "primary",
+      "role": "arterial",
+      "width_m": 10.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 50.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8944.21,
+          -8809.74
+        ],
+        [
+          8909.92,
+          -8790.69
+        ],
+        [
+          8893.23,
+          -8780.82
+        ],
+        [
+          8856.31,
+          -8756.22
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.615,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        },
+        {
+          "s0_m": 19.615,
+          "s1_m": 83.365,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 83.365,
+          "s1_m": 102.981,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 102.98056173304283,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 102.98056173304283,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 19.615,
+          "gost_code": "1.1",
+          "placement": "center"
+        },
+        {
+          "s0_m": 19.615,
+          "s1_m": 83.365,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 83.365,
+          "s1_m": 102.981,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433152673#0",
+      "osm_way_id": 1433152673,
+      "highway": "primary",
+      "role": "ramp",
+      "width_m": 4.5,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": true,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 70.0,
+      "in_settlement": false,
+      "points_xy": [
+        [
+          9232.73,
+          -8962.13
+        ],
+        [
+          9384.92,
+          -9042.92
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 172.29923384119525,
+          "center_marking": "none",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 172.29923384119525,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 172.29923384119525,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433152673#1",
+      "osm_way_id": 1433152673,
+      "highway": "primary",
+      "role": "arterial",
+      "width_m": 4.5,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": true,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 70.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9384.92,
+          -9042.92
+        ],
+        [
+          9855.67,
+          -9292.78
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 532.9545479404609,
+          "center_marking": "none",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 532.9545479404609,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 532.9545479404609,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433152674",
+      "osm_way_id": 1433152674,
+      "highway": "primary",
+      "role": "ramp",
+      "width_m": 4.5,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": true,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 50.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9057.01,
+          -8866.61
+        ],
+        [
+          9065.74,
+          -8873.47
+        ],
+        [
+          9130.04,
+          -8907.61
+        ],
+        [
+          9232.73,
+          -8962.13
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 200.17343661982042,
+          "center_marking": "none",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 200.17343661982042,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 200.17343661982042,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433152677",
+      "osm_way_id": 1433152677,
+      "highway": "primary",
+      "role": "ramp",
+      "width_m": 4.5,
+      "lanes_forward": 1,
+      "lanes_backward": 0,
+      "oneway": true,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 50.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9234.46,
+          -8958.51
+        ],
+        [
+          9067.62,
+          -8869.94
+        ],
+        [
+          9057.01,
+          -8866.61
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 200.0159608388353,
+          "center_marking": "none",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 200.0159608388353,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 200.0159608388353,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433152691",
+      "osm_way_id": 1433152691,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 3.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 20.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9019.31,
+          -9149.06
+        ],
+        [
+          9056.19,
+          -9074.85
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 82.86515680373479,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way1433152693",
+      "osm_way_id": 1433152693,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 3.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8793.61,
+          -8962.76
+        ],
+        [
+          8810.8,
+          -8897.73
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 67.265,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 67.265,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433152694",
+      "osm_way_id": 1433152694,
+      "highway": "residential",
+      "role": "residential",
+      "width_m": 4.5,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8810.8,
+          -8897.73
+        ],
+        [
+          8824.19,
+          -8849.24
+        ],
+        [
+          8843.35,
+          -8788.72
+        ],
+        [
+          8849.55,
+          -8773.17
+        ],
+        [
+          8856.31,
+          -8756.22
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 79.347,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 79.347,
+          "s1_m": 128.94,
+          "center_marking": "1.6",
+          "allow_forward": true,
+          "allow_backward": true
+        },
+        {
+          "s0_m": 128.94,
+          "s1_m": 148.776,
+          "center_marking": "1.1",
+          "allow_forward": false,
+          "allow_backward": false
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 79.347,
+          "gost_code": "1.5",
+          "placement": "center"
+        },
+        {
+          "s0_m": 79.347,
+          "s1_m": 128.94,
+          "gost_code": "1.6",
+          "placement": "center"
+        },
+        {
+          "s0_m": 128.94,
+          "s1_m": 148.776,
+          "gost_code": "1.1",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433223708",
+      "osm_way_id": 1433223708,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          8977.45,
+          -8860.65
+        ],
+        [
+          9003.7,
+          -8874.76
+        ],
+        [
+          9011.27,
+          -8878.83
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 38.39928497233401,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way1433223709#0",
+      "osm_way_id": 1433223709,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9018.24,
+          -8865.06
+        ],
+        [
+          9011.27,
+          -8878.83
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 15.440650462913851,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way1433223709#1",
+      "osm_way_id": 1433223709,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9011.27,
+          -8878.83
+        ],
+        [
+          9006.32,
+          -8888.59
+        ],
+        [
+          9026.66,
+          -8899.38
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 33.95412034625005,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way1433223710",
+      "osm_way_id": 1433223710,
+      "highway": "primary",
+      "role": "arterial",
+      "width_m": 10.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 50.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9057.01,
+          -8866.61
+        ],
+        [
+          9025.49,
+          -8850.72
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 35.292,
+          "center_marking": "1.5",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 35.2921274374921,
+          "gost_code": "1.2",
+          "placement": "left_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 35.2921274374921,
+          "gost_code": "1.2",
+          "placement": "right_edge"
+        },
+        {
+          "s0_m": 0.0,
+          "s1_m": 35.292,
+          "gost_code": "1.5",
+          "placement": "center"
+        }
+      ]
+    },
+    {
+      "segment_id": "way1433223711",
+      "osm_way_id": 1433223711,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9036.32,
+          -8874.17
+        ],
+        [
+          9049.75,
+          -8880.94
+        ],
+        [
+          9057.01,
+          -8866.61
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 31.111953997909943,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way1433223712#0",
+      "osm_way_id": 1433223712,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9025.49,
+          -8850.72
+        ],
+        [
+          9018.24,
+          -8865.06
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 16.06387104893658,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    },
+    {
+      "segment_id": "way1433223712#1",
+      "osm_way_id": 1433223712,
+      "highway": "service",
+      "role": "service_driveway",
+      "width_m": 7.0,
+      "lanes_forward": 1,
+      "lanes_backward": 1,
+      "oneway": false,
+      "bridge": false,
+      "paved": true,
+      "speed_limit_kph": 60.0,
+      "in_settlement": true,
+      "points_xy": [
+        [
+          9018.24,
+          -8865.06
+        ],
+        [
+          9036.32,
+          -8874.17
+        ]
+      ],
+      "overtaking_zones": [
+        {
+          "s0_m": 0.0,
+          "s1_m": 20.244153513905967,
+          "center_marking": "none",
+          "allow_forward": true,
+          "allow_backward": true
+        }
+      ],
+      "marking_zones": []
+    }
+  ],
+  "junctions": [
+    {
+      "junction_id": "junc_295895197",
+      "node_id": 295895197,
+      "xy": [
+        9386.89,
+        -9039.43
+      ],
+      "kind": "oneway_split_merge",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_13172114469",
+      "node_id": 13172114469,
+      "xy": [
+        9234.46,
+        -8958.51
+      ],
+      "kind": "oneway_split_merge",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_1288888864",
+      "node_id": 1288888864,
+      "xy": [
+        9232.73,
+        -8962.13
+      ],
+      "kind": "four_way",
+      "signalized": false,
+      "approaches": 5,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_2791266796",
+      "node_id": 2791266796,
+      "xy": [
+        9194.5,
+        -8586.54
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_2791266788",
+      "node_id": 2791266788,
+      "xy": [
+        9277.54,
+        -8625.12
+      ],
+      "kind": "simple",
+      "signalized": false,
+      "approaches": 2,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_1939925120",
+      "node_id": 1939925120,
+      "xy": [
+        8856.31,
+        -8756.22
+      ],
+      "kind": "four_way",
+      "signalized": false,
+      "approaches": 4,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_9023037144",
+      "node_id": 9023037144,
+      "xy": [
+        8875.55,
+        -8721.86
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_2791266784",
+      "node_id": 2791266784,
+      "xy": [
+        8912.04,
+        -8656.67
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_2791266549",
+      "node_id": 2791266549,
+      "xy": [
+        8951.38,
+        -9138.07
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_2791266544",
+      "node_id": 2791266544,
+      "xy": [
+        9002.85,
+        -9144.31
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_4456152438",
+      "node_id": 4456152438,
+      "xy": [
+        9064.68,
+        -9162.14
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_13172122219",
+      "node_id": 13172122219,
+      "xy": [
+        9019.31,
+        -9149.06
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_2791266547",
+      "node_id": 2791266547,
+      "xy": [
+        8913.03,
+        -9137.99
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_2791266734",
+      "node_id": 2791266734,
+      "xy": [
+        8944.21,
+        -8809.74
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_2791266693",
+      "node_id": 2791266693,
+      "xy": [
+        8977.45,
+        -8860.65
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_4456152435",
+      "node_id": 4456152435,
+      "xy": [
+        8933.1,
+        -8941.61
+      ],
+      "kind": "simple",
+      "signalized": false,
+      "approaches": 2,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_4360174531",
+      "node_id": 4360174531,
+      "xy": [
+        9384.92,
+        -9042.92
+      ],
+      "kind": "four_way",
+      "signalized": false,
+      "approaches": 4,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_13172605230",
+      "node_id": 13172605230,
+      "xy": [
+        9025.49,
+        -8850.72
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_11595254593",
+      "node_id": 11595254593,
+      "xy": [
+        9057.01,
+        -8866.61
+      ],
+      "kind": "four_way",
+      "signalized": false,
+      "approaches": 4,
+      "turn_restrictions": 1
+    },
+    {
+      "junction_id": "junc_13172605224",
+      "node_id": 13172605224,
+      "xy": [
+        9011.27,
+        -8878.83
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    },
+    {
+      "junction_id": "junc_13172605229",
+      "node_id": 13172605229,
+      "xy": [
+        9018.24,
+        -8865.06
+      ],
+      "kind": "t_junction",
+      "signalized": false,
+      "approaches": 3,
+      "turn_restrictions": 0
+    }
+  ],
+  "crosswalks": [
+    {
+      "xy": [
+        8841.56,
+        -8746.1
+      ],
+      "signalized": false
+    },
+    {
+      "xy": [
+        9018.37,
+        -8847.13
+      ],
+      "signalized": false
+    },
+    {
+      "node_id": 12757724624,
+      "xy": [
+        8841.56,
+        -8746.1
+      ],
+      "signalized": false
+    },
+    {
+      "node_id": 12757724627,
+      "xy": [
+        9018.37,
+        -8847.13
+      ],
+      "signalized": false
+    }
+  ],
+  "bus_stops": [
+    {
+      "xy": [
+        9011.28,
+        -8835.94
+      ],
+      "name": "Богданиха"
+    },
+    {
+      "xy": [
+        9033.92,
+        -8878.9
+      ],
+      "name": "Богданиха"
+    },
+    {
+      "xy": [
+        9128.13,
+        -8911.18
+      ],
+      "name": "Богданиха"
+    },
+    {
+      "node_id": 13172605233,
+      "xy": [
+        9013.73,
+        -8831.08
+      ],
+      "name": "Богданиха"
+    },
+    {
+      "node_id": 13172605234,
+      "xy": [
+        9034.49,
+        -8877.78
+      ],
+      "name": "Богданиха"
+    },
+    {
+      "node_id": 13172605235,
+      "xy": [
+        9125.52,
+        -8916.09
+      ],
+      "name": "Богданиха"
+    }
+  ],
+  "signs_and_signals": [
+    {
+      "node_id": 12757724625,
+      "xy": [
+        8848.08,
+        -8750.58
+      ],
+      "kind": "city_limit",
+      "label": "Кохма"
+    },
+    {
+      "node_id": 12757724626,
+      "xy": [
+        8850.34,
+        -8752.12
+      ],
+      "kind": "city_limit",
+      "label": "Богданиха"
+    },
+    {
+      "node_id": 12757724628,
+      "xy": [
+        9246.71,
+        -8965.02
+      ],
+      "kind": "city_limit",
+      "label": "Богданиха"
+    }
+  ],
+  "built_road_props": [
+    {
+      "name": "prop_spd_183586213_202",
+      "kind": "sign",
+      "xy": [
+        8845.0,
+        -8740.88
+      ]
+    },
+    {
+      "name": "prop_spd_1433152669_435",
+      "kind": "sign",
+      "xy": [
+        9012.24,
+        -8837.04
+      ]
+    },
+    {
+      "name": "prop_spd_1433152673_438",
+      "kind": "sign",
+      "xy": [
+        9245.7,
+        -8976.09
+      ]
+    },
+    {
+      "name": "prop_spd_1433152674_439",
+      "kind": "sign",
+      "xy": [
+        9068.8,
+        -8882.12
+      ]
+    },
+    {
+      "name": "prop_pr_98706827_1267",
+      "kind": "sign",
+      "xy": [
+        9247.06,
+        -8958.24
+      ]
+    },
+    {
+      "name": "prop_pr_183586213_1292",
+      "kind": "sign",
+      "xy": [
+        8843.76,
+        -8755.07
+      ]
+    },
+    {
+      "name": "prop_gw_274390819_1293",
+      "kind": "sign",
+      "xy": [
+        8857.19,
+        -8744.1
+      ]
+    },
+    {
+      "name": "prop_gw_1433152694_1294",
+      "kind": "sign",
+      "xy": [
+        8855.4,
+        -8767.7
+      ]
+    },
+    {
+      "name": "prop_pr_1433152669_1484",
+      "kind": "sign",
+      "xy": [
+        9012.9,
+        -8851.26
+      ]
+    },
+    {
+      "name": "prop_gw_274390825_2717",
+      "kind": "sign",
+      "xy": [
+        8900.27,
+        -8654.66
+      ]
+    },
+    {
+      "name": "prop_gw_274390864_2719",
+      "kind": "sign",
+      "xy": [
+        8945.74,
+        -8821.58
+      ]
+    },
+    {
+      "name": "prop_gw_975018590_2933",
+      "kind": "sign",
+      "xy": [
+        8863.78,
+        -8719.85
+      ]
+    },
+    {
+      "name": "prop_zeb_12757724624_4077",
+      "kind": "sign",
+      "xy": [
+        8838.06,
+        -8751.22
+      ]
+    },
+    {
+      "name": "prop_zeb_12757724627_4078",
+      "kind": "sign",
+      "xy": [
+        9015.58,
+        -8852.66
+      ]
+    },
+    {
+      "name": "prop_bus_13172605235_4080",
+      "kind": "bus_stop",
+      "xy": [
+        9126.56,
+        -8914.14
+      ]
+    },
+    {
+      "name": "prop_bussign_13172605235_4081",
+      "kind": "bus_stop",
+      "xy": [
+        9124.33,
+        -8911.93
+      ]
+    },
+    {
+      "name": "prop_pole_98706827_4657",
+      "kind": "pole",
+      "xy": [
+        9373.24,
+        -9024.66
+      ]
+    },
+    {
+      "name": "prop_pole_98706827_4658",
+      "kind": "pole",
+      "xy": [
+        9311.41,
+        -8991.83
+      ]
+    },
+    {
+      "name": "prop_pole_183586213_4897",
+      "kind": "pole",
+      "xy": [
+        8784.05,
+        -8698.75
+      ]
+    },
+    {
+      "name": "prop_pole_1433152669_5477",
+      "kind": "pole",
+      "xy": [
+        8946.54,
+        -8803.44
+      ]
+    },
+    {
+      "name": "prop_pole_1433152674_5478",
+      "kind": "pole",
+      "xy": [
+        9134.12,
+        -8917.3
+      ]
+    },
+    {
+      "name": "prop_pole_1433152674_5479",
+      "kind": "pole",
+      "xy": [
+        9195.95,
+        -8950.13
+      ]
+    },
+    {
+      "name": "prop_pole_274390819_8115",
+      "kind": "pole",
+      "xy": [
+        8872.38,
+        -8740.0
+      ]
+    },
+    {
+      "name": "prop_pole_274390819_8116",
+      "kind": "pole",
+      "xy": [
+        8921.09,
+        -8652.44
+      ]
+    }
+  ],
+  "built_decal_markings": [
+    {
+      "name": "way98706827_1_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          9879.97,
+          -9295.81
+        ],
+        [
+          9844.91,
+          -9277.2
+        ],
+        [
+          9774.78,
+          -9239.98
+        ],
+        [
+          9739.72,
+          -9221.37
+        ],
+        [
+          9704.66,
+          -9202.76
+        ],
+        [
+          9634.53,
+          -9165.55
+        ],
+        [
+          9599.47,
+          -9146.94
+        ],
+        [
+          9564.41,
+          -9128.33
+        ],
+        [
+          9529.34,
+          -9109.72
+        ],
+        [
+          9494.28,
+          -9091.11
+        ],
+        [
+          9459.22,
+          -9072.5
+        ],
+        [
+          9424.16,
+          -9053.89
+        ],
+        [
+          9389.09,
+          -9035.28
+        ],
+        [
+          9354.05,
+          -9016.68
+        ],
+        [
+          9319.0,
+          -8998.07
+        ],
+        [
+          9283.96,
+          -8979.47
+        ],
+        [
+          9237.99,
+          -8955.06
+        ]
+      ]
+    },
+    {
+      "name": "way183586213_mark_1_p0",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          8851.39,
+          -8752.84
+        ],
+        [
+          8841.56,
+          -8746.1
+        ],
+        [
+          8786.83,
+          -8708.58
+        ],
+        [
+          8759.33,
+          -8690.3
+        ],
+        [
+          8731.84,
+          -8672.02
+        ],
+        [
+          8697.71,
+          -8649.43
+        ],
+        [
+          8687.61,
+          -8643.2
+        ],
+        [
+          8676.47,
+          -8636.8
+        ],
+        [
+          8620.61,
+          -8605.91
+        ]
+      ]
+    },
+    {
+      "name": "way183586213_line_left_p0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          8854.05,
+          -8748.97
+        ],
+        [
+          8844.22,
+          -8742.23
+        ],
+        [
+          8789.46,
+          -8704.69
+        ],
+        [
+          8761.93,
+          -8686.39
+        ],
+        [
+          8734.44,
+          -8668.11
+        ],
+        [
+          8700.24,
+          -8645.47
+        ],
+        [
+          8690.02,
+          -8639.17
+        ],
+        [
+          8678.77,
+          -8632.71
+        ],
+        [
+          8622.88,
+          -8601.8
+        ]
+      ]
+    },
+    {
+      "name": "way183586213_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          8851.19,
+          -8758.4
+        ],
+        [
+          8838.9,
+          -8749.98
+        ],
+        [
+          8784.2,
+          -8712.48
+        ],
+        [
+          8756.73,
+          -8694.22
+        ],
+        [
+          8729.24,
+          -8675.94
+        ],
+        [
+          8695.18,
+          -8653.39
+        ],
+        [
+          8685.21,
+          -8647.24
+        ],
+        [
+          8674.16,
+          -8640.9
+        ],
+        [
+          8613.53,
+          -8607.37
+        ],
+        [
+          8582.06,
+          -8589.97
+        ],
+        [
+          8550.58,
+          -8572.56
+        ],
+        [
+          8519.11,
+          -8555.16
+        ],
+        [
+          8481.64,
+          -8534.51
+        ],
+        [
+          8472.1,
+          -8529.61
+        ],
+        [
+          8444.63,
+          -8515.97
+        ],
+        [
+          8417.14,
+          -8502.32
+        ],
+        [
+          8389.64,
+          -8488.67
+        ],
+        [
+          8364.65,
+          -8476.26
+        ],
+        [
+          8341.0,
+          -8464.52
+        ]
+      ]
+    },
+    {
+      "name": "way1433152669_mark_1_p0",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          9024.16,
+          -8850.05
+        ],
+        [
+          8979.79,
+          -8827.67
+        ],
+        [
+          8951.38,
+          -8813.35
+        ],
+        [
+          8948.85,
+          -8812.08
+        ]
+      ]
+    },
+    {
+      "name": "way1433152669_mark_1_p1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          8939.67,
+          -8807.22
+        ],
+        [
+          8937.2,
+          -8805.84
+        ],
+        [
+          8913.79,
+          -8792.84
+        ],
+        [
+          8900.74,
+          -8785.26
+        ],
+        [
+          8891.66,
+          -8779.67
+        ],
+        [
+          8885.16,
+          -8775.44
+        ],
+        [
+          8861.27,
+          -8759.52
+        ]
+      ]
+    },
+    {
+      "name": "way1433152669_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          9026.27,
+          -8845.85
+        ],
+        [
+          8981.9,
+          -8823.48
+        ],
+        [
+          8953.49,
+          -8809.15
+        ],
+        [
+          8946.41,
+          -8805.59
+        ],
+        [
+          8939.48,
+          -8801.73
+        ],
+        [
+          8916.11,
+          -8788.75
+        ],
+        [
+          8903.15,
+          -8781.22
+        ],
+        [
+          8894.17,
+          -8775.7
+        ],
+        [
+          8887.74,
+          -8771.51
+        ],
+        [
+          8863.46,
+          -8755.33
+        ]
+      ]
+    },
+    {
+      "name": "way1433152669_line_right_p0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          9022.04,
+          -8854.24
+        ],
+        [
+          8977.67,
+          -8831.87
+        ],
+        [
+          8949.26,
+          -8817.55
+        ],
+        [
+          8947.55,
+          -8816.69
+        ]
+      ]
+    },
+    {
+      "name": "way1433152669_line_right_p1",
+      "material": "m_line_white",
+      "pts": [
+        [
+          8938.25,
+          -8811.81
+        ],
+        [
+          8934.92,
+          -8809.95
+        ],
+        [
+          8911.47,
+          -8796.93
+        ],
+        [
+          8898.33,
+          -8789.29
+        ],
+        [
+          8889.14,
+          -8783.64
+        ],
+        [
+          8882.57,
+          -8779.37
+        ],
+        [
+          8857.84,
+          -8762.88
+        ]
+      ]
+    },
+    {
+      "name": "way1433152673_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          9235.38,
+          -8968.86
+        ],
+        [
+          9260.97,
+          -8982.44
+        ],
+        [
+          9291.4,
+          -8998.6
+        ],
+        [
+          9321.84,
+          -9014.75
+        ],
+        [
+          9382.71,
+          -9047.07
+        ],
+        [
+          9416.34,
+          -9064.92
+        ],
+        [
+          9449.97,
+          -9082.76
+        ],
+        [
+          9483.59,
+          -9100.61
+        ],
+        [
+          9517.22,
+          -9118.46
+        ],
+        [
+          9550.84,
+          -9136.31
+        ],
+        [
+          9584.47,
+          -9154.15
+        ],
+        [
+          9618.09,
+          -9172.0
+        ],
+        [
+          9651.72,
+          -9189.85
+        ],
+        [
+          9718.97,
+          -9225.54
+        ],
+        [
+          9752.59,
+          -9243.39
+        ],
+        [
+          9786.22,
+          -9261.24
+        ],
+        [
+          9819.84,
+          -9279.09
+        ],
+        [
+          9853.47,
+          -9296.93
+        ]
+      ]
+    },
+    {
+      "name": "way1433152674_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          9055.43,
+          -8871.29
+        ],
+        [
+          9061.69,
+          -8875.89
+        ],
+        [
+          9069.59,
+          -8880.79
+        ],
+        [
+          9100.09,
+          -8897.03
+        ],
+        [
+          9127.84,
+          -8911.76
+        ],
+        [
+          9162.07,
+          -8929.93
+        ],
+        [
+          9196.3,
+          -8948.11
+        ],
+        [
+          9226.13,
+          -8963.95
+        ]
+      ]
+    },
+    {
+      "name": "way1433152677_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          9235.34,
+          -8953.66
+        ],
+        [
+          9205.06,
+          -8937.58
+        ],
+        [
+          9173.46,
+          -8920.81
+        ],
+        [
+          9141.86,
+          -8904.03
+        ],
+        [
+          9110.26,
+          -8887.25
+        ],
+        [
+          9076.8,
+          -8869.51
+        ],
+        [
+          9072.12,
+          -8867.27
+        ],
+        [
+          9067.28,
+          -8865.23
+        ],
+        [
+          9059.97,
+          -8862.67
+        ]
+      ]
+    },
+    {
+      "name": "way1433223710_mark_1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          9055.67,
+          -8865.94
+        ],
+        [
+          9026.83,
+          -8851.4
+        ]
+      ]
+    },
+    {
+      "name": "way1433223710_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          9057.78,
+          -8861.74
+        ],
+        [
+          9028.95,
+          -8847.2
+        ]
+      ]
+    },
+    {
+      "name": "way1433223710_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          9053.55,
+          -8870.13
+        ],
+        [
+          9024.72,
+          -8855.59
+        ]
+      ]
+    },
+    {
+      "name": "way274390819_mark_1_p0",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          8859.72,
+          -8750.13
+        ],
+        [
+          8872.87,
+          -8726.65
+        ]
+      ]
+    },
+    {
+      "name": "way274390819_mark_1_p1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          8878.21,
+          -8717.1
+        ],
+        [
+          8892.98,
+          -8690.72
+        ],
+        [
+          8909.39,
+          -8661.41
+        ]
+      ]
+    },
+    {
+      "name": "way274390819_mark_1_p2",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          8914.55,
+          -8651.82
+        ],
+        [
+          8928.44,
+          -8624.94
+        ],
+        [
+          8943.31,
+          -8596.17
+        ],
+        [
+          8958.61,
+          -8566.58
+        ],
+        [
+          8958.82,
+          -8566.17
+        ]
+      ]
+    }
+  ]
+}

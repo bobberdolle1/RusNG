@@ -1196,7 +1196,7 @@ class _RasterCanvas:
 
     def to_mask(self) -> np.ndarray:
         if self._img is not None:
-            return np.asarray(self._img, dtype=bool)
+            return np.array(self._img, dtype=bool, copy=True)
         if self._mask is not None:
             return self._mask
         return np.zeros((1, 1), dtype=bool)
