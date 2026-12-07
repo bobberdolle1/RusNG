@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PIL import Image
+
+from ivanovo2beam.roads._raster import Image
 
 from ivanovo2beam.beamng.level import SceneTree
 from ivanovo2beam.osm.types import OsmData, OsmWay

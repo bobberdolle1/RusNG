@@ -70,6 +70,13 @@ from ivanovo2beam.roads.build import (
     sample_surface_z,
     sanitize_road_nodes,
 )
+from ivanovo2beam.roads.junctions import (
+    build_intersection_models,
+    export_beamng_traffic_signals,
+    export_urban_interface,
+    place_traffic_signals,
+)
+from ivanovo2beam.roads.markings import match_segment_irs_for_piece
 from ivanovo2beam.roads.materials import write_road_materials
 from ivanovo2beam.roads.network import extract_roads, road_network_stats
 from ivanovo2beam.roads.props import add_roadside_props_to_scene
@@ -78,6 +85,7 @@ from ivanovo2beam.roads.railways import (
     extract_railways,
     railways_to_corridors,
 )
+from ivanovo2beam.roads.semantics import build_road_network_ir
 from ivanovo2beam.terrain.builder import build_terrain
 from ivanovo2beam.vegetation.extract import extract_vegetation
 from ivanovo2beam.vegetation.forest import export_vegetation
@@ -1125,6 +1133,45 @@ def build_level(
         fog_density=0.00018,
     )
 
+    explicit_barriers: Any = None
+    if config.buildings_enabled and buildings and getattr(config, "buildings_generate_fences", True):
+        try:
+            from ivanovo2beam.buildings.fences import extract_osm_barriers
+
+            explicit_barriers = extract_osm_barriers(
+                osm_data,
+                config.projection,
+                clip_bounds=clip_bounds,
+                roads=roads,
+            )
+        except ImportError:
+            explicit_barriers = None
+        except Exception as exc:
+            warnings.append(f"barrier extraction failed: {exc}")
+            explicit_barriers = None
+
+    def _ir_elevation_sampler(xy: np.ndarray) -> np.ndarray:
+        return sample_points_z(xy, build)
+
+    network_ir = None
+    if roads and osm_data is not None and getattr(osm_data, "ways", None) is not None:
+        report(0.745, "building semantic Russian road network IR")
+        try:
+            network_ir = build_road_network_ir(
+                osm_data,
+                config.projection,
+                settings=config.roads,
+                roads=roads,
+                railways=railways,
+                elevation_sampler=_ir_elevation_sampler,
+                clip_bounds=clip_bounds,
+                buildings=buildings,
+                fences=explicit_barriers,
+            )
+        except Exception as exc:
+            warnings.append(f"RoadNetworkIR synthesis fell back to legacy mode: {exc}")
+            network_ir = None
+
     bridge_profiles = dict(getattr(build, "bridge_profiles", {}) or {})
     ground_roads = [r for r in roads if not (r.bridge and r.osm_id in bridge_profiles)]
     export_stats = add_network_to_scene(
@@ -1133,7 +1180,10 @@ def build_level(
         build,
         group_path=("level_objects", "road_network"),
         max_node_spacing_m=max_decal_node_spacing_m,
+        osm_data=osm_data,
+        projection=config.projection,
         include_props=False,
+        network_ir=network_ir,
     )
     if bridge_profiles:
         # Snap bridge portals to the final quantized TerrainBlock elevation so
@@ -1182,20 +1232,44 @@ def build_level(
                 tree.add_object(("level_objects", "road_network"), obj)
                 export_stats["exported"] += 1
                 export_stats["nodes"] += len(obj["nodes"])  # type: ignore[arg-type]
-            if _should_generate_markings(r_solved):
+            ir_segs = network_ir.segments_by_osm_way.get(r.osm_id, ()) if network_ir is not None else ()
+            if ir_segs or _should_generate_markings(r_solved):
                 for seg_idx, obj in enumerate(b_objs):
                     obj_nodes = np.asarray(obj["nodes"], dtype=np.float64)[:, :3]
                     base_k = f"way{r.osm_id}_{seg_idx}" if len(b_objs) > 1 else f"way{r.osm_id}"
-                    markings = generate_lane_markings(
-                        r_solved,
-                        level.id,
-                        obj_nodes,
-                        is_start_junction=(seg_idx == 0),
-                        is_end_junction=(seg_idx == len(b_objs) - 1),
-                        clip_distance_m=1.25,
-                        parent_key=base_k,
-                        parent="road_network",
-                    )
+                    if ir_segs:
+                        matches = match_segment_irs_for_piece(obj_nodes, ir_segs)
+                        multi_ir = len(matches) > 1
+                        markings = []
+                        for m_idx, (seg_ir, piece_pts, s_win) in enumerate(matches):
+                            sub_k = f"{base_k}_s{m_idx}" if multi_ir else base_k
+                            markings.extend(
+                                generate_lane_markings(
+                                    r_solved,
+                                    level.id,
+                                    piece_pts,
+                                    is_start_junction=(seg_idx == 0),
+                                    is_end_junction=(seg_idx == len(b_objs) - 1),
+                                    clip_distance_m=1.25,
+                                    parent_key=sub_k,
+                                    parent="road_network",
+                                    segment_ir=seg_ir,
+                                    s_window_m=s_win,
+                                    include_arrows=False,
+                                    include_bus_symbols=False,
+                                )
+                            )
+                    else:
+                        markings = generate_lane_markings(
+                            r_solved,
+                            level.id,
+                            obj_nodes,
+                            is_start_junction=(seg_idx == 0),
+                            is_end_junction=(seg_idx == len(b_objs) - 1),
+                            clip_distance_m=1.25,
+                            parent_key=base_k,
+                            parent="road_network",
+                        )
                     for mark_obj in markings:
                         tree.add_object(("level_objects", "road_network"), mark_obj)
                         export_stats["exported"] += 1
@@ -1224,8 +1298,60 @@ def build_level(
         osm_data=osm_data,
         projection=config.projection,
         carriageway_index=build_carriageway_index(roads),
+        network_ir=network_ir,
+        reservation_index=(network_ir.urban.reservation_index if network_ir is not None else None),
     )
     export_stats.update(road_prop_stats)
+
+    # -- P6 intersection signals & P7 urban interface ----------------------
+    road_semantics_stats: dict[str, Any] = {"enabled": network_ir is not None}
+    if network_ir is not None:
+        report(0.755, "synthesizing junction topology, signals, and urban interface")
+        try:
+            intersection_models = build_intersection_models(network_ir)
+            has_signalized = any(m.signalized for m in intersection_models)
+            signal_report = None
+            if has_signalized:
+                signal_report = place_traffic_signals(
+                    network_ir,
+                    intersection_models,
+                    level_dir=level_dir,
+                    level_id=level.id,
+                    parent_group="road_props",
+                    elevation_sampler=lambda x, y: float(sample_points_z(np.array([[x, y]], dtype=np.float64), build)[0]),
+                )
+                for sig_obj in signal_report.tsstatic_objects:
+                    tree.add_object(("level_objects", "road_props"), sig_obj)
+                if signal_report.controllers:
+                    export_beamng_traffic_signals(
+                        signal_report.controllers,
+                        signal_report.placed_signals,
+                        intersection_models,
+                        level_dir,
+                        level_id=level.id,
+                    )
+            export_urban_interface(
+                network_ir,
+                level_dir / "urban_interface.json",
+                intersection_models=intersection_models,
+                signal_report=signal_report,
+            )
+            road_semantics_stats.update(
+                {
+                    "segments": len(network_ir.segments),
+                    "junctions": len(network_ir.junctions),
+                    "signalized_junctions": sum(1 for m in intersection_models if m.signalized),
+                    "placed_signals": len(signal_report.placed_signals) if signal_report is not None else 0,
+                    "controllers": len(signal_report.controllers) if signal_report is not None else 0,
+                    "crosswalks": len(network_ir.crosswalks),
+                    "bus_stops": len(network_ir.bus_stops),
+                    "level_crossings": len(network_ir.level_crossings),
+                    "settlements": len(network_ir.settlements),
+                    "turn_restrictions": len(network_ir.turn_restrictions),
+                }
+            )
+        except Exception as exc:
+            warnings.append(f"junction/signal export failed cleanly: {exc}")
 
     # -- water scene objects -----------------------------------------------
     if water_network is not None:
@@ -1318,22 +1444,6 @@ def build_level(
     building_stats: dict[str, Any] = {"enabled": config.buildings_enabled, "priority_mode": priority_mode}
     if config.buildings_enabled and buildings:
         report(0.82, f"generating {len(buildings)} buildings")
-        explicit_barriers: Any = None
-        if getattr(config, "buildings_generate_fences", True):
-            try:
-                from ivanovo2beam.buildings.fences import extract_osm_barriers
-
-                explicit_barriers = extract_osm_barriers(
-                    osm_data,
-                    config.projection,
-                    clip_bounds=clip_bounds,
-                    roads=roads,
-                )
-            except ImportError:
-                explicit_barriers = None
-            except Exception as exc:
-                warnings.append(f"barrier extraction failed: {exc}")
-                explicit_barriers = None
         bld_bounds = (origin_x + 2.0, origin_y + 2.0, origin_x + extent - 2.0, origin_y + extent - 2.0)
         optional_export_kwargs = _filter_optional_kwargs(
             export_buildings,
@@ -1581,6 +1691,7 @@ def build_level(
         "bridges": bridge_stats,
         "osm": osm_stats,
         "export": export_stats,
+        "road_semantics": road_semantics_stats,
         "footprints": footprint_stats,
         "buildings": building_stats,
         "external_assets": external_asset_stats,

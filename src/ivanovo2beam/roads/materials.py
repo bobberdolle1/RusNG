@@ -9,15 +9,17 @@ GOST-specific marking textures under ``levels/<id>/art/road/``.
 from __future__ import annotations
 
 import copy
+import io
 import json
 import zlib
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageDraw
 
 from ivanovo2beam.beamng.level import stable_uuid
+from ivanovo2beam.roads._raster import Image, ImageDraw
 
 
 def _alias_material(source: dict[str, Any], alias_name: str, level_id: str) -> dict[str, Any]:
@@ -675,6 +677,27 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
     return _apply_paint_wear(color_arr, mask_arr, tex_stem)
 
 
+@lru_cache(maxsize=32)
+def _gost_marking_png_bytes(tex_stem: str) -> tuple[bytes, bytes]:
+    """Synthesize and cache deterministic ``(base_png, opacity_png)`` bytes."""
+    from ivanovo2beam.roads._raster import CompatImage, _encode_png
+
+    rgba_img, opacity_img = _synthesize_gost_texture(tex_stem)
+    if isinstance(rgba_img, CompatImage):
+        b_bytes = _encode_png(rgba_img._data, rgba_img.mode)
+    else:
+        buf = io.BytesIO()
+        rgba_img.save(buf, format="PNG")
+        b_bytes = buf.getvalue()
+    if isinstance(opacity_img, CompatImage):
+        o_bytes = _encode_png(opacity_img._data, opacity_img.mode)
+    else:
+        buf = io.BytesIO()
+        opacity_img.save(buf, format="PNG")
+        o_bytes = buf.getvalue()
+    return b_bytes, o_bytes
+
+
 def write_gost_marking_textures(level_dir: Path) -> list[Path]:
     """Synthesize and write GOST marking PNGs under ``art/road/``.
 
@@ -692,11 +715,11 @@ def write_gost_marking_textures(level_dir: Path) -> list[Path]:
         if tex_stem in seen_stems:
             continue
         seen_stems.add(tex_stem)
-        rgba_img, opacity_img = _synthesize_gost_texture(tex_stem)
+        b_bytes, o_bytes = _gost_marking_png_bytes(tex_stem)
         base_path = road_dir / f"{tex_stem}_b.png"
         op_path = road_dir / f"{tex_stem}_o.png"
-        rgba_img.save(base_path, format="PNG")
-        opacity_img.save(op_path, format="PNG")
+        base_path.write_bytes(b_bytes)
+        op_path.write_bytes(o_bytes)
         written.extend((base_path, op_path))
     return written
 

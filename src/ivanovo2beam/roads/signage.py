@@ -30,18 +30,20 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import io
 import json
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
 
 from ivanovo2beam.beamng.level import stable_uuid
+from ivanovo2beam.roads._raster import Image, ImageDraw, ImageFont
 from ivanovo2beam.roads.build import CarriagewayIndex, sample_points_z
 from ivanovo2beam.roads.semantics import (
     ConfidenceLevel,
@@ -1003,18 +1005,35 @@ def build_sign_mesh_xml(
 """
 
 
+@lru_cache(maxsize=1)
+def _cached_p4_atlas_png_bytes() -> tuple[bytes, bytes, bytes]:
+    """Rasterize and cache deterministic P4 atlas PNG bytes for repeated builds."""
+    from ivanovo2beam.roads._raster import CompatImage, _encode_png
+
+    base_img, rough_img, metal_img = build_gost_p4_atlas_images()
+    out: list[bytes] = []
+    for img in (base_img, rough_img, metal_img):
+        if isinstance(img, CompatImage):
+            out.append(_encode_png(img._data, img.mode))
+        else:
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            out.append(buf.getvalue())
+    return (out[0], out[1], out[2])
+
+
 def emit_p4_sign_assets(level_dir: Path, level_id: str) -> tuple[dict[str, Path], Path]:
     """Emit shared P4 GOST atlas textures, ``main.materials.json``, and ``.dae`` templates."""
     sign_dir = level_dir / "art" / "shapes" / "signage"
     sign_dir.mkdir(parents=True, exist_ok=True)
 
-    base_img, rough_img, metal_img = build_gost_p4_atlas_images()
+    base_bytes, rough_bytes, metal_bytes = _cached_p4_atlas_png_bytes()
     base_name = "gost_signs_atlas_b.color.png"
     rough_name = "gost_signs_atlas_r.data.png"
     metal_name = "gost_signs_atlas_m.data.png"
-    base_img.save(sign_dir / base_name, format="PNG")
-    rough_img.save(sign_dir / rough_name, format="PNG")
-    metal_img.save(sign_dir / metal_name, format="PNG")
+    (sign_dir / base_name).write_bytes(base_bytes)
+    (sign_dir / rough_name).write_bytes(rough_bytes)
+    (sign_dir / metal_name).write_bytes(metal_bytes)
 
     steel_uv = _cell_uv_rect(*_GALV_CELL)
     templates: dict[str, Path] = {}
