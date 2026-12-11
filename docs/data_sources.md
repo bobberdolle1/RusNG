@@ -66,6 +66,54 @@ milestone M3, to drive forest, field and built-up surfaces. Attribution:
 
 ---
 
+## Check OSM coverage before a release build
+
+For an explicit, versioned local extract:
+
+```powershell
+rusng -c configs/golden_sector.yaml build --osm-pbf path/to/region.osm.pbf --require-complete-osm
+```
+
+Put `region.osm.pbf.coverage.json` next to the file. The sidecar names the
+provider and snapshot, binds the footprint to the exact PBF bytes, and carries
+a WGS84 GeoJSON Polygon or MultiPolygon in longitude/latitude order. Use the
+actual source/extraction footprint, including holes, rather than a made-up
+rectangle or the PBF header envelope. For example, [Geofabrik documents the
+relationship between its clipping polygon and extract](https://download.geofabrik.de/technical.html).
+This is a declared footprint, not an independent audit of every OSM feature.
+The sidecar has this shape (placeholder values below are illustrative):
+
+```json
+{
+  "provider": "publisher or extraction process",
+  "snapshot": "snapshot date/version",
+  "sha256": "<SHA-256 of region.osm.pbf>",
+  "coverage": {
+    "type": "Polygon",
+    "coordinates": [[[41.0,56.9],[41.2,56.9],[41.2,57.1],[41.0,57.1],[41.0,56.9]]]
+  }
+}
+```
+
+Without `--osm-pbf`, strict mode uses the union of validated default Overpass
+tiles, not the first cached PBF. It reuses valid cached tiles and retries only
+outstanding tiles within the network budget. Inspect their states, missing
+geometry and input hashes with:
+
+```powershell
+rusng -c configs/golden_sector.yaml --json download --require-complete-osm --osm-budget-s 0
+```
+
+This zero-budget command reuses cached OSM; it does not fetch Overpass. DEM
+acquisition is separate. If coverage is incomplete it exits with status 2
+and reports the gaps in JSON. If the cache is empty, allow time for a download. An
+unverified local PBF can still be used for preview without the strict flag.
+
+The level's `attribution.json` contains the OSM coverage result and hashes of
+the files used. This is only an OSM input check. Passing it does not clear
+asset redistribution, DEM credits, or other public packaging checks in
+[#14](https://github.com/bobberdolle1/RusNG/issues/14).
+
 ## Obligations we must satisfy
 
 ### ODbL and the "Produced Work" question
