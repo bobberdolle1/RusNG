@@ -18,7 +18,6 @@ no stage uses an unseeded random number generator.
 
 from __future__ import annotations
 
-import contextlib
 import inspect
 import json
 import math
@@ -50,7 +49,7 @@ from ivanovo2beam.beamng.preview import generate_level_preview_png
 from ivanovo2beam.beamng.ter import write_ter
 from ivanovo2beam.buildings.export import export_buildings
 from ivanovo2beam.buildings.footprints import extract_buildings
-from ivanovo2beam.osm.merge import merge_osm_data, osm_bbox_tiles
+from ivanovo2beam.osm.acquire import fetch_level_osm as fetch_level_osm
 from ivanovo2beam.provenance import build_attribution_manifest, write_attribution_files
 from ivanovo2beam.roads.bridges import (
     compute_bridge_deck_profile,
@@ -531,186 +530,6 @@ def _level_geographic_bbox(
     return bbox, (origin_x, origin_y), extent
 
 
-def _cached_overlapping_osm_files(
-    cache_dir: Path,
-    bbox: Any,
-    read_cache_meta: Any,
-) -> tuple[list[Path], float, float]:
-    """Return cached ``.osm`` files whose sidecar bbox overlaps ``bbox``, plus span coverage."""
-    if not cache_dir.is_dir():
-        return [], 0.0, 0.0
-    matched: list[Path] = []
-    u_west, u_south, u_east, u_north = math.inf, math.inf, -math.inf, -math.inf
-    for cp in sorted(cache_dir.glob("*.osm")):
-        meta = read_cache_meta(cp)
-        if not isinstance(meta, dict):
-            continue
-        mb = meta.get("bbox") or meta.get("request", {}).get("bbox")
-        if not isinstance(mb, dict):
-            continue
-        mw = mb.get("west")
-        ms = mb.get("south")
-        me = mb.get("east")
-        mn = mb.get("north")
-        if None in (mw, ms, me, mn):
-            continue
-        if me >= bbox.west and mw <= bbox.east and mn >= bbox.south and ms <= bbox.north:
-            matched.append(cp)
-            u_west = min(u_west, float(mw))
-            u_south = min(u_south, float(ms))
-            u_east = max(u_east, float(me))
-            u_north = max(u_north, float(mn))
-    if not matched:
-        return [], 0.0, 0.0
-    bbox_w = max(1e-9, float(bbox.east - bbox.west))
-    bbox_h = max(1e-9, float(bbox.north - bbox.south))
-    lon_cov = max(0.0, min(float(bbox.east), u_east) - max(float(bbox.west), u_west)) / bbox_w
-    lat_cov = max(0.0, min(float(bbox.north), u_north) - max(float(bbox.south), u_south)) / bbox_h
-    return matched, lon_cov, lat_cov
-
-
-def fetch_level_osm(
-    config: ProjectConfig,
-    bbox: Any,
-    *,
-    tile_km: float = 1.5,
-    budget_s: float = 240.0,
-    progress: Callable[[float, str], None] | None = None,
-    force: bool = False,
-) -> tuple[Any, dict[str, Any]]:
-    """Fetch and merge OSM data for a level, tile by tile.
-
-    Overpass cannot serve a full-feature extract for a 5 x 5 km city area in one
-    request (it times out), but a 1.5 km tile returns in well under a second. The
-    area is therefore requested as a grid of tiles and merged.
-
-    A **time budget** is enforced. Overpass is a donated service that degrades
-    under load, and its mirror failover uses exponential backoff of up to a
-    minute per attempt; without a budget a run against a struggling mirror can
-    hang for an hour. When the budget expires the build continues with the tiles
-    that succeeded and reports the gap, which is far more useful than blocking.
-
-    Args:
-        config: Project configuration.
-        bbox: Geographic bounding box to fetch.
-        tile_km: Tile edge length in kilometres.
-        budget_s: Wall-clock seconds to spend fetching before giving up on the
-            remaining tiles. Cached tiles cost nothing and do not count.
-        progress: Optional progress callback.
-        force: Ignore the cache and re-download.
-
-    Returns:
-        ``(osm_data, stats)``.
-    """
-    from ivanovo2beam.gis.projection import BBox
-    from ivanovo2beam.osm import cache_paths, fetch_overpass, parse_osm, read_cache_meta
-    from ivanovo2beam.osm.pbf import parse_osm_pbf
-
-    tiles = osm_bbox_tiles(bbox.west, bbox.south, bbox.east, bbox.north, tile_km=tile_km)
-    cache_dir = config.cache_path("osm")
-    extracts = []
-    failures: list[str] = []
-    skipped: list[str] = []
-    started = time.perf_counter()
-    timed_out = False
-
-    # Prefer a local regional .osm.pbf extract when present (complete coverage,
-    # zero Overpass rate-limiting or 502 timeouts).
-    if not force and cache_dir.is_dir():
-        pbf_files = sorted(cache_dir.glob("*.osm.pbf"))
-        if pbf_files:
-            pbf_path = pbf_files[0]
-            if progress is not None:
-                progress(0.05, f"loading OSM PBF {pbf_path.name}")
-            osm_data = parse_osm_pbf(pbf_path, bbox=bbox)
-            elapsed = round(time.perf_counter() - started, 1)
-            return osm_data, {
-                "source": str(pbf_path),
-                "load_seconds": elapsed,
-                "tiles_requested": 1,
-                "tiles_succeeded": 1,
-                "tiles_failed": 0,
-                "tiles_skipped": 0,
-                "budget_exhausted": False,
-                "fetch_seconds": elapsed,
-                "merge": {},
-                "merge_summary": f"loaded {pbf_path.name} ({len(osm_data.nodes)} nodes, {len(osm_data.ways)} ways)",
-            }
-
-    # Reuse a cached multi-tile extract whose sidecar bboxes cover this level,
-    # avoiding 240s Overpass hangs or loading unrelated regions' cache files.
-    if not force:
-        cached_overlap, lon_cov, lat_cov = _cached_overlapping_osm_files(cache_dir, bbox, read_cache_meta)
-        if len(cached_overlap) >= 10 and lon_cov >= 0.5 and lat_cov >= 0.5:
-            for i, cp in enumerate(cached_overlap):
-                if progress is not None:
-                    progress(0.05 + 0.25 * (i / len(cached_overlap)), f"cached OSM {i + 1}/{len(cached_overlap)}")
-                with contextlib.suppress(Exception):
-                    extracts.append(parse_osm(cp))
-            if extracts:
-                merged, report = merge_osm_data(extracts)
-                return merged, {
-                    "tiles_requested": len(cached_overlap),
-                    "tiles_succeeded": len(extracts),
-                    "tiles_failed": 0,
-                    "tiles_skipped": 0,
-                    "budget_exhausted": False,
-                    "fetch_seconds": round(time.perf_counter() - started, 1),
-                    "merge": report.as_dict(),
-                    "merge_summary": f"loaded {len(extracts)} cached extracts",
-                }
-
-    for i, (west, south, east, north) in enumerate(tiles):
-        if progress is not None:
-            progress(0.05 + 0.25 * (i / max(1, len(tiles))), f"OSM tile {i + 1}/{len(tiles)}")
-        if timed_out:
-            skipped.append(f"tile {i + 1}")
-            continue
-        tile_bbox = BBox(west=west, south=south, east=east, north=north)
-        try:
-            path = fetch_overpass(tile_bbox, cache_dir, force=force)
-            extracts.append(parse_osm(path))
-        except Exception as exc:
-            failures.append(f"tile {i + 1}/{len(tiles)} ({west:.4f},{south:.4f}): {exc}")
-        if time.perf_counter() - started > budget_s and i + 1 < len(tiles):
-            timed_out = True
-
-    if len(extracts) < len(tiles) and cache_dir.is_dir():
-        if not extracts:
-            for west, south, east, north in tiles:
-                tile_bbox = BBox(west=west, south=south, east=east, north=north)
-                osm_path, _ = cache_paths(cache_dir, tile_bbox)
-                if osm_path.is_file():
-                    with contextlib.suppress(Exception):
-                        extracts.append(parse_osm(osm_path))
-        cached_overlap, _, _ = _cached_overlapping_osm_files(cache_dir, bbox, read_cache_meta)
-        if len(cached_overlap) > len(extracts):
-            fallback_extracts = []
-            for cp in cached_overlap:
-                with contextlib.suppress(Exception):
-                    fallback_extracts.append(parse_osm(cp))
-            if len(fallback_extracts) > len(extracts):
-                extracts = fallback_extracts
-    if not extracts:
-        raise RuntimeError(
-            "every OSM tile failed; the Overpass API may be rate limiting. "
-            f"First failure: {failures[0] if failures else 'unknown'}"
-        )
-
-    merged, report = merge_osm_data(extracts)
-    stats = {
-        "tiles_requested": len(tiles),
-        "tiles_succeeded": len(extracts),
-        "tiles_failed": len(failures),
-        "tiles_skipped": len(skipped),
-        "budget_exhausted": timed_out,
-        "fetch_seconds": round(time.perf_counter() - started, 1),
-        "merge": report.as_dict(),
-        "merge_summary": report.describe(),
-    }
-    return merged, stats
-
-
 # ---------------------------------------------------------------------------
 # Packaging
 # ---------------------------------------------------------------------------
@@ -764,6 +583,8 @@ def build_level(
     make_zip: bool = True,
     osm_tile_km: float = 1.5,
     osm_budget_s: float = 240.0,
+    osm_pbf: Path | None = None,
+    require_complete_osm: bool = False,
     max_decal_node_spacing_m: float = 40.0,
     max_buildings: int | None = None,
     building_simplify_m: float = 1.0,
@@ -833,8 +654,13 @@ def build_level(
         budget_s=osm_budget_s,
         progress=progress,
         force=force_download,
+        pbf_path=osm_pbf,
+        require_complete=require_complete_osm,
     )
     durations["osm"] = time.perf_counter() - stage
+    osm_coverage = osm_stats.get("coverage")
+    if osm_coverage and not osm_coverage["complete"]:
+        warnings.append("OSM coverage is incomplete or unverified; use this build for local preview only")
     if osm_stats["tiles_failed"]:
         warnings.append(
             f"{osm_stats['tiles_failed']} of {osm_stats['tiles_requested']} OSM tiles failed; "
@@ -1550,6 +1376,8 @@ def build_level(
             level.id,
             dem_sources=[dem_path],
         )
+        if osm_coverage is not None:
+            manifest["osm_coverage"] = osm_coverage
         if asset_export_stats_obj is not None:
             try:
                 from ivanovo2beam.assets import augment_attribution_manifest

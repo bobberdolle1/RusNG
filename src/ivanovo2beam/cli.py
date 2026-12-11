@@ -158,6 +158,8 @@ def cmd_download(args: argparse.Namespace) -> int:
         budget_s=args.osm_budget_s,
         progress=console,
         force=args.force,
+        pbf_path=args.osm_pbf,
+        require_complete=args.require_complete_osm,
     )
     console(1.0, "download complete")
     _emit(
@@ -200,6 +202,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         make_zip=not args.no_zip,
         osm_tile_km=args.osm_tile_km,
         osm_budget_s=args.osm_budget_s,
+        osm_pbf=args.osm_pbf,
+        require_complete_osm=args.require_complete_osm,
         max_buildings=args.max_buildings,
         asset_manifest=getattr(args, "asset_manifest", None),
         force_download=args.force,
@@ -394,6 +398,11 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("--no-water", action="store_true", help="skip water carving and objects")
     build.add_argument("--no-bridges", action="store_true", help="skip 3D procedural bridge structures")
     build.add_argument("--no-railways", action="store_true", help="skip 3D railway tracks")
+    for parser_with_osm in (download, build):
+        parser_with_osm.add_argument("--osm-pbf", type=Path, help="use this specific .osm.pbf extract")
+        parser_with_osm.add_argument(
+            "--require-complete-osm", action="store_true", help="refuse incomplete or unverified OSM coverage",
+        )
     build.set_defaults(func=cmd_build)
 
     package = sub.add_parser("package", help="package a built level into a mod zip")
@@ -425,6 +434,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except (ConfigError, FileNotFoundError) as exc:
+        if args.json and isinstance(exc, ConfigError):
+            from ivanovo2beam.osm.acquire import IncompleteOsmCoverage
+
+            if isinstance(exc, IncompleteOsmCoverage):
+                _emit({"error": str(exc), "osm": exc.report}, as_json=True)
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:  # pragma: no cover - interactive

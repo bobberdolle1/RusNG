@@ -162,6 +162,48 @@ def offline_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return config, result
 
 
+def test_strict_osm_cli_records_actual_pbf_in_zip(tmp_path, monkeypatch, capsys) -> None:
+    from hashlib import sha256
+
+    from shapely import box
+    from shapely.geometry import mapping
+
+    from ivanovo2beam import cli
+    from ivanovo2beam.build import _level_geographic_bbox
+    from ivanovo2beam.osm.pbf import write_osm_pbf
+
+    config = ProjectConfig.load("configs/test_sector.yaml")
+    object.__setattr__(config, "cache_dir", tmp_path / "cache")
+    object.__setattr__(config, "build_dir", tmp_path / "build")
+    monkeypatch.setattr(cli, "_load", lambda _: config)
+    monkeypatch.setattr(
+        "ivanovo2beam.terrain.dem.fetch_dem",
+        lambda bbox, *_a, **_kw: write_synthetic_dem(tmp_path / "synthetic.tif", bbox.as_tuple()),
+    )
+    bbox, _, extent = _level_geographic_bbox(config, margin_deg=0.004)
+    pbf = tmp_path / "test.osm.pbf"
+    write_osm_pbf(pbf, synthetic_osm(config.projection, extent))
+    args = ["--json", "build", "--require-complete-osm", "--osm-pbf", str(pbf)]
+    assert cli.main(args) == 2
+    assert "coverage sidecar is missing" in capsys.readouterr().err
+    assert not config.build_dir.exists()
+
+    digest = sha256(pbf.read_bytes()).hexdigest()
+    pbf.with_suffix(".pbf.coverage.json").write_text(json.dumps({
+        "sha256": digest,
+        "provider": "synthetic fixture",
+        "snapshot": "2026-01-01",
+        "coverage": mapping(box(*bbox.as_tuple())),
+    }), encoding="utf-8")
+    assert cli.main(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    with zipfile.ZipFile(payload["mod_zip"]) as archive:
+        manifest = json.loads(archive.read("levels/ivanovo_test_sector/attribution.json"))
+    assert manifest["osm_coverage"]["complete"]
+    assert manifest["osm_coverage"]["sources"][0]["sha256"] == digest
+    assert str(tmp_path) not in json.dumps(manifest["osm_coverage"])
+
+
 class TestOfflineEndToEnd:
     def test_build_succeeds_and_reports_stats(self, offline_build) -> None:
         _, result = offline_build
@@ -401,30 +443,6 @@ class TestBuildRegressions:
         assert level_infos[0]["visibleDistance"] <= 12000.0
         assert level_infos[0]["fogDensity"] == pytest.approx(0.00018)
 
-    def test_cached_overlapping_osm_reads_request_bbox_sidecars(self, tmp_path: Path) -> None:
-        from ivanovo2beam.build import _cached_overlapping_osm_files
-        from ivanovo2beam.gis.projection import BBox
-        from ivanovo2beam.osm import read_cache_meta
-
-        cache_dir = tmp_path / "osm"
-        cache_dir.mkdir(parents=True)
-        (cache_dir / "tile_in.osm").write_text("<osm/>", encoding="utf-8")
-        (cache_dir / "tile_in.json").write_text(
-            json.dumps({"request": {"bbox": {"west": 40.9, "south": 56.8, "east": 41.4, "north": 57.05}}}),
-            encoding="utf-8",
-        )
-        (cache_dir / "tile_other.osm").write_text("<osm/>", encoding="utf-8")
-        (cache_dir / "tile_other.json").write_text(
-            json.dumps({"request": {"bbox": {"west": 10.0, "south": 10.0, "east": 11.0, "north": 11.0}}}),
-            encoding="utf-8",
-        )
-        files, lon_cov, lat_cov = _cached_overlapping_osm_files(
-            cache_dir, BBox(west=40.9, south=56.8, east=41.4, north=57.05), read_cache_meta
-        )
-        assert [p.name for p in files] == ["tile_in.osm"]
-        assert lon_cov == pytest.approx(1.0)
-        assert lat_cov == pytest.approx(1.0)
-
     def test_fetch_level_osm_prefers_local_pbf(self, tmp_path: Path) -> None:
         from ivanovo2beam.build import fetch_level_osm
         from ivanovo2beam.osm.pbf import write_osm_pbf
@@ -452,6 +470,7 @@ class TestBuildRegressions:
         loaded, stats = fetch_level_osm(config, bbox)
         assert stats["source"] == str(pbf_path)
         assert "load_seconds" in stats
+        assert not stats["coverage"]["complete"]
         assert 10 in {w.id for w in loaded.ways}
 
     def test_choose_spawn_prefers_major_highway_interior_node(self) -> None:
