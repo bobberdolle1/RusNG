@@ -46,7 +46,7 @@ level:
     grid_size: 4096
     square_size_m: 1.0
   ground_margin_m: 8.0
-  time_of_day: 0.5
+  time_of_day: 0.24
   axis_tilt: 23.44
 
 buildings:
@@ -54,6 +54,7 @@ buildings:
 
 vegetation:
   enabled: true
+  max_trees: 140000
 
 water:
   enabled: true

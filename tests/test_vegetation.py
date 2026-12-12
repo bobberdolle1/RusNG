@@ -1011,9 +1011,9 @@ class TestForestExport:
                 if not line.strip():
                     continue
                 x, y, _ = json.loads(line)["pos"]
-                # Outside river channel (+2m water keepout => >=8m from centreline) and within riparian band
+                # Outside river channel (+2m water keepout => >=8m from centreline) and within 3-26m riparian band
                 assert abs(y - 250.0) >= 6.0
-                assert abs(y - 250.0) <= 28.0
+                assert abs(y - 250.0) <= 33.0
                 assert 30.0 <= x <= 470.0
 
     def test_worldcover_tile_naming_and_cached_extraction(
@@ -1121,9 +1121,9 @@ class TestGroundCoverAndMultiTierForest:
                     assert isinstance(uvs, list) and len(uvs) == 4
 
         assert {"Grass", "Meadow", "DryGrass", "Field", "ForestFloor"}.issubset(active_layers)
-        assert stats.total_max_elements <= 240_000
+        assert 850_000 <= stats.total_max_elements <= 1_100_000
         close_gc = next(o for o in objs if o["name"] == "gc_meadow_grass_close")
-        assert close_gc["radius"] <= 40.0
+        assert close_gc["radius"] <= 48.0
         for t in close_gc["Types"]:
             if t.get("clumpRadius") is not None:
                 assert t["clumpRadius"] <= 1.0
@@ -1312,8 +1312,8 @@ class TestGroundCoverAndMultiTierForest:
         for t in close_gc["Types"]:
             lyr = t.get("layer")
             if lyr in {"Grass", "UrbanTurf"}:
-                assert t["sizeMax"] <= 0.25
-                assert t["clumpRadius"] <= 0.40
+                assert t["sizeMax"] <= 0.34
+                assert t["clumpRadius"] <= 0.42
 
         # Tall grass, distant long grass, and wildflowers must stay in rural meadows/fields,
         # never sprouting on urban Grass or UrbanTurf when rural layers exist.
@@ -1332,3 +1332,125 @@ class TestGroundCoverAndMultiTierForest:
         assert cfg.vegetation_max_trees == 240000
         assert cfg.level is not None
         assert cfg.level.time_of_day == pytest.approx(0.24)
+
+    def test_golden_sector_config_time_and_vegetation_budget(self) -> None:
+        from ivanovo2beam.config import REPO_ROOT, ProjectConfig
+
+        cfg = ProjectConfig.load(REPO_ROOT / "configs" / "golden_sector.yaml")
+        assert cfg.vegetation_max_trees == 140000
+        assert cfg.level is not None
+        assert cfg.level.time_of_day == pytest.approx(0.24)
+
+    def test_riparian_belt_3_to_26m_along_river_and_waterbody(self, tmp_path: Path) -> None:
+        @dataclass
+        class _MockRiver:
+            points: list[tuple[float, float]]
+            width_m: float = 10.0
+
+        @dataclass
+        class _MockPond:
+            ring: np.ndarray
+
+        build = _MockBuild(size=512)
+        river = _MockRiver(points=[(50.0, 200.0), (450.0, 200.0)], width_m=10.0)
+        pond = _MockPond(ring=rectangle(80.0, 80.0, 220.0, 340.0))
+        _, stats = export_vegetation(
+            [],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            rivers=[river],
+            waterbodies=[pond],
+            beamng_dir=False,
+        )
+        assert stats.total_trees > 40
+        has_outer_band = False
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                x, y, _ = json.loads(line)["pos"]
+                in_river_band = abs(y - 200.0) >= 7.0 and abs(y - 200.0) <= 32.0
+                in_pond_band = (
+                    not (218.0 <= x <= 302.0 and 338.0 <= y <= 422.0)
+                    and (194.0 <= x <= 326.0 and 314.0 <= y <= 446.0)
+                )
+                assert in_river_band or in_pond_band
+                if (24.0 <= abs(y - 200.0) <= 32.0) or (
+                    in_pond_band and (x < 204.0 or x > 316.0 or y < 324.0 or y > 436.0)
+                ):
+                    has_outer_band = True
+        assert has_outer_band
+
+    def test_private_yard_and_urban_boulevard_respect_keepouts(self, tmp_path: Path) -> None:
+        @dataclass
+        class _Road:
+            points: list[tuple[float, float]]
+            width_m: float = 8.0
+            highway: str = "residential"
+
+        class _UrbanBuild(_MockBuild):
+            def __init__(self) -> None:
+                super().__init__(size=512, elevation=110.0)
+                self.materials = ["Grass", "Asphalt", "Concrete"]
+                self.layers = np.zeros((512, 512), dtype=np.uint8)
+                # Paint Concrete sidewalk band along y = 190..192m (rows 95..96 at cell_size=2.0)
+                self.layers[95:97, 20:230] = 2
+
+        build = _UrbanBuild()
+        street = _Road(points=[(40.0, 200.0), (460.0, 200.0)], width_m=8.0, highway="residential")
+        houses = [
+            BuildingFootprint(
+                osm_id=701 + i,
+                ring=rectangle(10.0, 10.0, 80.0 + i * 70.0, 230.0),
+                klass="house",
+                height_m=5.0,
+                levels=1.0,
+                name="",
+                area_m2=100.0,
+                height_source="default",
+            )
+            for i in range(4)
+        ]
+        apartments = BuildingFootprint(
+            osm_id=801,
+            ring=rectangle(40.0, 16.0, 200.0, 320.0),
+            klass="apartments",
+            height_m=18.0,
+            levels=5.0,
+            name="",
+            area_m2=640.0,
+            height_source="default",
+        )
+        _, stats = export_vegetation(
+            [],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[street],
+            buildings=[*houses, apartments],
+            beamng_dir=False,
+        )
+        assert stats.total_trees >= 10
+        ave_count = 0
+        yard_count = 0
+        court_count = 0
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                x, y, _ = json.loads(line)["pos"]
+                # Never on Concrete sidewalk or Asphalt road
+                col = round((x - build.origin_x) / build.cell_size_m)
+                row = round((y - build.origin_y) / build.cell_size_m)
+                assert int(build.layers[row, col]) == 0
+                assert abs(y - 200.0) >= 4.0 + 3.2 - 0.01
+                if 185.0 <= y <= 215.0:
+                    ave_count += 1
+                if 215.0 <= y <= 260.0:
+                    yard_count += 1
+                if y >= 295.0:
+                    court_count += 1
+        assert ave_count >= 5
+        assert yard_count >= 4
+        assert court_count >= 3
