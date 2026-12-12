@@ -2148,6 +2148,7 @@ def place_traffic_signals(
     level_id: str = "ivanovo",
     parent_group: str = SIGNAL_SCENE_GROUP,
     elevation_sampler: Callable[[float, float], float] | None = None,
+    min_controller_spacing_m: float = 28.0,
 ) -> SignalPlacementReport:
     """Place Russian ``Т.1`` / ``Т.1.л`` / ``Т.1.п`` / ``П.1`` signals using ``SpatialReservationIndex``."""
     assets: dict[tuple[str, str], SignalGeometrySpec] = {}
@@ -2171,9 +2172,45 @@ def place_traffic_signals(
                 return f"/levels/{level_id}/{SIGNAL_SHAPES_REL_DIR}/{fname}"
         return f"/levels/{level_id}/{SIGNAL_SHAPES_REL_DIR}/t1_post.dae"
 
-    for model in models:
-        if not model.signalized:
+    signalized_models = [m for m in models if m.signalized]
+    candidate_models: list[IntersectionModelIR] = []
+    for m in signalized_models:
+        if len(m.approaches) < 3 and not m.crosswalks:
+            skipped.append(f"ctrl_{m.node_id}: skipped bare {len(m.approaches)}-arm non-crosswalk node")
             continue
+        candidate_models.append(m)
+
+    candidate_models.sort(
+        key=lambda m: (
+            len(m.approaches),
+            sum(a.lanes_in for a in m.approaches),
+            len(m.crosswalks),
+            -m.node_id,
+        ),
+        reverse=True,
+    )
+
+    accepted_models: list[IntersectionModelIR] = []
+    for candidate in candidate_models:
+        cand_x, cand_y = candidate.xy
+        duplicate_of: IntersectionModelIR | None = None
+        for existing in accepted_models:
+            required_spacing = (
+                min(min_controller_spacing_m, 18.0)
+                if len(candidate.approaches) >= 4 and len(existing.approaches) >= 4
+                else min_controller_spacing_m
+            )
+            if math.hypot(cand_x - existing.xy[0], cand_y - existing.xy[1]) < required_spacing:
+                duplicate_of = existing
+                break
+        if duplicate_of is not None:
+            skipped.append(
+                f"ctrl_{candidate.node_id}: deduplicated within controller spacing of ctrl_{duplicate_of.node_id}"
+            )
+            continue
+        accepted_models.append(candidate)
+
+    for model in accepted_models:
         plan = build_signal_controller_plan(model)
         controllers.append(plan)
 

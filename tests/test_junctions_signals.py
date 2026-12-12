@@ -492,3 +492,33 @@ class TestSignalMeshesCantileverAndPlacement:
         assert len(urban_doc["junctionPolys"]) > 0
         assert urban_doc["reservationSummary"][ReservationKind.SIGNAL.value] == len(report.placed_signals)
         assert len(urban_doc["placedSignalIds"]) == len(report.placed_signals)
+
+    def test_signal_controller_deduplication_by_spacing(self, projection, tmp_path: Path) -> None:
+        # 4-arm junction at node 900 (0, 0), 3-arm junction at node 901 (12, 0) (12 m apart),
+        # and 3-arm junction at node 902 (50, 0) (50 m from 900, 38 m from 901).
+        ways = [
+            ([(-60.0, 0.0), (0.0, 0.0)], {"highway": "primary", "lanes": "2"}, 911, [None, 900]),
+            ([(0.0, 0.0), (12.0, 0.0)], {"highway": "primary", "lanes": "2"}, 912, [900, 901]),
+            ([(0.0, -60.0), (0.0, 0.0)], {"highway": "secondary", "lanes": "2"}, 913, [None, 900]),
+            ([(0.0, 0.0), (0.0, 60.0)], {"highway": "secondary", "lanes": "2"}, 914, [900, None]),
+            ([(12.0, 0.0), (50.0, 0.0)], {"highway": "primary", "lanes": "2"}, 915, [901, 902]),
+            ([(12.0, 0.0), (12.0, 60.0)], {"highway": "residential", "lanes": "2"}, 916, [901, None]),
+            ([(50.0, 0.0), (110.0, 0.0)], {"highway": "primary", "lanes": "2"}, 917, [902, None]),
+            ([(50.0, -60.0), (50.0, 0.0)], {"highway": "secondary", "lanes": "2"}, 918, [None, 902]),
+        ]
+        tagged_nodes = [
+            (900, (0.0, 0.0), {"highway": "traffic_signals"}),
+            (901, (12.0, 0.0), {"highway": "traffic_signals"}),
+            (902, (50.0, 0.0), {"highway": "traffic_signals"}),
+        ]
+        osm = _build_osm(projection, ways=ways, tagged_nodes=tagged_nodes)
+        network = build_road_network_ir(osm, projection, RoadSettings())
+        models = build_intersection_models(network)
+
+        report = place_traffic_signals(network, models, level_dir=tmp_path, level_id="ivanovo_test")
+        ctrl_ids = {c.controller_id for c in report.controllers}
+        assert ctrl_ids == {"ctrl_900", "ctrl_902"}
+        assert all(s.junction_id != "junc_901" for s in report.placed_signals)
+        assert any(s.junction_id == "junc_900" for s in report.placed_signals)
+        assert any(s.junction_id == "junc_902" for s in report.placed_signals)
+        assert any("ctrl_901" in reason for reason in report.skipped_reasons)
