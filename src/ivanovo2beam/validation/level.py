@@ -285,7 +285,7 @@ def lint_decal_roads(
     - Fewer than 2 nodes, invalid node tuples, non-finite coordinates, or non-positive widths.
     - Consecutive node XY separation ``< 0.05 m``.
     - Axis-aligned bounding-box span ``> 1800 m``.
-    - Degenerate ``overObjects=True`` placement (``improvedSpline != False``, ``< 2`` nodes
+    - Degenerate ``overObjects=True`` placement (``improvedSpline != False``, ``< 3`` nodes
       or ``< 4 m`` bridge stub, or nodes falling outside ``Visible Mesh`` bridge deck bounds).
     """
     problems: list[str] = []
@@ -335,9 +335,10 @@ def lint_decal_roads(
             if obj.get("improvedSpline", True) is not False:
                 problems.append(f"{name}: overObjects=True requires improvedSpline=False")
             is_stencil = any(tok in name for tok in ("_arrow_", "_bus_a_", "gost_sl_", "gost_cw_"))
+            is_short_stencil = any(tok in name for tok in ("_arrow_", "_bus_a_"))
             arc_len = sum(seg_dists)
-            if len(parsed) < 2:
-                problems.append(f"{name}: degenerate overObjects=True with {len(parsed)} nodes (<2)")
+            if len(parsed) < 3 and not is_short_stencil:
+                problems.append(f"{name}: degenerate overObjects=True with {len(parsed)} nodes (<3)")
             elif not is_stencil and arc_len < MIN_OVER_OBJECTS_ARC_LEN_M:
                 problems.append(
                     f"{name}: degenerate overObjects=True stub ({arc_len:.2f}m < {MIN_OVER_OBJECTS_ARC_LEN_M:.1f}m)"

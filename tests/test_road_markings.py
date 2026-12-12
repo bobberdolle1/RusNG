@@ -470,7 +470,7 @@ class TestSuppressionSplitsAndBridges:
             assert obj["breakAngle"] == pytest.approx(0.5)
             assert obj["decalBias"] == pytest.approx(0.005)
             ns = obj["nodes"]
-            assert len(ns) >= 2
+            assert len(ns) >= 3
             arc_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(ns))
             assert arc_len <= MAX_BRIDGE_SEGMENT_LENGTH_M + 1.0
             for a, b in itertools.pairwise(ns):
@@ -780,7 +780,7 @@ class TestTransverseAndJunctionMarkings:
             arc_len = float(np.sum(np.hypot(diffs[:, 0], diffs[:, 1])))
             assert arc_len <= MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M + 1.0
             assert arc_len >= 4.0
-            assert 2 <= len(nodes) <= 26
+            assert 3 <= len(nodes) <= 26
 
     def test_arrow_and_island_micro_nodes_sanitized_above_15cm(self) -> None:
         # Reproduce way101374586_0_s1_arrow_l1: dense OSM vertex 0.01 m inside arrow window
