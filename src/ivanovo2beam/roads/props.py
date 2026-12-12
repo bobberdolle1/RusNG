@@ -81,7 +81,7 @@ POLE_WOOD_OLD = "/art/shapes/common/power_lines_procedural/electric_pole_wood_ol
 BUS_STOP_SHELTER = "/art/shapes/objects/s_busstop_it.dae"
 BUS_STOP_SIGN = "/art/shapes/objects/s_sign_busstop.dae"
 
-DEFAULT_PROP_CHUNK_SIZE_M = 500.0
+DEFAULT_PROP_CHUNK_SIZE_M = 750.0
 RUSNG_POLE_MATERIAL = "rusng_pole_atlas"
 POLE_ATLAS_SIZE = 512
 

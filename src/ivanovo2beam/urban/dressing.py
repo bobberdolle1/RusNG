@@ -60,8 +60,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: Fixed UUID namespace for urban dressing materials.
 _URBAN_MATERIAL_NS = uuid.UUID("c4287f1a-3915-4a92-b071-8e4c1d9a5b32")
 
-#: Default 500 m spatial chunk grid size.
-DEFAULT_CHUNK_SIZE_M: float = 500.0
+#: Default 750 m spatial chunk grid size (matches buildings/ chunks).
+DEFAULT_CHUNK_SIZE_M: float = 750.0
 
 #: Default Torque3D LOD pixel thresholds (LOD0=detail60, LOD1=detail18).
 DEFAULT_LOD_THRESHOLDS: tuple[int, int] = (60, 18)
@@ -613,7 +613,7 @@ def _emit_curb_run(
     ground_z: Callable[[float, float], float],
 ) -> int:
     """Emit a beveled precast concrete curb run (detail60, detail18, Colmesh-1)."""
-    dense = _resample_polyline(pts, max_step_m=10.0)
+    dense = _resample_polyline(pts, max_step_m=15.0)
     if dense.shape[0] < 2:
         return 0
     norms = _vertex_normals_for_side(dense, side)
@@ -677,8 +677,7 @@ def _emit_curb_run(
             else:
                 target.add_quad(p0, p1, q1, q0, uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)), material=mat)
 
-        # LOD0: inner skirt + beveled road face + flat top + outer skirt
-        _strip(in_b0, in_b1, in_f1, in_f0, 0.0, 0.3 / th, lod0, "urb_curb_concrete")
+        # LOD0: beveled road face + flat top + outer skirt
         _strip(in_f0, in_f1, bv_t1, bv_t0, 0.0, 0.25 / th, lod0, "urb_curb_concrete")
         _strip(bv_t0, bv_t1, ou_t1, ou_t0, 0.25 / th, 0.50 / th, lod0, "urb_curb_concrete")
         _strip(ou_t0, ou_t1, ou_b1, ou_b0, 0.50 / th, 1.0, lod0, "urb_curb_concrete")
@@ -687,9 +686,8 @@ def _emit_curb_run(
         _strip(in_f0, in_f1, bv_t1, bv_t0, 0.0, 0.25 / th, lod1, "urb_curb_concrete")
         _strip(bv_t0, bv_t1, ou_t1, ou_t0, 0.25 / th, 0.50 / th, lod1, "urb_curb_concrete")
 
-        # Colmesh-1: smooth curb ramp face + top
+        # Colmesh-1: single beveled curb ramp collider (halves curb colmesh tris)
         _strip(in_f0, in_f1, bv_t1, bv_t0, 0.0, 1.0, col, "colmesh")
-        _strip(bv_t0, bv_t1, ou_t1, ou_t0, 0.0, 1.0, col, "colmesh")
 
     return 1
 
@@ -708,7 +706,7 @@ def _emit_sidewalk_run(
     default_width_m: float = 1.90,
 ) -> int:
     """Emit a terrain-hugging concrete sidewalk strip with downward skirt."""
-    dense = _resample_polyline(pts, max_step_m=10.0)
+    dense = _resample_polyline(pts, max_step_m=15.0)
     if dense.shape[0] < 2:
         return 0
     norms = _vertex_normals_for_side(dense, side)
@@ -1263,7 +1261,7 @@ def export_urban_dressing(
                     mx, my = float(run[:, 0].mean()), float(run[:, 1].mean())
                     if not _in_bounds(mx, my, terrain_bounds, margin=1.5):
                         continue
-                dense_run = _resample_polyline(run, max_step_m=4.5)
+                dense_run = _resample_polyline(run, max_step_m=6.0)
                 norms_run = _vertex_normals_for_side(dense_run, edge.side)
                 for k_pt in range(dense_run.shape[0]):
                     valid_edge_points.append(

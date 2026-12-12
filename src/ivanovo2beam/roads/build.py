@@ -287,6 +287,36 @@ def _simplify_3d_z_aware(
     return pts[keep]
 
 
+def _simplify_bridge_decal_points(
+    points: np.ndarray,
+    *,
+    xy_tol_m: float = 0.05,
+    z_tol_m: float = 0.04,
+    min_nodes: int = MIN_BRIDGE_NODES,
+) -> np.ndarray:
+    """Simplify bridge DecalRoad polylines to eliminate collinear 2 m node jitter.
+
+    Preserves exact endpoints, bounds XY deviation to ``xy_tol_m`` and vertical Z
+    error to ``z_tol_m``, and subdivides the longest chord when needed so at least
+    ``min_nodes`` (3) vertices remain for BeamNG ``overObjects=True`` validation.
+    """
+    arr = np.asarray(points, dtype=np.float64)
+    if arr.shape[0] <= min_nodes:
+        return arr
+    simplified = _simplify_3d_z_aware(
+        arr,
+        tol_xy=xy_tol_m,
+        tol_z=z_tol_m,
+        max_seg_m=0.0,
+    )
+    while simplified.shape[0] < min_nodes and simplified.shape[0] >= 2:
+        segs = np.hypot(np.diff(simplified[:, 0]), np.diff(simplified[:, 1]))
+        idx = int(np.argmax(segs))
+        mid = 0.5 * (simplified[idx] + simplified[idx + 1])
+        simplified = np.insert(simplified, idx + 1, mid, axis=0)
+    return simplified
+
+
 def _collapse_close_nodes(pts: np.ndarray, min_spacing_m: float) -> np.ndarray:
     """Drop vertices closer than ``min_spacing_m`` while preserving the real terminus."""
     if pts.shape[0] < 2:
@@ -1045,10 +1075,11 @@ def road_to_decal_objects(
     if not slices:
         return []
     if len(slices) == 1:
+        sub_0 = _simplify_bridge_decal_points(slices[0]) if road.bridge else slices[0]
         obj = road_to_decal_object(
             road,
             level_id,
-            points_3d=slices[0],
+            points_3d=sub_0,
             key=f"way{road.osm_id}",
             parent=parent,
             start_end_fade=start_end_fade,
@@ -1063,10 +1094,11 @@ def road_to_decal_objects(
             start_fade if seg_idx == 0 else 0.0,
             end_fade if seg_idx == last_idx else 0.0,
         )
+        use_pts = _simplify_bridge_decal_points(sub_pts) if road.bridge else sub_pts
         obj = road_to_decal_object(
             road,
             level_id,
-            points_3d=sub_pts,
+            points_3d=use_pts,
             key=f"way{road.osm_id}_{seg_idx}",
             parent=parent,
             start_end_fade=seg_fade,
@@ -1672,6 +1704,8 @@ def generate_lane_markings(
                 )
                 if clean_sub.shape[0] < (MIN_BRIDGE_NODES if road.bridge else 2):
                     continue
+                if road.bridge:
+                    clean_sub = _simplify_bridge_decal_points(clean_sub)
                 line_nodes = [[float(p[0]), float(p[1]), float(p[2]), 0.15] for p in clean_sub]
                 if len(piece_runs) == 1 and len(line_slices) == 1:
                     line_key = key_prefix

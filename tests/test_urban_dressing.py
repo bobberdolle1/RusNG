@@ -242,7 +242,7 @@ def _make_urban_and_network() -> tuple[RoadNetworkIR, list[BuildingFootprint]]:
 class TestUrbanDressingExport:
     def test_500m_chunks_lods_colmesh_and_materials(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
-        assert DEFAULT_CHUNK_SIZE_M == 500.0
+        assert DEFAULT_CHUNK_SIZE_M == 750.0
 
         # Sloped terrain z = 100 + 0.02 * x
         def slope_z(x: float, _y: float) -> float:

@@ -470,10 +470,11 @@ class TestSuppressionSplitsAndBridges:
             assert obj["breakAngle"] == pytest.approx(0.5)
             assert obj["decalBias"] == pytest.approx(0.005)
             ns = obj["nodes"]
+            assert len(ns) >= 3
             arc_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(ns))
             assert arc_len <= MAX_BRIDGE_SEGMENT_LENGTH_M + 1.0
             for a, b in itertools.pairwise(ns):
-                assert math.hypot(b[0] - a[0], b[1] - a[1]) <= 2.05
+                assert math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.5
 
     def test_long_road_markings_respect_800m_bbox_span_and_crossing_cuts(self) -> None:
         pts_3d = np.array([[0.0, 0.0, 0.0], [1200.0, 0.0, 0.0]], dtype=np.float64)

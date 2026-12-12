@@ -461,6 +461,7 @@ def generate_segment_gost_markings(
         _polyline_arc_length_xy,
         _resample_xyz_uniform,
         _sanitize_xyz_points,
+        _simplify_bridge_decal_points,
         _split_points_by_span,
         cut_polyline_at_crossings,
         finalize_decal_nodes_3d,
@@ -640,6 +641,8 @@ def generate_segment_gost_markings(
                     )
                     if clean_sub.shape[0] < (MIN_BRIDGE_NODES if segment_ir.bridge else 2):
                         continue
+                    if segment_ir.bridge:
+                        clean_sub = _simplify_bridge_decal_points(clean_sub)
                     if len(piece_runs) == 1 and len(line_slices) == 1:
                         line_key = key_prefix
                     elif len(piece_runs) == 1:

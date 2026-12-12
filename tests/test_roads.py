@@ -1278,11 +1278,20 @@ class TestGoldenSectorRoadOverhaul:
 
         b_objs = road_to_decal_objects(bridge, "test_level", ground_z=deck_z)
         assert len(b_objs) == 1
+        assert b_objs[0]["overObjects"] is True
+        assert b_objs[0]["improvedSpline"] is False
+        assert b_objs[0]["breakAngle"] == pytest.approx(0.5)
+        assert b_objs[0]["decalBias"] == pytest.approx(0.002)
         b_nodes = b_objs[0]["nodes"]
-        assert len(b_nodes) >= 25
+        assert 3 <= len(b_nodes) < 25
+        assert b_nodes[0][0] == pytest.approx(7974.53, abs=1e-4)
+        assert b_nodes[0][1] == pytest.approx(-8308.59, abs=1e-4)
+        assert b_nodes[-1][0] == pytest.approx(7913.75, abs=1e-4)
+        assert b_nodes[-1][1] == pytest.approx(-8304.70, abs=1e-4)
         for a, b in itertools.pairwise(b_nodes):
             step = math.hypot(b[0] - a[0], b[1] - a[1])
-            assert 0.5 <= step <= 2.05
+            assert step >= 0.5
+            assert all(math.isfinite(v) for v in a) and all(math.isfinite(v) for v in b)
 
         marks = generate_lane_markings(
             bridge,
@@ -1295,11 +1304,13 @@ class TestGoldenSectorRoadOverhaul:
         assert len(marks) == 6
         for m in marks:
             assert m["overObjects"] is True
+            assert m["improvedSpline"] is False
+            assert m["breakAngle"] == pytest.approx(0.5)
             assert m["decalBias"] == pytest.approx(0.005)
-            assert 2 <= len(m["nodes"]) <= 26
+            assert 3 <= len(m["nodes"]) <= 26
             for a, b in itertools.pairwise(m["nodes"]):
                 step = math.hypot(b[0] - a[0], b[1] - a[1])
-                assert 0.5 <= step <= 2.05
+                assert step >= 0.5
                 assert all(math.isfinite(v) for v in a) and all(math.isfinite(v) for v in b)
 
     def test_t_junction_preserves_opposite_edge_and_tight_cut_zone(self) -> None:
@@ -1590,6 +1601,35 @@ class TestGoldenSectorRoadOverhaul:
         # Standalone < 4 m bridge is dropped cleanly
         tiny_bridge = self._road(980883096, np.array([[0.0, 0.0], [2.5, 0.0]]), bridge=True, layer=1)
         assert road_to_decal_objects(tiny_bridge, "test_level", ground_z=np.array([10.0, 10.0])) == []
+
+    def test_straight_bridge_decal_and_markings_simplify_preserving_min_nodes(self) -> None:
+        pts_3d = np.column_stack((np.linspace(0.0, 120.0, 61), np.zeros(61), np.full(61, 15.0)))
+        bridge_road = self._road(
+            488516208,
+            pts_3d[:, :2],
+            highway="trunk",
+            width_m=10.34,
+            lanes=3,
+            oneway=True,
+            bridge=True,
+            layer=1,
+        )
+        objs = road_to_decal_objects(bridge_road, "test_level", ground_z=pts_3d[:, 2])
+        assert len(objs) == 1
+        ns = objs[0]["nodes"]
+        assert 3 <= len(ns) <= 6
+        assert ns[0][0] == pytest.approx(0.0, abs=1e-4)
+        assert ns[-1][0] == pytest.approx(120.0, abs=1e-4)
+        assert objs[0]["improvedSpline"] is False
+        assert objs[0]["breakAngle"] == pytest.approx(0.5)
+
+        markings = generate_lane_markings(bridge_road, "test_level", pts_3d)
+        assert markings
+        for m in markings:
+            m_ns = m["nodes"]
+            assert 3 <= len(m_ns) <= 6
+            assert m["improvedSpline"] is False
+            assert m["breakAngle"] == pytest.approx(0.5)
 
     def test_long_two_node_road_splits_under_1800m_bbox(self) -> None:
         from ivanovo2beam.roads.build import _split_points_by_span
