@@ -527,6 +527,54 @@ def _clip_line_against_geoms(
     return out
 
 
+def _collect_keepouts_for_line(
+    line: LineString,
+    *,
+    own_segment_id: str,
+    cw_tree: STRtree | None,
+    all_cw_geoms: Sequence[Polygon],
+    cw_seg_ids: Sequence[str],
+    extra_trees: Sequence[tuple[STRtree | None, Sequence[Polygon]]],
+) -> list[Polygon]:
+    """Query pre-built spatial trees once instead of rebuilding per edge."""
+    keepouts: list[Polygon] = []
+    if cw_tree is not None and all_cw_geoms:
+        for i in cw_tree.query(line):
+            idx = int(i)
+            if cw_seg_ids[idx] != own_segment_id:
+                keepouts.append(all_cw_geoms[idx])
+    for tree, geoms in extra_trees:
+        if tree is not None and geoms:
+            for i in tree.query(line):
+                keepouts.append(geoms[int(i)])
+    return keepouts
+
+
+def _clip_line_against_keepouts(
+    line: LineString,
+    keepouts: Sequence[Polygon],
+    *,
+    min_len_m: float = 2.0,
+) -> list[NDArray[np.float64]]:
+    if line.is_empty or line.length < min_len_m:
+        return []
+    geom: Any = line
+    if keepouts:
+        try:
+            geom = line.difference(unary_union(list(keepouts)))
+        except Exception:
+            return []
+    if geom.is_empty:
+        return []
+    out: list[NDArray[np.float64]] = []
+    for part in getattr(geom, "geoms", [geom]):
+        if part.geom_type == "LineString" and part.length >= min_len_m:
+            coords = np.asarray(part.coords, dtype=np.float64)
+            if coords.shape[0] >= 2:
+                out.append(coords)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Chunk Collector
 # --------------------------------------------------------------------------- #
@@ -652,10 +700,11 @@ def _emit_sidewalk_run(
     side: str,
     ground_z: Callable[[float, float], float],
     *,
-    blocker_tree: STRtree | None,
-    blocker_geoms: Sequence[Polygon],
-    building_tree: STRtree | None,
-    building_geoms: Sequence[Polygon],
+    blocker_tree: STRtree | None = None,
+    blocker_geoms: Sequence[Polygon] = (),
+    blocker_trees: Sequence[tuple[STRtree | None, Sequence[Polygon], Sequence[str] | None, str | None]] | None = None,
+    building_tree: STRtree | None = None,
+    building_geoms: Sequence[Polygon] = (),
     default_width_m: float = 1.90,
 ) -> int:
     """Emit a terrain-hugging concrete sidewalk strip with downward skirt."""
@@ -674,21 +723,42 @@ def _emit_sidewalk_run(
         iy = float(dense[i, 1] + norms[i, 1] * off_in)
         nx, ny = float(norms[i, 0]), float(norms[i, 1])
         probe_line = LineString([(ix, iy), (ix + nx * default_width_m, iy + ny * default_width_m)])
+        origin_pt = Point(ix, iy)
+        mid_pt = Point(ix + nx * 0.5, iy + ny * 0.5)
 
         w_lim = default_width_m
         if building_tree is not None and building_geoms:
             for b_idx in building_tree.query(probe_line.buffer(0.25)):
                 bp = building_geoms[int(b_idx)]
-                d = float(bp.distance(Point(ix, iy)))
+                d = float(bp.distance(origin_pt))
                 if d < w_lim + 0.25:
                     w_lim = min(w_lim, max(0.0, d - 0.25))
-        if blocker_tree is not None and blocker_geoms:
+        if blocker_trees is not None:
+            blocked = False
+            for b_tree, b_geoms, b_ids, own_sid in blocker_trees:
+                if b_tree is None or not b_geoms:
+                    continue
+                for r_idx in b_tree.query(probe_line):
+                    idx_r = int(r_idx)
+                    if b_ids is not None and own_sid is not None and b_ids[idx_r] == own_sid:
+                        continue
+                    rp = b_geoms[idx_r]
+                    if rp.intersects(mid_pt):
+                        w_lim = 0.0
+                        blocked = True
+                        break
+                    d = float(rp.distance(origin_pt))
+                    if d < w_lim:
+                        w_lim = min(w_lim, max(0.0, d - 0.10))
+                if blocked:
+                    break
+        elif blocker_tree is not None and blocker_geoms:
             for r_idx in blocker_tree.query(probe_line):
                 rp = blocker_geoms[int(r_idx)]
-                if rp.intersects(Point(ix + nx * 0.5, iy + ny * 0.5)):
+                if rp.intersects(mid_pt):
                     w_lim = 0.0
                     break
-                d = float(rp.distance(Point(ix, iy)))
+                d = float(rp.distance(origin_pt))
                 if d < w_lim:
                     w_lim = min(w_lim, max(0.0, d - 0.10))
         widths[i] = w_lim
@@ -1128,9 +1198,23 @@ def export_urban_dressing(
             building_geoms.append(p)
 
     all_cw_geoms = [p for _, p in cw_geoms_by_seg]
+    cw_seg_ids = [sid for sid, _ in cw_geoms_by_seg]
     cw_tree = STRtree(all_cw_geoms) if all_cw_geoms else None
     bridge_tree = STRtree(bridge_geoms) if bridge_geoms else None
+    junction_tree = STRtree(junction_geoms) if junction_geoms else None
     building_tree = STRtree(building_geoms) if building_geoms else None
+    crosswalk_tree = STRtree(crosswalk_geoms) if crosswalk_geoms else None
+    driveway_tree = STRtree(driveway_cuts) if driveway_cuts else None
+
+    sw_extra_trees = (
+        (bridge_tree, bridge_geoms),
+        (junction_tree, junction_geoms),
+        (building_tree, building_geoms),
+    )
+    cut_extra_trees = (
+        (crosswalk_tree, crosswalk_geoms),
+        (driveway_tree, driveway_cuts),
+    )
 
     # 2. Urban Sidewalks & Beveled Curbs
     valid_edge_points: list[tuple[float, float]] = []
@@ -1142,14 +1226,25 @@ def export_urban_dressing(
             if line.length < 3.0:
                 continue
 
-            other_cws = [p for sid, p in cw_geoms_by_seg if sid != edge.segment_id]
-            sw_keepouts = other_cws + bridge_geoms + junction_geoms + building_geoms
-            sw_ko_tree = STRtree(sw_keepouts) if sw_keepouts else None
-            sw_runs = _clip_line_against_geoms(line, sw_ko_tree, sw_keepouts, min_len_m=3.0)
+            sw_keepouts = _collect_keepouts_for_line(
+                line,
+                own_segment_id=edge.segment_id,
+                cw_tree=cw_tree,
+                all_cw_geoms=all_cw_geoms,
+                cw_seg_ids=cw_seg_ids,
+                extra_trees=sw_extra_trees,
+            )
+            sw_runs = _clip_line_against_keepouts(line, sw_keepouts, min_len_m=3.0)
 
-            curb_keepouts = sw_keepouts + crosswalk_geoms + driveway_cuts
-            curb_ko_tree = STRtree(curb_keepouts) if curb_keepouts else None
-            curb_runs = _clip_line_against_geoms(line, curb_ko_tree, curb_keepouts, min_len_m=2.5)
+            curb_cuts = _collect_keepouts_for_line(
+                line,
+                own_segment_id=edge.segment_id,
+                cw_tree=None,
+                all_cw_geoms=(),
+                cw_seg_ids=(),
+                extra_trees=cut_extra_trees,
+            )
+            curb_runs = _clip_line_against_keepouts(line, sw_keepouts + curb_cuts, min_len_m=2.5)
 
             for run in curb_runs:
                 if terrain_bounds is not None:
@@ -1158,8 +1253,11 @@ def export_urban_dressing(
                         continue
                 stats.curb_segments += _emit_curb_run(builders, run, edge.side, ground_z)
 
-            blocker_geoms = other_cws + bridge_geoms + junction_geoms
-            blocker_tree = STRtree(blocker_geoms) if blocker_geoms else None
+            blocker_trees = (
+                (cw_tree, all_cw_geoms, cw_seg_ids, edge.segment_id),
+                (bridge_tree, bridge_geoms, None, None),
+                (junction_tree, junction_geoms, None, None),
+            )
             for run in sw_runs:
                 if terrain_bounds is not None:
                     mx, my = float(run[:, 0].mean()), float(run[:, 1].mean())
@@ -1179,8 +1277,7 @@ def export_urban_dressing(
                     run,
                     edge.side,
                     ground_z,
-                    blocker_tree=blocker_tree,
-                    blocker_geoms=blocker_geoms,
+                    blocker_trees=blocker_trees,
                     building_tree=building_tree,
                     building_geoms=building_geoms,
                 )
@@ -1223,6 +1320,11 @@ def export_urban_dressing(
 
     # 4. Urban Courtyard Paved Aprons & Entry Walkways around multi-story / civic / commercial buildings
     edge_pt_arr = np.asarray(valid_edge_points, dtype=np.float64) if valid_edge_points else None
+    edge_kd_tree = None
+    if edge_pt_arr is not None and edge_pt_arr.shape[0] > 0:
+        from scipy.spatial import cKDTree
+
+        edge_kd_tree = cKDTree(edge_pt_arr)
     apron_blockers = all_cw_geoms + bridge_geoms + junction_geoms
     apron_blk_tree = STRtree(apron_blockers) if apron_blockers else None
 
@@ -1268,15 +1370,14 @@ def export_urban_dressing(
             stats.courtyard_aprons += 1
 
         # Entry walkway from entrance or nearest building perimeter to urban street edge
-        if edge_pt_arr is not None and edge_pt_arr.shape[0] > 0:
+        if edge_pt_arr is not None and edge_kd_tree is not None:
             if fp.entrances:
                 ex, ey, _ = fp.entrances[0]
             else:
                 ex, ey = cx, cy
-            dists2 = (edge_pt_arr[:, 0] - ex) ** 2 + (edge_pt_arr[:, 1] - ey) ** 2
-            nearest_i = int(np.argmin(dists2))
-            sx, sy = float(edge_pt_arr[nearest_i, 0]), float(edge_pt_arr[nearest_i, 1])
-            dist = math.hypot(sx - ex, sy - ey)
+            dist, nearest_i = edge_kd_tree.query([ex, ey])
+            sx, sy = float(edge_pt_arr[int(nearest_i), 0]), float(edge_pt_arr[int(nearest_i), 1])
+            dist = float(dist)
             if 3.0 <= dist <= 26.0:
                 # Start walkway from building boundary towards street edge
                 w_line = LineString([(ex, ey), (sx, sy)])
