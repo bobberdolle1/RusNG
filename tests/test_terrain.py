@@ -465,3 +465,75 @@ class TestLandcoverPaletteAndUrbanGrounding:
         assert int(build.layers[46, 60]) == idx_asph
         # Green UrbanTurf lawn preserved outside the ~10 m apron (y=140 -> row 70, col 60)
         assert int(build.layers[70, 60]) == idx_urban
+
+    def test_midway_t_junction_pins_smoothly_without_cliff(self) -> None:
+        from ivanovo2beam.terrain.builder import pin_junction_profiles
+
+        main_road = RoadCorridor(
+            points=np.array([[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]], dtype=np.float64),
+            half_width_m=4.5,
+            corridor_half_width_m=10.0,
+            priority=70,
+            surface_z=np.array([104.8, 104.8, 104.8], dtype=np.float64),
+            key="way274670196",
+        )
+        side_street = RoadCorridor(
+            points=np.array([[50.0, 0.2], [50.0, -15.0], [50.0, -30.0], [50.0, -60.0]], dtype=np.float64),
+            half_width_m=3.5,
+            corridor_half_width_m=8.0,
+            priority=45,
+            surface_z=np.array([103.8, 103.8, 103.8, 103.8], dtype=np.float64),
+            key="way543253795",
+        )
+        pinned = pin_junction_profiles([main_road, side_street])
+        assert pinned >= 1
+        # Dangling T-stem start smoothly rises to match main_road interior Z (104.8)
+        assert float(side_street.surface_z[0]) == pytest.approx(104.8, abs=1e-3)
+        # Adjacent step 15 m away drops smoothly without a cliff (> 0.10 m/m)
+        dz = abs(float(side_street.surface_z[1] - side_street.surface_z[0]))
+        assert dz / 15.2 < 0.06
+        # Far end remains near original ground elevation
+        assert float(side_street.surface_z[-1]) == pytest.approx(103.8, abs=1e-3)
+
+    def test_carriageway_top_beats_higher_priority_hillside_skirt(self) -> None:
+        n, cell = 64, 1.0
+        elevations = np.full((n, n), 103.8, dtype=np.float64)
+        layers = np.zeros((n, n), dtype=np.uint8)
+        mat_idx = {k: i for i, k in enumerate(DEFAULT_MATERIAL_ORDER)}
+
+        # High-priority trunk along y=10 at Z=104.8 (15m skirt extends to y=25)
+        main_road = RoadCorridor(
+            points=np.array([[5.0, 10.0], [55.0, 10.0]], dtype=np.float64),
+            half_width_m=4.5,
+            corridor_half_width_m=10.0,
+            priority=80,
+            surface_z=np.array([104.8, 104.8], dtype=np.float64),
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="main_road",
+        )
+        # Side street perpendicular from T-junction (x=30, y=10) -> (x=30, y=55)
+        side_street = RoadCorridor(
+            points=np.array([[30.0, 10.0], [30.0, 55.0]], dtype=np.float64),
+            half_width_m=3.5,
+            corridor_half_width_m=8.0,
+            priority=45,
+            surface_z=np.array([104.8, 103.8], dtype=np.float64),
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="side_street",
+        )
+        grade_corridors(
+            elevations,
+            layers,
+            mat_idx,
+            [main_road, side_street],
+            origin_x=0.0,
+            origin_y=0.0,
+            cell_size_m=cell,
+            min_blend_skirt_m=15.0,
+        )
+        # Along side_street centerline (col=30), every 1 m step between y=10..40 has smooth grade (< 0.08 m/m)
+        profile = elevations[10:42, 30]
+        max_step = float(np.max(np.abs(np.diff(profile))))
+        assert max_step < 0.08

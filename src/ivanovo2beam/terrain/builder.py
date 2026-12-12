@@ -43,7 +43,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 import shapely
 from numpy.lib.stride_tricks import sliding_window_view
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
+from shapely.strtree import STRtree
 from shapely.validation import make_valid
 
 from ivanovo2beam.beamng.materials import DEFAULT_MATERIAL_ORDER
@@ -505,6 +506,102 @@ def pin_junction_profiles(
                     z_arr[i] += delta * f
             pinned += 1
 
+    # Phase 2: Pin mid-way T-junction stems where a corridor's endpoint lands on
+    # another corridor's interior (rather than sharing an endpoint). Two passes let
+    # chained side-street junctions propagate cleanly.
+    geoms = [LineString(c.points[:, :2]) for c in active]
+    tree = STRtree(geoms)
+    mates_by_key: dict[tuple[int, int], set[int]] = {
+        k: {item[0] for item in items} for k, items in arms_by_key.items()
+    }
+    t_snap_m = 2.5
+
+    for _pass in range(2):
+        pass_pinned = 0
+        for c_idx, c in enumerate(active):
+            assert c.surface_z is not None
+            pts_c = c.points
+            cum = cums[c_idx]
+            total_len = float(cum[-1])
+            eff_ramp = min(ramp_m, total_len * 0.85)
+            if eff_ramp <= 1e-3:
+                continue
+
+            for at_end in (False, True):
+                if c.key.startswith("ramp_start_") and at_end:
+                    continue
+                if c.key.startswith("ramp_end_") and not at_end:
+                    continue
+
+                px = float(pts_c[-1, 0] if at_end else pts_c[0, 0])
+                py = float(pts_c[-1, 1] if at_end else pts_c[0, 1])
+                k_pt = _key(pts_c[-1] if at_end else pts_c[0])
+                mates = mates_by_key.get(k_pt, set())
+                is_dangling = len(arms_by_key.get(k_pt, ())) <= 1
+
+                best_choice: tuple[int, float, float] | None = None
+                for cand in tree.query(Point(px, py).buffer(t_snap_m)):
+                    o_idx = int(cand)
+                    if o_idx == c_idx or o_idx in mates:
+                        continue
+                    other = active[o_idx]
+                    assert other.surface_z is not None
+                    if not is_dangling and other.priority <= c.priority:
+                        continue
+
+                    opts = other.points
+                    p0 = opts[:-1]
+                    p1 = opts[1:]
+                    seg = p1 - p0
+                    l2 = seg[:, 0] ** 2 + seg[:, 1] ** 2
+                    safe_l2 = np.where(l2 > 1e-9, l2, 1.0)
+                    t = np.clip(((px - p0[:, 0]) * seg[:, 0] + (py - p0[:, 1]) * seg[:, 1]) / safe_l2, 0.0, 1.0)
+                    t = np.where(l2 > 1e-9, t, 0.0)
+                    dx = p0[:, 0] + t * seg[:, 0] - px
+                    dy = p0[:, 1] + t * seg[:, 1] - py
+                    d2 = dx * dx + dy * dy
+                    j = int(np.argmin(d2))
+                    dist = math.sqrt(float(d2[j]))
+                    if dist > t_snap_m:
+                        continue
+
+                    target_z = float(other.surface_z[j] + t[j] * (other.surface_z[j + 1] - other.surface_z[j]))
+                    score = (int(other.priority), -dist)
+                    if best_choice is None or score > (best_choice[0], best_choice[1]):
+                        best_choice = (int(other.priority), -dist, target_z)
+
+                if best_choice is None:
+                    continue
+
+                target_z = best_choice[2]
+                z_arr = c.surface_z
+                n_pts = z_arr.size
+                if at_end:
+                    delta = target_z - float(z_arr[-1])
+                    if abs(delta) < 1e-4:
+                        continue
+                    for i in range(n_pts - 1, -1, -1):
+                        d = total_len - float(cum[i])
+                        if d >= eff_ramp:
+                            break
+                        w = 0.5 * (1.0 + math.cos(math.pi * d / eff_ramp))
+                        z_arr[i] += delta * w
+                else:
+                    delta = target_z - float(z_arr[0])
+                    if abs(delta) < 1e-4:
+                        continue
+                    for i in range(n_pts):
+                        d = float(cum[i])
+                        if d >= eff_ramp:
+                            break
+                        w = 0.5 * (1.0 + math.cos(math.pi * d / eff_ramp))
+                        z_arr[i] += delta * w
+                pinned += 1
+                pass_pinned += 1
+
+        if pass_pinned == 0:
+            break
+
     return pinned
 
 
@@ -641,7 +738,14 @@ def grade_corridors(
             win_sh = owner_shoulder[row_lo : row_hi + 1, col_lo : col_hi + 1]
 
             seg_alpha = np.where(inside, alpha, 0.0).astype(np.float32)
-            seg_claim = (seg_alpha * np.float32(priority_weight)).astype(np.float32)
+            # Flat carriageway cells strictly outweigh another corridor's off-road
+            # hillside skirt so a high-priority road's 15 m skirt cannot pull down or
+            # create a cliff across an intersecting side road's carriageway.
+            seg_claim = np.where(
+                seg_alpha >= np.float32(0.999),
+                np.float32(2.0) + np.float32(priority_weight),
+                seg_alpha * np.float32(priority_weight),
+            ).astype(np.float32)
 
             # Flag seams where two strong road claims disagree vertically by > 2 cm
             has_prev = win_tw > 0.0

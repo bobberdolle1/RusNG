@@ -838,7 +838,7 @@ def _emit_sidewalk_run(
     curb_outer_offset_m: float = 0.20,
 ) -> int:
     """Emit a terrain-hugging concrete sidewalk strip with downward skirt."""
-    dense = _resample_polyline(pts, max_step_m=15.0)
+    dense = _resample_polyline(pts, max_step_m=5.0)
     if dense.shape[0] < 2:
         return 0
     norms = _vertex_normals_for_side(dense, side)
@@ -910,9 +910,10 @@ def _emit_sidewalk_run(
         oy_w = iy + float(norms[i, 1]) * w_i
         gz_in = ground_z(ix, iy)
         gz_out = ground_z(ox_w, oy_w)
-        # Keep sidewalk slab smoothly tilted relative to curb height
-        z_in = gz_in + 0.145
-        z_out = max(gz_in - 0.22, min(gz_in + 0.22, gz_out)) + 0.115
+        gz_mid = ground_z(0.5 * (ix + ox_w), 0.5 * (iy + oy_w))
+        # Keep sidewalk slab smoothly above local ground crown so grass stays clear
+        z_in = max(gz_in, gz_mid - 0.03) + 0.155
+        z_out = max(gz_in - 0.22, min(gz_in + 0.22, max(gz_out, gz_mid - 0.03))) + 0.140
         in_pts.append((ix - ox, iy - oy, z_in))
         out_pts.append((ox_w - ox, oy_w - oy, z_out))
         in_skirts.append((ix - ox, iy - oy, gz_in - 0.26))

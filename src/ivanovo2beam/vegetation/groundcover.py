@@ -480,12 +480,12 @@ def build_groundcover_objects(
             _make_billboard_type(
                 "UrbanTurf",
                 (0.0, 0.0078125, 1.0, 0.464844),
-                size_min=0.18,
-                size_max=0.28,
+                size_min=0.06,
+                size_max=0.10,
                 min_clump=2,
                 max_clump=4,
                 clump_radius=0.34,
-                probability=0.58,
+                probability=0.45,
                 wind_scale=0.08,
                 max_slope=32.0,
             )
@@ -965,12 +965,12 @@ def build_groundcover_objects(
                 _make_shape_type(
                     "UrbanTurf",
                     linked_shapes["s_grass_green_short_01"],
-                    size_min=0.18,
-                    size_max=0.28,
+                    size_min=0.05,
+                    size_max=0.08,
                     min_clump=2,
                     max_clump=3,
                     clump_radius=0.34,
-                    probability=0.35,
+                    probability=0.20,
                     wind_scale=0.10,
                     max_slope=32.0,
                 )
