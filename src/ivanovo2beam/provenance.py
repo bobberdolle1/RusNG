@@ -241,17 +241,31 @@ def write_attribution_files(
         List of written ``Path`` objects.
     """
     written: list[Path] = []
-    content = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
-
-    targets: list[Path] = []
+    targets = []
     if level_dir is not None:
-        targets.append(Path(level_dir) / "attribution.json")
-    if build_dir is not None:
-        targets.append(Path(build_dir) / "attribution.json")
+        # Keep new external-asset local paths and arbitrary source URIs in the
+        # build report only. The level copy is included in the mod archive.
+        def asset_summary(record: dict[str, Any]) -> dict[str, Any]:
+            return {k: v for k, v in record.items() if k not in {"source_path", "source_uri"}}
 
-    for target in targets:
+        level_manifest = dict(manifest)
+        if "external_assets" in manifest:
+            level_manifest["external_assets"] = [
+                asset_summary(record) for record in manifest["external_assets"]
+            ]
+            level_manifest["sources"] = [
+                {**source, "assets": [asset_summary(record) for record in source["assets"]]}
+                if source.get("id") == "external_assets"
+                else source
+                for source in manifest.get("sources", [])
+            ]
+        targets.append((Path(level_dir) / "attribution.json", level_manifest))
+    if build_dir is not None:
+        targets.append((Path(build_dir) / "attribution.json", manifest))
+
+    for target, payload in targets:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        target.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         written.append(target)
 
     return written

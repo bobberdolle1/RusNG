@@ -716,7 +716,13 @@ def fetch_level_osm(
 # ---------------------------------------------------------------------------
 
 
-def package_level(build_dir: Path, level_id: str, output_zip: Path | None = None) -> Path:
+def package_level(
+    build_dir: Path,
+    level_id: str,
+    output_zip: Path | None = None,
+    *,
+    require_redistributable_assets: bool = False,
+) -> Path:
     """Package a built level into a BeamNG mod zip.
 
     A BeamNG map archive only needs ``levels/<id>/...`` at its root. Entries are
@@ -727,16 +733,25 @@ def package_level(build_dir: Path, level_id: str, output_zip: Path | None = None
         build_dir: Directory containing ``levels/<id>/``.
         level_id: Level identifier.
         output_zip: Destination archive. Defaults to ``build_dir/<id>.zip``.
+        require_redistributable_assets: Require the level's external-asset
+            provenance check to pass before writing an archive. This is not a
+            complete public release check.
 
     Returns:
         The archive path.
 
     Raises:
         FileNotFoundError: If the level directory does not exist.
+        RedistributionGateError: If requested and asset provenance is missing
+            or denies redistribution.
     """
     level_root = build_dir / "levels" / level_id
     if not level_root.is_dir():
         raise FileNotFoundError(f"no built level at {level_root}")
+    if require_redistributable_assets:
+        from ivanovo2beam.assets.provenance import check_packaged_asset_provenance
+
+        check_packaged_asset_provenance(level_root, level_id)
     target = output_zip or (build_dir / f"{level_id}.zip")
     target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -762,6 +777,7 @@ def build_level(
     *,
     progress: Callable[[float, str], None] | None = None,
     make_zip: bool = True,
+    require_redistributable_assets: bool = False,
     osm_tile_km: float = 1.5,
     osm_budget_s: float = 240.0,
     max_decal_node_spacing_m: float = 40.0,
@@ -776,6 +792,8 @@ def build_level(
         config: Project configuration including a ``level`` block.
         progress: Optional ``progress(fraction, message)`` callback.
         make_zip: Whether to package the result as a mod zip.
+        require_redistributable_assets: Require a passing external-asset
+            provenance check when packaging the result.
         osm_tile_km: OSM fetch tile size in kilometres.
         osm_budget_s: Seconds to spend on OSM acquisition before continuing
             with whatever tiles succeeded.
@@ -795,6 +813,9 @@ def build_level(
         RuntimeError: If a required data source is unavailable.
     """
     from ivanovo2beam.terrain.dem import DemReader, fetch_dem
+
+    if require_redistributable_assets and not make_zip:
+        raise ValueError("the external asset redistribution check requires packaging")
 
     start = time.perf_counter()
     level = config.level
@@ -1381,6 +1402,7 @@ def build_level(
     # -- external geo-pinned assets (optional) -----------------------------
     stage = time.perf_counter()
     asset_export_stats_obj: Any = None
+    external_asset_export_complete = False
     external_asset_stats: dict[str, Any] = {
         "enabled": asset_manifest_obj is not None,
         "manifest": str(resolved_manifest_path) if resolved_manifest_path is not None else None,
@@ -1405,6 +1427,7 @@ def build_level(
                 external_asset_stats.update(asset_export_stats_obj.as_dict())
             else:
                 external_asset_stats["placed"] = len(ext_objects)
+            external_asset_export_complete = True
         except Exception as exc:
             warnings.append(f"external asset export failed: {exc}")
     durations["external_assets"] = time.perf_counter() - stage
@@ -1546,17 +1569,25 @@ def build_level(
 
     # Provenance attribution
     try:
+        from ivanovo2beam.assets.provenance import augment_attribution_manifest, external_asset_inventory
+
         manifest = build_attribution_manifest(
             level.id,
             dem_sources=[dem_path],
         )
+        records = []
+        assets_checked = raw_manifest_path is None
         if asset_export_stats_obj is not None:
-            try:
-                from ivanovo2beam.assets import augment_attribution_manifest
-
-                manifest = augment_attribution_manifest(manifest, asset_export_stats_obj)
-            except ImportError:
-                pass
+            records = asset_export_stats_obj.provenance_records
+            assets_checked = asset_export_stats_obj.redistributable and external_asset_export_complete
+        # Even a failed/partial export can leave files on disk. Such a build
+        # must not be approved just because no achieved placement was recorded.
+        manifest["redistributable"] = assets_checked
+        manifest["external_assets"] = []
+        manifest["external_asset_files"] = external_asset_inventory(level_dir)
+        if records:
+            license_report = augment_attribution_manifest(manifest, records)
+            manifest["redistributable"] = assets_checked and license_report.redistributable
         write_attribution_files(manifest, level_dir=level_dir, build_dir=config.build_dir)
     except Exception as exc:
         warnings.append(f"attribution manifest generation failed: {exc}")
@@ -1568,7 +1599,9 @@ def build_level(
     mod_zip: Path | None = None
     if make_zip:
         report(0.94, "packaging the mod archive")
-        mod_zip = package_level(config.build_dir, level.id)
+        mod_zip = package_level(
+            config.build_dir, level.id, require_redistributable_assets=require_redistributable_assets
+        )
     durations["package"] = time.perf_counter() - stage
 
     spawn_for_stats = default_spawn if default_spawn is not None else (0.0, 0.0, ground_z, 0.0, 0.0)
