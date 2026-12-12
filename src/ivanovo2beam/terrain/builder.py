@@ -563,16 +563,25 @@ def grade_corridors(
         material_idx = material_index.get(corridor.material_key, 0)
         shoulder_idx = material_index.get(corridor.shoulder_material_key, material_idx)
         is_paved_surface = corridor.material_key in {"Asphalt", "Asphalt_worn", "Concrete"}
-        is_paved = is_paved_surface and half_width >= 2.0
         if cell_size_m <= 1.5:
-            paint_inset = min(0.22, 0.22 * cell_size_m) if is_paved else 0.0
+            paint_inset = min(0.22, 0.22 * cell_size_m) if (is_paved_surface and half_width >= 2.0) else 0.0
             cw_radius = max(0.5, half_width - paint_inset)
+            eff_flat_floor = (
+                min(blend_half, half_width + 1.0)
+                if (is_paved_surface and blend_half > half_width)
+                else half_width
+            )
         else:
-            # On coarse >= 2.0 m grids (e.g. 4.0 m), pad slightly beyond half_width so outer
-            # tires never touch Gravel/Grass terrain triangles under the DecalRoad edge.
-            cw_pad = min(0.85, 0.22 * cell_size_m) if is_paved else 0.0
-            cw_radius = half_width + cw_pad
-        eff_flat_floor = max(half_width, cw_radius) if cell_size_m > 1.5 else half_width
+            # On >= 2.0 m grids (e.g. 2.0 m, 4.0 m), extend paved carriageway painting beyond
+            # half_width_m so every terrain triangle under the DecalRoad carriageway gets ASPHALT
+            # groundmodel rather than Grass/Dirt/Gravel at the edges.
+            cw_pad = min(3.5, 0.75 * cell_size_m) if is_paved_surface else 0.0
+            cw_radius = min(blend_half, half_width + cw_pad) if corridor_half > half_width else half_width
+            eff_flat_floor = (
+                min(blend_half, max(half_width + 1.0, cw_radius))
+                if (is_paved_surface and blend_half > half_width)
+                else max(half_width, cw_radius)
+            )
         touched = 0
 
         for i in range(pts.shape[0] - 1):
@@ -647,7 +656,7 @@ def grade_corridors(
                 win_claim[wins] = seg_claim[wins]
                 win_tz[wins] = seg_claim[wins] * road_z[wins]
                 win_tw[wins] = seg_claim[wins]
-                win_mat[wins] = material_idx
+                win_mat[wins & ~win_cw] = material_idx
                 win_sh[wins] = shoulder_idx
 
             if ties.any():
@@ -656,31 +665,25 @@ def grade_corridors(
                 win_claim[ties] = np.maximum(win_claim[ties], seg_claim[ties])
 
             # Keep carriageway Asphalt strictly inside half_width_m on <=1.5 m grids, and pad
-            # slightly beyond half_width on coarse >=2 m grids so outer tires stay on Asphalt.
+            # beyond half_width on >=2 m grids so every triangle under the DecalRoad stays Asphalt.
             in_cw = dist <= cw_radius
             if in_cw.any():
                 win_cw[in_cw] = True
                 cw_owner = in_cw & (seg_claim >= win_claim - np.float32(1e-5))
                 win_mat[cw_owner] = material_idx
 
-            # Limit painted shoulder verge width so 12 m grading skirts never paint
-            # 24 m-wide Gravel/Dirt highways along narrow rural tracks, while scaling
-            # paved Gravel rim on 2 m / 4 m grids so Grass vertices never sit under asphalt.
-            use_gravel_verge = is_paved_surface and corridor.shoulder_material_key == "Grass" and "Gravel" in material_index
-            sh_pad = (
-                (0.55 if cell_size_m <= 1.5 else max(0.85, 0.55 * cell_size_m))
-                if use_gravel_verge
-                else (
-                    max(2.0, cell_size_m * 0.6)
-                    if corridor.shoulder_material_key == "Grass"
-                    else max(0.8, cell_size_m * 0.6)
-                )
-            )
-            eff_shoulder_idx = material_index["Gravel"] if use_gravel_verge else shoulder_idx
-            in_sh_paint = (dist > cw_radius) & (dist <= min(corridor_half, half_width + sh_pad))
+            # Let paved roads meet Grass/Meadow/UrbanTurf cleanly without high-contrast 4 m Gravel
+            # zipper teeth; only explicit unpaved gravel/dirt shoulder roads paint Gravel/Dirt.
+            if corridor.shoulder_material_key == "Grass":
+                sh_pad = max(2.0, cell_size_m * 0.6)
+                sh_reach = min(corridor_half, max(cw_radius + max(1.5, cell_size_m * 0.5), half_width + sh_pad))
+            else:
+                sh_pad = max(0.8, cell_size_m * 0.6)
+                sh_reach = min(corridor_half, max(cw_radius + max(1.0, cell_size_m * 0.4), half_width + sh_pad))
+            in_sh_paint = (dist > cw_radius) & (dist <= sh_reach)
             if in_sh_paint.any():
                 sh_owner = in_sh_paint & (seg_claim >= win_claim - np.float32(1e-5))
-                win_sh[sh_owner] = eff_shoulder_idx
+                win_sh[sh_owner] = shoulder_idx
                 win_sh_mask[in_sh_paint] = True
 
             touched += int(inside.sum())
@@ -702,6 +705,7 @@ def grade_corridors(
             if blur_band.any():
                 br, bc = np.where(blur_band)
                 z_base = elevations[br, bc]
+                is_flat_top = influence[br, bc] >= np.float32(1.0 - 1e-6)
                 acc = z_base.copy()
                 cnt = np.ones_like(z_base)
                 for dr in range(-blur_r, blur_r + 1):
@@ -711,21 +715,34 @@ def grade_corridors(
                         nr = np.clip(br + dr, 0, n - 1)
                         nc = np.clip(bc + dc, 0, n - 1)
                         nz = elevations[nr, nc]
-                        ok = blended[nr, nc] & (np.abs(nz - z_base) <= 4.0)
+                        # Never let low-influence hillside skirt cells pull flat carriageway cells upward.
+                        strong_nbr = np.where(is_flat_top, influence[nr, nc] >= np.float32(0.85), True)
+                        ok = blended[nr, nc] & strong_nbr & (np.abs(nz - z_base) <= 4.0)
                         acc = np.where(ok, acc + nz, acc)
                         cnt = np.where(ok, cnt + 1.0, cnt)
                 elevations[br, bc] = acc / cnt
 
-        # Paint carriageway strictly inside half_width_m and shoulders inside shoulder verge
+        # Paint carriageway inside cw_radius and shoulders inside shoulder verge
         carriageway = carriageway_mask & (influence >= np.float32(1.0 - 1e-6))
         shoulder = shoulder_mask & blended & ~carriageway
         layers[carriageway] = owner_material[carriageway]
-        layers[shoulder] = owner_shoulder[shoulder]
+        idx_grass = material_index.get("Grass")
+        turf_keep_ids = [
+            material_index[k]
+            for k in ("Grass", "Meadow", "DryGrass", "UrbanTurf")
+            if k in material_index
+        ]
+        if idx_grass is not None and turf_keep_ids:
+            preserve_turf = (owner_shoulder == idx_grass) & np.isin(layers, turf_keep_ids)
+            paint_sh = shoulder & ~preserve_turf
+            layers[paint_sh] = owner_shoulder[paint_sh]
+        else:
+            layers[shoulder] = owner_shoulder[shoulder]
 
-        # Relax artificial steep steps in road shoulders/skirts (never altering flat carriageways)
+        # Relax artificial steep steps in road shoulders/skirts (never altering flat top)
         # when nearby road corridors meet at different heights on steep hillsides.
         if cell_size_m <= 4.0:
-            skirt = blended & ~carriageway_mask
+            skirt = blended & (influence < np.float32(1.0 - 1e-6))
             if skirt.any():
                 max_step = 0.45 * cell_size_m
                 sr, sc = np.where(skirt)
@@ -1976,20 +1993,34 @@ def paint_landcover(
         weight = _box_blur_float(mask.astype(np.float64), feather_r, passes=2)
 
         if mat_key == "ForestFloor":
-            # Keep ForestFloor in deep woods with organic mossy Grass/Meadow glades so large
-            # forest interiors never render as solid dark-brown dirt slabs; dither edges smoothly.
-            paint = mask & ((weight >= 0.84) | (weight > (0.28 + 0.54 * noise_detail)))
+            # Keep ForestFloor as natural mossy woodland humus pockets inside forest interiors
+            # so large woods never render as stark dark-brown mud slabs; dither edges smoothly.
+            paint_region = _morph_mask(mask, feather_r, erode=False) & (weight > (0.25 + 0.50 * noise_detail))
             idx_grass = material_index.get("Grass")
             idx_meadow = material_index.get("Meadow")
             chosen_ff = np.full((n, n), mat_idx, dtype=np.uint8)
             glade_val = noise_macro * 0.60 + noise_detail * 0.40
             if idx_grass is not None:
-                grass_glade = glade_val > 0.50
+                grass_glade = (glade_val > 0.38) | (weight < 0.60)
                 chosen_ff = np.where(grass_glade, idx_grass, chosen_ff)
             if idx_meadow is not None:
-                meadow_glade = (glade_val > 0.68) & (noise_detail > 0.52)
+                meadow_glade = (glade_val > 0.64) & (noise_detail > 0.48)
                 chosen_ff = np.where(meadow_glade, idx_meadow, chosen_ff)
-            layers[paint] = chosen_ff[paint]
+            apply_ff = mask & paint_region
+            layers[apply_ff] = chosen_ff[apply_ff]
+            if idx_grass is not None:
+                clear_edge = mask & ~apply_ff & (layers == mat_idx)
+                layers[clear_edge] = idx_grass
+            total_painted += int(apply_ff.sum())
+        elif mat_key == "UrbanTurf":
+            dilated = _morph_mask(mask, feather_r, erode=False)
+            paint = dilated & (weight > (0.20 + 0.60 * noise_detail))
+            idx_dry = material_index.get("DryGrass")
+            chosen_ut = np.full((n, n), mat_idx, dtype=np.uint8)
+            if idx_dry is not None:
+                worn = noise_detail < 0.14
+                chosen_ut = np.where(worn, idx_dry, chosen_ut)
+            layers[paint] = chosen_ut[paint]
             total_painted += int(paint.sum())
         elif mat_key == "Field":
             # Organic dithered field borders + stubble/DryGrass/Meadow breakup inside large fields
@@ -2099,6 +2130,202 @@ class _GridOverlayDem:
         return self.sample_world_array(xs, ys).reshape(lons_arr.shape)
 
 
+def _corridor_proximity_mask(
+    corridors: Sequence[RoadCorridor],
+    *,
+    origin_x: float,
+    origin_y: float,
+    grid_size: int,
+    cell_size_m: float,
+    radius_m: float,
+) -> NDArray[np.bool_]:
+    """Return a fast coarse-upsampled mask of cells within ``radius_m`` of any graded corridor."""
+    if grid_size <= 0 or not corridors or radius_m <= 0.0:
+        return np.zeros((grid_size, grid_size), dtype=bool)
+    coarse_m = max(cell_size_m, min(32.0, max(8.0, radius_m / 8.0)))
+    stride = max(1, round(coarse_m / cell_size_m))
+    c_cell = stride * cell_size_m
+    c_n = math.ceil(grid_size / stride)
+    coarse = np.zeros((c_n, c_n), dtype=bool)
+
+    step_m = max(1.0, c_cell * 0.5)
+    for corridor in corridors:
+        if not corridor.grade_terrain or corridor.points.shape[0] < 2:
+            continue
+        pts = corridor.points
+        for i in range(pts.shape[0] - 1):
+            x0, y0 = float(pts[i, 0]), float(pts[i, 1])
+            x1, y1 = float(pts[i + 1, 0]), float(pts[i + 1, 1])
+            seg_len = math.hypot(x1 - x0, y1 - y0)
+            steps = max(1, math.ceil(seg_len / step_m))
+            ts = np.linspace(0.0, 1.0, steps + 1)
+            xs = x0 + ts * (x1 - x0)
+            ys = y0 + ts * (y1 - y0)
+            cc = np.rint((xs - origin_x) / c_cell).astype(np.intp)
+            cr = np.rint((ys - origin_y) / c_cell).astype(np.intp)
+            valid = (cr >= 0) & (cr < c_n) & (cc >= 0) & (cc < c_n)
+            if valid.any():
+                coarse[cr[valid], cc[valid]] = True
+
+    if not coarse.any():
+        return np.zeros((grid_size, grid_size), dtype=bool)
+    dil_r = max(1, math.ceil(radius_m / c_cell))
+    dilated = _morph_mask(coarse, dil_r, erode=False)
+    if stride == 1:
+        return dilated[:grid_size, :grid_size]
+    return np.repeat(np.repeat(dilated, stride, axis=0), stride, axis=1)[:grid_size, :grid_size]
+
+
+def _dense_urban_corridor_mask(
+    corridors: Sequence[RoadCorridor],
+    *,
+    origin_x: float,
+    origin_y: float,
+    grid_size: int,
+    cell_size_m: float,
+) -> NDArray[np.bool_]:
+    """Identify dense urban street clusters on a 16 m coarse grid."""
+    if grid_size <= 0 or not corridors:
+        return np.zeros((grid_size, grid_size), dtype=bool)
+    u_cell = max(cell_size_m, 16.0)
+    stride = max(1, round(u_cell / cell_size_m))
+    c_cell = stride * cell_size_m
+    c_n = math.ceil(grid_size / stride)
+    road_hits = np.zeros((c_n, c_n), dtype=np.float64)
+
+    step_m = max(1.0, c_cell * 0.5)
+    for corridor in corridors:
+        if (
+            not corridor.grade_terrain
+            or corridor.material_key not in {"Asphalt", "Asphalt_worn", "Concrete"}
+            or corridor.points.shape[0] < 2
+        ):
+            continue
+        pts = corridor.points
+        touched_cells: set[tuple[int, int]] = set()
+        for i in range(pts.shape[0] - 1):
+            x0, y0 = float(pts[i, 0]), float(pts[i, 1])
+            x1, y1 = float(pts[i + 1, 0]), float(pts[i + 1, 1])
+            seg_len = math.hypot(x1 - x0, y1 - y0)
+            steps = max(1, math.ceil(seg_len / step_m))
+            ts = np.linspace(0.0, 1.0, steps + 1)
+            xs = x0 + ts * (x1 - x0)
+            ys = y0 + ts * (y1 - y0)
+            cc = np.rint((xs - origin_x) / c_cell).astype(np.intp)
+            cr = np.rint((ys - origin_y) / c_cell).astype(np.intp)
+            valid = (cr >= 0) & (cr < c_n) & (cc >= 0) & (cc < c_n)
+            for r_i, c_i in zip(cr[valid].tolist(), cc[valid].tolist(), strict=True):
+                touched_cells.add((r_i, c_i))
+        for r_i, c_i in touched_cells:
+            road_hits[r_i, c_i] += 1.0
+
+    if not np.any(road_hits):
+        return np.zeros((grid_size, grid_size), dtype=bool)
+    density = _box_blur_float(road_hits, radius=4, passes=1)
+    dense_coarse = _morph_mask(density >= 0.25, radius=2, erode=False)
+    if stride == 1:
+        return dense_coarse[:grid_size, :grid_size]
+    return np.repeat(np.repeat(dense_coarse, stride, axis=0), stride, axis=1)[:grid_size, :grid_size]
+
+
+def _apply_urban_grounding(
+    layers: NDArray[np.uint8],
+    material_index: dict[str, int],
+    *,
+    corridors: Sequence[RoadCorridor],
+    urban_polygons: Sequence[Any] | None,
+    origin_x: float,
+    origin_y: float,
+    cell_size_m: float,
+) -> int:
+    """Replace raw pasture grass around buildings and dense urban streets with trimmed urban turf."""
+    idx_urban = material_index.get("UrbanTurf")
+    if idx_urban is None or cell_size_m > 8.0:
+        return 0
+    n = layers.shape[0]
+    urban_mask = np.zeros((n, n), dtype=bool)
+    building_edge_mask = np.zeros((n, n), dtype=bool)
+
+    idx_concrete = material_index.get("Concrete")
+    if idx_concrete is not None:
+        concrete_mask = layers == idx_concrete
+        if concrete_mask.any():
+            urban_r = max(1, round(24.0 / cell_size_m))
+            edge_r = max(1, round(8.0 / cell_size_m))
+            urban_mask |= _morph_mask(concrete_mask, urban_r, erode=False)
+            building_edge_mask |= _morph_mask(concrete_mask, edge_r, erode=False) & ~concrete_mask
+
+    if urban_polygons:
+        all_x = origin_x + np.arange(n, dtype=np.float64) * cell_size_m
+        all_y = origin_y + np.arange(n, dtype=np.float64) * cell_size_m
+        poly_mask = np.zeros((n, n), dtype=bool)
+        for shape in urban_polygons:
+            poly = _to_shapely_polygon(shape)
+            if poly is None:
+                continue
+            min_x, min_y, max_x, max_y = poly.bounds
+            col_lo = max(0, math.floor((min_x - origin_x) / cell_size_m))
+            col_hi = min(n - 1, math.ceil((max_x - origin_x) / cell_size_m))
+            row_lo = max(0, math.floor((min_y - origin_y) / cell_size_m))
+            row_hi = min(n - 1, math.ceil((max_y - origin_y) / cell_size_m))
+            if col_hi < col_lo or row_hi < row_lo:
+                continue
+            ny = row_hi - row_lo + 1
+            nx = col_hi - col_lo + 1
+            gx = np.broadcast_to(all_x[col_lo : col_hi + 1][None, :], (ny, nx))
+            gy = np.broadcast_to(all_y[row_lo : row_hi + 1][:, None], (ny, nx))
+            inside = shapely.contains_xy(poly, gx.ravel(), gy.ravel()).reshape(ny, nx)
+            poly_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= inside
+        if poly_mask.any():
+            urban_r = max(1, round(16.0 / cell_size_m))
+            urban_mask |= _morph_mask(poly_mask, urban_r, erode=False)
+            building_edge_mask |= _morph_mask(poly_mask, max(1, round(6.0 / cell_size_m)), erode=False)
+
+    if corridors:
+        urban_mask |= _dense_urban_corridor_mask(
+            corridors,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            grid_size=n,
+            cell_size_m=cell_size_m,
+        )
+
+    if not urban_mask.any():
+        return 0
+
+    pasture_ids = [
+        material_index[k]
+        for k in ("Grass", "Meadow", "DryGrass")
+        if k in material_index
+    ]
+    if not pasture_ids:
+        return 0
+    replaceable = urban_mask & np.isin(layers, pasture_ids)
+    if not replaceable.any():
+        return 0
+
+    noise_detail = _fbm_noise_grid(
+        n,
+        cell_size_m,
+        origin_x,
+        origin_y,
+        seed=503,
+        octaves_m=((32.0, 0.45), (12.0, 0.35), (max(3.5, 2.0 * cell_size_m), 0.20)),
+    )
+    chosen = np.full((n, n), idx_urban, dtype=np.uint8)
+    idx_dry = material_index.get("DryGrass")
+    idx_dirt = material_index.get("Dirt")
+    if idx_dry is not None:
+        worn_dry = (noise_detail < 0.12) | (building_edge_mask & (noise_detail < 0.28))
+        chosen = np.where(worn_dry, idx_dry, chosen)
+    if idx_dirt is not None:
+        courtyard_soil = building_edge_mask & (noise_detail < 0.10)
+        chosen = np.where(courtyard_soil, idx_dirt, chosen)
+
+    layers[replaceable] = chosen[replaceable]
+    return int(replaceable.sum())
+
+
 def build_terrain(
     dem: DemSampler,
     projection: RegionProjection,
@@ -2124,6 +2351,7 @@ def build_terrain(
     paint_landcover_fn: Any | None = None,
     bridge_roads: Sequence[Any] | None = None,
     road_settings: Any | None = None,
+    urban_polygons: Sequence[Any] | None = None,
 ) -> TerrainBuild:
     """Build a complete terrain grid from a DEM plus optional road corridors.
 
@@ -2248,6 +2476,50 @@ def build_terrain(
             cell_size_m=cell_size_m,
             natural_variation=True,
         )
+
+    # Suppress ForestFloor on remote un-forested hills far beyond corridor tree budgets
+    # so empty hillsides remain natural mossy grassland instead of bald brown mud blobs.
+    if corridors and cell_size_m <= 4.0 and "ForestFloor" in material_index:
+        idx_ff = material_index["ForestFloor"]
+        ff_cells = layers == idx_ff
+        if ff_cells.any():
+            near_roads = _corridor_proximity_mask(
+                corridors,
+                origin_x=origin_x,
+                origin_y=origin_y,
+                grid_size=grid_size,
+                cell_size_m=cell_size_m,
+                radius_m=260.0,
+            )
+            remote_ff = ff_cells & ~near_roads
+            if remote_ff.any():
+                idx_grass = material_index.get("Grass", 0)
+                idx_meadow = material_index.get("Meadow")
+                if idx_meadow is not None:
+                    hill_noise = _fbm_noise_grid(
+                        grid_size,
+                        cell_size_m,
+                        origin_x,
+                        origin_y,
+                        seed=409,
+                        octaves_m=((96.0, 0.55), (32.0, 0.45)),
+                    )
+                    layers[remote_ff] = np.where(hill_noise[remote_ff] > 0.52, idx_meadow, idx_grass)
+                else:
+                    layers[remote_ff] = idx_grass
+
+    # Replace raw country pasture around buildings and dense urban street blocks with trimmed urban turf.
+    urban_painted = _apply_urban_grounding(
+        layers,
+        material_index,
+        corridors=corridors,
+        urban_polygons=urban_polygons,
+        origin_x=origin_x,
+        origin_y=origin_y,
+        cell_size_m=cell_size_m,
+    )
+    if urban_painted:
+        stats["urban_turf_cells"] = urban_painted
 
     # Re-anchor raised water elevations after canopy stripping so forest streams/ponds
     # align with the stripped ground rather than floating at canopy-top DEM heights.
@@ -2610,7 +2882,7 @@ def build_terrain(
                 end_margin_m=0.5,
             )
             grass_like = np.zeros((grid_size, grid_size), dtype=bool)
-            for gk in ("Grass", "Meadow", "DryGrass", "Field", "ForestFloor"):
+            for gk in ("Grass", "Meadow", "DryGrass", "Field", "ForestFloor", "UrbanTurf"):
                 gi = material_index.get(gk)
                 if gi is not None:
                     grass_like |= layers == gi
