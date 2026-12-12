@@ -825,7 +825,7 @@ def _synth_brick(
     brick_rgb: tuple[float, float, float],
     mortar_rgb: tuple[float, float, float],
     variation: tuple[float, float, float],
-    soot_strength: float = 0.16,
+    soot_strength: float = 0.20,
 ) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
     rng = _seeded_rng(seed_key)
     mask, relief, jitter = _brick_pattern(size, seed_key=seed_key)
@@ -883,17 +883,17 @@ def _synth_concrete_panel(size: int, seed_key: str) -> tuple[NDArray[np.uint8], 
     seam_mask = np.clip(seam / 0.032, 0.0, 1.0)
 
     # Subtle Soviet precast panel mosaic/spandrel band + alternating warm/cool panel shift
-    panel_shift = rng.uniform(-9.0, 9.0, size=(2, 2)).astype(np.float32)[py % 2, px % 2]
-    warm_shift = rng.uniform(-4.0, 5.0, size=(2, 2)).astype(np.float32)[py % 2, px % 2]
-    spandrel = (fy > 0.62).astype(np.float32) * 0.12
+    panel_shift = rng.uniform(-12.0, 12.0, size=(2, 2)).astype(np.float32)[py % 2, px % 2]
+    warm_shift = rng.uniform(-5.0, 6.0, size=(2, 2)).astype(np.float32)[py % 2, px % 2]
+    spandrel = (fy > 0.62).astype(np.float32) * 0.14
     coarse = _periodic_fbm(size, size, ((3, 3, 0.5), (8, 8, 0.35), (16, 16, 0.15)), rng)
     aggregate = _periodic_fbm(size, size, ((32, 32, 0.5), (80, 80, 0.5)), rng)
     rain = _periodic_fbm(size, size, ((2, 18, 0.6), (4, 36, 0.4)), rng)
     streak = np.clip(rain, 0.0, 1.0) * (1.0 - np.clip(fy * 1.4, 0.0, 1.0))
 
-    base = 152.0 + panel_shift - spandrel * 110.0 + coarse * 10.0 + aggregate * 7.5 - streak * 16.0
+    base = 148.0 + panel_shift - spandrel * 110.0 + coarse * 11.0 + aggregate * 8.0 - streak * 20.0
     # Darken recessed mastic joint clearly
-    base = base * (0.50 + 0.50 * seam_mask)
+    base = base * (0.42 + 0.58 * seam_mask)
     albedo = np.stack((base + 3.5 + warm_shift, base + 1.5 + warm_shift * 0.4, base - 3.5 - warm_shift), axis=-1)
     height = seam_mask * 0.78 - spandrel * 0.15 + aggregate * 0.12 + coarse * 0.05
     normal = _height_to_normal(height, strength=2.6)
@@ -907,10 +907,10 @@ def _synth_plaster_civic(size: int, seed_key: str) -> tuple[NDArray[np.uint8], N
     trowel = _periodic_fbm(size, size, ((20, 20, 0.5), (48, 48, 0.5)), rng)
     damp = _periodic_fbm(size, size, ((2, 12, 0.6), (5, 24, 0.4)), rng)
 
-    # Warm Central Russian heritage cream-ochre plaster instead of stark flat white
-    base_r = 188.0 + coarse * 10.0 + trowel * 5.0 - np.clip(damp, 0.0, 1.0) * 14.0
-    base_g = 171.0 + coarse * 9.0 + trowel * 4.5 - np.clip(damp, 0.0, 1.0) * 13.0
-    base_b = 136.0 + coarse * 7.5 + trowel * 4.0 - np.clip(damp, 0.0, 1.0) * 11.0
+    # Warm Central Russian heritage cream-ochre plaster with subtle aged dampness
+    base_r = 186.0 + coarse * 12.0 + trowel * 5.5 - np.clip(damp, 0.0, 1.0) * 18.0
+    base_g = 168.0 + coarse * 10.5 + trowel * 5.0 - np.clip(damp, 0.0, 1.0) * 16.5
+    base_b = 132.0 + coarse * 8.5 + trowel * 4.5 - np.clip(damp, 0.0, 1.0) * 14.0
     albedo = np.stack((base_r, base_g, base_b), axis=-1)
     height = coarse * 0.20 + trowel * 0.14
     normal = _height_to_normal(height, strength=1.6)
@@ -924,7 +924,7 @@ def _synth_wood_clapboard(
     seed_key: str,
     base_rgb: tuple[float, float, float],
     planks: int = 12,
-    paint_wear: float = 0.18,
+    paint_wear: float = 0.22,
 ) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
     rng = _seeded_rng(seed_key)
     yy = np.linspace(0.0, float(planks), size, endpoint=False, dtype=np.float32)[:, None]
@@ -982,17 +982,17 @@ def _synth_plinth_stone(size: int, seed_key: str) -> tuple[NDArray[np.uint8], ND
     mask, relief, jitter = _brick_pattern(size, courses=6, bricks_per_row=6, seed_key=seed_key)
     grain = _periodic_fbm(size, size, ((16, 16, 0.5), (48, 48, 0.5)), rng)
     yy_norm = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
-    # Subtle water-table cap ledge at top + ground splash darkening near base
+    # Darker weathered concrete/stone foundation plinth (tsokol) with ground-splash dampening
     cap_course = (yy_norm < 0.13).astype(np.float32)
     cap_shadow = np.clip((yy_norm - 0.13) / 0.06, 0.0, 1.0)
-    cap_AO = 0.86 + 0.14 * cap_shadow
-    damp = 0.84 + 0.16 * (1.0 - np.clip((yy_norm - 0.62) / 0.38, 0.0, 1.0))
+    cap_AO = 0.82 + 0.18 * cap_shadow
+    damp = 0.72 + 0.28 * (1.0 - np.clip((yy_norm - 0.55) / 0.45, 0.0, 1.0))
 
-    stone_val = (122.0 + jitter * 9.0 + grain * 9.0) * damp * cap_AO
-    mortar_val = (94.0 + grain * 5.0) * damp * cap_AO
+    stone_val = (88.0 + jitter * 10.0 + grain * 9.0) * damp * cap_AO
+    mortar_val = (62.0 + grain * 5.0) * damp * cap_AO
     val = stone_val * mask + mortar_val * (1.0 - mask)
-    val = val * (1.0 - cap_course) + (142.0 + grain * 6.0) * cap_course
-    albedo = np.stack((val + 4.0, val + 2.0, val - 3.0), axis=-1)
+    val = val * (1.0 - cap_course) + (104.0 + grain * 6.0) * cap_course
+    albedo = np.stack((val + 2.0, val + 1.0, val - 3.0), axis=-1)
     height = np.where(cap_course > 0.5, 0.96, relief * 0.78 + grain * 0.16)
     normal = _height_to_normal(height, strength=2.6)
     rough = 0.86 + grain * 0.05
@@ -1680,11 +1680,17 @@ def _synthesize_strips_atlas(
                 band_a[:, px0 : px0 + pil_w] = (198, 188, 166)
                 band_h_arr[:, px0 : px0 + pil_w] = 0.90
         elif sname == "strip_commercial_shop":
-            # Grounded stone/granite pier pilasters between retail storefronts
+            # Darker weathered stone/granite ground-floor contrast band + top fascia cornice
+            band_a[:, :, 0] = np.clip(band_a[:, :, 0].astype(np.float32) * 0.46 + 14.0, 0, 255).astype(np.uint8)
+            band_a[:, :, 1] = np.clip(band_a[:, :, 1].astype(np.float32) * 0.48 + 14.0, 0, 255).astype(np.uint8)
+            band_a[:, :, 2] = np.clip(band_a[:, :, 2].astype(np.float32) * 0.50 + 16.0, 0, 255).astype(np.uint8)
+            c_h = max(3, int(inner_bh * 0.09))
+            band_a[:c_h, :] = (132, 128, 120)
+            band_h_arr[:c_h, :] = 0.94
             pil_w = max(5, bay_w // 8)
             for bay in range(4):
                 px0 = bay * bay_w
-                band_a[:, px0 : px0 + pil_w] = (104, 100, 94)
+                band_a[:, px0 : px0 + pil_w] = (78, 76, 72)
                 band_h_arr[:, px0 : px0 + pil_w] = 0.92
 
         win_w = int(bay_w * (0.72 if win_kind == "storefront" else 0.42))

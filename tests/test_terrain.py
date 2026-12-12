@@ -412,3 +412,49 @@ class TestLandcoverPaletteAndUrbanGrounding:
         assert (yard_slice == urban_idx).any()
         # Far rural NE corner (rows 95..120, cols 95..120) stays rural Grass/Meadow/DryGrass, NOT UrbanTurf
         assert not (build.layers[95:120, 95:120] == urban_idx).any()
+
+    def test_urban_hardscape_aprons_and_road_masking(self) -> None:
+        # 128 x 128 @ 2 m = 254 m x 254 m
+        class _DummyBld:
+            def __init__(self, poly: Polygon, levels: int, archetype: str) -> None:
+                self.polygon = poly
+                self.levels = levels
+                self.archetype = archetype
+                self.building_tag = "apartments"
+                self.tags = {"building": "apartments"}
+
+        apt_poly = Polygon([[100.0, 100.0], [140.0, 100.0], [140.0, 120.0], [100.0, 120.0], [100.0, 100.0]])
+        road = RoadCorridor(
+            points=np.array([[20.0, 92.0], [220.0, 92.0]], dtype=np.float64),
+            half_width_m=3.5,
+            corridor_half_width_m=8.0,
+            priority=50,
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="urban_st",
+        )
+        build = build_terrain(
+            _FlatDem(115.0),
+            _mock_projection(),
+            origin_x=0.0,
+            origin_y=0.0,
+            grid_size=128,
+            cell_size_m=2.0,
+            corridors=[road],
+            building_footprints=[_DummyBld(apt_poly, levels=5, archetype="apartment")],
+        )
+        idx_conc = build.materials.index("Concrete")
+        idx_worn = build.materials.index("Asphalt_worn")
+        idx_asph = build.materials.index("Asphalt")
+        idx_urban = build.materials.index("UrbanTurf")
+        hardscape_ids = {idx_conc, idx_worn, idx_asph}
+
+        # Courtyard apron 6 m north of the apartment (y=126 -> row 63, x=120 -> col 60) is paved hardscape
+        assert int(build.layers[63, 60]) in hardscape_ids
+        # Weathered hardscape uses Concrete / Asphalt_worn / Asphalt mix
+        apron_slice = build.layers[61:65, 50:70]
+        assert np.isin(apron_slice, [idx_conc, idx_worn, idx_asph]).all()
+        # Road carriageway at y=92 (row 46, col 60) remains Asphalt
+        assert int(build.layers[46, 60]) == idx_asph
+        # Green UrbanTurf lawn preserved outside the ~10 m apron (y=140 -> row 70, col 60)
+        assert int(build.layers[70, 60]) == idx_urban

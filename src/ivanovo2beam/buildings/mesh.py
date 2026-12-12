@@ -1534,7 +1534,7 @@ def _build_procedural_body(
                     zt = z_plinth + (s_idx + 1) * sh_0
                     s_reg = (
                         "strip_commercial_shop"
-                        if (s_idx == 0 and grammar.ground_window_region)
+                        if (s_idx == 0 and (grammar.ground_window_region or grammar.typology == "commercial_retail"))
                         else grammar.strip_region
                     )
                     uv00 = map_atlas_uv_safe(s_reg, u0, 0.0)
@@ -1639,8 +1639,8 @@ def _build_procedural_body(
                         s0=ps - 0.16, s1=ps + 0.16, d0=0.0, d1=0.12, z0=z_plinth, z1=z_eave,
                         material=wall_mat, tile_w=tile_w, tile_h=tile_h,
                     )
-            # Ground-floor commercial fascia signboard
-            if grammar.has_fascia and not edge_blocked and elen >= 4.0:
+            # Ground-floor commercial fascia signboard / storefront contrast cornice
+            if (grammar.has_fascia or (grammar.ground_window_region and levels_0 >= 2)) and not edge_blocked and elen >= 4.0:
                 fz1 = min(z_eave, z_plinth + sh_0)
                 _emit_oriented_prism(
                     builder, origin, (tx, ty), (nx, ny),
@@ -1662,16 +1662,29 @@ def _build_procedural_body(
 
     # 3. Roof + Gable Attics + Overhangs + Rooftop Features
     trim_wall_mat = "bld_atlas_strips" if lod == 1 else ("bld_plaster_civic" if use_strip_walls else wall_mat)
+    is_multistory_urban = (
+        grammar.levels >= 3
+        and grammar.typology in {
+            "khrushchevka_brick",
+            "khrushchevka_panel",
+            "brezhnevka_panel",
+            "civic_public",
+            "commercial_retail",
+            "industrial_mill",
+            "warehouse",
+        }
+    )
     if roof_shape == "flat" or roof_h <= 0.0:
         builder.add_roof_triangles(polygon, lambda _x, _y: z_eave, material=roof_mat, up=True, tile_size_m=roof_tw)
-        if lod == 0 and grammar.has_parapet and grammar.parapet_height_m > 0.05:
-            pz1 = z_eave + grammar.parapet_height_m
+        if lod == 0 and (grammar.has_parapet or is_multistory_urban):
+            parapet_h = grammar.parapet_height_m if (grammar.has_parapet and grammar.parapet_height_m > 0.05) else 0.42
+            pz1 = z_eave + parapet_h
             n_r = ring.shape[0]
             builder.add_wall_strip(
                 ring, [z_eave] * n_r, [pz1] * n_r,
                 material=trim_wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
             )
-            # Thin inner parapet rim so it reads from street & aerial views
+            # Thin inner parapet rim + coping cap so it reads crisply from street & aerial views
             inner_parapet = polygon.buffer(-0.28, join_style="mitre")
             if isinstance(inner_parapet, Polygon) and not inner_parapet.is_empty and inner_parapet.area > 4.0:
                 ip_ring = np.asarray(inner_parapet.exterior.coords, dtype=np.float64)
@@ -1682,20 +1695,24 @@ def _build_procedural_body(
                     ip_ring, [z_eave] * nip, [pz1] * nip,
                     material=trim_wall_mat, is_inner=True, tile_width_m=tile_w, tile_height_m=tile_h,
                 )
-        if lod == 0 and grammar.has_rooftop_penthouse:
-            rep = polygon.representative_point()
-            rx, ry = float(rep.x), float(rep.y)
-            if maxx - minx > 6.0 and maxy - miny > 6.0:
-                _emit_oriented_prism(
-                    builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
-                    s0=-1.6, s1=1.6, d0=-1.6, d1=1.6, z0=z_eave, z1=z_eave + 2.2,
-                    material=trim_wall_mat, tile_w=tile_w, tile_h=tile_h,
-                )
-                _emit_oriented_prism(
-                    builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
-                    s0=-1.75, s1=1.75, d0=-1.75, d1=1.75, z0=z_eave + 2.2, z1=z_eave + 2.35,
-                    material=roof_mat, tile_w=roof_tw, tile_h=roof_tw,
-                )
+                if is_multistory_urban:
+                    parapet_cap = polygon.difference(inner_parapet)
+                    for cap_poly in _iter_polygons(parapet_cap):
+                        builder.add_roof_triangles(
+                            cap_poly, lambda _x, _y: pz1, material="bld_plinth_stone", up=True, tile_size_m=2.0,
+                        )
+        if lod == 0 and (grammar.has_rooftop_penthouse or is_multistory_urban):
+            _emit_rooftop_superstructures(
+                builder,
+                polygon,
+                z_base=z_eave,
+                wall_mat=trim_wall_mat,
+                roof_mat=roof_mat,
+                tile_w=tile_w,
+                tile_h=tile_h,
+                roof_tw=roof_tw,
+                emit_penthouse=(grammar.has_rooftop_penthouse or grammar.levels >= 4 or grammar.typology == "industrial_mill"),
+            )
         return
 
     # Pitched roofs: determine overhang polygon for LOD0
@@ -1778,8 +1795,11 @@ def _build_procedural_body(
             builder.mesh.add_triangle(c10, c11, apex, material=roof_mat)
             builder.mesh.add_triangle(c11, c01, apex, material=roof_mat)
             builder.mesh.add_triangle(c01, c00, apex, material=roof_mat)
-        elif lod == 0 and grammar.has_chimney:
-            _emit_chimney(builder, polygon, z_eave + roof_h * 0.65, z_eave + roof_h + 0.85, wall_mat)
+        elif lod == 0 and (grammar.has_chimney or (is_house and maxx - minx >= 4.5 and maxy - miny >= 4.5)):
+            chim_mat = "bld_roof_metal" if (grammar.typology == "izba_wood" and int(abs(centre_x * 10.0)) % 3 == 1) else "bld_brick_residential"
+            _emit_chimney(builder, polygon, z_eave + roof_h * 0.65, z_eave + roof_h + 0.85, chim_mat)
+        elif lod == 0 and is_multistory_urban:
+            _emit_vent_shaft(builder, float(centre_x), float(centre_y), z_eave + roof_h * 0.65, z_eave + roof_h + 0.65)
         return
 
     # Gable or Clerestory roof
@@ -1834,8 +1854,99 @@ def _build_procedural_body(
             material=roof_mat, tile_w=roof_tw, tile_h=roof_tw,
         )
 
-    if lod == 0 and grammar.has_chimney:
-        _emit_chimney(builder, polygon, z_eave + roof_h * 0.75, z_eave + roof_h + 0.85, "bld_brick_residential")
+    if lod == 0 and (grammar.has_chimney or (is_house and maxx - minx >= 4.5 and maxy - miny >= 4.5)):
+        chim_mat = "bld_roof_metal" if (grammar.typology == "izba_wood" and int(abs(centre_x * 10.0)) % 3 == 1) else "bld_brick_residential"
+        _emit_chimney(builder, polygon, z_eave + roof_h * 0.75, z_eave + roof_h + 0.85, chim_mat)
+    elif lod == 0 and is_multistory_urban and maxx - minx >= 6.0 and maxy - miny >= 5.0:
+        _emit_vent_shaft(builder, float(centre_x), float(centre_y), z_eave + roof_h * 0.72, z_eave + roof_h + 0.65)
+
+
+def _emit_vent_shaft(
+    builder: MeshBuilder,
+    rx: float,
+    ry: float,
+    z0: float,
+    z1: float,
+    half_w: float = 0.32,
+) -> None:
+    """Emit a compact rooftop ventilation shaft with galvanized metal cap."""
+    _emit_oriented_prism(
+        builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
+        s0=-half_w, s1=half_w, d0=-half_w, d1=half_w, z0=z0, z1=z1,
+        material="bld_plinth_stone", tile_w=1.5, tile_h=1.2,
+    )
+    cap_hw = half_w + 0.09
+    _emit_oriented_prism(
+        builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
+        s0=-cap_hw, s1=cap_hw, d0=-cap_hw, d1=cap_hw, z0=z1, z1=z1 + 0.14,
+        material="bld_roof_metal", tile_w=1.5, tile_h=1.5,
+    )
+
+
+def _emit_rooftop_superstructures(
+    builder: MeshBuilder,
+    polygon: Polygon,
+    *,
+    z_base: float,
+    wall_mat: str,
+    roof_mat: str,
+    tile_w: float,
+    tile_h: float,
+    roof_tw: float,
+    emit_penthouse: bool,
+) -> None:
+    """Emit elevator machine rooms/penthouses and ventilation shafts on flat roofs."""
+    minx, miny, maxx, maxy = polygon.bounds
+    span_x = maxx - minx
+    span_y = maxy - miny
+    if span_x < 6.0 or span_y < 6.0:
+        return
+    safe_poly = polygon.buffer(-1.6)
+    if not isinstance(safe_poly, Polygon) or safe_poly.is_empty:
+        safe_poly = polygon
+
+    rep = safe_poly.representative_point()
+    rx, ry = float(rep.x), float(rep.y)
+
+    if emit_penthouse:
+        ph_pts: list[tuple[float, float]] = [(rx, ry)]
+        if span_x > 20.0:
+            c1 = (minx + span_x * 0.28, ry)
+            c2 = (minx + span_x * 0.72, ry)
+            pts_multi = [p for p in (c1, c2) if safe_poly.contains(Point(p))]
+            if pts_multi:
+                ph_pts = pts_multi
+        for px, py in ph_pts:
+            _emit_oriented_prism(
+                builder, (px, py), (1.0, 0.0), (0.0, 1.0),
+                s0=-1.45, s1=1.45, d0=-1.45, d1=1.45, z0=z_base, z1=z_base + 2.15,
+                material=wall_mat, tile_w=tile_w, tile_h=tile_h,
+            )
+            _emit_oriented_prism(
+                builder, (px, py), (1.0, 0.0), (0.0, 1.0),
+                s0=-1.60, s1=1.60, d0=-1.60, d1=1.60, z0=z_base + 2.15, z1=z_base + 2.30,
+                material=roof_mat, tile_w=roof_tw, tile_h=roof_tw,
+            )
+
+    # Ventilation shafts distributed along the roof interior
+    vent_candidates = [
+        (minx + span_x * 0.22, miny + span_y * 0.50),
+        (minx + span_x * 0.50, miny + span_y * 0.50),
+        (minx + span_x * 0.78, miny + span_y * 0.50),
+    ]
+    emitted_vents = 0
+    for vx, vy in vent_candidates:
+        if emit_penthouse and abs(vx - rx) < 2.2 and abs(vy - ry) < 2.2:
+            continue
+        if safe_poly.contains(Point(vx, vy)):
+            _emit_vent_shaft(builder, vx, vy, z_base, z_base + 0.85)
+            emitted_vents += 1
+            if emitted_vents >= 2 and span_x < 18.0:
+                break
+    if emitted_vents == 0:
+        vx, vy = (rx + 2.2, ry) if (emit_penthouse and safe_poly.contains(Point(rx + 2.2, ry))) else (rx, ry)
+        if not emit_penthouse or (vx, vy) != (rx, ry):
+            _emit_vent_shaft(builder, vx, vy, z_base, z_base + 0.85)
 
 
 def _emit_chimney(
@@ -1845,13 +1956,20 @@ def _emit_chimney(
     z1: float,
     material: str,
 ) -> None:
-    """Emit a brick chimney rising cleanly through the roof slope."""
+    """Emit a brick or metal chimney with flue cap rising cleanly through the roof slope."""
     rep = polygon.representative_point()
     rx, ry = float(rep.x) + 0.4, float(rep.y) + 0.3
+    hw = 0.20 if material == "bld_roof_metal" else 0.28
     _emit_oriented_prism(
         builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
-        s0=-0.28, s1=0.28, d0=-0.28, d1=0.28, z0=z0, z1=z1,
+        s0=-hw, s1=hw, d0=-hw, d1=hw, z0=z0, z1=z1,
         material=material, tile_w=1.2, tile_h=1.2,
+    )
+    cap_hw = hw + 0.08
+    _emit_oriented_prism(
+        builder, (rx, ry), (1.0, 0.0), (0.0, 1.0),
+        s0=-cap_hw, s1=cap_hw, d0=-cap_hw, d1=cap_hw, z0=z1, z1=z1 + 0.12,
+        material="bld_roof_metal", tile_w=1.2, tile_h=1.2,
     )
 
 

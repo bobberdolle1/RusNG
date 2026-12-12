@@ -1957,11 +1957,15 @@ def paint_landcover(
             octaves_m=((36.0, 0.45), (14.0, 0.35), (max(3.5, 2.2 * cell_size_m), 0.20)),
         )
 
+    hardscape_aliases = {"Concrete", "Parking", "Plaza", "Commercial", "Retail", "Industrial"}
     for mat_key, poly_list in polygons_by_material.items():
-        mat_idx = material_index.get(mat_key)
+        is_hardscape = mat_key in hardscape_aliases
+        mat_idx = material_index.get("Concrete" if is_hardscape else mat_key)
         if mat_idx is None:
             continue
         mask = np.zeros((n, n), dtype=bool)
+        footprint_mask = np.zeros((n, n), dtype=bool)
+        zone_mask = np.zeros((n, n), dtype=bool)
         for shape in poly_list:
             poly = _to_shapely_polygon(shape)
             if poly is None:
@@ -1979,13 +1983,38 @@ def paint_landcover(
             gy = np.broadcast_to(all_y[row_lo : row_hi + 1][:, None], (ny, nx))
             inside = shapely.contains_xy(poly, gx.ravel(), gy.ravel()).reshape(ny, nx)
             mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= inside
+            if is_hardscape:
+                if poly.area <= 25_000.0:
+                    footprint_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= inside
+                else:
+                    zone_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= inside
 
         if not mask.any():
             continue
 
-        if not natural_variation or mat_key == "Concrete" or cell_size_m > 4.0:
+        if not natural_variation or cell_size_m > 4.0:
             layers[mask] = mat_idx
             total_painted += int(mask.sum())
+            continue
+
+        assert noise_macro is not None and noise_detail is not None
+        if is_hardscape:
+            # Buffer building-sized footprints (<= 25,000 m^2) by ~10 m for courtyard/parking aprons
+            # and blend weathered Concrete / Asphalt_worn / Asphalt across hardscape lots.
+            apron_r = max(1, round(10.0 / cell_size_m))
+            apron_mask = _morph_mask(footprint_mask, apron_r, erode=False) if footprint_mask.any() else np.zeros((n, n), dtype=bool)
+            hardscape_mask = zone_mask | apron_mask
+            idx_worn = material_index.get("Asphalt_worn", mat_idx)
+            idx_asphalt = material_index.get("Asphalt", idx_worn)
+            chosen_hs = np.full((n, n), mat_idx, dtype=np.uint8)
+            apron_only = hardscape_mask & ~footprint_mask
+            if apron_only.any():
+                chosen_hs = np.where(apron_only & (noise_detail < 0.45), idx_worn, chosen_hs)
+                chosen_hs = np.where(apron_only & (noise_detail >= 0.80), idx_asphalt, chosen_hs)
+            if footprint_mask.any():
+                chosen_hs = np.where(footprint_mask & (noise_detail >= 0.78), idx_worn, chosen_hs)
+            layers[hardscape_mask] = chosen_hs[hardscape_mask]
+            total_painted += int(hardscape_mask.sum())
             continue
 
         assert noise_macro is not None and noise_detail is not None
@@ -2246,14 +2275,16 @@ def _apply_urban_grounding(
     urban_mask = np.zeros((n, n), dtype=bool)
     building_edge_mask = np.zeros((n, n), dtype=bool)
 
-    idx_concrete = material_index.get("Concrete")
-    if idx_concrete is not None:
-        concrete_mask = layers == idx_concrete
-        if concrete_mask.any():
-            urban_r = max(1, round(24.0 / cell_size_m))
-            edge_r = max(1, round(8.0 / cell_size_m))
-            urban_mask |= _morph_mask(concrete_mask, urban_r, erode=False)
-            building_edge_mask |= _morph_mask(concrete_mask, edge_r, erode=False) & ~concrete_mask
+    hardscape_mask = np.zeros((n, n), dtype=bool)
+    for hs_key in ("Concrete", "Asphalt_worn", "Asphalt"):
+        hs_idx = material_index.get(hs_key)
+        if hs_idx is not None:
+            hardscape_mask |= layers == hs_idx
+    if hardscape_mask.any():
+        urban_r = max(1, round(24.0 / cell_size_m))
+        edge_r = max(1, round(8.0 / cell_size_m))
+        urban_mask |= _morph_mask(hardscape_mask, urban_r, erode=False)
+        building_edge_mask |= _morph_mask(hardscape_mask, edge_r, erode=False) & ~hardscape_mask
 
     if urban_polygons:
         all_x = origin_x + np.arange(n, dtype=np.float64) * cell_size_m
@@ -2326,6 +2357,48 @@ def _apply_urban_grounding(
     return int(replaceable.sum())
 
 
+_HARDSCAPE_BUILDING_TAGS = frozenset({
+    "commercial",
+    "retail",
+    "industrial",
+    "school",
+    "civic",
+    "hospital",
+    "apartments",
+    "public",
+    "warehouse",
+    "manufacture",
+})
+
+
+def _collect_hardscape_building_polygons(building_footprints: Sequence[Any]) -> list[Any]:
+    """Extract polygons from multi-story or commercial/industrial/civic buildings."""
+    out: list[Any] = []
+    for item in building_footprints:
+        if isinstance(item, (Polygon, np.ndarray, list, tuple)):
+            out.append(item)
+            continue
+        levels = int(getattr(item, "levels", 1) or 1)
+        arch = str(getattr(item, "archetype", "") or "").strip().lower()
+        btag = str(getattr(item, "building_tag", "") or getattr(item, "klass", "") or "").strip().lower()
+        tags = getattr(item, "tags", None) or {}
+        tag_b = str(tags.get("building", "")).strip().lower()
+        tag_a = str(tags.get("amenity", "")).strip().lower()
+        if (
+            levels >= 3
+            or arch in {"apartment", "commercial", "industrial"}
+            or btag in _HARDSCAPE_BUILDING_TAGS
+            or tag_b in _HARDSCAPE_BUILDING_TAGS
+            or tag_a in _HARDSCAPE_BUILDING_TAGS
+        ):
+            shape = getattr(item, "polygon", None)
+            if shape is None:
+                shape = getattr(item, "ring", None)
+            if shape is not None:
+                out.append(shape)
+    return out
+
+
 def build_terrain(
     dem: DemSampler,
     projection: RegionProjection,
@@ -2352,6 +2425,7 @@ def build_terrain(
     bridge_roads: Sequence[Any] | None = None,
     road_settings: Any | None = None,
     urban_polygons: Sequence[Any] | None = None,
+    building_footprints: Sequence[Any] | None = None,
 ) -> TerrainBuild:
     """Build a complete terrain grid from a DEM plus optional road corridors.
 
@@ -2446,7 +2520,13 @@ def build_terrain(
         stats.update(forest_stats)
 
     # 2. Landcover material painting + Russian summer meadow variation
-    if landcover_polygons or paint_landcover_fn is not None:
+    effective_landcover = dict(landcover_polygons) if landcover_polygons else {}
+    if building_footprints:
+        extra_hs = _collect_hardscape_building_polygons(building_footprints)
+        if extra_hs:
+            effective_landcover["Concrete"] = list(effective_landcover.get("Concrete", ())) + extra_hs
+
+    if effective_landcover or paint_landcover_fn is not None:
         report(0.39, "painting landcover polygons")
         if paint_landcover_fn is not None:
             paint_landcover_fn(
@@ -2456,11 +2536,11 @@ def build_terrain(
                 origin_y=origin_y,
                 cell_size_m=cell_size_m,
             )
-        elif landcover_polygons:
+        elif effective_landcover:
             paint_landcover(
                 layers,
                 material_index,
-                landcover_polygons,
+                effective_landcover,
                 origin_x=origin_x,
                 origin_y=origin_y,
                 cell_size_m=cell_size_m,

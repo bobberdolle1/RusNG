@@ -1195,3 +1195,41 @@ class TestSuppressionAndPriorityCoverage:
         assert stats.lod0_buildings == 1
         assert stats.yards == 1
         assert stats.max_batches_per_chunk <= 20
+
+
+class TestUrbanRooftopsPlinthsAndMaterials:
+    def test_multistory_rooftop_details_and_colmesh_prism_only(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.materials import BUILDING_MATERIALS
+        from ivanovo2beam.buildings.mesh import MeshBuilder, add_prism_collider, build_procedural_building_mesh
+
+        assert len(BUILDING_MATERIALS) <= 20
+        ring = rectangle(28.0, 14.0)
+        fp = BuildingFootprint(
+            3001, ring, "apartments", 15.0, 5.0, "", 392.0, "levels", shop="supermarket"
+        )
+        gram = classify_building_grammar(fp)
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=15.0, skirt_depth_m=3.0, lod=0)
+        mats0 = set(m0.unique_materials())
+        assert "bld_roof_metal" in mats0  # rooftop vent shaft caps
+        assert "bld_plinth_stone" in mats0  # plinth + parapet coping / vent shaft
+        assert "bld_atlas_strips" in mats0  # includes ground-floor storefront contrast band
+        # Penthouse + parapet + vents rise above 15.0 m eave
+        assert m0.bounds_z()[1] > 16.5
+
+        # Colmesh-1 must remain a strict simple prism hull with zero rooftop vents/penthouses
+        col_builder = MeshBuilder()
+        add_prism_collider(col_builder, ring, base_z=-3.0, top_z=15.0)
+        assert col_builder.mesh.bounds_z()[1] == pytest.approx(15.0)
+
+    def test_residential_house_chimney_has_flue_cap(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        ring = rectangle(10.0, 8.0)
+        fp = BuildingFootprint(3002, ring, "house", 3.6, 1.0, "", 80.0, "default", material="wood", roof_shape="gable")
+        gram = classify_building_grammar(fp)
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=3.6, lod=0)
+        mats0 = set(m0.unique_materials())
+        assert "bld_roof_metal" in mats0  # chimney flue cap
+        assert m0.bounds_z()[1] > 3.6 + gram.roof_height_m + 0.5
