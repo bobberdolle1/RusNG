@@ -68,8 +68,9 @@ class TestRoadEdgePhysicsAndNoZipper:
             min_blend_skirt_m=15.0,
         )
 
-        # Every vertex within half_width_m + 0.75 * cell_size_m (exact nearest-vertex bound)
-        # along the interior span must carry the paved groundmodel material.
+        # Every vertex within half_width_m + min(1.2, 0.30 * cell_size_m) along the
+        # interior span must carry the paved groundmodel material, while vertices
+        # well outside the sidewalk (> half_width_m + 1.5 m) must NOT get Asphalt teeth.
         paved_id = mat_idx[material_key]
         xs = np.arange(n, dtype=np.float64) * cell
         ys = np.arange(n, dtype=np.float64) * cell
@@ -77,12 +78,17 @@ class TestRoadEdgePhysicsAndNoZipper:
         # Distance to line y = x + 2.0 inside [40..200]
         dist_line = np.abs(gy - gx - 2.0) / np.sqrt(2.0)
         in_span = (gx >= 40.0) & (gx <= 200.0) & (gy >= 40.0) & (gy <= 200.0)
-        expected_paved = in_span & (dist_line <= half_width_m + 0.75 * cell - 1e-6)
+        cw_pad = min(1.2, 0.30 * cell)
+        expected_paved = in_span & (dist_line <= half_width_m + cw_pad - 1e-6)
         assert expected_paved.any()
         assert (layers[expected_paved] == paved_id).all()
+        outer_lawn = in_span & (dist_line >= half_width_m + cw_pad + 0.5)
+        assert outer_lawn.any()
+        assert not (layers[outer_lawn] == paved_id).any()
 
-        # Zero Gravel zipper teeth anywhere along a paved road with Grass shoulder.
+        # Zero Gravel or Sand teeth anywhere along a paved road with Grass shoulder.
         assert not (layers == mat_idx["Gravel"]).any()
+        assert not (layers == mat_idx["Sand"]).any()
 
     def test_2m_grid_extends_paved_physics_beyond_half_width(self) -> None:
         n, cell = 64, 2.0
@@ -90,8 +96,8 @@ class TestRoadEdgePhysicsAndNoZipper:
         layers = np.zeros((n, n), dtype=np.uint8)
         mat_idx = {k: i for i, k in enumerate(DEFAULT_MATERIAL_ORDER)}
 
-        # Road at y = 65.0 with half_width = 1.75 -> row 32 (y=64, dist=1.0), row 33 (y=66, dist=1.0),
-        # row 34 (y=68, dist=3.0 <= 1.75 + 1.5 = 3.25 -> Asphalt), row 35 (y=70, dist=5.0 -> Grass).
+        # Road at y = 65.0 with half_width = 1.75 -> row 32 (y=64, dist=1.0), row 33 (y=66, dist=1.0)
+        # lie inside cw_radius = 1.75 + 0.6 = 2.35 (Asphalt), while row 34 (y=68, dist=3.0) stays Grass.
         corridor = RoadCorridor(
             points=np.array([[10.0, 65.0], [118.0, 65.0]], dtype=np.float64),
             half_width_m=1.75,
@@ -112,9 +118,10 @@ class TestRoadEdgePhysicsAndNoZipper:
             cell_size_m=cell,
             min_blend_skirt_m=15.0,
         )
-        assert (layers[32:35, 15:45] == mat_idx["Asphalt"]).all()
-        assert (layers[35, 15:45] == mat_idx["Grass"]).all()
+        assert (layers[32:34, 15:45] == mat_idx["Asphalt"]).all()
+        assert (layers[34:36, 15:45] == mat_idx["Grass"]).all()
         assert not (layers == mat_idx["Gravel"]).any()
+        assert not (layers == mat_idx["Sand"]).any()
 
     def test_grass_shoulder_preserves_meadow_and_urban_turf_while_clearing_forest_floor(self) -> None:
         n, cell = 64, 4.0

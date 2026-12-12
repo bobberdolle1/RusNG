@@ -860,16 +860,47 @@ def generate_private_sector_yards(
             # Continuous fence wrap from g_end -> remaining ring -> g_start
             after_pts = [g_end, *plot_ring[edge_idx + 1 : -1], *plot_ring[: edge_idx + 1], g_start]
             fence_pts = np.asarray(after_pts, dtype=np.float64)
-            fences.append(
-                FenceSegment(
-                    osm_id=-abs(fp.osm_id * 10 + 1),
-                    points=fence_pts,
-                    style=fence_style,
-                    height_m=fence_h,
-                    has_gate=False,
-                    source="synthetic:yard",
+            # Guard against concave/notched plots where another fence edge could cross the driveway
+            fence_parts: list[NDArray[np.float64]] = [fence_pts]
+            if nearest_road_pt is not None:
+                drv_dx = nearest_road_pt[0] - gate_mid[0]
+                drv_dy = nearest_road_pt[1] - gate_mid[1]
+                drv_len = math.hypot(drv_dx, drv_dy)
+                if drv_len > 0.5:
+                    drv_line = LineString(
+                        [
+                            (
+                                gate_mid[0] - (drv_dx / drv_len) * 1.5,
+                                gate_mid[1] - (drv_dy / drv_len) * 1.5,
+                            ),
+                            nearest_road_pt,
+                        ]
+                    )
+                    drv_clear = drv_line.buffer(max(1.0, half_gw - 0.15), cap_style="flat")
+                    try:
+                        diff_geom = LineString(fence_pts).difference(drv_clear)
+                        if not diff_geom.is_empty:
+                            parts = [
+                                np.asarray(g.coords, dtype=np.float64)
+                                for g in getattr(diff_geom, "geoms", [diff_geom])
+                                if g.geom_type == "LineString" and g.length >= 1.5
+                            ]
+                            if parts:
+                                fence_parts = parts
+                    except Exception:
+                        fence_parts = [fence_pts]
+
+            for part_idx, f_pts in enumerate(fence_parts):
+                fences.append(
+                    FenceSegment(
+                        osm_id=-abs(fp.osm_id * 100 + 10 + part_idx),
+                        points=f_pts,
+                        style=fence_style,
+                        height_m=fence_h,
+                        has_gate=False,
+                        source="synthetic:yard",
+                    )
                 )
-            )
             # Gate panel across [g_start, g_end]
             fences.append(
                 FenceSegment(
@@ -1006,39 +1037,70 @@ def emit_fence_segment_geometry(
         return
 
     s_accum = 0.0
-    for i in range(len(sampled_pts) - 1):
-        wx0, wy0 = sampled_pts[i]
-        wx1, wy1 = sampled_pts[i + 1]
-        elen = math.hypot(wx1 - wx0, wy1 - wy0)
-        if elen < 0.20:
-            continue
+    if segment.has_gate and len(sampled_pts) >= 2:
+        # Render open double-leaf driveway gates (swung inward into yard) so the
+        # driveway opening remains visually & physically clear for vehicles.
+        gx0, gy0 = sampled_pts[0]
+        gx1, gy1 = sampled_pts[-1]
+        gate_len = math.hypot(gx1 - gx0, gy1 - gy0)
+        if gate_len >= 1.2:
+            tx, ty = (gx1 - gx0) / gate_len, (gy1 - gy0) / gate_len
+            # plot_ring is CCW, so inward direction is left normal (-ty, tx)
+            inx, iny = -ty, tx
+            leaf_len = min(1.75, gate_len * 0.44)
+            cos_a, sin_a = math.cos(math.radians(72.0)), math.sin(math.radians(72.0))
+            for (px, py), dir_sign in (((gx0, gy0), 1.0), ((gx1, gy1), -1.0)):
+                lx_dir = dir_sign * tx * cos_a + inx * sin_a
+                ly_dir = dir_sign * ty * cos_a + iny * sin_a
+                ex, ey = px + lx_dir * leaf_len, py + ly_dir * leaf_len
+                gz0 = ground_z_fn(px, py)
+                gz1 = ground_z_fn(ex, ey)
+                uv00 = atlas_uv_fn(segment.style, 0.0, 0.0)
+                uv10 = atlas_uv_fn(segment.style, leaf_len / tile_w, 0.0)
+                uv11 = atlas_uv_fn(segment.style, leaf_len / tile_w, 1.0)
+                uv01 = atlas_uv_fn(segment.style, 0.0, 1.0)
+                builder.add_quad(
+                    (px - ox, py - oy, gz0 - 0.05),
+                    (ex - ox, ey - oy, gz1 - 0.05),
+                    (ex - ox, ey - oy, gz1 + h),
+                    (px - ox, py - oy, gz0 + h),
+                    uvs=(uv00, uv10, uv11, uv01),
+                    material=material_name,
+                )
+    else:
+        for i in range(len(sampled_pts) - 1):
+            wx0, wy0 = sampled_pts[i]
+            wx1, wy1 = sampled_pts[i + 1]
+            elen = math.hypot(wx1 - wx0, wy1 - wy0)
+            if elen < 0.20:
+                continue
 
-        gz0 = ground_z_fn(wx0, wy0)
-        gz1 = ground_z_fn(wx1, wy1)
+            gz0 = ground_z_fn(wx0, wy0)
+            gz1 = ground_z_fn(wx1, wy1)
 
-        lx0, ly0 = wx0 - ox, wy0 - oy
-        lx1, ly1 = wx1 - ox, wy1 - oy
+            lx0, ly0 = wx0 - ox, wy0 - oy
+            lx1, ly1 = wx1 - ox, wy1 - oy
 
-        u0 = s_accum / tile_w
-        u1 = (s_accum + elen) / tile_w
-        s_accum += elen
+            u0 = s_accum / tile_w
+            u1 = (s_accum + elen) / tile_w
+            s_accum += elen
 
-        uv00 = atlas_uv_fn(segment.style, u0, 0.0)
-        uv10 = atlas_uv_fn(segment.style, u1, 0.0)
-        uv11 = atlas_uv_fn(segment.style, u1, 1.0)
-        uv01 = atlas_uv_fn(segment.style, u0, 1.0)
+            uv00 = atlas_uv_fn(segment.style, u0, 0.0)
+            uv10 = atlas_uv_fn(segment.style, u1, 0.0)
+            uv11 = atlas_uv_fn(segment.style, u1, 1.0)
+            uv01 = atlas_uv_fn(segment.style, u0, 1.0)
 
-        p_bot0 = (lx0, ly0, gz0 - skirt)
-        p_bot1 = (lx1, ly1, gz1 - skirt)
-        p_top0 = (lx0, ly0, gz0 + h)
-        p_top1 = (lx1, ly1, gz1 + h)
+            p_bot0 = (lx0, ly0, gz0 - skirt)
+            p_bot1 = (lx1, ly1, gz1 - skirt)
+            p_top0 = (lx0, ly0, gz0 + h)
+            p_top1 = (lx1, ly1, gz1 + h)
 
-        # bld_atlas_fence is doubleSided=True, so 1 quad (2 tris) renders cleanly from both sides
-        builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, uvs=(uv00, uv10, uv11, uv01), material=material_name)
+            # bld_atlas_fence is doubleSided=True, so 1 quad (2 tris) renders cleanly from both sides
+            builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, uvs=(uv00, uv10, uv11, uv01), material=material_name)
 
-        # Coarse Colmesh-1 wall for non-gate fences >= 2.0m
-        if col_builder is not None and not segment.has_gate and elen >= 2.0:
-            col_builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, material="colmesh")
+            # Coarse Colmesh-1 wall for non-gate fences >= 2.0m
+            if col_builder is not None and not segment.has_gate and elen >= 2.0:
+                col_builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, material="colmesh")
 
     # Add gate posts only (fence texture already draws intermediate posts)
     if segment.has_gate:

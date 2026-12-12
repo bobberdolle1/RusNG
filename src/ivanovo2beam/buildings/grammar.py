@@ -14,8 +14,8 @@ regional heuristic in ``grammar.sources``.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
 from ivanovo2beam.buildings.footprints import BuildingFootprint, building_class_for
 from ivanovo2beam.buildings.mesh import normalize_roof_shape, roof_height_for
@@ -66,8 +66,8 @@ _HOUSE_WALL_PALETTE: tuple[str, ...] = (
     "bld_wood_sage",
     "bld_wood_ochre",
     "bld_wood_blue",
-    "bld_wood_wall",
     "bld_brick_residential",
+    "bld_plaster_civic",
 )
 
 _HOUSE_ROOF_PALETTE: tuple[str, ...] = (
@@ -75,7 +75,6 @@ _HOUSE_ROOF_PALETTE: tuple[str, ...] = (
     "bld_roof_metal",
     "bld_roof_metal_green",
     "bld_roof_metal_red",
-    "bld_roof_slate",
 )
 
 _NALICHNIK_REGIONS: tuple[str, ...] = (
@@ -259,7 +258,7 @@ def _infer_typology(fp: BuildingFootprint) -> tuple[str, str]:
         if mat in {"metal", "steel", "corrugated_metal"}:
             return ("industrial_warehouse", "osm:building:material=metal")
         return (
-            "industrial_mill" if deterministic_unit(fp.osm_id, 11) < 0.60 else "industrial_warehouse",
+            "industrial_mill" if deterministic_unit(fp.osm_id, 11) < 0.70 else "industrial_warehouse",
             "heuristic:industrial_split",
         )
 
@@ -335,7 +334,11 @@ def _infer_typology(fp: BuildingFootprint) -> tuple[str, str]:
     return ("commercial_retail", "heuristic:large_low_yes")
 
 
-def classify_building_grammar(footprint: BuildingFootprint) -> BuildingGrammar:
+def classify_building_grammar(
+    footprint: BuildingFootprint,
+    *,
+    overrides: dict[str, Any] | None = None,
+) -> BuildingGrammar:
     """Resolve an OSM :class:`BuildingFootprint` into a complete :class:`BuildingGrammar`."""
     oid = int(footprint.osm_id)
     typology, typo_src = _infer_typology(footprint)
@@ -360,8 +363,12 @@ def classify_building_grammar(footprint: BuildingFootprint) -> BuildingGrammar:
             wall_mat = "bld_plaster_civic"
             sources["wall_material"] = "osm:material_or_colour"
         else:
-            wall_mat = "bld_brick_residential"
-            sources["wall_material"] = "heuristic:house_brick"
+            wall_mat = deterministic_choice(
+                oid,
+                ("bld_brick_residential", "bld_brick_khrushchevka", "bld_plaster_civic", "bld_brick_residential"),
+                43,
+            )
+            sources["wall_material"] = "heuristic:house_brick_palette"
         strip_region = "strip_izba_brick_cottage"
     elif typology == "khrushchevka_brick":
         wall_mat = "bld_brick_khrushchevka"
@@ -380,7 +387,11 @@ def classify_building_grammar(footprint: BuildingFootprint) -> BuildingGrammar:
         strip_region = "strip_industrial_brick"
         sources["wall_material"] = "heuristic:ivanovo_mill"
     elif typology == "industrial_warehouse":
-        wall_mat = "bld_concrete_panel" if deterministic_unit(oid, 47) < 0.65 else "bld_brick_khrushchevka"
+        wall_mat = deterministic_choice(
+            oid,
+            ("bld_concrete_panel", "bld_brick_industrial", "bld_brick_khrushchevka"),
+            47,
+        )
         strip_region = "strip_industrial_brick"
         sources["wall_material"] = "heuristic:warehouse"
     elif typology == "commercial_retail":
@@ -499,7 +510,7 @@ def classify_building_grammar(footprint: BuildingFootprint) -> BuildingGrammar:
         window_region = deterministic_choice(oid, _NALICHNIK_REGIONS, 79)
         trim_region = "trim_nalichnik_eaves"
         door_region = "door_house_wood"
-        bay_width_m = 2.6
+        bay_width_m = 2.4 + deterministic_unit(oid, 107) * 0.5
         window_width_m = 1.05
         window_height_m = min(1.45, max(1.0, storey_height_m * 0.45))
         window_sill_m = 0.85
@@ -509,7 +520,7 @@ def classify_building_grammar(footprint: BuildingFootprint) -> BuildingGrammar:
         window_region = "win_apt_white_2pane"
         trim_region = "trim_concrete_cornice"
         door_region = "door_house_wood"
-        bay_width_m = 2.8
+        bay_width_m = 2.6 + deterministic_unit(oid, 107) * 0.5
         window_width_m = 1.25
         window_height_m = min(1.50, max(1.05, storey_height_m * 0.48))
         window_sill_m = 0.85
@@ -629,7 +640,11 @@ def classify_building_grammar(footprint: BuildingFootprint) -> BuildingGrammar:
     )
     has_pilasters = typology == "industrial_mill"
     has_fascia = typology == "commercial_retail" or is_ground_commercial
-    eaves_overhang_m = 0.0 if roof_shape == "flat" else (0.42 if typology in {"izba_wood", "house_brick"} else 0.25)
+    eaves_overhang_m = (
+        0.0
+        if roof_shape == "flat"
+        else (0.36 + deterministic_unit(oid, 109) * 0.14 if typology in {"izba_wood", "house_brick"} else 0.25)
+    )
 
     # Private-sector yard & fence assignment
     is_private_house = typology in {"izba_wood", "house_brick"} and not footprint.part and footprint.area_m2 <= 420.0
@@ -654,7 +669,7 @@ def classify_building_grammar(footprint: BuildingFootprint) -> BuildingGrammar:
         fence_style = None
         has_private_yard = False
 
-    return BuildingGrammar(
+    grammar = BuildingGrammar(
         typology=typology,
         wall_material=wall_mat,
         roof_material=roof_mat,
@@ -694,6 +709,29 @@ def classify_building_grammar(footprint: BuildingFootprint) -> BuildingGrammar:
         has_private_yard=has_private_yard,
         sources=sources,
     )
+    if overrides:
+        allowed_fields = {
+            "typology",
+            "wall_material",
+            "roof_material",
+            "plinth_material",
+            "roof_shape",
+            "roof_height_m",
+            "levels",
+            "has_balconies",
+            "has_porch",
+            "has_canopy",
+            "has_parapet",
+            "fence_style",
+            "has_private_yard",
+        }
+        patch = {k: v for k, v in overrides.items() if k in allowed_fields}
+        if patch:
+            new_sources = dict(grammar.sources)
+            for k in patch:
+                new_sources[k] = "local_override"
+            grammar = replace(grammar, sources=new_sources, **patch)
+    return grammar
 
 
 __all__ = [

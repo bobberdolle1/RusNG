@@ -1,17 +1,21 @@
 """Procedural urban dressing & rural highway delineators for BeamNG.drive.
 
-Generates 500 m spatially-chunked COLLADA 1.4.1 ``.dae`` meshes with
-``detail60`` / ``detail18`` / ``nulldetail4`` LODs and lightweight
+Generates 750 m spatially-chunked COLLADA 1.4.1 ``.dae`` meshes with
+``detail60`` / ``detail18`` / ``nulldetail3`` LODs and lightweight
 ``Colmesh-1`` physics geometry under ``levels/<id>/art/shapes/urban/``:
 
-1. **Beveled concrete curbs & sidewalks** flanking urban arterial, collector,
-   urban street, and residential paved carriageways (skipping bridges,
-   crosswalk curb cuts, driveway cuts, intersecting streets/junctions, and
-   building footprints, snapped smoothly to ``terrain_sampler``).
-2. **Bus stop landing pads** (concrete boarding apron + yellow tactile warning
-   strip at ``BusStopIR`` / ``BusBayAnchorIR`` anchors).
-3. **Urban courtyard paved aprons & entry walkways** grounding multi-story
-   apartments, civic schools/hospitals, and commercial buildings.
+1. **Beveled concrete curbs, gutter aprons & sidewalks** flanking urban arterial,
+   collector, urban street, and residential paved carriageways (hugging
+   ``edge.curb_offset_m`` with a 0.25 m concrete gutter apron extending -0.20 m
+   inward beneath the feathered DecalRoad edge, smoothly tapering curb heights
+   0.15 m -> 0.02 m at crosswalks, driveways, and junctions, snapped smoothly
+   to ``terrain_sampler``).
+2. **Bus stop landing pads & sidewalk connectors** (concrete boarding apron +
+   yellow tactile warning strip + continuous pedestrian connector to sidewalks).
+3. **District-aware aprons, entry walkways, private driveways & АЗС**
+   (1.8 m building-to-street entry walkways, 3.6 m private-sector yard gate
+   driveways, apartment/commercial/industrial ground differentiation, and
+   non-branded OSM ``amenity=fuel`` gas station canopies + dispenser islands).
 4. **Rural roadside delineator posts (сигнальные столбики С1/С2)** spaced
    along primary/trunk highway curves and bridge approaches (``R152`` style).
 """
@@ -30,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from shapely import STRtree
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
-from shapely.ops import unary_union
+from shapely.ops import nearest_points, unary_union
 
 from ivanovo2beam.beamng.level import stable_uuid
 from ivanovo2beam.buildings.materials import (
@@ -67,7 +71,7 @@ DEFAULT_CHUNK_SIZE_M: float = 750.0
 DEFAULT_LOD_THRESHOLDS: tuple[int, int] = (60, 18)
 
 #: Default nulldetail culling threshold in pixels.
-DEFAULT_NULLDETAIL_PX: int = 4
+DEFAULT_NULLDETAIL_PX: int = 3
 
 #: Highway classes eligible for rural С1/С2 delineator posts.
 _RURAL_DELINEATOR_HIGHWAYS = frozenset(
@@ -185,6 +189,10 @@ class UrbanDressingStats:
     bus_stop_pads: int = 0
     courtyard_aprons: int = 0
     entry_walkways: int = 0
+    driveways: int = 0
+    bus_connectors: int = 0
+    fuel_stations: int = 0
+    overrides_applied: int = 0
     delineator_posts: int = 0
     ped_guardrail_bays: int = 0
     benches: int = 0
@@ -205,6 +213,10 @@ class UrbanDressingStats:
             "bus_stop_pads": self.bus_stop_pads,
             "courtyard_aprons": self.courtyard_aprons,
             "entry_walkways": self.entry_walkways,
+            "driveways": self.driveways,
+            "bus_connectors": self.bus_connectors,
+            "fuel_stations": self.fuel_stations,
+            "overrides_applied": self.overrides_applied,
             "delineator_posts": self.delineator_posts,
             "ped_guardrail_bays": self.ped_guardrail_bays,
             "benches": self.benches,
@@ -652,23 +664,89 @@ class _ChunkBuilders:
 # --------------------------------------------------------------------------- #
 
 
+def _densify_curb_with_ramps(
+    pts: NDArray[np.float64],
+    *,
+    max_step_m: float = 15.0,
+    taper_start: bool = False,
+    taper_end: bool = False,
+    ramp_len_m: float = 1.25,
+) -> tuple[NDArray[np.float64], list[float]]:
+    """Resample curb polyline and insert ramp vertices for 0.15 m -> 0.02 m curb drops."""
+    dense = _resample_polyline(pts, max_step_m=max_step_m)
+    if dense.shape[0] < 2:
+        return dense, [0.15] * dense.shape[0]
+
+    deltas = np.diff(dense[:, :2], axis=0)
+    seg_lens = np.hypot(deltas[:, 0], deltas[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(seg_lens)))
+    total_len = float(cum[-1])
+    eff_ramp = min(ramp_len_m, 0.30 * total_len) if total_len >= 2.6 else 0.0
+
+    extra_s: list[float] = []
+    if eff_ramp > 0.2:
+        if taper_start and not any(abs(float(c) - eff_ramp) < 0.15 for c in cum):
+            extra_s.append(eff_ramp)
+        if taper_end and not any(abs(float(c) - (total_len - eff_ramp)) < 0.15 for c in cum):
+            extra_s.append(total_len - eff_ramp)
+
+    if extra_s:
+        all_s = sorted({float(c) for c in cum}.union(extra_s))
+        interp_pts = [
+            (
+                float(np.interp(s_val, cum, dense[:, 0])),
+                float(np.interp(s_val, cum, dense[:, 1])),
+            )
+            for s_val in all_s
+        ]
+        dense = np.asarray(interp_pts, dtype=np.float64)
+        s_vals = all_s
+    else:
+        s_vals = [float(c) for c in cum]
+
+    h_full = 0.15
+    h_drop = 0.02
+    heights: list[float] = []
+    for s_val in s_vals:
+        hs = (
+            h_drop + (h_full - h_drop) * min(1.0, s_val / eff_ramp)
+            if (taper_start and eff_ramp > 0.2)
+            else h_full
+        )
+        he = (
+            h_drop + (h_full - h_drop) * min(1.0, max(0.0, total_len - s_val) / eff_ramp)
+            if (taper_end and eff_ramp > 0.2)
+            else h_full
+        )
+        heights.append(min(hs, he))
+    return dense, heights
+
+
 def _emit_curb_run(
     builders: _ChunkBuilders,
     pts: NDArray[np.float64],
     side: str,
     ground_z: Callable[[float, float], float],
+    *,
+    curb_offset_m: float = 0.20,
+    taper_start: bool = False,
+    taper_end: bool = False,
 ) -> int:
-    """Emit a beveled precast concrete curb run (detail60, detail18, Colmesh-1)."""
-    dense = _resample_polyline(pts, max_step_m=15.0)
+    """Emit a beveled precast concrete curb + 0.25 m concrete gutter apron (detail60, detail18, Colmesh-1)."""
+    dense, h_curbs = _densify_curb_with_ramps(
+        pts, max_step_m=15.0, taper_start=taper_start, taper_end=taper_end
+    )
     if dense.shape[0] < 2:
         return 0
     norms = _vertex_normals_for_side(dense, side)
 
-    # Cross-section offsets outward from carriageway edge
-    off_in = 0.08
-    off_bev = 0.14
-    off_out = 0.28
-    h_curb = 0.14
+    # Hug curb tight to edge.curb_offset_m while extending a 0.25 m gutter apron
+    # -0.20 m inward beneath the feathered DecalRoad edge (eliminating grass strips).
+    off_out = max(0.18, min(0.40, float(curb_offset_m))) if curb_offset_m > 0.01 else 0.20
+    off_bev = max(0.05, off_out - 0.12)
+    off_in = max(0.0, off_bev - 0.06)
+    off_gut_in = off_in - 0.22  # ~ -0.20 m inward under DecalRoad edge
+    off_gut_out = off_in + 0.03  # 0.25 m total concrete gutter width
     skirt = 0.24
 
     mid_idx = dense.shape[0] // 2
@@ -690,10 +768,11 @@ def _emit_curb_run(
 
     # End caps so curb ends are watertight
     for cap_i, flip in ((0, True), (n - 1, False)):
+        h_c = h_curbs[cap_i]
         a = _pt(cap_i, off_in, -skirt)
         b = _pt(cap_i, off_out, -skirt)
-        c = _pt(cap_i, off_out, h_curb)
-        d = _pt(cap_i, off_bev, h_curb)
+        c = _pt(cap_i, off_out, h_c)
+        d = _pt(cap_i, off_bev, h_c)
         e = _pt(cap_i, off_in, -0.02)
         use_rev = flip if is_left else (not flip)
         if use_rev:
@@ -711,10 +790,12 @@ def _emit_curb_run(
         u1 = (s_acc + elen) / tw
         s_acc += elen
 
-        in_b0, in_b1 = _pt(i, off_in, -skirt), _pt(i + 1, off_in, -skirt)
+        h0, h1 = h_curbs[i], h_curbs[i + 1]
+        gut_in0, gut_in1 = _pt(i, off_gut_in, -0.008), _pt(i + 1, off_gut_in, -0.008)
+        gut_ou0, gut_ou1 = _pt(i, off_gut_out, 0.006), _pt(i + 1, off_gut_out, 0.006)
         in_f0, in_f1 = _pt(i, off_in, -0.01), _pt(i + 1, off_in, -0.01)
-        bv_t0, bv_t1 = _pt(i, off_bev, h_curb), _pt(i + 1, off_bev, h_curb)
-        ou_t0, ou_t1 = _pt(i, off_out, h_curb), _pt(i + 1, off_out, h_curb)
+        bv_t0, bv_t1 = _pt(i, off_bev, h0), _pt(i + 1, off_bev, h1)
+        ou_t0, ou_t1 = _pt(i, off_out, h0), _pt(i + 1, off_out, h1)
         ou_b0, ou_b1 = _pt(i, off_out, -skirt), _pt(i + 1, off_out, -skirt)
 
         def _strip(p0: tuple[float, float, float], p1: tuple[float, float, float], q1: tuple[float, float, float], q0: tuple[float, float, float], v0: float, v1: float, target: MeshBuilder, mat: str) -> None:
@@ -722,6 +803,10 @@ def _emit_curb_run(
                 target.add_quad(p1, p0, q0, q1, uvs=((u1, v0), (u0, v0), (u0, v1), (u1, v1)), material=mat)
             else:
                 target.add_quad(p0, p1, q1, q0, uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)), material=mat)
+
+        # Concrete gutter apron (-0.20 m inward beneath DecalRoad edge -> curb inner face)
+        _strip(gut_in0, gut_in1, gut_ou1, gut_ou0, 0.25 / th, 0.50 / th, lod0, "urb_curb_concrete")
+        _strip(gut_in0, gut_in1, gut_ou1, gut_ou0, 0.25 / th, 0.50 / th, lod1, "urb_curb_concrete")
 
         # LOD0: beveled road face + flat top + outer skirt
         _strip(in_f0, in_f1, bv_t1, bv_t0, 0.0, 0.25 / th, lod0, "urb_curb_concrete")
@@ -750,6 +835,7 @@ def _emit_sidewalk_run(
     building_tree: STRtree | None = None,
     building_geoms: Sequence[Polygon] = (),
     default_width_m: float = 1.90,
+    curb_outer_offset_m: float = 0.20,
 ) -> int:
     """Emit a terrain-hugging concrete sidewalk strip with downward skirt."""
     dense = _resample_polyline(pts, max_step_m=15.0)
@@ -758,7 +844,7 @@ def _emit_sidewalk_run(
     norms = _vertex_normals_for_side(dense, side)
     n = dense.shape[0]
 
-    off_in = 0.28
+    off_in = max(0.18, min(0.40, float(curb_outer_offset_m))) if curb_outer_offset_m > 0.01 else 0.20
     widths = np.full(n, default_width_m, dtype=np.float64)
 
     # Clamp local sidewalk width so it never encroaches into buildings or adjacent roads
@@ -825,8 +911,8 @@ def _emit_sidewalk_run(
         gz_in = ground_z(ix, iy)
         gz_out = ground_z(ox_w, oy_w)
         # Keep sidewalk slab smoothly tilted relative to curb height
-        z_in = gz_in + 0.135
-        z_out = max(gz_in - 0.22, min(gz_in + 0.22, gz_out)) + 0.105
+        z_in = gz_in + 0.145
+        z_out = max(gz_in - 0.22, min(gz_in + 0.22, gz_out)) + 0.115
         in_pts.append((ix - ox, iy - oy, z_in))
         out_pts.append((ox_w - ox, oy_w - oy, z_out))
         in_skirts.append((ix - ox, iy - oy, gz_in - 0.26))
@@ -883,6 +969,7 @@ def _emit_bus_stop_pad(
     ground_z: Callable[[float, float], float],
     carriageway_tree: STRtree | None,
     carriageway_geoms: Sequence[Polygon],
+    out_pads: list[tuple[Polygon, float, float]] | None = None,
 ) -> int:
     """Emit a concrete bus stop boarding pad + tactile strip."""
     tx, ty = tangent_xy
@@ -890,11 +977,8 @@ def _emit_bus_stop_pad(
     if tlen < 1e-6:
         return 0
     tx, ty = tx / tlen, ty / tlen
-    # Outward normal away from road
     ox_n, oy_n = (-ty, tx) if side == "left" else (ty, -tx)
 
-    # BusStopIR.xy is anchored at half_width_m + 1.8 m outward from road center.
-    # Center the landing pad near bs.xy (spanning from carriageway edge out past shelter).
     pad_cx = cx + ox_n * 0.05
     pad_cy = cy + oy_n * 0.05
     hl = 0.5 * length_m
@@ -910,7 +994,6 @@ def _emit_bus_stop_pad(
     if carriageway_tree is not None and carriageway_geoms:
         hits = carriageway_tree.query(pad_poly)
         if any(carriageway_geoms[int(i)].intersects(pad_poly) for i in hits):
-            # Shift outward so inner edge clears carriageway cleanly
             pad_cx += ox_n * 0.55
             pad_cy += oy_n * 0.55
             corners_xy = [
@@ -937,13 +1020,12 @@ def _emit_bus_stop_pad(
 
     ckey = builders.key_for(pad_cx, pad_cy)
     ox, oy = builders.offset_for(ckey)
-    lod0, lod1, col = builders.get(ckey)
+    lod0, lod1, _ = builders.get(ckey)
 
     gzs = [ground_z(px, py) for px, py in corners_xy]
     z_top = [gz + 0.148 for gz in gzs]
     z_bot = [gz - 0.28 for gz in gzs]
 
-    # Ensure CCW winding in XY for upward normal
     area2 = (
         (corners_xy[1][0] - corners_xy[0][0]) * (corners_xy[2][1] - corners_xy[0][1])
         - (corners_xy[2][0] - corners_xy[0][0]) * (corners_xy[1][1] - corners_xy[0][1])
@@ -964,7 +1046,6 @@ def _emit_bus_stop_pad(
         kn = (k + 1) % 4
         lod0.add_quad(bot_pts[k], bot_pts[kn], top_pts[kn], top_pts[k], material="urb_sidewalk_paving")
 
-    # Yellow tactile warning strip along road-facing edge
     tac_d = 0.42
     tac_cx = pad_cx - ox_n * (hd - 0.12 - tac_d * 0.5)
     tac_cy = pad_cy - oy_n * (hd - 0.12 - tac_d * 0.5)
@@ -981,6 +1062,8 @@ def _emit_bus_stop_pad(
         t_xy = t_xy[::-1]
     t_pts = [(px - ox, py - oy, ground_z(px, py) + 0.160) for px, py in t_xy]
     lod0.add_quad(t_pts[0], t_pts[1], t_pts[2], t_pts[3], uvs=((0.0, 0.0), (tac_l * 2.0, 0.0), (tac_l * 2.0, 1.0), (0.0, 1.0)), material="urb_tactile_pad")
+    if out_pads is not None:
+        out_pads.append((pad_poly, pad_cx, pad_cy))
     return 1
 
 
@@ -996,12 +1079,12 @@ def _emit_polygon_apron(
     include_lod1: bool = True,
 ) -> bool:
     """Emit a ground-hugging paved apron or entry walkway polygon."""
-    if poly.is_empty or poly.area < 2.5:
+    if poly.is_empty or poly.area < 1.2:
         return False
     rep = poly.representative_point()
     ckey = builders.key_for(float(rep.x), float(rep.y))
     ox, oy = builders.offset_for(ckey)
-    lod0, lod1, col = builders.get(ckey)
+    lod0, lod1, _ = builders.get(ckey)
 
     offset_arr = np.array([ox, oy], dtype=np.float64)
     ext = np.asarray(poly.exterior.coords, dtype=np.float64) - offset_arr
@@ -1009,21 +1092,20 @@ def _emit_polygon_apron(
     local_poly = Polygon(ext, holes)
     if not local_poly.is_valid:
         local_poly = local_poly.buffer(0)
-    if local_poly.is_empty or local_poly.area < 2.5:
+    if local_poly.is_empty or local_poly.area < 1.2:
         return False
 
     def _lift_top(lx: float, ly: float) -> float:
         return ground_z(lx + ox, ly + oy) + lift_m
 
     for sub in getattr(local_poly, "geoms", [local_poly]):
-        if not isinstance(sub, Polygon) or sub.is_empty or sub.area < 2.0:
+        if not isinstance(sub, Polygon) or sub.is_empty or sub.area < 1.0:
             continue
         lod0.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
         if include_lod1:
             lod1.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
 
         ring = np.asarray(sub.exterior.coords, dtype=np.float64)
-        # Ensure CCW for outward skirt
         sa = float(0.5 * np.sum(ring[:-1, 0] * ring[1:, 1] - ring[1:, 0] * ring[:-1, 1]))
         if sa < 0:
             ring = ring[::-1].copy()
@@ -1053,10 +1135,9 @@ def _emit_delineator_post(
     z0 = gz - 0.22
     z1 = gz + 0.85
 
-    # Normal across road = (-ty, tx); thickness along road tangent (tx, ty) so wide face faces oncoming drivers
     nx, ny = -ty, tx
-    hw_across = 0.06  # 12 cm wide facing oncoming traffic
-    ht_along = 0.03   # 6 cm thick
+    hw_across = 0.06
+    ht_along = 0.03
 
     def _c(sx: float, sy: float, z: float) -> tuple[float, float, float]:
         return (lx + sx * tx + sy * nx, ly + sx * ty + sy * ny, z)
@@ -1073,14 +1154,12 @@ def _emit_delineator_post(
     uv_side = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
     uv_cap = ((0.0, 0.9), (0.1, 0.9), (0.1, 1.0), (0.0, 1.0))
 
-    # Front/back faces (facing oncoming & departing traffic) + sides + top cap
     for v0, v1, v2, v3, uv, target in (
         (b00, b10, t10, t00, uv_side, lod0),
         (b10, b11, t11, t10, uv_side, lod0),
         (b11, b01, t01, t11, uv_side, lod0),
         (b01, b00, t00, t01, uv_side, lod0),
         (t00, t10, t11, t01, uv_cap, lod0),
-        # LOD1: 4-side prism without cap
         (b00, b10, t10, t00, uv_side, lod1),
         (b10, b11, t11, t10, uv_side, lod1),
         (b11, b01, t01, t11, uv_side, lod1),
@@ -1122,14 +1201,14 @@ def _append_oriented_box(
     t00, t10, t11, t01 = _p(-hl, -hw, z1), _p(hl, -hw, z1), _p(hl, hw, z1), _p(-hl, hw, z1)
     u0, v0, u1, v1 = uv_rect
     uv = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
-    for v0, v1, v2, v3 in (
+    for p0, p1, p2, p3 in (
         (b00, b10, t10, t00),
         (b10, b11, t11, t10),
         (b11, b01, t01, t11),
         (b01, b00, t00, t01),
         (t00, t10, t11, t01),
     ):
-        target.add_quad(v0, v1, v2, v3, uvs=uv, material=material)
+        target.add_quad(p0, p1, p2, p3, uvs=uv, material=material)
     if include_bottom:
         target.add_quad(b01, b11, b10, b00, uvs=uv, material=material)
 
@@ -1185,7 +1264,6 @@ def _emit_ped_guardrail_run(
     cum = np.concatenate(([0.0], np.cumsum(seg_lens)))
     norms = _vertex_normals_for_side(pts_xy, side)
 
-    # Sample bay post positions along the curb edge offset outward onto sidewalk
     stations: list[tuple[float, float, float, float, float]] = []
     for k in range(n_bays + 1):
         s = min(total_len, total_len * (k / n_bays))
@@ -1224,7 +1302,7 @@ def _emit_ped_guardrail_run(
         )
         if k == 0:
             continue
-        p_px, p_py, p_gz, p_tx, p_ty = stations[k - 1]
+        p_px, p_py, p_gz, _p_tx, _p_ty = stations[k - 1]
         mx, my = 0.5 * (p_px + px), 0.5 * (p_py + py)
         ck_b = builders.key_for(mx, my)
         bx_o, by_o = builders.offset_for(ck_b)
@@ -1239,7 +1317,6 @@ def _emit_ped_guardrail_run(
         b_xy = (px - bx_o, py - by_o)
         z_bot_a, z_top_a = p_gz + 0.16, p_gz + height_m - 0.05
         z_bot_b, z_top_b = gz + 0.16, gz + height_m - 0.05
-        # Top & bottom horizontal rails + diagonal X-cross frame inside each bay (LOD0)
         _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_top_a), (b_xy[0], b_xy[1], z_top_b), bnx, bny, material="urb_ped_guardrail")
         _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_bot_a), (b_xy[0], b_xy[1], z_bot_b), bnx, bny, material="urb_ped_guardrail")
         _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_bot_a), (b_xy[0], b_xy[1], z_top_b), bnx, bny, half_thick_xy=0.013, half_h_z=0.014, material="urb_ped_guardrail")
@@ -1259,11 +1336,10 @@ def _emit_urban_bench(
     """Emit a Russian wooden/metal bench (1.6 m x 0.48 m x 0.82 m, no Colmesh)."""
     ckey = builders.key_for(x, y)
     ox, oy = builders.offset_for(ckey)
-    lod0, lod1, _ = builders.get(ckey)
+    lod0, _, _ = builders.get(ckey)
     gz = ground_z(x, y)
     lx, ly = x - ox, y - oy
     nx, ny = -ty, tx
-    # Two dark-grey metal leg frames
     for s_off in (-0.64, 0.64):
         _append_oriented_box(
             lod0,
@@ -1277,7 +1353,6 @@ def _emit_urban_bench(
             ty=ty,
             material="urb_ped_guardrail",
         )
-        # Backrest upright
         _append_oriented_box(
             lod0,
             cx=lx + s_off * tx + 0.20 * nx,
@@ -1290,7 +1365,6 @@ def _emit_urban_bench(
             ty=ty,
             material="urb_ped_guardrail",
         )
-    # Wooden seat planks & backrest planks (top half of urb_ped_guardrail atlas: v in [0.55, 0.95])
     wood_uv = (0.0, 0.55, 1.0, 0.95)
     for w_off in (-0.13, 0.0, 0.13):
         _append_oriented_box(
@@ -1360,6 +1434,245 @@ def _emit_yard_bollard(
     _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 0.48, z1=gz + 0.55, hl=0.09, hw=0.09, tx=1.0, ty=0.0, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0))
 
 
+def _oriented_rect_poly(cx: float, cy: float, tx: float, ty: float, hl: float, hw: float) -> Polygon:
+    """Return an oriented rectangular Shapely polygon centered at ``(cx, cy)``."""
+    nx, ny = -ty, tx
+    return Polygon(
+        [
+            (cx - hl * tx - hw * nx, cy - hl * ty - hw * ny),
+            (cx + hl * tx - hw * nx, cy + hl * ty - hw * ny),
+            (cx + hl * tx + hw * nx, cy + hl * ty + hw * ny),
+            (cx - hl * tx + hw * nx, cy - hl * ty + hw * ny),
+        ]
+    )
+
+
+def _clip_apron_against(
+    geom: Any,
+    *,
+    building_tree: STRtree | None = None,
+    building_geoms: Sequence[Polygon] = (),
+    skip_b_idx: int | None = None,
+    blocker_tree: STRtree | None = None,
+    blockers: Sequence[Polygon] = (),
+    building_margin_m: float = 0.08,
+    blocker_margin_m: float = 0.12,
+) -> Any:
+    """Subtract buildings and road/bridge/junction keepouts cleanly from an apron polygon."""
+    if geom is None or geom.is_empty:
+        return geom
+    try:
+        if building_tree is not None and building_geoms:
+            b_hits = [int(i) for i in building_tree.query(geom) if int(i) != skip_b_idx]
+            if b_hits:
+                geom = geom.difference(unary_union([building_geoms[i].buffer(building_margin_m) for i in b_hits]))
+        if blocker_tree is not None and blockers and not geom.is_empty:
+            r_hits = blocker_tree.query(geom)
+            if len(r_hits) > 0:
+                geom = geom.difference(unary_union([blockers[int(i)].buffer(blocker_margin_m) for i in r_hits]))
+    except Exception:
+        return Polygon()
+    return geom
+
+
+def _extract_osm_fuel_stations(
+    osm_data: Any | None,
+    projection: Any | None,
+    *,
+    excluded_ids: set[int],
+    extra_stations: Sequence[dict[str, Any]] = (),
+) -> list[tuple[int, float, float, Polygon | None]]:
+    """Locate real OSM ``amenity=fuel`` ways/nodes (plus explicit overrides) deduplicated within 25 m."""
+    candidates: list[tuple[int, float, float, Polygon | None]] = []
+    if osm_data is not None and projection is not None:
+        # 1. Ways first (often mapped as fuel station canopy or plot area)
+        for way in getattr(osm_data, "ways", ()) or ():
+            tags = getattr(way, "tags", {}) or {}
+            if (tags.get("amenity") or "").strip().lower() != "fuel":
+                continue
+            oid = int(getattr(way, "id", 0))
+            if oid in excluded_ids:
+                continue
+            coords = osm_data.way_coords(way)
+            if len(coords) < 2:
+                continue
+            lons = np.asarray([c[0] for c in coords], dtype=np.float64)
+            lats = np.asarray([c[1] for c in coords], dtype=np.float64)
+            xs, ys = projection.geo_to_world_array(lons, lats)
+            pts = np.column_stack((xs, ys))
+            poly: Polygon | None = None
+            if len(coords) >= 4 and way.is_closed:
+                p = Polygon(pts)
+                if not p.is_valid:
+                    p = p.buffer(0)
+                if isinstance(p, Polygon) and not p.is_empty and p.area >= 12.0:
+                    poly = p
+            cx = float(poly.centroid.x) if poly is not None else float(pts[:, 0].mean())
+            cy = float(poly.centroid.y) if poly is not None else float(pts[:, 1].mean())
+            candidates.append((oid, cx, cy, poly))
+
+        # 2. Point nodes
+        node_tags = getattr(osm_data, "node_tags", {}) or {}
+        nodes_xy = getattr(osm_data, "nodes", {}) or {}
+        for nid, tags in node_tags.items():
+            if (tags.get("amenity") or "").strip().lower() != "fuel":
+                continue
+            oid = int(nid)
+            if oid in excluded_ids:
+                continue
+            lon_lat = nodes_xy.get(nid)
+            if lon_lat is None:
+                continue
+            wx, wy = projection.geo_to_world(float(lon_lat[0]), float(lon_lat[1]))
+            candidates.append((oid, float(wx), float(wy), None))
+
+    for item in extra_stations:
+        xy = item.get("xy")
+        if xy and len(xy) >= 2:
+            oid = int(item.get("osm_id", -99000))
+            if oid not in excluded_ids:
+                candidates.append((oid, float(xy[0]), float(xy[1]), None))
+
+    deduped: list[tuple[int, float, float, Polygon | None]] = []
+    for oid, cx, cy, poly in candidates:
+        if any((cx - ux) ** 2 + (cy - uy) ** 2 < 25.0 * 25.0 for _, ux, uy, _ in deduped):
+            continue
+        deduped.append((oid, cx, cy, poly))
+    return deduped
+
+
+def _emit_azs_station(
+    builders: _ChunkBuilders,
+    *,
+    cx: float,
+    cy: float,
+    tx: float,
+    ty: float,
+    footprint_poly: Polygon | None,
+    nearest_road_pt: tuple[float, float] | None,
+    ground_z: Callable[[float, float], float],
+    building_tree: STRtree | None,
+    building_geoms: Sequence[Polygon],
+    blocker_tree: STRtree | None,
+    blockers: Sequence[Polygon],
+) -> bool:
+    """Emit a clean non-branded Russian АЗС (forecourt apron + canopy on 4 columns + 2 dispenser islands)."""
+    nx, ny = -ty, tx
+    forecourt = (
+        footprint_poly.buffer(3.0, join_style="mitre")
+        if footprint_poly is not None and footprint_poly.area <= 1600.0
+        else _oriented_rect_poly(cx, cy, tx, ty, hl=9.5, hw=7.0)
+    )
+    forecourt = _clip_apron_against(
+        forecourt,
+        building_tree=building_tree,
+        building_geoms=building_geoms,
+        blocker_tree=blocker_tree,
+        blockers=blockers,
+        building_margin_m=0.15,
+        blocker_margin_m=0.20,
+    )
+    emitted_any = False
+    for part in getattr(forecourt, "geoms", [forecourt]):
+        if isinstance(part, Polygon) and part.area >= 16.0:
+            if _emit_polygon_apron(builders, part, "urb_courtyard_asphalt", ground_z, lift_m=0.04, skirt_m=0.28, tile_size_m=4.0, include_lod1=True):
+                emitted_any = True
+
+    if not emitted_any:
+        return False
+
+    # Concrete fueling pad directly under the canopy
+    inner_pad = _clip_apron_against(
+        _oriented_rect_poly(cx, cy, tx, ty, hl=6.0, hw=3.4),
+        building_tree=building_tree,
+        building_geoms=building_geoms,
+        blocker_tree=blocker_tree,
+        blockers=blockers,
+    )
+    for part in getattr(inner_pad, "geoms", [inner_pad]):
+        if isinstance(part, Polygon) and part.area >= 8.0:
+            _emit_polygon_apron(builders, part, "urb_sidewalk_paving", ground_z, lift_m=0.055, skirt_m=0.22, tile_size_m=2.5, include_lod1=True)
+
+    # Entrance/exit apron connecting forecourt cleanly to nearest road edge
+    if nearest_road_pt is not None:
+        rx, ry = nearest_road_pt
+        d_road = math.hypot(rx - cx, ry - cy)
+        if 3.0 <= d_road <= 26.0:
+            acc = _clip_apron_against(
+                LineString([(cx, cy), (rx, ry)]).buffer(2.2, cap_style="flat", join_style="mitre"),
+                building_tree=building_tree,
+                building_geoms=building_geoms,
+                blocker_tree=blocker_tree,
+                blockers=blockers,
+            )
+            for part in getattr(acc, "geoms", [acc]):
+                if isinstance(part, Polygon) and part.area >= 4.0:
+                    _emit_polygon_apron(builders, part, "urb_courtyard_asphalt", ground_z, lift_m=0.042, skirt_m=0.24, tile_size_m=4.0, include_lod1=True)
+
+    # Canopy roof, 4 columns, and 2 fuel dispenser islands (zero brand logos)
+    ckey = builders.key_for(cx, cy)
+    ox, oy = builders.offset_for(ckey)
+    lod0, lod1, col = builders.get(ckey)
+    gz = ground_z(cx, cy)
+    lx, ly = cx - ox, cy - oy
+
+    # Canopy roof (10.8 m x 6.0 m) + neutral fascia edge (detail60 & detail18)
+    _append_oriented_box(
+        lod0, cx=lx, cy=ly, z0=gz + 4.55, z1=gz + 5.05, hl=5.4, hw=3.0, tx=tx, ty=ty,
+        material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.4, 3.0), include_bottom=True,
+    )
+    _append_oriented_box(
+        lod0, cx=lx, cy=ly, z0=gz + 4.92, z1=gz + 5.14, hl=5.45, hw=3.05, tx=tx, ty=ty,
+        material="urb_ped_guardrail", uv_rect=(0.0, 0.0, 1.0, 0.45),
+    )
+    _append_oriented_box(
+        lod1, cx=lx, cy=ly, z0=gz + 4.55, z1=gz + 5.10, hl=5.4, hw=3.0, tx=tx, ty=ty,
+        material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.4, 3.0), include_bottom=True,
+    )
+
+    # 4 structural columns supporting canopy
+    for sx in (-3.6, 3.6):
+        for sy in (-2.1, 2.1):
+            px_w = cx + sx * tx + sy * nx
+            py_w = cy + sx * ty + sy * ny
+            p_gz = ground_z(px_w, py_w)
+            _append_oriented_box(
+                lod0, cx=px_w - ox, cy=py_w - oy, z0=p_gz - 0.25, z1=gz + 4.55,
+                hl=0.18, hw=0.18, tx=tx, ty=ty, material="urb_ped_guardrail",
+            )
+            _append_oriented_box(
+                lod1, cx=px_w - ox, cy=py_w - oy, z0=p_gz - 0.25, z1=gz + 4.55,
+                hl=0.18, hw=0.18, tx=tx, ty=ty, material="urb_curb_concrete",
+            )
+            _append_oriented_box(
+                col, cx=px_w - ox, cy=py_w - oy, z0=p_gz - 0.25, z1=gz + 4.55,
+                hl=0.18, hw=0.18, tx=tx, ty=ty, material="colmesh",
+            )
+
+    # 2 concrete fuel dispenser islands with compact non-branded dispenser cabinets
+    for ix_off in (-2.1, 2.1):
+        ix_w = cx + ix_off * tx
+        iy_w = cy + ix_off * ty
+        i_gz = ground_z(ix_w, iy_w)
+        _append_oriented_box(
+            lod0, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz - 0.15, z1=i_gz + 0.18,
+            hl=0.52, hw=1.55, tx=tx, ty=ty, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.5, 1.0),
+        )
+        _append_oriented_box(
+            col, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz - 0.15, z1=i_gz + 0.18,
+            hl=0.52, hw=1.55, tx=tx, ty=ty, material="colmesh",
+        )
+        _append_oriented_box(
+            lod0, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.18, z1=i_gz + 1.55,
+            hl=0.24, hw=0.45, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=(0.0, 0.0, 1.0, 0.45),
+        )
+        _append_oriented_box(
+            col, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.18, z1=i_gz + 1.55,
+            hl=0.24, hw=0.45, tx=tx, ty=ty, material="colmesh",
+        )
+    return True
+
+
 # --------------------------------------------------------------------------- #
 # Main Public Entrypoint
 # --------------------------------------------------------------------------- #
@@ -1382,13 +1695,19 @@ def export_urban_dressing(
     nulldetail_px: int = DEFAULT_NULLDETAIL_PX,
     generate_textures: bool = True,
     tex_size: int = 256,
+    osm_data: Any | None = None,
+    projection: Any | None = None,
+    private_yards: Sequence[Any] = (),
+    local_overrides: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], UrbanDressingStats]:
-    """Generate 500 m spatially-chunked urban dressing & rural delineator meshes.
+    """Generate 750 m spatially-chunked urban dressing, АЗС, driveways & rural delineators.
 
     Produces:
-    - Concrete sidewalks & beveled curbs along urban carriageway edges
-    - Concrete/tactile bus stop landing pads
-    - Urban courtyard paved aprons & entry walkways around multi-story buildings
+    - Concrete sidewalks, beveled curbs (tapered at cuts), and 0.25 m gutter aprons
+    - Concrete/tactile bus stop landing pads connected to nearby sidewalks
+    - Landuse-aware district aprons, 1.8 m building-to-street entry walkways,
+      and 3.6 m private-sector yard driveways from ``PrivateYard.gate_anchor``
+    - Non-branded Russian АЗС (fuel stations) from real OSM ``amenity=fuel``
     - Rural roadside delineator posts (С1/С2) along highway curves & bridge approaches
     """
     stats = UrbanDressingStats()
@@ -1409,8 +1728,18 @@ def export_urban_dressing(
     if shapes_dir.exists():
         shutil.rmtree(shapes_dir)
 
-    if urban is None and not buildings and not roads:
+    if urban is None and not buildings and not roads and osm_data is None and not private_yards:
         return ([], stats)
+
+    overrides = local_overrides or {}
+    excluded_building_ids: set[int] = {
+        int(x) for x in (overrides.get("excluded_building_ids") or overrides.get("suppressed_osm_ids") or ())
+    }
+    excluded_yard_ids: set[int] = {int(x) for x in (overrides.get("excluded_yard_ids") or ())}
+    excluded_fuel_ids: set[int] = {int(x) for x in (overrides.get("excluded_fuel_ids") or ())}
+    building_overrides: dict[str, dict[str, Any]] = {
+        str(k): dict(v) for k, v in (overrides.get("building_overrides") or {}).items() if isinstance(v, dict)
+    }
 
     ground_z = _make_ground_sampler(terrain_sampler, terrain_build)
     builders = _ChunkBuilders(chunk_size_m=chunk_size_m)
@@ -1423,6 +1752,22 @@ def export_urban_dressing(
     crosswalk_geoms: list[Polygon] = []
     driveway_cuts: list[Polygon] = []
     building_geoms: list[Polygon] = []
+    paved_road_lines: list[tuple[LineString, float]] = []
+    paved_edge_points: list[tuple[float, float]] = []
+
+    def _collect_road_edge_samples(pts_arr: NDArray[np.float64], half_w: float) -> None:
+        dense = _resample_polyline(pts_arr, max_step_m=6.0)
+        if dense.shape[0] < 2:
+            return
+        for side_s in ("left", "right"):
+            nrms = _vertex_normals_for_side(dense, side_s)
+            for k_pt in range(dense.shape[0]):
+                paved_edge_points.append(
+                    (
+                        float(dense[k_pt, 0] + nrms[k_pt, 0] * (half_w + 0.15)),
+                        float(dense[k_pt, 1] + nrms[k_pt, 1] * (half_w + 0.15)),
+                    )
+                )
 
     if net is not None:
         for seg in net.segments:
@@ -1437,6 +1782,9 @@ def export_urban_dressing(
                     bridge_geoms.append(bp)
                 bridge_portals.append((float(seg.points_xy[0, 0]), float(seg.points_xy[0, 1])))
                 bridge_portals.append((float(seg.points_xy[-1, 0]), float(seg.points_xy[-1, 1])))
+            elif seg.paved:
+                paved_road_lines.append((line, seg.half_width_m))
+                _collect_road_edge_samples(seg.points_xy, seg.half_width_m)
             cw_p = line.buffer(max(0.5, seg.half_width_m + 0.05), cap_style="round", join_style="mitre")
             if isinstance(cw_p, Polygon) and not cw_p.is_empty:
                 cw_geoms_by_seg.append((seg.segment_id, cw_p))
@@ -1447,15 +1795,19 @@ def export_urban_dressing(
             pts = getattr(r, "points", None)
             if pts is None or len(pts) < 2:
                 continue
-            line = LineString(pts)
+            pts_arr = np.asarray(pts, dtype=np.float64)
+            line = LineString(pts_arr)
             hw = float(getattr(r, "width_m", 6.0) or 6.0) * 0.5
             sid = f"way{getattr(r, 'osm_id', 0)}"
             if getattr(r, "bridge", False):
                 bp = line.buffer(hw + 1.2, cap_style="round", join_style="mitre")
                 if not bp.is_empty:
                     bridge_geoms.append(bp)
-                bridge_portals.append((float(pts[0][0]), float(pts[0][1])))
-                bridge_portals.append((float(pts[-1][0]), float(pts[-1][1])))
+                bridge_portals.append((float(pts_arr[0, 0]), float(pts_arr[0, 1])))
+                bridge_portals.append((float(pts_arr[-1, 0]), float(pts_arr[-1, 1])))
+            else:
+                paved_road_lines.append((line, hw))
+                _collect_road_edge_samples(pts_arr, hw)
             cw_p = line.buffer(max(0.5, hw + 0.05), cap_style="round", join_style="mitre")
             if isinstance(cw_p, Polygon) and not cw_p.is_empty:
                 cw_geoms_by_seg.append((sid, cw_p))
@@ -1478,6 +1830,23 @@ def export_urban_dressing(
         for da in urban.driveway_anchors:
             cut = Point(da.xy[0], da.xy[1]).buffer(max(1.5, da.curb_cut_width_m * 0.5))
             driveway_cuts.append(cut)
+
+    # Add private-yard gate driveway curb-cuts before emitting curbs so curbs taper smoothly
+    if private_yards and paved_edge_points:
+        from scipy.spatial import cKDTree
+
+        _pre_road_tree = cKDTree(np.asarray(paved_edge_points, dtype=np.float64))
+        for yard in private_yards:
+            owner_id = getattr(yard, "owner_osm_id", None)
+            if owner_id is not None and int(owner_id) in excluded_yard_ids:
+                continue
+            gate = getattr(yard, "gate_anchor", None)
+            if gate is None:
+                continue
+            d_g, idx_g = _pre_road_tree.query([float(gate[0]), float(gate[1])])
+            if float(d_g) <= 28.0:
+                sx, sy = paved_edge_points[int(idx_g)]
+                driveway_cuts.append(Point(sx, sy).buffer(2.1))
 
     # Also include road/bridge polygons from reservation_index if no RoadNetworkIR was supplied
     if net is None and not roads and urban is not None:
@@ -1518,11 +1887,23 @@ def export_urban_dressing(
         (crosswalk_tree, crosswalk_geoms),
         (driveway_tree, driveway_cuts),
     )
+    ramp_trigger_geoms = junction_geoms + crosswalk_geoms + driveway_cuts
+    ramp_trigger_tree = STRtree(ramp_trigger_geoms) if ramp_trigger_geoms else None
 
-    # 2. Urban Sidewalks & Beveled Curbs
+    # 2. Urban Sidewalks & Beveled Curbs (with 0.25 m gutter apron & tapered cuts)
     seg_by_id = {s.segment_id: s for s in net.segments} if net is not None else {}
     valid_edge_points: list[tuple[float, float]] = []
+    sidewalk_points: list[tuple[float, float]] = []
+    corridor_points: list[tuple[float, float]] = []
     if urban is not None:
+        for sw_c in urban.sidewalk_corridors:
+            if sw_c.centerline_xy.shape[0] >= 2:
+                dense_sw = _resample_polyline(sw_c.centerline_xy, max_step_m=6.0)
+                for pt in dense_sw:
+                    px_sw, py_sw = float(pt[0]), float(pt[1])
+                    sidewalk_points.append((px_sw, py_sw))
+                    corridor_points.append((px_sw, py_sw))
+
         for edge in urban.carriageway_edges:
             if not edge.has_curb or edge.bridge or edge.points_xy.shape[0] < 2:
                 continue
@@ -1552,13 +1933,35 @@ def export_urban_dressing(
                 extra_trees=cut_extra_trees,
             )
             curb_runs = _clip_line_against_keepouts(line, sw_keepouts + curb_cuts, min_len_m=2.5)
+            eff_curb_off = max(0.18, min(0.40, float(edge.curb_offset_m))) if edge.curb_offset_m > 0.01 else 0.20
 
             for run in curb_runs:
                 if terrain_bounds is not None:
                     mx, my = float(run[:, 0].mean()), float(run[:, 1].mean())
                     if not _in_bounds(mx, my, terrain_bounds, margin=1.5):
                         continue
-                stats.curb_segments += _emit_curb_run(builders, run, edge.side, ground_z)
+                taper_start = False
+                taper_end = False
+                if ramp_trigger_tree is not None:
+                    p0 = Point(float(run[0, 0]), float(run[0, 1]))
+                    p1 = Point(float(run[-1, 0]), float(run[-1, 1]))
+                    taper_start = any(
+                        ramp_trigger_geoms[int(i)].distance(p0) <= 1.8
+                        for i in ramp_trigger_tree.query(p0.buffer(1.8))
+                    )
+                    taper_end = any(
+                        ramp_trigger_geoms[int(i)].distance(p1) <= 1.8
+                        for i in ramp_trigger_tree.query(p1.buffer(1.8))
+                    )
+                stats.curb_segments += _emit_curb_run(
+                    builders,
+                    run,
+                    edge.side,
+                    ground_z,
+                    curb_offset_m=eff_curb_off,
+                    taper_start=taper_start,
+                    taper_end=taper_end,
+                )
 
             blocker_trees = (
                 (cw_tree, all_cw_geoms, cw_seg_ids, edge.segment_id),
@@ -1573,12 +1976,10 @@ def export_urban_dressing(
                 dense_run = _resample_polyline(run, max_step_m=6.0)
                 norms_run = _vertex_normals_for_side(dense_run, edge.side)
                 for k_pt in range(dense_run.shape[0]):
-                    valid_edge_points.append(
-                        (
-                            float(dense_run[k_pt, 0] + norms_run[k_pt, 0] * 0.35),
-                            float(dense_run[k_pt, 1] + norms_run[k_pt, 1] * 0.35),
-                        )
-                    )
+                    vx = float(dense_run[k_pt, 0] + norms_run[k_pt, 0] * (eff_curb_off + 0.15))
+                    vy = float(dense_run[k_pt, 1] + norms_run[k_pt, 1] * (eff_curb_off + 0.15))
+                    valid_edge_points.append((vx, vy))
+                    sidewalk_points.append((vx, vy))
                 stats.sidewalk_segments += _emit_sidewalk_run(
                     builders,
                     run,
@@ -1587,6 +1988,7 @@ def export_urban_dressing(
                     blocker_trees=blocker_trees,
                     building_tree=building_tree,
                     building_geoms=building_geoms,
+                    curb_outer_offset_m=eff_curb_off,
                 )
 
     # 2b. Cross-Framed Pedestrian Guardrails (пешеходные ограждения) flanking marked urban crosswalks
@@ -1618,7 +2020,6 @@ def export_urban_dressing(
             for cw_poly in near_cw:
                 if cw_poly.distance(line) > 2.6:
                     continue
-                cw_proj = line.project(cw_poly.centroid)
                 for run in valid_runs:
                     r_line = LineString(run)
                     d_cw = r_line.distance(cw_poly)
@@ -1651,7 +2052,16 @@ def export_urban_dressing(
                         ped_rail_centers.append((rmx, rmy))
                         stats.ped_guardrail_bays += bays
 
-    # 3. Bus Stop Landing Pads & Street Furniture (benches + trash bins)
+    # 3. Bus Stop Landing Pads, Sidewalk Connectors & Street Furniture (benches + trash bins)
+    from scipy.spatial import cKDTree
+
+    sw_pt_arr = np.asarray(sidewalk_points, dtype=np.float64) if sidewalk_points else None
+    sw_kd_tree = cKDTree(sw_pt_arr) if sw_pt_arr is not None and sw_pt_arr.shape[0] > 0 else None
+    corr_pt_arr = np.asarray(corridor_points, dtype=np.float64) if corridor_points else None
+    corr_kd_tree = cKDTree(corr_pt_arr) if corr_pt_arr is not None and corr_pt_arr.shape[0] > 0 else None
+    apron_blockers = all_cw_geoms + bridge_geoms + junction_geoms
+    apron_blk_tree = STRtree(apron_blockers) if apron_blockers else None
+
     placed_stops: list[tuple[float, float]] = []
     furniture_pts: list[tuple[float, float]] = []
 
@@ -1676,6 +2086,7 @@ def export_urban_dressing(
             return
         if bridge_tree is not None and any(bridge_geoms[int(i)].contains(Point(cx, cy)) for i in bridge_tree.query(Point(cx, cy))):
             return
+        emitted_pads: list[tuple[Polygon, float, float]] = []
         n = _emit_bus_stop_pad(
             builders,
             cx=cx,
@@ -1687,10 +2098,51 @@ def export_urban_dressing(
             ground_z=ground_z,
             carriageway_tree=cw_tree,
             carriageway_geoms=all_cw_geoms,
+            out_pads=emitted_pads,
         )
         if n > 0:
             placed_stops.append((cx, cy))
             stats.bus_stop_pads += n
+            # Connect bus stop boarding pad to nearest sidewalk corridor for pedestrian continuity
+            bus_sw_tree = corr_kd_tree if corr_kd_tree is not None else sw_kd_tree
+            bus_sw_arr = corr_pt_arr if corr_pt_arr is not None else sw_pt_arr
+            if emitted_pads and bus_sw_tree is not None and bus_sw_arr is not None:
+                pad_poly, pad_cx, pad_cy = emitted_pads[0]
+                d_sw, sw_i = bus_sw_tree.query([pad_cx, pad_cy])
+                if float(d_sw) <= 14.0:
+                    sx_sw, sy_sw = float(bus_sw_arr[int(sw_i), 0]), float(bus_sw_arr[int(sw_i), 1])
+                    p_near, _ = nearest_points(pad_poly.exterior, Point(sx_sw, sy_sw))
+                    conn_len = math.hypot(sx_sw - float(p_near.x), sy_sw - float(p_near.y))
+                    if 0.35 <= conn_len <= 12.0:
+                        conn_geom = LineString([(float(p_near.x), float(p_near.y)), (sx_sw, sy_sw)]).buffer(
+                            1.0, cap_style="flat", join_style="mitre"
+                        )
+                        conn_geom = _clip_apron_against(
+                            conn_geom,
+                            building_tree=building_tree,
+                            building_geoms=building_geoms,
+                            blocker_tree=apron_blk_tree,
+                            blockers=apron_blockers,
+                        )
+                        try:
+                            conn_geom = conn_geom.difference(pad_poly.buffer(-0.08))
+                        except Exception:
+                            pass
+                        for part in getattr(conn_geom, "geoms", [conn_geom]):
+                            if isinstance(part, Polygon) and part.area >= 1.2:
+                                if _emit_polygon_apron(
+                                    builders,
+                                    part,
+                                    "urb_sidewalk_paving",
+                                    ground_z,
+                                    lift_m=0.135,
+                                    skirt_m=0.28,
+                                    tile_size_m=2.5,
+                                    include_lod1=True,
+                                ):
+                                    stats.bus_connectors += 1
+                                    break
+
             tlen = max(1e-6, math.hypot(tx, ty))
             utx, uty = tx / tlen, ty / tlen
             ox_n, oy_n = (-uty, utx) if side == "left" else (uty, -utx)
@@ -1717,26 +2169,57 @@ def export_urban_dressing(
         for bb in urban.bus_bay_anchors:
             _try_bus_pad(bb.xy[0], bb.xy[1], bb.tangent_xy[0], bb.tangent_xy[1], bb.side, bb.bay_length_m, max(2.4, bb.bay_depth_m))
 
-    # 4. Urban Courtyard Paved Aprons & Entry Walkways around multi-story / civic / commercial buildings
-    edge_pt_arr = np.asarray(valid_edge_points, dtype=np.float64) if valid_edge_points else None
-    edge_kd_tree = None
-    if edge_pt_arr is not None and edge_pt_arr.shape[0] > 0:
-        from scipy.spatial import cKDTree
+    # 4. Landuse-Aware District Aprons, Entry Walkways (1.8 m) & Private-Sector Driveways (3.6 m)
+    walkway_targets = list(sidewalk_points) if sidewalk_points else list(valid_edge_points)
+    if not walkway_targets:
+        walkway_targets = list(paved_edge_points)
+    edge_pt_arr = np.asarray(walkway_targets, dtype=np.float64) if walkway_targets else None
+    edge_kd_tree = cKDTree(edge_pt_arr) if edge_pt_arr is not None and edge_pt_arr.shape[0] > 0 else None
 
-        edge_kd_tree = cKDTree(edge_pt_arr)
-    apron_blockers = all_cw_geoms + bridge_geoms + junction_geoms
-    apron_blk_tree = STRtree(apron_blockers) if apron_blockers else None
+    road_edge_arr = np.asarray(paved_edge_points or valid_edge_points, dtype=np.float64) if (paved_edge_points or valid_edge_points) else None
+    road_edge_kd_tree = cKDTree(road_edge_arr) if road_edge_arr is not None and road_edge_arr.shape[0] > 0 else None
+
+    yard_owner_ids: set[int] = set()
+    for yard in private_yards:
+        oid_y = getattr(yard, "owner_osm_id", None)
+        if oid_y is not None:
+            yard_owner_ids.add(int(oid_y))
 
     for b_idx, fp in enumerate(buildings):
         if fp.part or fp.min_height_m > 0.5:
             continue
-        qualifies = (
-            fp.klass in {"apartments", "commercial", "school", "hospital"}
-            or fp.levels >= 2.5
+        if fp.osm_id in excluded_building_ids:
+            stats.overrides_applied += 1
+            continue
+        b_ovr = building_overrides.get(str(fp.osm_id), {})
+        if b_ovr:
+            stats.overrides_applied += 1
+        if b_ovr.get("skip_apron") and b_ovr.get("skip_walkway"):
+            continue
+
+        lu_zone = (getattr(fp, "landuse_zone", "") or "").strip().lower()
+        is_commercial = fp.klass == "commercial" or bool(getattr(fp, "shop", "")) or lu_zone in {"commercial", "retail"}
+        is_civic = fp.klass in {"school", "hospital", "civic", "public"}
+        is_industrial = fp.klass == "industrial" or lu_zone == "industrial"
+        is_apartment = fp.klass == "apartments" or (
+            fp.levels >= 2.5 and not is_commercial and not is_civic and not is_industrial
+        )
+        qualifies_apron = (
+            is_apartment
+            or is_commercial
+            or is_civic
+            or is_industrial
             or (fp.klass == "yes" and fp.area_m2 >= 220.0)
         )
-        if not qualifies or fp.area_m2 < 25.0:
+        qualifies_walkway = qualifies_apron or (
+            fp.klass in {"house", "yes"}
+            and fp.area_m2 >= 30.0
+            and fp.osm_id not in yard_owner_ids
+            and sw_kd_tree is not None
+        )
+        if (not qualifies_apron and not qualifies_walkway) or fp.area_m2 < 25.0:
             continue
+
         cx, cy = fp.centroid
         if not _in_bounds(cx, cy, terrain_bounds, margin=3.0):
             continue
@@ -1747,73 +2230,237 @@ def export_urban_dressing(
         if not isinstance(b_poly, Polygon) or b_poly.is_empty:
             continue
 
-        try:
-            apron: Any = b_poly.buffer(2.2, join_style="mitre", mitre_limit=2.0).difference(b_poly.buffer(-0.20))
-            if building_tree is not None:
-                n_hits = [int(i) for i in building_tree.query(apron) if int(i) != b_idx]
-                if n_hits:
-                    apron = apron.difference(unary_union([building_geoms[i].buffer(0.08) for i in n_hits]))
-            if apron_blk_tree is not None:
-                r_hits = apron_blk_tree.query(apron)
-                if len(r_hits) > 0:
-                    apron = apron.difference(unary_union([apron_blockers[int(i)].buffer(0.15) for i in r_hits]))
-        except Exception:
-            continue
+        if qualifies_apron and not b_ovr.get("skip_apron"):
+            if is_commercial:
+                apron_buf = 2.8
+                apron_mat = "urb_sidewalk_paving"
+            elif is_civic:
+                apron_buf = 2.4
+                apron_mat = "urb_sidewalk_paving"
+            elif is_industrial:
+                apron_buf = 3.4
+                apron_mat = "urb_courtyard_asphalt"
+            else:
+                apron_buf = 2.2
+                apron_mat = "urb_courtyard_asphalt"
+            if isinstance(b_ovr.get("apron_material"), str):
+                apron_mat = b_ovr["apron_material"]
 
-        apron_mat = "urb_sidewalk_paving" if fp.klass in {"commercial", "school", "hospital"} else "urb_courtyard_asphalt"
-        emitted_apron = False
-        for part in getattr(apron, "geoms", [apron]):
-            if isinstance(part, Polygon) and _emit_polygon_apron(builders, part, apron_mat, ground_z, lift_m=0.045, skirt_m=0.28, tile_size_m=3.5, include_lod1=True):
-                emitted_apron = True
-        if emitted_apron:
-            stats.courtyard_aprons += 1
+            try:
+                apron: Any = b_poly.buffer(apron_buf, join_style="mitre", mitre_limit=2.0).difference(
+                    b_poly.buffer(-0.20)
+                )
+                apron = _clip_apron_against(
+                    apron,
+                    building_tree=building_tree,
+                    building_geoms=building_geoms,
+                    skip_b_idx=b_idx,
+                    blocker_tree=apron_blk_tree,
+                    blockers=apron_blockers,
+                )
+                emitted_apron = False
+                for part in getattr(apron, "geoms", [apron]):
+                    if isinstance(part, Polygon) and _emit_polygon_apron(
+                        builders,
+                        part,
+                        apron_mat,
+                        ground_z,
+                        lift_m=0.045,
+                        skirt_m=0.28,
+                        tile_size_m=3.5,
+                        include_lod1=True,
+                    ):
+                        emitted_apron = True
+                if emitted_apron:
+                    stats.courtyard_aprons += 1
+            except Exception:
+                pass
 
-        # Entry walkway from entrance or nearest building perimeter to urban street edge
-        if edge_pt_arr is not None and edge_kd_tree is not None:
+        # Building-to-street 1.8 m entry walkway from street-facing edge/entrance to sidewalk/curb
+        if qualifies_walkway and not b_ovr.get("skip_walkway") and edge_pt_arr is not None and edge_kd_tree is not None:
             if fp.entrances:
                 ex, ey, _ = fp.entrances[0]
             else:
-                ex, ey = cx, cy
+                _, idx_c = edge_kd_tree.query([cx, cy])
+                sx0, sy0 = float(edge_pt_arr[int(idx_c), 0]), float(edge_pt_arr[int(idx_c), 1])
+                front_pt, _ = nearest_points(b_poly.exterior, Point(sx0, sy0))
+                ex, ey = float(front_pt.x), float(front_pt.y)
             dist, nearest_i = edge_kd_tree.query([ex, ey])
             sx, sy = float(edge_pt_arr[int(nearest_i), 0]), float(edge_pt_arr[int(nearest_i), 1])
             dist = float(dist)
-            if 3.0 <= dist <= 26.0:
-                # Start walkway from building boundary towards street edge
+            if 2.5 <= dist <= 25.0:
                 w_line = LineString([(ex, ey), (sx, sy)])
                 try:
-                    w_poly: Any = w_line.buffer(0.85, cap_style="flat", join_style="mitre")
-                    w_poly = w_poly.difference(b_poly.buffer(0.1))
-                    if building_tree is not None:
-                        nh = [int(i) for i in building_tree.query(w_poly) if int(i) != b_idx]
-                        if nh:
-                            w_poly = w_poly.difference(unary_union([building_geoms[i] for i in nh]))
-                    if apron_blk_tree is not None:
-                        rh = apron_blk_tree.query(w_poly)
-                        if len(rh) > 0:
-                            w_poly = w_poly.difference(unary_union([apron_blockers[int(i)] for i in rh]))
+                    w_poly: Any = w_line.buffer(0.90, cap_style="flat", join_style="mitre")  # 1.8 m wide walkway
+                    w_poly = w_poly.difference(b_poly.buffer(0.08))
+                    w_poly = _clip_apron_against(
+                        w_poly,
+                        building_tree=building_tree,
+                        building_geoms=building_geoms,
+                        skip_b_idx=b_idx,
+                        blocker_tree=apron_blk_tree,
+                        blockers=apron_blockers,
+                        building_margin_m=0.0,
+                        blocker_margin_m=0.0,
+                    )
                     for part in getattr(w_poly, "geoms", [w_poly]):
                         if isinstance(part, Polygon) and part.area >= 3.0:
-                            if _emit_polygon_apron(builders, part, "urb_sidewalk_paving", ground_z, lift_m=0.055, skirt_m=0.24, tile_size_m=2.5, include_lod1=False):
+                            if _emit_polygon_apron(
+                                builders,
+                                part,
+                                "urb_sidewalk_paving",
+                                ground_z,
+                                lift_m=0.055,
+                                skirt_m=0.24,
+                                tile_size_m=2.5,
+                                include_lod1=False,
+                            ):
                                 stats.entry_walkways += 1
-                                # Place low concrete yard bollards flanking apartment entry aprons near the street-side apron edge
-                                w_dx, w_dy = sx - ex, sy - ey
-                                w_len = max(1e-6, math.hypot(w_dx, w_dy))
-                                w_tx, w_ty = w_dx / w_len, w_dy / w_len
-                                w_nx, w_ny = -w_ty, w_tx
-                                back_dist = min(w_len * 0.5, 1.8)
-                                if w_len >= 2.4:
-                                    mx_b = sx - w_tx * back_dist
-                                    my_b = sy - w_ty * back_dist
-                                    for side_b in (-1.35, 1.35):
-                                        bx_p = mx_b + w_nx * side_b
-                                        by_p = my_b + w_ny * side_b
-                                        if _furniture_clear(bx_p, by_p, min_sep_m=1.2):
-                                            _emit_yard_bollard(builders, x=bx_p, y=by_p, ground_z=ground_z)
-                                            furniture_pts.append((bx_p, by_p))
-                                            stats.yard_bollards += 1
+                                # Apartment yard bollards flanking street-side entry walkways
+                                if is_apartment:
+                                    w_dx, w_dy = sx - ex, sy - ey
+                                    w_len = max(1e-6, math.hypot(w_dx, w_dy))
+                                    w_tx, w_ty = w_dx / w_len, w_dy / w_len
+                                    w_nx, w_ny = -w_ty, w_tx
+                                    back_dist = min(w_len * 0.5, 1.8)
+                                    if w_len >= 2.4:
+                                        mx_b = sx - w_tx * back_dist
+                                        my_b = sy - w_ty * back_dist
+                                        for side_b in (-1.35, 1.35):
+                                            bx_p = mx_b + w_nx * side_b
+                                            by_p = my_b + w_ny * side_b
+                                            if _furniture_clear(bx_p, by_p, min_sep_m=1.2):
+                                                _emit_yard_bollard(builders, x=bx_p, y=by_p, ground_z=ground_z)
+                                                furniture_pts.append((bx_p, by_p))
+                                                stats.yard_bollards += 1
                                 break
                 except Exception:
                     pass
+
+    # 4b. Private-sector driveways (3.6 m compacted/worn-asphalt aprons from PrivateYard.gate_anchor to street)
+    driveway_requests: list[tuple[tuple[float, float], tuple[float, float] | None]] = []
+    for yard in private_yards:
+        owner_id = getattr(yard, "owner_osm_id", None)
+        if owner_id is not None and (int(owner_id) in excluded_yard_ids or int(owner_id) in excluded_building_ids):
+            stats.overrides_applied += 1
+            continue
+        gate = getattr(yard, "gate_anchor", None)
+        if gate is not None:
+            driveway_requests.append(((float(gate[0]), float(gate[1])), None))
+    for ex_drv in overrides.get("extra_driveways") or ():
+        if isinstance(ex_drv, dict) and ex_drv.get("xy"):
+            xy = ex_drv["xy"]
+            tgt = ex_drv.get("target_xy")
+            driveway_requests.append(
+                ((float(xy[0]), float(xy[1])), (float(tgt[0]), float(tgt[1])) if tgt else None)
+            )
+            stats.overrides_applied += 1
+
+    if driveway_requests and road_edge_arr is not None and road_edge_kd_tree is not None:
+        for (gx, gy), explicit_tgt in driveway_requests:
+            if not _in_bounds(gx, gy, terrain_bounds, margin=2.0):
+                continue
+            if explicit_tgt is not None:
+                sx, sy = explicit_tgt
+                dist_d = math.hypot(sx - gx, sy - gy)
+            else:
+                dist_raw, idx_r = road_edge_kd_tree.query([gx, gy])
+                dist_d = float(dist_raw)
+                sx, sy = float(road_edge_arr[int(idx_r), 0]), float(road_edge_arr[int(idx_r), 1])
+            if not (1.5 <= dist_d <= 28.0):
+                continue
+            dx_d, dy_d = sx - gx, sy - gy
+            d_len = max(1e-6, math.hypot(dx_d, dy_d))
+            ux_d, uy_d = dx_d / d_len, dy_d / d_len
+            # Extend 0.5 m inside the yard gate opening so driveway meets yard pad seamlessly
+            gx_in = gx - ux_d * 0.5
+            gy_in = gy - uy_d * 0.5
+            drv_poly = LineString([(gx_in, gy_in), (sx, sy)]).buffer(
+                1.80, cap_style="flat", join_style="mitre"
+            )  # 3.6 m wide driveway apron
+            drv_poly = _clip_apron_against(
+                drv_poly,
+                building_tree=building_tree,
+                building_geoms=building_geoms,
+                blocker_tree=apron_blk_tree,
+                blockers=apron_blockers,
+                building_margin_m=0.10,
+                blocker_margin_m=0.05,
+            )
+            for part in getattr(drv_poly, "geoms", [drv_poly]):
+                if isinstance(part, Polygon) and part.area >= 3.5:
+                    if _emit_polygon_apron(
+                        builders,
+                        part,
+                        "urb_courtyard_asphalt",
+                        ground_z,
+                        lift_m=0.042,
+                        skirt_m=0.26,
+                        tile_size_m=3.5,
+                        include_lod1=True,
+                    ):
+                        stats.driveways += 1
+                        break
+
+    # 4c. Non-branded Russian АЗС (fuel stations) from real OSM amenity=fuel
+    fuel_stations = _extract_osm_fuel_stations(
+        osm_data,
+        projection,
+        excluded_ids=excluded_fuel_ids,
+        extra_stations=overrides.get("extra_fuel_stations") or (),
+    )
+    for _f_oid, fx, fy, f_poly in fuel_stations:
+        if not _in_bounds(fx, fy, terrain_bounds, margin=12.0):
+            continue
+        # Orient along nearest drivable paved road within 60 m
+        tx_f, ty_f = 1.0, 0.0
+        nearest_r_pt: tuple[float, float] | None = None
+        best_r_d = 60.0
+        pt_f = Point(fx, fy)
+        for r_line, r_hw in paved_road_lines:
+            d = float(r_line.distance(pt_f))
+            if d < best_r_d:
+                best_r_d = d
+                proj_s = r_line.project(pt_f)
+                p_on = r_line.interpolate(proj_s)
+                p_a = r_line.interpolate(max(0.0, proj_s - 2.0))
+                p_b = r_line.interpolate(min(r_line.length, proj_s + 2.0))
+                rdx, rdy = float(p_b.x - p_a.x), float(p_b.y - p_a.y)
+                rlen = math.hypot(rdx, rdy)
+                if rlen > 1e-4:
+                    tx_f, ty_f = rdx / rlen, rdy / rlen
+                # Push nearest road edge point outward toward station
+                vx_r, vy_r = fx - float(p_on.x), fy - float(p_on.y)
+                vlen = math.hypot(vx_r, vy_r)
+                if vlen > 1e-4:
+                    nearest_r_pt = (
+                        float(p_on.x) + (vx_r / vlen) * (r_hw + 0.15),
+                        float(p_on.y) + (vy_r / vlen) * (r_hw + 0.15),
+                    )
+                    if d <= r_hw + 2.5:
+                        # Nudge station center clear of carriageway
+                        fx = float(p_on.x) + (vx_r / vlen) * (r_hw + 6.5)
+                        fy = float(p_on.y) + (vy_r / vlen) * (r_hw + 6.5)
+                else:
+                    nearest_r_pt = (float(p_on.x), float(p_on.y))
+
+        if cw_tree is not None and any(all_cw_geoms[int(i)].contains(Point(fx, fy)) for i in cw_tree.query(Point(fx, fy))):
+            continue
+        if _emit_azs_station(
+            builders,
+            cx=fx,
+            cy=fy,
+            tx=tx_f,
+            ty=ty_f,
+            footprint_poly=f_poly,
+            nearest_road_pt=nearest_r_pt,
+            ground_z=ground_z,
+            building_tree=building_tree,
+            building_geoms=building_geoms,
+            blocker_tree=apron_blk_tree,
+            blockers=apron_blockers,
+        ):
+            stats.fuel_stations += 1
 
     # 5. Rural Roadside Delineator Posts (сигнальные столбики С1/С2)
     delineator_candidates: list[tuple[NDArray[np.float64], float, str]] = []

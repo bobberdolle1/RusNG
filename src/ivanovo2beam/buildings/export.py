@@ -653,6 +653,7 @@ def export_buildings(
     generate_textures: bool = True,
     road_corridor_lod0_radius_m: float = 20.0,
     generate_yard_pads: bool = False,
+    local_overrides: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], BuildingExportStats]:
     """Turn footprints into BeamNG objects, 3-tier LOD chunks, fences, and materials.
 
@@ -686,10 +687,16 @@ def export_buildings(
                 stats.placements_skipped += 1
         selected = in_bounds
 
-    # Pre-chunk suppression hook for external hero landmark replacement (P5/P6)
-    if suppressed_osm_ids or suppression_geoms:
+    overrides = local_overrides or {}
+    ovr_excluded = {
+        int(x) for x in (overrides.get("excluded_building_ids") or overrides.get("suppressed_osm_ids") or ())
+    }
+    eff_suppressed = set(suppressed_osm_ids or ()) | ovr_excluded
+
+    # Pre-chunk suppression hook for external hero landmark replacement (P5/P6) & local overrides
+    if eff_suppressed or suppression_geoms:
         selected, suppressed_count = filter_suppressed_buildings(
-            selected, suppressed_osm_ids=suppressed_osm_ids, suppression_geoms=suppression_geoms
+            selected, suppressed_osm_ids=eff_suppressed, suppression_geoms=suppression_geoms
         )
         stats.suppressed += suppressed_count
 
@@ -720,6 +727,7 @@ def export_buildings(
             nulldetail_px=nulldetail_px,
             road_corridor_lod0_radius_m=road_corridor_lod0_radius_m,
             generate_yard_pads=generate_yard_pads,
+            local_overrides=overrides,
             stats=stats,
         )
     else:
@@ -767,6 +775,7 @@ def _export_buildings_chunked(
     nulldetail_px: int,
     road_corridor_lod0_radius_m: float,
     generate_yard_pads: bool,
+    local_overrides: dict[str, Any] | None = None,
     stats: BuildingExportStats,
 ) -> list[dict[str, Any]]:
     """Batch buildings & private-sector fences into 3-tier LOD sector ``.dae`` chunks."""
@@ -774,10 +783,17 @@ def _export_buildings_chunked(
 
     from ivanovo2beam.buildings.mesh import map_atlas_uv_safe
 
+    overrides = local_overrides or {}
+    b_ovr_map: dict[str, dict[str, Any]] = {
+        str(k): dict(v) for k, v in (overrides.get("building_overrides") or {}).items() if isinstance(v, dict)
+    }
+    excluded_yard_ids = {int(x) for x in (overrides.get("excluded_yard_ids") or ())}
+
     grammars_by_idx: list[BuildingGrammar] = []
     grammars_by_oid: dict[int, BuildingGrammar] = {}
     for fp in buildings:
-        gram = classify_building_grammar(fp)
+        b_ovr = b_ovr_map.get(str(fp.osm_id))
+        gram = classify_building_grammar(fp, overrides=b_ovr)
         grammars_by_idx.append(gram)
         grammars_by_oid[fp.osm_id] = gram
         stats.by_typology[gram.typology] = stats.by_typology.get(gram.typology, 0) + 1
@@ -827,7 +843,7 @@ def _export_buildings_chunked(
             or fp.klass in {"church", "school", "hospital", "industrial", "commercial", "apartments"}
         )
         lod0_flags.append(is_hero)
-        if is_street_adjacent:
+        if is_street_adjacent and fp.osm_id not in excluded_yard_ids and not b_ovr_map.get(str(fp.osm_id), {}).get("skip_yard"):
             lod0_yard_candidates.append(fp)
         if is_hero:
             stats.lod0_buildings += 1

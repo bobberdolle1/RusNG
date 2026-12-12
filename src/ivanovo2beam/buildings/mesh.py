@@ -1153,7 +1153,7 @@ def _emit_canopy_kozyrek(
     z_floor: float,
     z_door_top: float,
 ) -> None:
-    """Emit a Soviet/modern entrance canopy (``козырёк``) and concrete step."""
+    """Emit a Soviet/modern entrance canopy (``козырёк``), side piers, and concrete step."""
     ps0 = os0 - 0.40
     ps1 = os1 + 0.40
     # Concrete threshold step
@@ -1162,11 +1162,22 @@ def _emit_canopy_kozyrek(
         s0=ps0, s1=ps1, d0=0.0, d1=0.95, z0=z_floor - 0.50, z1=z_floor + 0.03,
         material="bld_atlas_facade", atlas_region="trim_porch_steps", tile_w=2.0,
     )
-    # Projecting metal/concrete canopy slab
+    # Compact side cheek walls / piers grounding the canopy
     cz = z_door_top + 0.12
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=ps0 - 0.05, s1=ps1 + 0.05, d0=0.0, d1=1.05, z0=cz, z1=cz + 0.14,
+        s0=ps0, s1=ps0 + 0.08, d0=0.0, d1=0.88, z0=z_floor + 0.03, z1=cz,
+        material="bld_plinth_stone", tile_w=1.5, tile_h=1.2,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps1 - 0.08, s1=ps1, d0=0.0, d1=0.88, z0=z_floor + 0.03, z1=cz,
+        material="bld_plinth_stone", tile_w=1.5, tile_h=1.2,
+    )
+    # Projecting metal/concrete canopy slab
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0 - 0.05, s1=ps1 + 0.05, d0=0.0, d1=1.08, z0=cz, z1=cz + 0.15,
         material="bld_atlas_facade", atlas_region="trim_metal_canopy", tile_w=2.0,
     )
 
@@ -1668,10 +1679,10 @@ def _build_procedural_body(
             "khrushchevka_brick",
             "khrushchevka_panel",
             "brezhnevka_panel",
-            "civic_public",
+            "civic_soviet",
             "commercial_retail",
             "industrial_mill",
-            "warehouse",
+            "industrial_warehouse",
         }
     )
     if roof_shape == "flat" or roof_h <= 0.0:

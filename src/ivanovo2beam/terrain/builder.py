@@ -572,10 +572,11 @@ def grade_corridors(
                 else half_width
             )
         else:
-            # On >= 2.0 m grids (e.g. 2.0 m, 4.0 m), extend paved carriageway painting beyond
-            # half_width_m so every terrain triangle under the DecalRoad carriageway gets ASPHALT
-            # groundmodel rather than Grass/Dirt/Gravel at the edges.
-            cw_pad = min(3.5, 0.75 * cell_size_m) if is_paved_surface else 0.0
+            # On >= 2.0 m grids (e.g. 2.0 m, 4.0 m), tighten carriageway padding beyond
+            # half_width_m to min(1.2, 0.30 * cell_size_m) so dark Asphalt terrain never
+            # protrudes jaggedly 3 m beyond sidewalks into urban lawns/aprons while keeping
+            # ASPHALT groundmodel under the DecalRoad.
+            cw_pad = min(1.2, 0.30 * cell_size_m) if is_paved_surface else 0.0
             cw_radius = min(blend_half, half_width + cw_pad) if corridor_half > half_width else half_width
             eff_flat_floor = (
                 min(blend_half, max(half_width + 1.0, cw_radius))
@@ -675,7 +676,7 @@ def grade_corridors(
             # Let paved roads meet Grass/Meadow/UrbanTurf cleanly without high-contrast 4 m Gravel
             # zipper teeth; only explicit unpaved gravel/dirt shoulder roads paint Gravel/Dirt.
             if corridor.shoulder_material_key == "Grass":
-                sh_pad = max(2.0, cell_size_m * 0.6)
+                sh_pad = max(2.4, cell_size_m * 1.15)
                 sh_reach = min(corridor_half, max(cw_radius + max(1.5, cell_size_m * 0.5), half_width + sh_pad))
             else:
                 sh_pad = max(0.8, cell_size_m * 0.6)

@@ -1233,3 +1233,54 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         mats0 = set(m0.unique_materials())
         assert "bld_roof_metal" in mats0  # chimney flue cap
         assert m0.bounds_z()[1] > 3.6 + gram.roof_height_m + 0.5
+
+    def test_district_architectural_variety_and_local_overrides(self, tmp_path: Path) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.materials import BUILDING_MATERIALS
+
+        assert len(BUILDING_MATERIALS) <= 24
+        houses = [
+            BuildingFootprint(4000 + i, rectangle(10.0, 8.0, i * 20.0, 0.0), "house", 3.6, 1.0, "", 80.0, "default")
+            for i in range(12)
+        ]
+        grams = [classify_building_grammar(h) for h in houses]
+        assert len({g.wall_material for g in grams}) >= 3
+        assert len({g.roof_material for g in grams}) >= 3
+
+        ind_fp = BuildingFootprint(4100, rectangle(30.0, 18.0, 0.0, 30.0), "industrial", 9.0, 2.0, "Ткацкий цех", 540.0, "levels")
+        ind_gram = classify_building_grammar(ind_fp)
+        assert ind_gram.typology == "industrial_mill"
+        assert ind_gram.wall_material == "bld_brick_industrial"
+
+        # Deterministic local overrides survive rebuilds
+        overrides = {
+            "excluded_building_ids": [4001],
+            "building_overrides": {
+                "4000": {"wall_material": "bld_brick_industrial", "roof_shape": "hip"},
+            },
+        }
+        flat = TestSuppressionAndPriorityCoverage._FlatBuild()
+        objs_a, stats_a = export_buildings(
+            [houses[0], houses[1], ind_fp],
+            flat,
+            level_id="ovr_lvl",
+            level_dir=tmp_path / "a",
+            local_overrides=overrides,
+            generate_textures=False,
+        )
+        objs_b, stats_b = export_buildings(
+            [houses[0], houses[1], ind_fp],
+            flat,
+            level_id="ovr_lvl",
+            level_dir=tmp_path / "b",
+            local_overrides=overrides,
+            generate_textures=False,
+        )
+        assert stats_a.suppressed == 1
+        assert stats_a.buildings == 2
+        assert stats_a.buildings == stats_b.buildings
+        dae_a = (tmp_path / "a" / objs_a[0]["shapeName"].removeprefix("/levels/ovr_lvl/")).read_bytes()
+        dae_b = (tmp_path / "b" / objs_b[0]["shapeName"].removeprefix("/levels/ovr_lvl/")).read_bytes()
+        assert dae_a == dae_b
+        assert b"bld_brick_industrial" in dae_a
+

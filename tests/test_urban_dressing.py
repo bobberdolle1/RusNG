@@ -285,7 +285,7 @@ class TestUrbanDressingExport:
 
             node_ids = {n.attrib.get("id") for n in root.findall(f".//{COLLADA_NS}node")}
             assert "Colmesh-1" in node_ids
-            assert "nulldetail4" in node_ids
+            assert "nulldetail3" in node_ids
             assert any(nid and nid.endswith("_a60") for nid in node_ids)
             assert any(nid and nid.endswith("_a18") for nid in node_ids)
 
@@ -477,8 +477,8 @@ class TestFenceFilteringAndMaterialContrast:
         plaster_warmth = float(np.mean(plaster[..., 0] - plaster[..., 2]))
         assert kh_warmth > pan_warmth + 12.0
         assert plaster_warmth > 20.0
-        # Plinth should be balanced medium stone (not crushed near-black)
-        assert 95.0 < float(np.mean(plinth)) < 160.0
+        # Plinth should be weathered dark stone (tsokol, not crushed near-black)
+        assert 65.0 < float(np.mean(plinth)) < 160.0
 
     def test_pedestrian_guardrails_benches_bins_and_yard_bollards_in_urban_chunks(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
@@ -514,4 +514,109 @@ class TestFenceFilteringAndMaterialContrast:
             if 100.50 <= vals[i + 2] <= 100.98 and 58.2 <= cx + vals[i] <= 61.8 and abs(cy + vals[i + 1]) <= 4.2
         ]
         assert not rail_pts, f"Pedestrian guardrail intruded into crosswalk opening: {rail_pts[:3]}"
+
+
+class TestUrbanFabricStitchingAndAzs:
+    def test_gutter_apron_curb_ramps_and_bus_sidewalk_connector(self, tmp_path: Path) -> None:
+        from dataclasses import replace as _dc_replace
+
+        net, buildings = _make_urban_and_network()
+        # Add a setback sidewalk behind bus_1 (y=-9.5 vs pad outer edge y=-7.3) to verify pedestrian connector
+        sw_behind_bus = SidewalkCorridorIR("sw_e_R_setback", "seg_e", "right", np.array([[140.0, -9.5], [190.0, -9.5]]), 2.0, 5.5)
+        net = _dc_replace(
+            net,
+            urban=_dc_replace(
+                net.urban,
+                sidewalk_corridors=(*net.urban.sidewalk_corridors, sw_behind_bus),
+            ),
+        )
+        objects, stats = export_urban_dressing(
+            net,
+            buildings=buildings,
+            terrain_sampler=lambda _x, _y: 100.0,
+            level_id="stitch_lvl",
+            level_dir=tmp_path,
+            generate_textures=False,
+        )
+        assert stats.bus_connectors >= 1
+        c0 = next(o for o in objects if o["name"] == "urban_chunk_0_0")
+        cx, cy = c0["position"][0], c0["position"][1]
+        dae = tmp_path / c0["shapeName"].removeprefix("/levels/stitch_lvl/")
+        root = ET.fromstring(dae.read_text(encoding="utf-8"))
+        pos_el = root.find(f".//{COLLADA_NS}geometry[1]//{COLLADA_NS}float_array")
+        assert pos_el is not None and pos_el.text
+        vals = [float(v) for v in pos_el.text.split()]
+        pts = [(cx + vals[i], cy + vals[i + 1], vals[i + 2]) for i in range(0, len(vals), 3)]
+
+        # Gutter apron on seg_w left edge (y=4.0) extends -0.20 m inward to y=3.80 at ~ground z
+        gutter_pts = [p for p in pts if 10.0 <= p[0] <= 40.0 and 3.78 <= p[1] <= 3.85 and 99.98 <= p[2] <= 100.02]
+        assert gutter_pts, "Expected 0.25 m concrete gutter apron extending -0.20 m inward beneath DecalRoad edge"
+
+        # Curb ramp near crosswalk cut (x ~ 49.65, y ~ 4.08..4.20) tapers down to ~100.02 (0.02 m above ground)
+        ramp_low_pts = [p for p in pts if 49.0 <= p[0] <= 50.2 and 4.04 <= p[1] <= 4.25 and 100.01 <= p[2] <= 100.04]
+        assert ramp_low_pts, "Expected smoothly tapered 0.02 m curb drop at crosswalk cut"
+
+    def test_private_driveways_azs_landuse_aprons_and_local_overrides(self, tmp_path: Path) -> None:
+        proj = make_projection(BBOX, origin_lon=41.0, origin_lat=56.95)
+        net, base_buildings = _make_urban_and_network()
+
+        # Private-sector house facing seg_w from y=14..22 (x=68..78) -> generates yard + gate_anchor + 3.6 m driveway
+        priv_house = BuildingFootprint(2001, _rect_ring(10.0, 8.0, 68.0, 14.0), "house", 3.6, 1.0, "", 80.0, "default")
+        # Industrial hall -> gets industrial apron
+        ind_hall = BuildingFootprint(2002, _rect_ring(24.0, 14.0, 150.0, 18.0), "industrial", 8.0, 2.0, "", 336.0, "levels")
+        # Commercial building -> excluded via local_overrides
+        comm_excl = BuildingFootprint(2003, _rect_ring(14.0, 10.0, 85.0, -24.0), "commercial", 4.5, 1.0, "", 140.0, "default")
+
+        grams = {priv_house.osm_id: classify_building_grammar(priv_house)}
+        road_proxy = TestFenceFilteringAndMaterialContrast._DummyRoad([[0.0, 0.0], [200.0, 0.0]], width_m=8.0)
+        yards = generate_private_sector_yards([priv_house], grams, roads=[road_proxy])
+        assert len(yards) == 1
+        assert yards[0].gate_anchor is not None
+
+        # Verify no non-gate fence blocks the sole driveway corridor
+        gx, gy = yards[0].gate_anchor
+        drv_line = LineString([(gx, gy), (gx, 4.0)])
+        for seg in yards[0].fences:
+            if not seg.has_gate:
+                assert not LineString(seg.points).intersects(drv_line), "Fence blocked sole driveway!"
+
+        # OSM data with two real amenity=fuel stations: one node and one closed way
+        fuel_node_lon, fuel_node_lat = proj.world_to_geo(165.0, 22.0)
+        way_coords = [(10.0, -24.0), (20.0, -24.0), (20.0, -16.0), (10.0, -16.0), (10.0, -24.0)]
+        nodes = {9001: (fuel_node_lon, fuel_node_lat)}
+        refs = []
+        for idx, (wx, wy) in enumerate(way_coords, start=9010):
+            lon, lat = proj.world_to_geo(wx, wy)
+            nodes[idx] = (lon, lat)
+            refs.append(idx)
+        osm = OsmData(
+            nodes=nodes,
+            node_tags={9001: {"amenity": "fuel", "name": "Тест-АЗС"}},
+            ways=[OsmWay(id=9501, nodes=tuple(refs), tags={"amenity": "fuel"})],
+            relations=[],
+            source="test",
+        )
+
+        objects, stats = export_urban_dressing(
+            net,
+            buildings=[*base_buildings, priv_house, ind_hall, comm_excl],
+            terrain_sampler=lambda _x, _y: 100.0,
+            level_id="azs_lvl",
+            level_dir=tmp_path,
+            generate_textures=False,
+            osm_data=osm,
+            projection=proj,
+            private_yards=yards,
+            local_overrides={
+                "excluded_building_ids": [2003],
+                "building_overrides": {"2002": {"apron_material": "urb_sidewalk_paving"}},
+            },
+        )
+        assert stats.driveways == 1
+        assert stats.fuel_stations == 2
+        assert stats.courtyard_aprons >= 3  # 1001, 1002, 2002 (2003 excluded!)
+        assert stats.overrides_applied >= 2
+        assert stats.max_batches_per_chunk <= 10
+        assert len(objects) >= 1
+
 
