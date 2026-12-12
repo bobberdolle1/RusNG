@@ -1283,7 +1283,8 @@ class TestGoldenSectorRoadOverhaul:
         assert b_objs[0]["breakAngle"] == pytest.approx(0.5)
         assert b_objs[0]["decalBias"] == pytest.approx(0.002)
         b_nodes = b_objs[0]["nodes"]
-        assert 3 <= len(b_nodes) < 25
+        assert len(b_nodes) == 2
+        assert all(n[2] >= float(np.max(deck_z)) + 0.34 for n in b_nodes)
         assert b_nodes[0][0] == pytest.approx(7974.53, abs=1e-4)
         assert b_nodes[0][1] == pytest.approx(-8308.59, abs=1e-4)
         assert b_nodes[-1][0] == pytest.approx(7913.75, abs=1e-4)
@@ -1307,7 +1308,7 @@ class TestGoldenSectorRoadOverhaul:
             assert m["improvedSpline"] is False
             assert m["breakAngle"] == pytest.approx(0.5)
             assert m["decalBias"] == pytest.approx(0.005)
-            assert 3 <= len(m["nodes"]) <= 26
+            assert 2 <= len(m["nodes"]) <= 26
             for a, b in itertools.pairwise(m["nodes"]):
                 step = math.hypot(b[0] - a[0], b[1] - a[1])
                 assert step >= 0.5
@@ -1586,14 +1587,14 @@ class TestGoldenSectorRoadOverhaul:
 
     def test_bridge_tail_stub_rebalanced_and_short_bridge_dropped(self) -> None:
         # 122 m bridge would naively split into 120 m + 2 m stub (way980883095_3);
-        # rebalancing ensures every slice has >= 3 nodes and >= 4.0 m arc length.
+        # rebalancing ensures every slice has >= 2 nodes and >= 4.0 m arc length.
         pts_122 = np.column_stack((np.linspace(0.0, 122.0, 62), np.zeros(62)))
         b_122 = self._road(980883095, pts_122, highway="primary", bridge=True, layer=1, width_m=10.0)
         objs = road_to_decal_objects(b_122, "test_level", ground_z=np.full(62, 110.0))
         assert len(objs) == 2
         for obj in objs:
             ns = obj["nodes"]
-            assert len(ns) >= 3
+            assert len(ns) >= 2
             arc_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(ns))
             assert arc_len >= 4.0
             assert arc_len <= 120.0 + 1e-3
@@ -1617,7 +1618,7 @@ class TestGoldenSectorRoadOverhaul:
         objs = road_to_decal_objects(bridge_road, "test_level", ground_z=pts_3d[:, 2])
         assert len(objs) == 1
         ns = objs[0]["nodes"]
-        assert 3 <= len(ns) <= 6
+        assert len(ns) == 2
         assert ns[0][0] == pytest.approx(0.0, abs=1e-4)
         assert ns[-1][0] == pytest.approx(120.0, abs=1e-4)
         assert objs[0]["improvedSpline"] is False
@@ -1627,9 +1628,42 @@ class TestGoldenSectorRoadOverhaul:
         assert markings
         for m in markings:
             m_ns = m["nodes"]
-            assert 3 <= len(m_ns) <= 6
+            assert len(m_ns) == 2
             assert m["improvedSpline"] is False
             assert m["breakAngle"] == pytest.approx(0.5)
+
+    def test_simplify_bridge_decal_points_variants_and_two_node_lint(self) -> None:
+        from ivanovo2beam.roads.build import _simplify_bridge_decal_points
+        from ivanovo2beam.validation.level import lint_decal_roads
+
+        # Unarched sloped straight bridge keeps exact start/end Z without lifting start
+        sloped = np.column_stack((np.linspace(0.0, 60.0, 31), np.zeros(31), np.linspace(100.0, 103.0, 31)))
+        sloped_out = _simplify_bridge_decal_points(sloped)
+        assert sloped_out.shape == (2, 3)
+        assert sloped_out[0, 2] == pytest.approx(100.0)
+        assert sloped_out[1, 2] == pytest.approx(103.0)
+
+        # Genuinely curved bridge retains interior vertices
+        xs = np.linspace(0.0, 60.0, 31)
+        curved = np.column_stack((xs, 3.0 * np.sin(np.pi * xs / 60.0), np.full(31, 105.0)))
+        curved_out = _simplify_bridge_decal_points(curved)
+        assert curved_out.shape[0] >= 5
+
+        # Zero-length chord is handled cleanly without NaN/Inf
+        zero_chord = np.array([[5.0, 5.0, 10.0], [5.0, 5.0, 10.1], [5.0, 5.0, 10.0]])
+        zero_out = _simplify_bridge_decal_points(zero_chord)
+        assert zero_out.shape == (2, 3)
+        assert np.all(np.isfinite(zero_out))
+
+        # 2-node overObjects=True DecalRoad >= 4.0m with improvedSpline=False passes lint
+        valid_two_node = {
+            "class": "DecalRoad",
+            "name": "way1112281804",
+            "overObjects": True,
+            "improvedSpline": False,
+            "nodes": [[0.0, 0.0, 10.5, 8.0], [50.0, 0.0, 10.5, 8.0]],
+        }
+        assert lint_decal_roads([valid_two_node]) == []
 
     def test_long_two_node_road_splits_under_1800m_bbox(self) -> None:
         from ivanovo2beam.roads.build import _split_points_by_span

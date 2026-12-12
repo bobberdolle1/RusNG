@@ -109,10 +109,10 @@ _GROUND_ROAD_REVERSAL_DOT = _OFFSET_STRIP_REVERSAL_DOT
 #: Default BeamNG DecalRoad spline sampling detail (0.5 avoids 2 m-node dropout).
 DECAL_ROAD_DETAIL = 0.5
 
-#: Bridge DecalRoads require at least 3 nodes and >= 4.0 m arc length so tiny tail stubs
-#: (e.g. 2-node overObjects=True fragments) never reach SceneStaticDecalRoadManager.
+#: Bridge DecalRoads require at least 2 nodes and >= 4.0 m arc length so tiny tail stubs
+#: never reach SceneStaticDecalRoadManager, while straight spans collapse to 2 endpoints.
 MIN_BRIDGE_SEGMENT_LENGTH_M = 4.0
-MIN_BRIDGE_NODES = 3
+MIN_BRIDGE_NODES = 2
 MAX_ALLOWED_BBOX_SPAN_M = 1800.0
 
 #: BeamNG 0.40 renderPriority convention: LOWER values render ON TOP.
@@ -292,17 +292,52 @@ def _simplify_bridge_decal_points(
     *,
     xy_tol_m: float = 0.05,
     z_tol_m: float = 0.04,
+    straight_z_tol_m: float = 0.35,
     min_nodes: int = MIN_BRIDGE_NODES,
 ) -> np.ndarray:
     """Simplify bridge DecalRoad polylines to eliminate collinear 2 m node jitter.
 
-    Preserves exact endpoints, bounds XY deviation to ``xy_tol_m`` and vertical Z
-    error to ``z_tol_m``, and subdivides the longest chord when needed so at least
-    ``min_nodes`` (3) vertices remain for BeamNG ``overObjects=True`` validation.
+    Straight-in-XY bridge spans (within ``xy_tol_m`` laterally and
+    ``straight_z_tol_m`` vertically, covering flat viaducts and gentle arched
+    decks) collapse to exact 2 endpoints with zero interior miter joints. When
+    arched, endpoint Z values are clamped to at least ``max(z) - 0.15`` so the
+    downward ``+0.50 m`` ``overObjects=True`` raycast clears any crest.
+    Genuinely curved bridges fall back to Z-aware simplification with
+    ``tol_xy=xy_tol_m`` and ``tol_z=z_tol_m``.
     """
     arr = np.asarray(points, dtype=np.float64)
-    if arr.shape[0] <= min_nodes:
+    if arr.shape[0] <= min_nodes or arr.shape[0] <= 2:
         return arr
+
+    ax, ay, az = float(arr[0, 0]), float(arr[0, 1]), float(arr[0, 2])
+    bx, by, bz = float(arr[-1, 0]), float(arr[-1, 1]), float(arr[-1, 2])
+    abx, aby, abz = bx - ax, by - ay, bz - az
+    len2 = abx * abx + aby * aby
+    interior = arr[1:-1]
+    if len2 <= 1e-12:
+        d_xy = np.hypot(interior[:, 0] - ax, interior[:, 1] - ay)
+        dz = np.abs(interior[:, 2] - az)
+    else:
+        t = np.clip(((interior[:, 0] - ax) * abx + (interior[:, 1] - ay) * aby) / len2, 0.0, 1.0)
+        proj_x = ax + t * abx
+        proj_y = ay + t * aby
+        proj_z = az + t * abz
+        d_xy = np.hypot(interior[:, 0] - proj_x, interior[:, 1] - proj_y)
+        dz = np.abs(interior[:, 2] - proj_z)
+
+    max_xy_dev = float(np.max(d_xy))
+    max_z_dev = float(np.max(dz))
+    if max_xy_dev <= xy_tol_m and max_z_dev <= straight_z_tol_m:
+        out = np.vstack([arr[0], arr[-1]]).copy()
+        max_z = float(np.max(arr[:, 2]))
+        if max_z > max(az, bz) + 1e-6:
+            min_endpoint_z = max_z - 0.15
+            if out[0, 2] < min_endpoint_z:
+                out[0, 2] = min_endpoint_z
+            if out[1, 2] < min_endpoint_z:
+                out[1, 2] = min_endpoint_z
+        return out
+
     simplified = _simplify_3d_z_aware(
         arr,
         tol_xy=xy_tol_m,
@@ -934,8 +969,8 @@ def road_to_decal_object(
         width_m=road.width_m,
         half_width_m=road.half_width_m,
     )
-    if road.bridge and points.shape[0] == 2 and _polyline_arc_length_xy(points) >= MIN_BRIDGE_SEGMENT_LENGTH_M:
-        points = _sanitize_xyz_points(_resample_xyz_uniform(points, 2.0), min_dist_m=0.5)
+    if road.bridge:
+        points = _simplify_bridge_decal_points(points)
 
     min_nodes_req = MIN_BRIDGE_NODES if road.bridge else 2
     min_len_req = MIN_BRIDGE_SEGMENT_LENGTH_M if road.bridge else 0.4
