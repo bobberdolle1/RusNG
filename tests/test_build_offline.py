@@ -245,6 +245,13 @@ class TestOfflineEndToEnd:
         assert stats["graded_cells"] > 0
         assert stats["cells_touched"] > 0
 
+    def test_urban_dressing_stats_recorded(self, offline_build) -> None:
+        _config, result = offline_build
+        ud = result.stats.get("urban_dressing")
+        assert isinstance(ud, dict)
+        assert ud.get("enabled") is True
+        assert "chunks" in ud
+
     def test_materials_json_is_written_and_self_contained(self, offline_build) -> None:
         config, _ = offline_build
         level_dir = config.build_dir / "levels" / config.level.id

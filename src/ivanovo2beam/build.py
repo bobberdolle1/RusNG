@@ -87,6 +87,7 @@ from ivanovo2beam.roads.railways import (
 )
 from ivanovo2beam.roads.semantics import build_road_network_ir
 from ivanovo2beam.terrain.builder import build_terrain
+from ivanovo2beam.urban.dressing import export_urban_dressing
 from ivanovo2beam.vegetation.extract import extract_vegetation
 from ivanovo2beam.vegetation.forest import export_vegetation
 from ivanovo2beam.water.export import export_water_to_scene
@@ -1075,6 +1076,11 @@ def build_level(
             landcover_polys["Concrete"] = industrial_rings + large_building_rings
 
         forest_polys = forest_geoms if forest_geoms else None
+        urban_polys = (residential_rings + industrial_rings + large_building_rings) or None
+        terrain_optional_kwargs = _filter_optional_kwargs(
+            build_terrain,
+            {"urban_polygons": urban_polys},
+        )
         build = build_terrain(
             dem,
             config.projection,
@@ -1093,6 +1099,7 @@ def build_level(
             bridge_roads=bridge_roads or None,
             road_settings=config.roads,
             progress=lambda f, m: report(0.42 + 0.30 * f, m),
+            **terrain_optional_kwargs,
         )
     durations["terrain"] = time.perf_counter() - stage
     if build.graded_cells == 0 and roads:
@@ -1488,6 +1495,34 @@ def build_level(
             shutil.rmtree(stale_shapes)
     durations["buildings"] = time.perf_counter() - stage
 
+    # -- urban dressing & highway delineators ------------------------------
+    stage = time.perf_counter()
+    urban_dressing_stats: dict[str, Any] = {"enabled": False}
+    urban_shapes_dir = level_dir / "art" / "shapes" / "urban"
+    if network_ir is not None or (config.buildings_enabled and buildings):
+        report(0.835, "generating urban curbs, sidewalks, courtyards, and highway delineators")
+        urban_bounds = (origin_x + 2.0, origin_y + 2.0, origin_x + extent - 2.0, origin_y + extent - 2.0)
+        try:
+            urban_objects, u_exp = export_urban_dressing(
+                network_ir,
+                buildings=buildings,
+                roads=roads,
+                terrain_build=build,
+                level_id=level.id,
+                level_dir=level_dir,
+                terrain_bounds=urban_bounds,
+                parent="urban_dressing",
+            )
+            for obj in urban_objects:
+                tree.add_object(("level_objects", "urban_dressing"), obj)
+            urban_dressing_stats = {"enabled": True, **u_exp.as_dict(), "objects": len(urban_objects)}
+        except Exception as exc:
+            warnings.append(f"urban dressing export failed cleanly: {exc}")
+            urban_dressing_stats = {"enabled": False, "error": str(exc)}
+    elif urban_shapes_dir.exists():
+        shutil.rmtree(urban_shapes_dir)
+    durations["urban_dressing"] = time.perf_counter() - stage
+
     # -- external geo-pinned assets (optional) -----------------------------
     stage = time.perf_counter()
     asset_export_stats_obj: Any = None
@@ -1694,6 +1729,7 @@ def build_level(
         "road_semantics": road_semantics_stats,
         "footprints": footprint_stats,
         "buildings": building_stats,
+        "urban_dressing": urban_dressing_stats,
         "external_assets": external_asset_stats,
         "vegetation": veg_export_stats,
         "spawn": {

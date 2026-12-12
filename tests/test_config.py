@@ -314,7 +314,7 @@ class TestProjectConfig:
         assert config.buildings_max_buildings == 32000
         assert config.buildings_priority_mode == "corridor_aware"
         assert config.vegetation_enabled is True
-        assert config.vegetation_max_trees == 120000
+        assert config.vegetation_max_trees == 240000
         assert config.water_enabled is True
         assert config.bridges_enabled is True
         assert config.railways_enabled is True
