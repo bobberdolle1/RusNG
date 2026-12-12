@@ -957,3 +957,91 @@ class TestSignageBatchingWindingAndReadability:
                     referenced_mats.add(mat)
         assert any(m.startswith("gost_p5_cyrillic_") for m in referenced_mats)
 
+    def test_p4_and_p5_back_faces_use_dark_galvanized_metal_uv(self) -> None:
+        from ivanovo2beam.roads.signage import (
+            _GALV_CELL,
+            CyrillicBoardSpec,
+            _cell_uv_rect,
+            pack_cyrillic_boards,
+        )
+
+        # 1. P4 atlas galvanized cell (7, 7) must be matte dark-grey metal, not blank white
+        base_img, rough_img, _metal_img = build_gost_p4_atlas_images()
+        gx0 = _GALV_CELL[0] * 256 + 16
+        gy0 = _GALV_CELL[1] * 256 + 16
+        r, g, b, a = base_img.getpixel((gx0, gy0))
+        assert a == 255
+        assert 65 <= r <= 115 and 65 <= g <= 115 and 65 <= b <= 115
+        assert rough_img.getpixel((gx0, gy0)) >= 150
+
+        # 2. P5 Cyrillic atlas galvanized swatch must also be dark-grey metal
+        board = CyrillicBoardSpec(
+            board_id="back_chk",
+            gost_code="6.10.1",
+            lines=("Иваново",),
+            width_m=2.0,
+            height_m=0.8,
+            px_width=320,
+            px_height=128,
+        )
+        packed = pack_cyrillic_boards([board])
+        slot = packed.slots_by_key[board.content_key]
+        su0, sv0, su1, sv1 = slot.steel_uv_rect
+        px_sw = int(((su0 + su1) * 0.5) * P5_ATLAS_WIDTH)
+        py_sw = int((1.0 - (sv0 + sv1) * 0.5) * P5_ATLAS_HEIGHT)
+        pr, pg, pb, pa = packed.pages[slot.page_index].getpixel((px_sw, py_sw))
+        assert pa == 255
+        assert 65 <= pr <= 115 and 65 <= pg <= 115 and 65 <= pb <= 115
+
+        # 3. Both P4 & P5 plates emit back-facing quads at y=-0.032 with UVs inside steel_uv_rect
+        p4_spec = GOST_SIGN_CATALOG["5.19.1"]
+        p4_steel = _cell_uv_rect(*_GALV_CELL)
+        for xml, st_uv in (
+            (
+                build_sign_mesh_xml(
+                    "chk_p4_back",
+                    shape=p4_spec.shape,
+                    width_m=p4_spec.width_m,
+                    height_m=p4_spec.height_m,
+                    mount_z_m=2.1,
+                    front_uv_rect=p4_spec.uv_rect,
+                    steel_uv_rect=p4_steel,
+                    material_name=GOST_P4_MATERIAL,
+                ),
+                p4_steel,
+            ),
+            (
+                build_sign_mesh_xml(
+                    "chk_p5_back",
+                    shape="rect_wide",
+                    width_m=board.width_m,
+                    height_m=board.height_m,
+                    mount_z_m=2.5,
+                    front_uv_rect=slot.uv_rect,
+                    steel_uv_rect=slot.steel_uv_rect,
+                    material_name=slot.material_name,
+                ),
+                slot.steel_uv_rect,
+            ),
+        ):
+            root = ET.fromstring(xml)
+            for suffix in ("_a40-mesh", "_a12-mesh"):
+                geom = next(g for g in root.findall(".//c:geometry", _COLLADA_NS) if g.attrib["id"].endswith(suffix))
+                pos_arr = [float(v) for v in geom.find(".//c:source[1]/c:float_array", _COLLADA_NS).text.split()]
+                nrm_arr = [float(v) for v in geom.find(".//c:source[2]/c:float_array", _COLLADA_NS).text.split()]
+                uv_arr = [float(v) for v in geom.find(".//c:source[3]/c:float_array", _COLLADA_NS).text.split()]
+                p_vals = [int(v) for v in geom.find(".//c:triangles/c:p", _COLLADA_NS).text.split()]
+                back_uvs = []
+                for k in range(0, len(p_vals), 9):
+                    for vi in (0, 3, 6):
+                        pi, ni, ui = p_vals[k + vi], p_vals[k + vi + 1], p_vals[k + vi + 2]
+                        ny = nrm_arr[ni * 3 + 1]
+                        py = pos_arr[pi * 3 + 1]
+                        if abs(ny - 1.0) < 1e-4 and abs(py + 0.032) < 1e-4:
+                            back_uvs.append((uv_arr[ui * 2], uv_arr[ui * 2 + 1]))
+                assert back_uvs, f"Missing back plate vertices in {suffix}"
+                for u, v in back_uvs:
+                    assert st_uv[0] - 1e-5 <= u <= st_uv[2] + 1e-5
+                    assert st_uv[1] - 1e-5 <= v <= st_uv[3] + 1e-5
+
+

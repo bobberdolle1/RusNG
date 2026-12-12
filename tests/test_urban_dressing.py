@@ -264,7 +264,7 @@ class TestUrbanDressingExport:
         assert stats.courtyard_aprons == 2
         assert stats.entry_walkways >= 1
         assert stats.delineator_posts >= 4
-        assert stats.max_batches_per_chunk <= 8
+        assert stats.max_batches_per_chunk <= 10
         assert len(objects) == stats.chunks
 
         prefix = "/levels/test_lvl/"
@@ -343,10 +343,10 @@ class TestUrbanDressingExport:
         junc_intrusions = [p for p in pts_world if 115.0 <= p[0] <= 125.0 and -3.5 <= p[1] <= 3.5]
         assert not junc_intrusions, f"urban geometry intruded on junction: {junc_intrusions[:3]}"
 
-        # 3. Every vertex z tracks slope_z within [-0.35, +0.30] (skirt to curb/post height)
+        # 3. Every vertex z tracks slope_z within [-0.35, +1.00] (skirt to 0.95 m ped guardrail height)
         for wx, wy, wz in pts_world:
             gz = slope_z(wx, wy)
-            assert gz - 0.35 <= wz <= gz + 0.90
+            assert gz - 0.35 <= wz <= gz + 1.00
 
     def test_delineator_posts_clear_carriageways_and_deterministic_output(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
@@ -479,3 +479,39 @@ class TestFenceFilteringAndMaterialContrast:
         assert plaster_warmth > 20.0
         # Plinth should be balanced medium stone (not crushed near-black)
         assert 95.0 < float(np.mean(plinth)) < 160.0
+
+    def test_pedestrian_guardrails_benches_bins_and_yard_bollards_in_urban_chunks(self, tmp_path: Path) -> None:
+        net, buildings = _make_urban_and_network()
+        objects, stats = export_urban_dressing(
+            net,
+            buildings=buildings,
+            terrain_sampler=lambda _x, _y: 100.0,
+            level_id="street_life_lvl",
+            level_dir=tmp_path,
+            tex_size=64,
+        )
+        assert "urb_ped_guardrail" in URBAN_MATERIALS
+        assert stats.ped_guardrail_bays >= 4
+        assert stats.benches >= 1
+        assert stats.trash_bins >= 1
+        assert stats.yard_bollards >= 2
+        assert stats.max_batches_per_chunk <= 10
+
+        mat_doc = json.loads((tmp_path / "art" / "shapes" / "urban" / "main.materials.json").read_text(encoding="utf-8"))
+        assert "urb_ped_guardrail" in mat_doc
+
+        # Verify crosswalk dropped-curb opening [58..62] x [-4..4] stays clear of pedestrian guardrail posts
+        c0 = next(o for o in objects if o["name"] == "urban_chunk_0_0")
+        cx, cy = c0["position"][0], c0["position"][1]
+        dae = tmp_path / c0["shapeName"].removeprefix("/levels/street_life_lvl/")
+        root = ET.fromstring(dae.read_text(encoding="utf-8"))
+        pos_el = root.find(f".//{COLLADA_NS}geometry[1]//{COLLADA_NS}float_array")
+        assert pos_el is not None and pos_el.text
+        vals = [float(v) for v in pos_el.text.split()]
+        rail_pts = [
+            (cx + vals[i], cy + vals[i + 1], vals[i + 2])
+            for i in range(0, len(vals), 3)
+            if 100.50 <= vals[i + 2] <= 100.98 and 58.2 <= cx + vals[i] <= 61.8 and abs(cy + vals[i + 1]) <= 4.2
+        ]
+        assert not rail_pts, f"Pedestrian guardrail intruded into crosswalk opening: {rail_pts[:3]}"
+

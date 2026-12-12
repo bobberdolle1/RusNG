@@ -120,7 +120,7 @@ _COL_YELLOW = (224, 172, 30, 255)
 _COL_FLUO_YG = (200, 223, 36, 255)  # 5.19.1/5.19.2 yellow-green fluorescent frame
 _COL_BLACK = (30, 32, 34, 255)
 _COL_GREY = (130, 134, 138, 255)
-_COL_GALV = (158, 165, 172, 255)
+_COL_GALV = (86, 92, 98, 255)
 _COL_TRANSPARENT = (0, 0, 0, 0)
 
 _GALV_CELL = (7, 7)
@@ -717,10 +717,10 @@ def build_gost_p4_atlas_images() -> tuple[Image.Image, Image.Image, Image.Image]
     gy1 = gy0 + GOST_ATLAS_CELL_PX
     draw.rectangle((gx0, gy0, gx1, gy1), fill=_COL_GALV)
     for px in range(gx0, gx1, 4):
-        shade = 152 + ((px * 13) % 15)
-        draw.line([(px, gy0), (px, gy1)], fill=(shade, shade + 5, shade + 10, 255), width=2)
-    r_draw.rectangle((gx0, gy0, gx1, gy1), fill=122)  # ~0.48 roughness
-    m_draw.rectangle((gx0, gy0, gx1, gy1), fill=210)  # ~0.82 metallic
+        shade = 78 + ((px * 13) % 14)
+        draw.line([(px, gy0), (px, gy1)], fill=(shade, shade + 4, shade + 9, 255), width=2)
+    r_draw.rectangle((gx0, gy0, gx1, gy1), fill=168)  # ~0.66 matte galvanized roughness
+    m_draw.rectangle((gx0, gy0, gx1, gy1), fill=135)  # ~0.53 metallic
 
     return base, rough, metal
 
@@ -919,13 +919,19 @@ def _append_sign_geometry(
     ]
     q_uv = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
     _append_poly_fan(l1_p, l1_n, l1_u, l1_t, q_front, q_uv, (0.0, -1.0, 0.0))
+    q_back = [
+        (-hw, back_y, center_z + hh),
+        (hw, back_y, center_z + hh),
+        (hw, back_y, center_z - hh),
+        (-hw, back_y, center_z - hh),
+    ]
     _append_poly_fan(
         l1_p,
         l1_n,
         l1_u,
         l1_t,
-        list(reversed(q_front)),
-        [(su0, sv0), (su1, sv0), (su1, sv1), (su0, sv1)],
+        q_back,
+        [(su0, sv1), (su1, sv1), (su1, sv0), (su0, sv0)],
         (0.0, 1.0, 0.0),
     )
 
@@ -1609,6 +1615,9 @@ def _pack_boards_pass(
     for page_img in pages_imgs:
         pdraw = ImageDraw.Draw(page_img)
         pdraw.rectangle((sw_x0, sw_y0, sw_x0 + swatch_size, sw_y0 + swatch_size), fill=_COL_GALV)
+        for px in range(sw_x0, sw_x0 + swatch_size, 3):
+            shade = 78 + ((px * 11) % 14)
+            pdraw.line([(px, sw_y0), (px, sw_y0 + swatch_size)], fill=(shade, shade + 4, shade + 9, 255), width=1)
     return PackedCyrillicAtlasResult(pages=pages_imgs, material_names=mat_names, slots_by_key=slots), False
 
 

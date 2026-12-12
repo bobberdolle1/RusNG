@@ -159,6 +159,16 @@ _URBAN_SPECS: tuple[UrbanMaterialSpec, ...] = (
         tile_height_m=1.0,
         normal_strength=0.35,
     ),
+    UrbanMaterialSpec(
+        key="urb_ped_guardrail",
+        title="Russian municipal steel & bench timber (пешеходные ограждения, урны, скамейки)",
+        ground_type="METAL",
+        texture_stem="t_urb_ped_guardrail",
+        tile_width_m=1.0,
+        tile_height_m=1.0,
+        normal_strength=0.35,
+        roughness_factor=0.62,
+    ),
 )
 
 #: Urban dressing material catalog keyed by BeamNG material name.
@@ -176,6 +186,10 @@ class UrbanDressingStats:
     courtyard_aprons: int = 0
     entry_walkways: int = 0
     delineator_posts: int = 0
+    ped_guardrail_bays: int = 0
+    benches: int = 0
+    trash_bins: int = 0
+    yard_bollards: int = 0
     lod0_triangles: int = 0
     lod1_triangles: int = 0
     colmesh_triangles: int = 0
@@ -192,6 +206,10 @@ class UrbanDressingStats:
             "courtyard_aprons": self.courtyard_aprons,
             "entry_walkways": self.entry_walkways,
             "delineator_posts": self.delineator_posts,
+            "ped_guardrail_bays": self.ped_guardrail_bays,
+            "benches": self.benches,
+            "trash_bins": self.trash_bins,
+            "yard_bollards": self.yard_bollards,
             "lod0_triangles": self.lod0_triangles,
             "lod1_triangles": self.lod1_triangles,
             "colmesh_triangles": self.colmesh_triangles,
@@ -317,6 +335,33 @@ def _synth_delineator_c1(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8
     return _clamp_u8(alb), normal, _clamp_u8(np.clip(rough, 0.12, 0.96) * 255.0)
 
 
+def _synth_ped_guardrail(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    """Two-band municipal atlas: bottom half dark-grey steel, top half weathered bench timber."""
+    rng = _seeded_rng("urb_ped_guardrail")
+    grit = _periodic_fbm(size, size, ((8, 8, 0.5), (24, 24, 0.5)), rng)
+    grain = _periodic_fbm(size, size, ((4, 32, 0.6), (8, 64, 0.4)), rng)
+    yy = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
+    is_wood = yy < 0.50
+
+    alb = np.zeros((size, size, 3), dtype=np.float32)
+    alb[..., 0] = 84.0 + grit * 14.0
+    alb[..., 1] = 88.0 + grit * 14.0
+    alb[..., 2] = 94.0 + grit * 15.0
+
+    wood_r = 128.0 + grain * 24.0
+    wood_g = 90.0 + grain * 18.0
+    wood_b = 56.0 + grain * 14.0
+    mask = np.broadcast_to(is_wood, (size, size))
+    alb[..., 0] = np.where(mask, wood_r, alb[..., 0])
+    alb[..., 1] = np.where(mask, wood_g, alb[..., 1])
+    alb[..., 2] = np.where(mask, wood_b, alb[..., 2])
+
+    height = np.where(mask, 0.50 + grain * 0.20, 0.50 + grit * 0.12)
+    normal = _height_to_normal(height, strength=1.4, wrap_x=True, wrap_y=False)
+    rough = np.where(mask, np.clip(0.74 + grain * 0.14, 0.50, 0.94), np.clip(0.56 + grit * 0.14, 0.35, 0.85)) * 255.0
+    return _clamp_u8(alb), normal, _clamp_u8(rough)
+
+
 def write_urban_textures(shapes_dir: Path, *, tex_size: int = 256) -> list[Path]:
     """Generate deterministic PBR textures for all urban dressing materials."""
     shapes_dir = Path(shapes_dir)
@@ -327,6 +372,7 @@ def write_urban_textures(shapes_dir: Path, *, tex_size: int = 256) -> list[Path]
         "urb_tactile_pad": _synth_tactile_pad,
         "urb_courtyard_asphalt": _synth_courtyard_asphalt,
         "urb_delineator_c1": _synth_delineator_c1,
+        "urb_ped_guardrail": _synth_ped_guardrail,
     }
     written: list[Path] = []
     for key, spec in URBAN_MATERIALS.items():
@@ -1051,6 +1097,269 @@ def _emit_delineator_post(
         col.add_quad(v0, v1, v2, v3, material="colmesh")
 
 
+def _append_oriented_box(
+    target: MeshBuilder,
+    *,
+    cx: float,
+    cy: float,
+    z0: float,
+    z1: float,
+    hl: float,
+    hw: float,
+    tx: float,
+    ty: float,
+    material: str,
+    uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 0.45),
+    include_bottom: bool = False,
+) -> None:
+    """Append an oriented rectangular prism along ``(tx, ty)`` to ``target``."""
+    nx, ny = -ty, tx
+
+    def _p(sx: float, sy: float, z: float) -> tuple[float, float, float]:
+        return (cx + sx * tx + sy * nx, cy + sx * ty + sy * ny, z)
+
+    b00, b10, b11, b01 = _p(-hl, -hw, z0), _p(hl, -hw, z0), _p(hl, hw, z0), _p(-hl, hw, z0)
+    t00, t10, t11, t01 = _p(-hl, -hw, z1), _p(hl, -hw, z1), _p(hl, hw, z1), _p(-hl, hw, z1)
+    u0, v0, u1, v1 = uv_rect
+    uv = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+    for v0, v1, v2, v3 in (
+        (b00, b10, t10, t00),
+        (b10, b11, t11, t10),
+        (b11, b01, t01, t11),
+        (b01, b00, t00, t01),
+        (t00, t10, t11, t01),
+    ):
+        target.add_quad(v0, v1, v2, v3, uvs=uv, material=material)
+    if include_bottom:
+        target.add_quad(b01, b11, b10, b00, uvs=uv, material=material)
+
+
+def _append_strut_beam(
+    target: MeshBuilder,
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    nx: float,
+    ny: float,
+    *,
+    half_thick_xy: float = 0.016,
+    half_h_z: float = 0.018,
+    material: str,
+) -> None:
+    """Append a 4-sided rectangular bar between ``p0`` and ``p1`` (horizontal or diagonal)."""
+    ox, oy = nx * half_thick_xy, ny * half_thick_xy
+    a0 = (p0[0] - ox, p0[1] - oy, p0[2] - half_h_z)
+    a1 = (p0[0] + ox, p0[1] + oy, p0[2] - half_h_z)
+    a2 = (p0[0] + ox, p0[1] + oy, p0[2] + half_h_z)
+    a3 = (p0[0] - ox, p0[1] - oy, p0[2] + half_h_z)
+    b0 = (p1[0] - ox, p1[1] - oy, p1[2] - half_h_z)
+    b1 = (p1[0] + ox, p1[1] + oy, p1[2] - half_h_z)
+    b2 = (p1[0] + ox, p1[1] + oy, p1[2] + half_h_z)
+    b3 = (p1[0] - ox, p1[1] - oy, p1[2] + half_h_z)
+    uv = ((0.0, 0.0), (1.0, 0.0), (1.0, 0.25), (0.0, 0.25))
+    target.add_quad(a0, b0, b3, a3, uvs=uv, material=material)
+    target.add_quad(b1, a1, a2, b2, uvs=uv, material=material)
+    target.add_quad(a3, b3, b2, a2, uvs=uv, material=material)
+    target.add_quad(a1, b1, b0, a0, uvs=uv, material=material)
+
+
+def _emit_ped_guardrail_run(
+    builders: _ChunkBuilders,
+    pts_xy: NDArray[np.float64],
+    side: str,
+    ground_z: Callable[[float, float], float],
+    *,
+    curb_offset_m: float = 0.28,
+    bay_pitch_m: float = 2.0,
+    height_m: float = 0.95,
+) -> int:
+    """Emit Russian metallic cross-framed pedestrian guardrail (пешеходное ограждение, no Colmesh)."""
+    if pts_xy.shape[0] < 2:
+        return 0
+    deltas = np.diff(pts_xy[:, :2], axis=0)
+    seg_lens = np.hypot(deltas[:, 0], deltas[:, 1])
+    total_len = float(np.sum(seg_lens))
+    if total_len < 1.8:
+        return 0
+
+    n_bays = max(1, int(round(total_len / bay_pitch_m)))
+    cum = np.concatenate(([0.0], np.cumsum(seg_lens)))
+    norms = _vertex_normals_for_side(pts_xy, side)
+
+    # Sample bay post positions along the curb edge offset outward onto sidewalk
+    stations: list[tuple[float, float, float, float, float]] = []
+    for k in range(n_bays + 1):
+        s = min(total_len, total_len * (k / n_bays))
+        idx = max(0, min(pts_xy.shape[0] - 2, int(np.searchsorted(cum, s, side="right") - 1)))
+        slen = float(seg_lens[idx])
+        t = 0.0 if slen < 1e-6 else (s - float(cum[idx])) / slen
+        bx = float(pts_xy[idx, 0] + t * (pts_xy[idx + 1, 0] - pts_xy[idx, 0]))
+        by = float(pts_xy[idx, 1] + t * (pts_xy[idx + 1, 1] - pts_xy[idx, 1]))
+        nx = float(norms[idx, 0] + t * (norms[idx + 1, 0] - norms[idx, 0]))
+        ny = float(norms[idx, 1] + t * (norms[idx + 1, 1] - norms[idx, 1]))
+        nlen = math.hypot(nx, ny)
+        if nlen > 1e-6:
+            nx, ny = nx / nlen, ny / nlen
+        px = bx + nx * curb_offset_m
+        py = by + ny * curb_offset_m
+        gz = ground_z(px, py)
+        tx = float(deltas[idx, 0] / max(1e-6, slen))
+        ty = float(deltas[idx, 1] / max(1e-6, slen))
+        stations.append((px, py, gz, tx, ty))
+
+    for k, (px, py, gz, tx, ty) in enumerate(stations):
+        ckey = builders.key_for(px, py)
+        ox, oy = builders.offset_for(ckey)
+        lod0, _, _ = builders.get(ckey)
+        _append_oriented_box(
+            lod0,
+            cx=px - ox,
+            cy=py - oy,
+            z0=gz - 0.14,
+            z1=gz + height_m,
+            hl=0.025,
+            hw=0.025,
+            tx=tx,
+            ty=ty,
+            material="urb_ped_guardrail",
+        )
+        if k == 0:
+            continue
+        p_px, p_py, p_gz, p_tx, p_ty = stations[k - 1]
+        mx, my = 0.5 * (p_px + px), 0.5 * (p_py + py)
+        ck_b = builders.key_for(mx, my)
+        bx_o, by_o = builders.offset_for(ck_b)
+        b_lod0, _, _ = builders.get(ck_b)
+        dx, dy = px - p_px, py - p_py
+        blen = math.hypot(dx, dy)
+        if blen < 0.25:
+            continue
+        btx, bty = dx / blen, dy / blen
+        bnx, bny = -bty, btx
+        a_xy = (p_px - bx_o, p_py - by_o)
+        b_xy = (px - bx_o, py - by_o)
+        z_bot_a, z_top_a = p_gz + 0.16, p_gz + height_m - 0.05
+        z_bot_b, z_top_b = gz + 0.16, gz + height_m - 0.05
+        # Top & bottom horizontal rails + diagonal X-cross frame inside each bay (LOD0)
+        _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_top_a), (b_xy[0], b_xy[1], z_top_b), bnx, bny, material="urb_ped_guardrail")
+        _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_bot_a), (b_xy[0], b_xy[1], z_bot_b), bnx, bny, material="urb_ped_guardrail")
+        _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_bot_a), (b_xy[0], b_xy[1], z_top_b), bnx, bny, half_thick_xy=0.013, half_h_z=0.014, material="urb_ped_guardrail")
+        _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_top_a), (b_xy[0], b_xy[1], z_bot_b), bnx, bny, half_thick_xy=0.013, half_h_z=0.014, material="urb_ped_guardrail")
+    return n_bays
+
+
+def _emit_urban_bench(
+    builders: _ChunkBuilders,
+    *,
+    x: float,
+    y: float,
+    tx: float,
+    ty: float,
+    ground_z: Callable[[float, float], float],
+) -> None:
+    """Emit a Russian wooden/metal bench (1.6 m x 0.48 m x 0.82 m, no Colmesh)."""
+    ckey = builders.key_for(x, y)
+    ox, oy = builders.offset_for(ckey)
+    lod0, lod1, _ = builders.get(ckey)
+    gz = ground_z(x, y)
+    lx, ly = x - ox, y - oy
+    nx, ny = -ty, tx
+    # Two dark-grey metal leg frames
+    for s_off in (-0.64, 0.64):
+        _append_oriented_box(
+            lod0,
+            cx=lx + s_off * tx,
+            cy=ly + s_off * ty,
+            z0=gz - 0.04,
+            z1=gz + 0.43,
+            hl=0.035,
+            hw=0.22,
+            tx=tx,
+            ty=ty,
+            material="urb_ped_guardrail",
+        )
+        # Backrest upright
+        _append_oriented_box(
+            lod0,
+            cx=lx + s_off * tx + 0.20 * nx,
+            cy=ly + s_off * ty + 0.20 * ny,
+            z0=gz + 0.43,
+            z1=gz + 0.82,
+            hl=0.03,
+            hw=0.03,
+            tx=tx,
+            ty=ty,
+            material="urb_ped_guardrail",
+        )
+    # Wooden seat planks & backrest planks (top half of urb_ped_guardrail atlas: v in [0.55, 0.95])
+    wood_uv = (0.0, 0.55, 1.0, 0.95)
+    for w_off in (-0.13, 0.0, 0.13):
+        _append_oriented_box(
+            lod0,
+            cx=lx + w_off * nx,
+            cy=ly + w_off * ny,
+            z0=gz + 0.43,
+            z1=gz + 0.47,
+            hl=0.80,
+            hw=0.055,
+            tx=tx,
+            ty=ty,
+            material="urb_ped_guardrail",
+            uv_rect=wood_uv,
+            include_bottom=True,
+        )
+    for bz0, bz1 in ((0.56, 0.65), (0.70, 0.80)):
+        _append_oriented_box(
+            lod0,
+            cx=lx + 0.17 * nx,
+            cy=ly + 0.17 * ny,
+            z0=gz + bz0,
+            z1=gz + bz1,
+            hl=0.80,
+            hw=0.025,
+            tx=tx,
+            ty=ty,
+            material="urb_ped_guardrail",
+            uv_rect=wood_uv,
+        )
+
+
+def _emit_trash_bin(
+    builders: _ChunkBuilders,
+    *,
+    x: float,
+    y: float,
+    tx: float,
+    ty: float,
+    ground_z: Callable[[float, float], float],
+) -> None:
+    """Emit a compact Russian municipal sidewalk trash urn (0.36 x 0.36 x 0.72 m, no Colmesh)."""
+    ckey = builders.key_for(x, y)
+    ox, oy = builders.offset_for(ckey)
+    lod0, _, _ = builders.get(ckey)
+    gz = ground_z(x, y)
+    lx, ly = x - ox, y - oy
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz - 0.05, z1=gz + 0.14, hl=0.11, hw=0.11, tx=tx, ty=ty, material="urb_ped_guardrail")
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 0.14, z1=gz + 0.68, hl=0.17, hw=0.17, tx=tx, ty=ty, material="urb_ped_guardrail")
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 0.68, z1=gz + 0.73, hl=0.19, hw=0.19, tx=tx, ty=ty, material="urb_ped_guardrail")
+
+
+def _emit_yard_bollard(
+    builders: _ChunkBuilders,
+    *,
+    x: float,
+    y: float,
+    ground_z: Callable[[float, float], float],
+) -> None:
+    """Emit a low concrete apartment yard bollard (0.24 x 0.24 x 0.55 m, no Colmesh)."""
+    ckey = builders.key_for(x, y)
+    ox, oy = builders.offset_for(ckey)
+    lod0, _, _ = builders.get(ckey)
+    gz = ground_z(x, y)
+    lx, ly = x - ox, y - oy
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz - 0.14, z1=gz + 0.48, hl=0.12, hw=0.12, tx=1.0, ty=0.0, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0))
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 0.48, z1=gz + 0.55, hl=0.09, hw=0.09, tx=1.0, ty=0.0, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0))
+
+
 # --------------------------------------------------------------------------- #
 # Main Public Entrypoint
 # --------------------------------------------------------------------------- #
@@ -1280,8 +1589,85 @@ def export_urban_dressing(
                     building_geoms=building_geoms,
                 )
 
-    # 3. Bus Stop Landing Pads
+    # 2b. Cross-Framed Pedestrian Guardrails (пешеходные ограждения) flanking marked urban crosswalks
+    ped_rail_centers: list[tuple[float, float]] = []
+    if urban is not None and crosswalk_geoms:
+        for edge in urban.carriageway_edges:
+            if not edge.has_curb or edge.bridge or edge.points_xy.shape[0] < 2:
+                continue
+            seg_info = seg_by_id.get(edge.segment_id)
+            if seg_info is not None and (not seg_info.paved or (seg_info.role == RoadRole.RESIDENTIAL.value and seg_info.half_width_m < 2.8)):
+                continue
+            line = LineString(edge.points_xy)
+            if line.length < 6.0:
+                continue
+            near_cw = [crosswalk_geoms[int(i)] for i in crosswalk_tree.query(line.buffer(2.6))] if crosswalk_tree is not None else []
+            if not near_cw:
+                continue
+            rail_keepouts = _collect_keepouts_for_line(
+                line,
+                own_segment_id=edge.segment_id,
+                cw_tree=cw_tree,
+                all_cw_geoms=all_cw_geoms,
+                cw_seg_ids=cw_seg_ids,
+                extra_trees=sw_extra_trees + cut_extra_trees,
+            )
+            valid_runs = _clip_line_against_keepouts(line, rail_keepouts, min_len_m=4.0)
+            if not valid_runs:
+                continue
+            for cw_poly in near_cw:
+                if cw_poly.distance(line) > 2.6:
+                    continue
+                cw_proj = line.project(cw_poly.centroid)
+                for run in valid_runs:
+                    r_line = LineString(run)
+                    d_cw = r_line.distance(cw_poly)
+                    if d_cw > 6.0:
+                        continue
+                    # Trim run to 8-14 m flanking the crosswalk opening, preserving the dropped-curb gap
+                    r_len = r_line.length
+                    target_len = min(14.0, r_len)
+                    if target_len < 4.0:
+                        continue
+                    p_start = r_line.interpolate(0.0)
+                    p_end = r_line.interpolate(r_len)
+                    if p_start.distance(cw_poly) <= p_end.distance(cw_poly):
+                        sub_coords = _resample_polyline(
+                            np.asarray([r_line.interpolate(s).coords[0] for s in np.linspace(0.0, target_len, max(2, int(target_len / 2.0) + 1))], dtype=np.float64),
+                            max_step_m=2.0,
+                        )
+                    else:
+                        sub_coords = _resample_polyline(
+                            np.asarray([r_line.interpolate(s).coords[0] for s in np.linspace(r_len - target_len, r_len, max(2, int(target_len / 2.0) + 1))], dtype=np.float64),
+                            max_step_m=2.0,
+                        )
+                    rmx, rmy = float(sub_coords[:, 0].mean()), float(sub_coords[:, 1].mean())
+                    if not _in_bounds(rmx, rmy, terrain_bounds, margin=1.5):
+                        continue
+                    if any((rmx - px) ** 2 + (rmy - py) ** 2 < 16.0 for px, py in ped_rail_centers):
+                        continue
+                    bays = _emit_ped_guardrail_run(builders, sub_coords, edge.side, ground_z)
+                    if bays > 0:
+                        ped_rail_centers.append((rmx, rmy))
+                        stats.ped_guardrail_bays += bays
+
+    # 3. Bus Stop Landing Pads & Street Furniture (benches + trash bins)
     placed_stops: list[tuple[float, float]] = []
+    furniture_pts: list[tuple[float, float]] = []
+
+    def _furniture_clear(fx: float, fy: float, min_sep_m: float = 1.4) -> bool:
+        if not _in_bounds(fx, fy, terrain_bounds, margin=2.0):
+            return False
+        if any((fx - ox_f) ** 2 + (fy - oy_f) ** 2 < min_sep_m * min_sep_m for ox_f, oy_f in furniture_pts):
+            return False
+        pt = Point(fx, fy)
+        if cw_tree is not None and any(all_cw_geoms[int(i)].distance(pt) < 0.8 for i in cw_tree.query(pt.buffer(0.9))):
+            return False
+        if building_tree is not None and any(building_geoms[int(i)].distance(pt) < 0.6 for i in building_tree.query(pt.buffer(0.7))):
+            return False
+        if crosswalk_tree is not None and any(crosswalk_geoms[int(i)].distance(pt) < 1.2 for i in crosswalk_tree.query(pt.buffer(1.3))):
+            return False
+        return True
 
     def _try_bus_pad(cx: float, cy: float, tx: float, ty: float, side: str, length_m: float, depth_m: float) -> None:
         if not _in_bounds(cx, cy, terrain_bounds, margin=3.0):
@@ -1305,6 +1691,21 @@ def export_urban_dressing(
         if n > 0:
             placed_stops.append((cx, cy))
             stats.bus_stop_pads += n
+            tlen = max(1e-6, math.hypot(tx, ty))
+            utx, uty = tx / tlen, ty / tlen
+            ox_n, oy_n = (-uty, utx) if side == "left" else (uty, -utx)
+            bx = cx + ox_n * 0.85 - utx * 1.8
+            by = cy + oy_n * 0.85 - uty * 1.8
+            if _furniture_clear(bx, by):
+                _emit_urban_bench(builders, x=bx, y=by, tx=utx, ty=uty, ground_z=ground_z)
+                furniture_pts.append((bx, by))
+                stats.benches += 1
+            ux = cx + ox_n * 0.65 + utx * 2.1
+            uy = cy + oy_n * 0.65 + uty * 2.1
+            if _furniture_clear(ux, uy):
+                _emit_trash_bin(builders, x=ux, y=uy, tx=utx, ty=uty, ground_z=ground_z)
+                furniture_pts.append((ux, uy))
+                stats.trash_bins += 1
 
     if net is not None:
         for bs in net.bus_stops:
@@ -1394,6 +1795,22 @@ def export_urban_dressing(
                         if isinstance(part, Polygon) and part.area >= 3.0:
                             if _emit_polygon_apron(builders, part, "urb_sidewalk_paving", ground_z, lift_m=0.055, skirt_m=0.24, tile_size_m=2.5, include_lod1=False):
                                 stats.entry_walkways += 1
+                                # Place low concrete yard bollards flanking apartment entry aprons near the street-side apron edge
+                                w_dx, w_dy = sx - ex, sy - ey
+                                w_len = max(1e-6, math.hypot(w_dx, w_dy))
+                                w_tx, w_ty = w_dx / w_len, w_dy / w_len
+                                w_nx, w_ny = -w_ty, w_tx
+                                back_dist = min(w_len * 0.5, 1.8)
+                                if w_len >= 2.4:
+                                    mx_b = sx - w_tx * back_dist
+                                    my_b = sy - w_ty * back_dist
+                                    for side_b in (-1.35, 1.35):
+                                        bx_p = mx_b + w_nx * side_b
+                                        by_p = my_b + w_ny * side_b
+                                        if _furniture_clear(bx_p, by_p, min_sep_m=1.2):
+                                            _emit_yard_bollard(builders, x=bx_p, y=by_p, ground_z=ground_z)
+                                            furniture_pts.append((bx_p, by_p))
+                                            stats.yard_bollards += 1
                                 break
                 except Exception:
                     pass

@@ -1001,12 +1001,79 @@ def _append_pole_instance(
     _merge(c_p, c_n, c_u, c_t, col_pos, col_nrm, col_uv, col_tri)
 
 
+def _append_wire_span(
+    *,
+    p_start: tuple[float, float, float],
+    p_end: tuple[float, float, float],
+    sag_m: float,
+    chunk_origin: tuple[float, float, float],
+    lod0_pos: list[tuple[float, float, float]],
+    lod0_nrm: list[tuple[float, float, float]],
+    lod0_uv: list[tuple[float, float]],
+    lod0_tri: list[tuple[int, int, int]],
+    lod1_pos: list[tuple[float, float, float]],
+    lod1_nrm: list[tuple[float, float, float]],
+    lod1_uv: list[tuple[float, float]],
+    lod1_tri: list[tuple[int, int, int]],
+    segments: int = 6,
+    half_width_m: float = 0.022,
+) -> None:
+    """Append a lightweight parabolic sagging overhead wire ribbon (no Colmesh)."""
+    ox, oy, oz = chunk_origin
+    sx, sy, sz = p_start[0] - ox, p_start[1] - oy, p_start[2] - oz
+    ex, ey, ez = p_end[0] - ox, p_end[1] - oy, p_end[2] - oz
+    dx = ex - sx
+    dy = ey - sy
+    horiz = math.hypot(dx, dy)
+    if horiz < 1e-3:
+        return
+    # Lateral unit vector perpendicular to span in XY
+    lx = -dy / horiz * half_width_m
+    ly = dx / horiz * half_width_m
+
+    def _emit_ribbon(
+        dst_p: list[tuple[float, float, float]],
+        dst_n: list[tuple[float, float, float]],
+        dst_u: list[tuple[float, float]],
+        dst_t: list[tuple[int, int, int]],
+        n_seg: int,
+    ) -> None:
+        pts: list[tuple[float, float, float]] = []
+        for i in range(n_seg + 1):
+            t = i / n_seg
+            px = sx + dx * t
+            py = sy + dy * t
+            pz = sz + (ez - sz) * t - 4.0 * sag_m * t * (1.0 - t)
+            pts.append((px, py, pz))
+        for i in range(n_seg):
+            a0 = pts[i]
+            a1 = pts[i + 1]
+            # Horizontal ribbon (top & bottom faces for visibility from below and above)
+            p0 = (a0[0] - lx, a0[1] - ly, a0[2])
+            p1 = (a0[0] + lx, a0[1] + ly, a0[2])
+            p2 = (a1[0] + lx, a1[1] + ly, a1[2])
+            p3 = (a1[0] - lx, a1[1] - ly, a1[2])
+            _append_pole_quad(dst_p, dst_n, dst_u, dst_t, p0, p1, p2, p3, _POLE_UV_HOUSING)
+            _append_pole_quad(dst_p, dst_n, dst_u, dst_t, p3, p2, p1, p0, _POLE_UV_HOUSING)
+            # Vertical cross-section fin for side-angle visibility
+            q0 = (a0[0], a0[1], a0[2] - half_width_m)
+            q1 = (a0[0], a0[1], a0[2] + half_width_m)
+            q2 = (a1[0], a1[1], a1[2] + half_width_m)
+            q3 = (a1[0], a1[1], a1[2] - half_width_m)
+            _append_pole_quad(dst_p, dst_n, dst_u, dst_t, q0, q1, q2, q3, _POLE_UV_HOUSING)
+            _append_pole_quad(dst_p, dst_n, dst_u, dst_t, q3, q2, q1, q0, _POLE_UV_HOUSING)
+
+    _emit_ribbon(lod0_pos, lod0_nrm, lod0_uv, lod0_tri, max(2, segments))
+    _emit_ribbon(lod1_pos, lod1_nrm, lod1_uv, lod1_tri, 2)
+
+
 def build_pole_chunk_xml(
     chunk_id: str,
     poles: Sequence[tuple[str, float, float, float, float]],
     *,
     chunk_origin: tuple[float, float, float],
     nulldetail_px: int = 4,
+    wire_spans: Sequence[tuple[tuple[float, float, float], tuple[float, float, float], float]] = (),
 ) -> str:
     """Build a COLLADA 1.4.1 ``.dae`` chunk mesh for ``poles`` ``(kind, x, y, z, yaw)``."""
     lod0_pos: list[tuple[float, float, float]] = []
@@ -1040,6 +1107,22 @@ def build_pole_chunk_xml(
             col_nrm=col_nrm,
             col_uv=col_uv,
             col_tri=col_tri,
+        )
+
+    for p_start, p_end, sag_m in wire_spans:
+        _append_wire_span(
+            p_start=p_start,
+            p_end=p_end,
+            sag_m=sag_m,
+            chunk_origin=chunk_origin,
+            lod0_pos=lod0_pos,
+            lod0_nrm=lod0_nrm,
+            lod0_uv=lod0_uv,
+            lod0_tri=lod0_tri,
+            lod1_pos=lod1_pos,
+            lod1_nrm=lod1_nrm,
+            lod1_uv=lod1_uv,
+            lod1_tri=lod1_tri,
         )
 
     def _fmt(vals: Sequence[float], prec: int = 4) -> str:
@@ -1796,6 +1879,7 @@ def add_roadside_props_to_scene(
 
     # 3. Streetlights & Utility Poles (step clear of signs, guardrails & bus stops via any_sep=5.0)
     pole_chunks: dict[tuple[int, int], list[tuple[str, float, float, float, float]]] = {}
+    wire_chunks: dict[tuple[int, int], list[tuple[tuple[float, float, float], tuple[float, float, float], float]]] = {}
     for road in drivable_roads:
         if road.bridge:
             continue
@@ -1810,26 +1894,26 @@ def add_roadside_props_to_scene(
         if road.highway == "residential":
             if not road.name or road.width_m < 6.0 or total_len < 130.0:
                 continue
-            spacing = 135.0
-            dedupe_dist = 95.0
+            spacing = 60.0
+            dedupe_dist = 45.0
             pole_cat = "pole_wood"
         elif road.highway == "tertiary":
             if total_len < 85.0:
                 continue
-            spacing = 100.0
-            dedupe_dist = 80.0
+            spacing = 58.0
+            dedupe_dist = 44.0
             pole_cat = "pole_wood"
         elif road.highway == "secondary":
             if total_len < 100.0:
                 continue
-            spacing = 95.0
-            dedupe_dist = 65.0
+            spacing = 55.0
+            dedupe_dist = 42.0
             pole_cat = "pole_lit"
         else:
             if "_link" in road.highway and total_len < 75.0:
                 continue
-            spacing = 70.0
-            dedupe_dist = 54.0
+            spacing = 50.0
+            dedupe_dist = 38.0
             pole_cat = "pole_lit"
 
         if total_len < spacing:
@@ -1838,6 +1922,7 @@ def add_roadside_props_to_scene(
         pole_off = road.half_width_m + (1.65 if is_lit else 2.1)
         z_embed = 0.15 if is_lit else 0.05
         d = 22.0
+        prev_pole: tuple[str, float, float, float, float, tuple[int, int]] | None = None
         while d <= total_len - 22.0:
             px, py, tx, ty = _sample_polyline_at(pts, cum, d)
             sx = px + ty * pole_off
@@ -1850,6 +1935,38 @@ def add_roadside_props_to_scene(
                         ck = (math.floor(sx / chunk_size_m), math.floor(sy / chunk_size_m))
                         pole_chunks.setdefault(ck, []).append((pole_cat, sx, sy, gz, yaw))
                         counts["poles"] += 1
+                        if prev_pole is not None:
+                            p_cat, p_sx, p_sy, p_gz, p_yaw, p_ck = prev_pole
+                            span_dist = math.hypot(sx - p_sx, sy - p_sy)
+                            if (
+                                p_cat == pole_cat
+                                and 4.0 <= span_dist <= 65.0
+                                and abs(gz - p_gz) <= 12.0
+                            ):
+                                wire_offsets = ((-0.50, 7.19), (0.0, 7.19), (0.50, 7.19)) if pole_cat == "pole_wood" else ((0.0, 7.45),)
+                                sag_nom = min(1.15, 0.014 * span_dist)
+                                safe_sag = sag_nom
+                                span_safe = True
+                                attach_z = wire_offsets[0][1]
+                                for t in (0.25, 0.5, 0.75):
+                                    mx = p_sx + (sx - p_sx) * t
+                                    my = p_sy + (sy - p_sy) * t
+                                    zg = _sample_z(mx, my, build, fallback=min(p_gz, gz))
+                                    z_lin = (p_gz + attach_z) + ((gz + attach_z) - (p_gz + attach_z)) * t
+                                    clearance = z_lin - (zg + 4.8)
+                                    if clearance < 0.0:
+                                        span_safe = False
+                                        break
+                                    max_sag_t = clearance / max(4.0 * t * (1.0 - t), 1e-6)
+                                    safe_sag = min(safe_sag, max_sag_t)
+                                if span_safe:
+                                    c_p, s_p = math.cos(p_yaw), math.sin(p_yaw)
+                                    c_c, s_c = math.cos(yaw), math.sin(yaw)
+                                    for ly, lz in wire_offsets:
+                                        p0 = (p_sx - s_p * ly, p_sy + c_p * ly, p_gz + lz)
+                                        p1 = (sx - s_c * ly, sy + c_c * ly, gz + lz)
+                                        wire_chunks.setdefault(p_ck, []).append((p0, p1, safe_sag))
+                        prev_pole = (pole_cat, sx, sy, gz, yaw, ck)
                 elif _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
                     counts["poles"] += 1
             d += spacing
@@ -1862,7 +1979,12 @@ def add_roadside_props_to_scene(
             chunk_cx = (ix + 0.5) * chunk_size_m
             chunk_cy = (iy + 0.5) * chunk_size_m
             chunk_cz = round(min(p[3] for p in p_list), 3)
-            xml = build_pole_chunk_xml(chunk_name, p_list, chunk_origin=(chunk_cx, chunk_cy, chunk_cz))
+            xml = build_pole_chunk_xml(
+                chunk_name,
+                p_list,
+                chunk_origin=(chunk_cx, chunk_cy, chunk_cz),
+                wire_spans=wire_chunks.get((ix, iy), ()),
+            )
             (props_out_dir / f"{chunk_name}.dae").write_text(xml, encoding="utf-8")
             obj = _make_tsstatic(
                 tree.level_id,

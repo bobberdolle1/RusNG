@@ -217,3 +217,104 @@ class TestRoadsideProps:
                     t = max(0.0, min(1.0, ((px - seg.ax) * dx + (py - seg.ay) * dy) / l2))
                     d = ((seg.ax + t * dx - px) ** 2 + (seg.ay + t * dy - py) ** 2) ** 0.5
                     assert d >= seg.half_width - 0.05, f"{o['name']} inside road at d={d:.2f}"
+
+    def test_overhead_pole_wire_ribbons_batched_without_extra_tsstatics(self, tmp_path: Path) -> None:
+        from ivanovo2beam.roads.semantics import (
+            ConfidenceLevel,
+            LaneDirection,
+            LaneSpec,
+            RoadNetworkIR,
+            RoadRole,
+            RoadSegmentIR,
+            RuleProvenance,
+            SpatialReservationIndex,
+        )
+
+        prov = RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test")
+        pts_xy = np.array([[0.0, 0.0], [260.0, 0.0]], dtype=np.float64)
+        seg = RoadSegmentIR(
+            segment_id="wire_res_1",
+            osm_way_id=501,
+            start_node_id=1,
+            end_node_id=2,
+            node_ids=(1, 2),
+            points_xy=pts_xy,
+            points_z=None,
+            length_m=260.0,
+            highway="residential",
+            role=RoadRole.URBAN_STREET.value,
+            surface="asphalt",
+            paved=True,
+            drivable=True,
+            bridge=False,
+            tunnel=False,
+            layer=0,
+            oneway=False,
+            roundabout=False,
+            divided=False,
+            width_m=7.0,
+            lanes_forward=1,
+            lanes_backward=1,
+            lanes=(
+                LaneSpec(0, 0, LaneDirection.FORWARD.value, ("through",), 40.0, 3.5, False, False, prov),
+                LaneSpec(1, 0, LaneDirection.BACKWARD.value, ("through",), 40.0, 3.5, False, False, prov),
+            ),
+            speed_limit_kph=40.0,
+            overtaking_zones=(),
+            marking_zones=(),
+            in_settlement=True,
+            settlement_name="Иваново",
+            settlement_kind="city",
+            road_ref="",
+            street_name="ул. Садовая",
+            priority_rank=30,
+        )
+        ir = RoadNetworkIR(
+            segments=(seg,),
+            junctions=(),
+            adjacency={},
+            settlements=(),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=None,
+        )
+        elev = np.full((16, 16), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=50.0)
+        tree = SceneTree(level_id="wire_lvl")
+        road = _road(501, pts_xy, highway="residential", name="ул. Садовая", width_m=7.0, maxspeed_kph=40.0)
+
+        counts = add_roadside_props_to_scene(
+            tree,
+            [road],
+            build,
+            level_dir=tmp_path,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=True,
+        )
+        assert counts["poles"] >= 3
+        assert counts["pole_chunks"] == 1
+        objs = tree.objects[ROAD_PROPS_GROUP]
+        # Zero extra TSStatic objects beyond sign_chunks + pole_chunks
+        assert len(objs) == counts["sign_chunks"] + counts["pole_chunks"]
+
+        pole_obj = next(o for o in objs if "rusng_pole_chunk_" in o["shapeName"])
+        rel = pole_obj["shapeName"].split("/wire_lvl/", 1)[1]
+        root = ET.parse(tmp_path / rel).getroot()
+        ns = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
+        lod0_tri = int(root.find(".//c:geometry[1]//c:triangles", ns).attrib["count"])
+        col_tri = int(root.find(".//c:geometry[3]//c:triangles", ns).attrib["count"])
+        # Each pole has 12 Colmesh tris; wires add ZERO Colmesh tris
+        assert col_tri == counts["poles"] * 12
+        # LOD0 has pole tris + overhead sagging wire ribbon tris
+        assert lod0_tri > counts["poles"] * 50
+
+        # Verify all overhead wire vertices stay >= z_ground + 4.8 m
+        chunk_z = pole_obj["position"][2]
+        pos_vals = [float(v) for v in root.find(".//c:geometry[1]//c:source[1]/c:float_array", ns).text.split()]
+        wire_zs = [chunk_z + pos_vals[i + 2] for i in range(0, len(pos_vals), 3) if 104.0 < chunk_z + pos_vals[i + 2] < 107.15]
+        assert wire_zs and min(wire_zs) >= 100.0 + 4.8
+
