@@ -457,6 +457,7 @@ class BuildingExportStats:
     by_class: dict[str, int] = field(default_factory=dict)
     by_typology: dict[str, int] = field(default_factory=dict)
     placements_skipped: int = 0
+    private_yards: list[Any] = field(default_factory=list, repr=False)
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-serialisable summary."""
@@ -861,6 +862,7 @@ def _export_buildings_chunked(
         else []
     )
     stats.yards = len(yards)
+    stats.private_yards = list(yards)
 
     # Group buildings, fences, yard pads, and yard outbuildings into spatial chunks
     chunks_bld: dict[tuple[int, int], list[tuple[BuildingFootprint, BuildingGrammar, bool]]] = {}

@@ -259,6 +259,28 @@ def _filter_optional_kwargs(fn: Any, candidates: dict[str, Any]) -> dict[str, An
     return {k: v for k, v in candidates.items() if k in params and v is not None}
 
 
+def _load_local_overrides(config: ProjectConfig, level_id: str) -> dict[str, Any] | None:
+    """Load optional persistent ``configs/overrides/<level_id>.(json|yaml|yml)`` rules."""
+    base_dir = Path(getattr(config, "root", Path.cwd())) / "configs" / "overrides"
+    for ext in (".json", ".yaml", ".yml"):
+        cand = base_dir / f"{level_id}{ext}"
+        if not cand.is_file():
+            continue
+        try:
+            text = cand.read_text(encoding="utf-8")
+            if ext == ".json":
+                parsed = json.loads(text)
+            else:
+                import yaml
+
+                parsed = yaml.safe_load(text)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            continue
+    return None
+
+
 def prioritize_buildings_corridor_aware(
     buildings: Sequence[Any],
     roads: Sequence[Any],
@@ -1079,7 +1101,10 @@ def build_level(
         urban_polys = (residential_rings + industrial_rings + large_building_rings) or None
         terrain_optional_kwargs = _filter_optional_kwargs(
             build_terrain,
-            {"urban_polygons": urban_polys},
+            {
+                "urban_polygons": urban_polys,
+                "building_footprints": buildings or None,
+            },
         )
         build = build_terrain(
             dem,
@@ -1448,6 +1473,8 @@ def build_level(
 
     # -- buildings ---------------------------------------------------------
     stage = time.perf_counter()
+    local_overrides = _load_local_overrides(config, level.id)
+    exported_private_yards: list[Any] = []
     building_stats: dict[str, Any] = {"enabled": config.buildings_enabled, "priority_mode": priority_mode}
     if config.buildings_enabled and buildings:
         report(0.82, f"generating {len(buildings)} buildings")
@@ -1465,6 +1492,7 @@ def build_level(
                 "nulldetail_px": int(getattr(config, "buildings_nulldetail_px", 6)),
                 "priority_selection": use_corridor_priority,
                 "generate_textures": True,
+                "local_overrides": local_overrides,
             },
         )
         building_objects, building_export = export_buildings(
@@ -1479,6 +1507,7 @@ def build_level(
         )
         for obj in building_objects:
             tree.add_object(("level_objects", "buildings"), obj)
+        exported_private_yards = list(getattr(building_export, "private_yards", ()) or ())
         building_stats.update(building_export.as_dict())
         if building_export.placements_skipped:
             warnings.append(
@@ -1503,6 +1532,15 @@ def build_level(
         report(0.835, "generating urban curbs, sidewalks, courtyards, and highway delineators")
         urban_bounds = (origin_x + 2.0, origin_y + 2.0, origin_x + extent - 2.0, origin_y + extent - 2.0)
         try:
+            urban_optional_kwargs = _filter_optional_kwargs(
+                export_urban_dressing,
+                {
+                    "osm_data": osm_data,
+                    "projection": config.projection,
+                    "private_yards": exported_private_yards,
+                    "local_overrides": local_overrides,
+                },
+            )
             urban_objects, u_exp = export_urban_dressing(
                 network_ir,
                 buildings=buildings,
@@ -1512,6 +1550,7 @@ def build_level(
                 level_dir=level_dir,
                 terrain_bounds=urban_bounds,
                 parent="urban_dressing",
+                **urban_optional_kwargs,
             )
             for obj in urban_objects:
                 tree.add_object(("level_objects", "urban_dressing"), obj)
@@ -1557,13 +1596,27 @@ def build_level(
     # -- vegetation export -------------------------------------------------
     stage = time.perf_counter()
     veg_export_stats: dict[str, Any] = dict(veg_stats)
-    if config.vegetation_enabled and vegetation_areas:
+    if config.vegetation_enabled and (
+        vegetation_areas
+        or getattr(vegetation_areas, "tree_points", None)
+        or getattr(vegetation_areas, "tree_rows", None)
+    ):
         report(0.85, f"generating forest and vegetation across {len(vegetation_areas)} areas")
         water_items = []
         if water_network:
             water_items.extend(water_network.rivers)
             water_items.extend(water_network.water_bodies)
         try:
+            veg_optional_kwargs = _filter_optional_kwargs(
+                export_vegetation,
+                {
+                    "tree_points": getattr(vegetation_areas, "tree_points", None),
+                    "tree_rows": getattr(vegetation_areas, "tree_rows", None),
+                    "crosswalks": getattr(vegetation_areas, "crosswalks", None),
+                    "rivers": (water_network.rivers if water_network else None),
+                    "waterbodies": (water_network.water_bodies if water_network else None),
+                },
+            )
             veg_objects, v_exp = export_vegetation(
                 vegetation_areas,
                 build,
@@ -1574,6 +1627,7 @@ def build_level(
                 water=water_items,
                 railways=railways,
                 max_trees=config.vegetation_max_trees,
+                **veg_optional_kwargs,
             )
             for obj in veg_objects:
                 tree.add_object(("level_objects", "vegetation"), obj)
