@@ -32,7 +32,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ivanovo2beam.beamng.level import SceneTree
     from ivanovo2beam.config import RoadSettings
     from ivanovo2beam.roads.network import Road
-    from ivanovo2beam.roads.semantics import RoadNetworkIR, RoadSegmentIR
+    from ivanovo2beam.roads.semantics import (
+        IslandIR,
+        PedestrianCrossingIR,
+        RoadNetworkIR,
+        RoadSegmentIR,
+        StopLineIR,
+    )
     from ivanovo2beam.terrain.builder import RoadCorridor
 
 #: Corridor half-width used per class, in metres, when the config does not
@@ -1500,6 +1506,9 @@ def generate_lane_markings(
     start_clip_override_m: float | None = None,
     end_clip_override_m: float | None = None,
     junction_blockers: Sequence[tuple[float, float, float]] | None = None,
+    stop_lines: Sequence[StopLineIR] = (),
+    crosswalks: Sequence[PedestrianCrossingIR] = (),
+    islands: Sequence[IslandIR] = (),
 ) -> list[dict[str, object]]:
     """Generate GOST markings for multi-lane roads (lanes >= 4) and wide 2-lane highways.
 
@@ -1564,6 +1573,9 @@ def generate_lane_markings(
             start_clip_override_m=start_clip_override_m,
             end_clip_override_m=end_clip_override_m,
             junction_blockers=junction_blockers,
+            stop_lines=stop_lines,
+            crosswalks=crosswalks,
+            islands=islands,
         )
 
     if not _should_generate_markings(road):
@@ -2657,12 +2669,20 @@ def add_network_to_scene(
 
     bridge_portal_keys: set[tuple[int, int]] = set()
     junction_blockers_all: list[tuple[float, float, float]] = []
+    crosswalks_by_seg: dict[str, list[PedestrianCrossingIR]] = {}
+    stop_lines_by_seg: dict[str, list[StopLineIR]] = {}
+    all_islands: list[IslandIR] = []
     if active_ir is not None:
+        for cw in active_ir.crosswalks:
+            crosswalks_by_seg.setdefault(cw.segment_id, []).append(cw)
         for seg_ir in active_ir.segments:
             if seg_ir.bridge and seg_ir.points_xy.shape[0] >= 2:
                 bridge_portal_keys.add((round(float(seg_ir.points_xy[0, 0] * 2)), round(float(seg_ir.points_xy[0, 1] * 2))))
                 bridge_portal_keys.add((round(float(seg_ir.points_xy[-1, 0] * 2)), round(float(seg_ir.points_xy[-1, 1] * 2))))
         for junc in active_ir.junctions:
+            for sl in junc.stop_lines:
+                stop_lines_by_seg.setdefault(sl.segment_id, []).append(sl)
+            all_islands.extend(junc.islands)
             if junc.kind in {"four_way", "multilane", "roundabout"} or len(junc.approaches) >= 4:
                 max_hw = max((float(a.width_m) * 0.5 for a in junc.approaches), default=4.0)
                 conflict_r = min(11.0, max(4.5, max_hw + 1.5))
@@ -2786,6 +2806,9 @@ def add_network_to_scene(
                                 start_clip_override_m=start_clip_ov,
                                 end_clip_override_m=end_clip_ov,
                                 junction_blockers=junction_blockers_all,
+                                stop_lines=stop_lines_by_seg.get(seg_ir.segment_id, ()),
+                                crosswalks=crosswalks_by_seg.get(seg_ir.segment_id, ()),
+                                islands=all_islands,
                             )
                         )
                     if multi_ir and len(markings) >= 2:

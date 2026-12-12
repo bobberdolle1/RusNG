@@ -440,6 +440,9 @@ def generate_segment_gost_markings(
     start_clip_override_m: float | None = None,
     end_clip_override_m: float | None = None,
     junction_blockers: Sequence[tuple[float, float, float]] | None = None,
+    stop_lines: Sequence[StopLineIR] = (),
+    crosswalks: Sequence[PedestrianCrossingIR] = (),
+    islands: Sequence[IslandIR] = (),
 ) -> list[dict[str, Any]]:
     """Generate longitudinal GOST markings (and optional lane symbols) for ``segment_ir``.
 
@@ -679,6 +682,12 @@ def generate_segment_gost_markings(
                 s_window_m=(win_s0, win_s1),
                 has_start_junction=has_start_junction_approach,
                 has_end_junction=has_end_junction_approach,
+                stop_lines=stop_lines,
+                crosswalks=crosswalks,
+                islands=islands,
+                carriageway_index=carriageway_index,
+                junction_blockers=junction_blockers,
+                ignored_ids=ignored_ids,
             )
         )
 
@@ -691,10 +700,95 @@ def generate_segment_gost_markings(
                 parent_key=base_key,
                 parent=parent,
                 s_window_m=(win_s0, win_s1),
+                stop_lines=stop_lines,
+                crosswalks=crosswalks,
+                islands=islands,
+                carriageway_index=carriageway_index,
+                junction_blockers=junction_blockers,
+                ignored_ids=ignored_ids,
             )
         )
 
     return markings
+
+
+def _point_in_poly_or_near(x: float, y: float, poly_xy: Sequence[tuple[float, float]], margin_m: float = 0.35) -> bool:
+    """Return True when ``(x, y)`` is inside or within ``margin_m`` of polygon ``poly_xy``."""
+    n = len(poly_xy)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = float(poly_xy[i][0]), float(poly_xy[i][1])
+        xj, yj = float(poly_xy[j][0]), float(poly_xy[j][1])
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        dx, dy = xj - xi, yj - yi
+        l2 = dx * dx + dy * dy
+        t = 0.0 if l2 <= 1e-12 else max(0.0, min(1.0, ((x - xi) * dx + (y - yi) * dy) / l2))
+        if math.hypot(x - (xi + t * dx), y - (yi + t * dy)) <= margin_m:
+            return True
+        j = i
+    return inside
+
+
+def _stencil_hits_obstacle(
+    pts_3d: np.ndarray,
+    segment_ir: RoadSegmentIR,
+    *,
+    islands: Sequence[IslandIR] = (),
+    junction_blockers: Sequence[tuple[float, float, float]] | None = None,
+    carriageway_index: CarriagewayIndex | None = None,
+    ignored_ids: frozenset[int] | set[int] | None = None,
+    half_width_m: float = 0.6,
+) -> bool:
+    """Return True if any sample along ``pts_3d`` hits an island, junction box, or crossing carriageway."""
+    if pts_3d.shape[0] < 2:
+        return True
+    mid = 0.5 * (pts_3d[0] + pts_3d[-1])
+    samples = [pts_3d[0], mid, pts_3d[-1]]
+    dx = float(pts_3d[-1, 0] - pts_3d[0, 0])
+    dy = float(pts_3d[-1, 1] - pts_3d[0, 1])
+    dl = math.hypot(dx, dy) or 1.0
+    tx, ty = dx / dl, dy / dl
+
+    for pt in samples:
+        px, py, pz = float(pt[0]), float(pt[1]), float(pt[2])
+        for isl in islands:
+            if _point_in_poly_or_near(px, py, isl.polygon_xy, margin_m=half_width_m):
+                return True
+        if junction_blockers:
+            for jx, jy, jr in junction_blockers:
+                if (px - jx) ** 2 + (py - jy) ** 2 < (jr + half_width_m) ** 2:
+                    return True
+        if carriageway_index is not None and carriageway_index.is_blocked(
+            px,
+            py,
+            margin_m=1.2,
+            tangent=(tx, ty),
+            owner_id=segment_ir.osm_way_id,
+            layer=segment_ir.layer,
+            z=pz,
+            cut_parallel_inside=False,
+            ignored_ids=ignored_ids,
+            caller_highway=segment_ir.highway,
+            skip_minor_crossings=True,
+            end_cap_m=1.2,
+        ):
+            return True
+    return False
+
+
+def _ensure_min_nodes_for_bridge(pts_3d: np.ndarray, min_nodes: int = 3) -> np.ndarray:
+    """Subdivide longest XY chords until at least ``min_nodes`` vertices exist."""
+    arr = np.asarray(pts_3d, dtype=np.float64)
+    while arr.shape[0] < min_nodes and arr.shape[0] >= 2:
+        segs = np.hypot(np.diff(arr[:, 0]), np.diff(arr[:, 1]))
+        idx = int(np.argmax(segs))
+        mid = np.round(0.5 * (arr[idx] + arr[idx + 1]), 5)
+        arr = np.insert(arr, idx + 1, mid, axis=0)
+    return arr
 
 
 def generate_lane_arrow_decals(
@@ -709,12 +803,18 @@ def generate_lane_arrow_decals(
     has_start_junction: bool = True,
     has_end_junction: bool = True,
     setback_m: float = 18.0,
+    stop_lines: Sequence[StopLineIR] = (),
+    crosswalks: Sequence[PedestrianCrossingIR] = (),
+    islands: Sequence[IslandIR] = (),
+    carriageway_index: CarriagewayIndex | None = None,
+    junction_blockers: Sequence[tuple[float, float, float]] | None = None,
+    ignored_ids: frozenset[int] | set[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Emit GOST ``1.18`` lane-turn arrow ``DecalRoad`` stencils aligned to lane travel."""
     if _is_suppressed_segment(segment_ir) or segment_ir.length_m < 18.0:
         return []
 
-    from ivanovo2beam.roads.build import _compute_polyline_normals
+    from ivanovo2beam.roads.build import MIN_BRIDGE_NODES, _compute_polyline_normals, finalize_decal_nodes_3d
 
     pts = _segment_z_points(segment_ir, points_3d=points_3d, z_sampler=z_sampler)
     if pts.shape[0] < 2:
@@ -725,6 +825,28 @@ def generate_lane_arrow_decals(
 
     win_s0 = float(s_window_m[0]) if s_window_m is not None else 0.0
     win_s1 = float(s_window_m[1]) if s_window_m is not None else win_s0 + local_len
+
+    # Forward tangent at start/end of segment for matching stop-line directions
+    fwd_start = pts[1, :2] - pts[0, :2]
+    fwd_end = pts[-1, :2] - pts[-2, :2]
+
+    def _barrier_setback(is_fwd: bool, base_setback: float) -> float:
+        sb = base_setback
+        ref_t = fwd_end if is_fwd else (-fwd_start)
+        for sl in stop_lines:
+            if sl.segment_id != segment_ir.segment_id:
+                continue
+            if sl.offset_from_junction_m <= 45.0:
+                dot = float(sl.heading_xy[0] * ref_t[0] + sl.heading_xy[1] * ref_t[1])
+                if dot >= 0.0:
+                    sb = max(sb, float(sl.offset_from_junction_m) + 1.5)
+        for cw in crosswalks:
+            if cw.segment_id != segment_ir.segment_id:
+                continue
+            dist_from_junc = (segment_ir.length_m - cw.s_m) if is_fwd else cw.s_m
+            if dist_from_junc <= 45.0:
+                sb = max(sb, dist_from_junc + cw.width_m * 0.5 + 2.0)
+        return sb
 
     arrow_len = 7.5 if segment_ir.speed_limit_kph > 60.0 else 5.0
     z_delta = 0.0 if segment_ir.bridge else 0.012
@@ -744,6 +866,8 @@ def generate_lane_arrow_decals(
             lane.turn_provenance is not None
             and lane.turn_provenance.confidence in {ConfidenceLevel.EXPLICIT, ConfidenceLevel.MANUAL_OVERRIDE}
         )
+        if segment_ir.roundabout and not is_explicit:
+            continue
         n_dir_lanes = segment_ir.lanes_forward if is_fwd else segment_ir.lanes_backward
         if not is_explicit and n_dir_lanes < 2:
             continue
@@ -753,7 +877,8 @@ def generate_lane_arrow_decals(
             continue
         _, mat_name = resolved
 
-        eff_setback = min(max(10.0, setback_m), segment_ir.length_m * 0.35)
+        base_setback = min(max(10.0, setback_m), segment_ir.length_m * 0.35)
+        eff_setback = _barrier_setback(is_fwd, base_setback)
         if is_fwd:
             s_tip = segment_ir.length_m - eff_setback
             s_tail = s_tip - arrow_len
@@ -788,7 +913,6 @@ def generate_lane_arrow_decals(
             )
         )
         arrow_w = max(0.9, min(1.8, lane.width_m * 0.55))
-        from ivanovo2beam.roads.build import finalize_decal_nodes_3d
 
         clean_arrow = finalize_decal_nodes_3d(
             arrow_pts,
@@ -799,6 +923,18 @@ def generate_lane_arrow_decals(
         )
         if clean_arrow.shape[0] < 2:
             continue
+        if _stencil_hits_obstacle(
+            clean_arrow,
+            segment_ir,
+            islands=islands,
+            junction_blockers=junction_blockers,
+            carriageway_index=carriageway_index,
+            ignored_ids=ignored_ids,
+            half_width_m=arrow_w * 0.5,
+        ):
+            continue
+        if segment_ir.bridge and clean_arrow.shape[0] < MIN_BRIDGE_NODES:
+            clean_arrow = _ensure_min_nodes_for_bridge(clean_arrow, MIN_BRIDGE_NODES)
         arrows.append(
             _make_marking_decal(
                 level_id,
@@ -829,6 +965,12 @@ def generate_bus_lane_decals(
     parent: str = "road_network",
     s_window_m: tuple[float, float] | None = None,
     spacing_m: float = 55.0,
+    stop_lines: Sequence[StopLineIR] = (),
+    crosswalks: Sequence[PedestrianCrossingIR] = (),
+    islands: Sequence[IslandIR] = (),
+    carriageway_index: CarriagewayIndex | None = None,
+    junction_blockers: Sequence[tuple[float, float, float]] | None = None,
+    ignored_ids: frozenset[int] | set[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Emit GOST ``1.23.1`` Cyrillic ``А`` stencils on dedicated bus lanes."""
     if _is_suppressed_segment(segment_ir):
@@ -838,7 +980,7 @@ def generate_bus_lane_decals(
     if not bus_lanes and not bus_zones:
         return []
 
-    from ivanovo2beam.roads.build import _compute_polyline_normals
+    from ivanovo2beam.roads.build import MIN_BRIDGE_NODES, _compute_polyline_normals, finalize_decal_nodes_3d
 
     pts = _segment_z_points(segment_ir, points_3d=points_3d, z_sampler=z_sampler)
     if pts.shape[0] < 2:
@@ -852,6 +994,20 @@ def generate_bus_lane_decals(
     base_key = parent_key or segment_ir.segment_id
     out: list[dict[str, Any]] = []
 
+    def _s_overlaps_transverse(s_a: float, s_b: float) -> bool:
+        for cw in crosswalks:
+            if cw.segment_id == segment_ir.segment_id:
+                hw = cw.width_m * 0.5 + 1.5
+                if s_b >= cw.s_m - hw and s_a <= cw.s_m + hw:
+                    return True
+        for sl in stop_lines:
+            if sl.segment_id == segment_ir.segment_id:
+                # Stop line near start or end
+                for s_sl in (sl.offset_from_junction_m, segment_ir.length_m - sl.offset_from_junction_m):
+                    if s_b >= s_sl - 1.5 and s_a <= s_sl + 1.5:
+                        return True
+        return False
+
     for lane in bus_lanes:
         is_fwd = lane.direction != LaneDirection.BACKWARD.value
         lane_off = _lane_center_offset(segment_ir, lane)
@@ -861,6 +1017,9 @@ def generate_bus_lane_decals(
         s_cursor = max(win_s0 + 10.0, 10.0)
         seq = 0
         while s_cursor + stencil_len <= win_s1 - 10.0:
+            if _s_overlaps_transverse(s_cursor, s_cursor + stencil_len):
+                s_cursor += spacing_m
+                continue
             sub = slice_polyline_by_arc_length(
                 pts,
                 s_cursor - win_s0,
@@ -868,8 +1027,6 @@ def generate_bus_lane_decals(
                 reverse=(not is_fwd),
             )
             if sub.shape[0] >= 2:
-                from ivanovo2beam.roads.build import finalize_decal_nodes_3d
-
                 sub_normals = _compute_polyline_normals(sub)
                 bus_pts = np.column_stack(
                     (
@@ -885,9 +1042,19 @@ def generate_bus_lane_decals(
                     min_nodes=2,
                     min_arc_len_m=1.0,
                 )
-                if clean_bus.shape[0] < 2:
+                if clean_bus.shape[0] < 2 or _stencil_hits_obstacle(
+                    clean_bus,
+                    segment_ir,
+                    islands=islands,
+                    junction_blockers=junction_blockers,
+                    carriageway_index=carriageway_index,
+                    ignored_ids=ignored_ids,
+                    half_width_m=stencil_w * 0.5,
+                ):
                     s_cursor += spacing_m
                     continue
+                if segment_ir.bridge and clean_bus.shape[0] < MIN_BRIDGE_NODES:
+                    clean_bus = _ensure_min_nodes_for_bridge(clean_bus, MIN_BRIDGE_NODES)
                 out.append(
                     _make_marking_decal(
                         level_id,
@@ -970,6 +1137,8 @@ def generate_stop_line_decal(
     clean_pts = finalize_decal_nodes_3d(pts, min_spacing_m=_MIN_NODE_DIST_M, min_nodes=2, min_arc_len_m=1.0)
     if clean_pts.shape[0] < 2:
         return None
+    if is_bridge and clean_pts.shape[0] < 3:
+        clean_pts = _ensure_min_nodes_for_bridge(clean_pts, 3)
     is_yield = stop_line.gost_code == "1.13"
     material = "m_marking_yield_triangles" if is_yield else "m_marking_stopline"
     bar_width = 0.50 if is_yield else 0.40
@@ -1021,6 +1190,8 @@ def generate_crosswalk_decal(
     clean_pts = finalize_decal_nodes_3d(pts, min_spacing_m=_MIN_NODE_DIST_M, min_nodes=2, min_arc_len_m=1.0)
     if clean_pts.shape[0] < 2:
         return None
+    if is_bridge and clean_pts.shape[0] < 3:
+        clean_pts = _ensure_min_nodes_for_bridge(clean_pts, 3)
 
     raw_tags = crossing.provenance.raw_tags if crossing.provenance else {}
     mark_tag = str(raw_tags.get("crossing:markings", "")).strip().lower()

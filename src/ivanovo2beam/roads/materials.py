@@ -514,44 +514,50 @@ def _draw_arrow_polys(
     h: int,
     kind: str,
 ) -> None:
-    """Draw GOST 1.18 arrow silhouette (p0/tail at top v=0 -> p1/tip at bottom v=1)."""
+    """Draw GOST 1.18 arrow silhouette aligned with BeamNG DecalRoad UV.
+
+    In BeamNG ``DecalRoad``, ``nodes[0] -> nodes[1]`` maps bottom-to-top on
+    the PNG (``y = h`` at ``nodes[0]`` -> ``y = 0`` at ``nodes[1]``), while the
+    lateral U-axis maps left-of-travel to ``x < 0.5 * w`` and right-of-travel
+    to ``x > 0.5 * w``.
+    """
     cx = w * 0.50
     hw_stem = w * 0.085
-    y_bot = h * 0.08
-    y_top = h * 0.92
+    y_tail = h * 0.92
+    y_tip = h * 0.08
 
-    # Base vertical stem (needed for straight, straight_left, straight_right, or split stem)
+    # Base vertical stem (tail at bottom y=0.92*h -> head at top y=0.08*h)
     if "straight" in kind:
-        draw_m.rectangle([cx - hw_stem, y_bot, cx + hw_stem, h * 0.72], fill=255)
+        draw_m.rectangle([cx - hw_stem, h * 0.28, cx + hw_stem, y_tail], fill=255)
         draw_m.polygon(
             [
-                (cx - w * 0.24, h * 0.68),
-                (cx + w * 0.24, h * 0.68),
-                (cx, y_top),
+                (cx - w * 0.24, h * 0.32),
+                (cx + w * 0.24, h * 0.32),
+                (cx, y_tip),
             ],
             fill=255,
         )
     else:
-        draw_m.rectangle([cx - hw_stem, y_bot, cx + hw_stem, h * 0.56], fill=255)
+        draw_m.rectangle([cx - hw_stem, h * 0.44, cx + hw_stem, y_tail], fill=255)
 
     for side in ("left", "right"):
         if side not in kind:
             continue
         sgn = -1.0 if side == "left" else 1.0
-        # Curved/angled turn branch branching from lower stem outward toward u=0 (left) or u=1 (right)
+        # Turn branch curving forward (upward toward y=0) & outward toward x=0 (left) or x=w (right)
         tip_x = cx + sgn * w * 0.42
-        tip_y = h * 0.66 if "straight" in kind else h * 0.76
+        tip_y = h * 0.34 if "straight" in kind else h * 0.24
         neck_x = cx + sgn * w * 0.23
-        neck_y = h * 0.54 if "straight" in kind else h * 0.62
-        stem_y0 = h * 0.34 if "straight" in kind else h * 0.38
-        stem_y1 = h * 0.50 if "straight" in kind else h * 0.56
+        neck_y = h * 0.46 if "straight" in kind else h * 0.38
+        stem_y0 = h * 0.66 if "straight" in kind else h * 0.62
+        stem_y1 = h * 0.50 if "straight" in kind else h * 0.44
         # Branch arm
         draw_m.polygon(
             [
                 (cx, stem_y0),
                 (cx, stem_y1),
-                (neck_x, neck_y + h * 0.05),
                 (neck_x, neck_y - h * 0.05),
+                (neck_x, neck_y + h * 0.05),
             ],
             fill=255,
         )
@@ -560,8 +566,8 @@ def _draw_arrow_polys(
         head_back_x = neck_x - sgn * w * 0.02
         draw_m.polygon(
             [
-                (head_back_x + perp_x, tip_y + h * 0.10),
-                (head_back_x + perp_x, tip_y - h * 0.14),
+                (head_back_x + perp_x, tip_y - h * 0.10),
+                (head_back_x + perp_x, tip_y + h * 0.14),
                 (tip_x, tip_y),
             ],
             fill=255,
@@ -644,26 +650,27 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
         w, h = 128, 256
         rgb_img, mask_img, _, dm = _new_canvas(w, h)
         sw, sh = w * 2, h * 2
-        # Bold Cyrillic 'А' (feet at v=0.12 near driver, apex at v=0.88 ahead)
+        # Bold Cyrillic 'А' upright for approaching driver:
+        # BeamNG maps nodes[0] (near driver) -> bottom (y=0.88*sh), nodes[1] (ahead) -> top (y=0.12*sh)
         dm.polygon(
             [
-                (int(sw * 0.18), int(sh * 0.12)),
-                (int(sw * 0.34), int(sh * 0.12)),
-                (int(sw * 0.56), int(sh * 0.88)),
-                (int(sw * 0.44), int(sh * 0.88)),
+                (int(sw * 0.18), int(sh * 0.88)),
+                (int(sw * 0.34), int(sh * 0.88)),
+                (int(sw * 0.56), int(sh * 0.12)),
+                (int(sw * 0.44), int(sh * 0.12)),
             ],
             fill=255,
         )
         dm.polygon(
             [
-                (int(sw * 0.66), int(sh * 0.12)),
-                (int(sw * 0.82), int(sh * 0.12)),
-                (int(sw * 0.56), int(sh * 0.88)),
-                (int(sw * 0.44), int(sh * 0.88)),
+                (int(sw * 0.66), int(sh * 0.88)),
+                (int(sw * 0.82), int(sh * 0.88)),
+                (int(sw * 0.56), int(sh * 0.12)),
+                (int(sw * 0.44), int(sh * 0.12)),
             ],
             fill=255,
         )
-        dm.rectangle([int(sw * 0.28), int(sh * 0.36), int(sw * 0.72), int(sh * 0.48)], fill=255)
+        dm.rectangle([int(sw * 0.28), int(sh * 0.52), int(sw * 0.72), int(sh * 0.64)], fill=255)
     elif tex_stem.startswith("t_gost_1_18_"):
         w, h = 128, 512
         rgb_img, mask_img, _, dm = _new_canvas(w, h)

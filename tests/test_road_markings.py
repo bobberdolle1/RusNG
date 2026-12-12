@@ -964,3 +964,215 @@ class TestTransverseAndJunctionMarkings:
             for n in m["nodes"]:
                 assert math.hypot(n[0] - 100.0, n[1] - 100.0) >= 6.0 - 0.1
 
+
+class TestRegressionArrowOrientationAndJunctionConsistency:
+    def test_arrow_bus_and_yield_png_beamng_uv_orientation(self, tmp_path) -> None:
+        write_gost_marking_textures(tmp_path)
+        tex_dir = tmp_path / "art" / "road"
+
+        # BeamNG DecalRoad maps nodes[0] -> bottom (y=h) and nodes[1] -> top (y=0).
+        # 1.18 straight arrow: arrowhead must be in TOP half (y < h/2) and stem tail in BOTTOM half.
+        straight_o = np.asarray(Image.open(tex_dir / "t_gost_1_18_straight_o.png"))
+        sh, sw = straight_o.shape
+        head_band_width = (straight_o[int(sh * 0.28)] > 100).sum()
+        tail_band_width = (straight_o[int(sh * 0.78)] > 100).sum()
+        assert head_band_width > tail_band_width * 2
+        assert straight_o[int(sh * 0.12), sw // 2] > 150  # tip near top
+        assert straight_o[int(sh * 0.85), sw // 2] > 150  # tail near bottom
+
+        # 1.18 left/right & straight_left/straight_right: branch in TOP half, left at x<w/2, right at x>w/2
+        for stem, side_is_left in (
+            ("t_gost_1_18_left_o.png", True),
+            ("t_gost_1_18_right_o.png", False),
+            ("t_gost_1_18_straight_left_o.png", True),
+            ("t_gost_1_18_straight_right_o.png", False),
+        ):
+            arr = np.asarray(Image.open(tex_dir / stem))
+            h, w = arr.shape
+            top_half = arr[: h // 2, :]
+            bot_half = arr[h // 2 :, :]
+            # Turn branch extends laterally into outer third in top half, NOT in bottom stem half
+            if side_is_left:
+                assert top_half[:, : w // 3].sum() > bot_half[:, : w // 3].sum() + 5000
+                assert top_half[:, : w // 3].sum() > top_half[:, (2 * w) // 3 :].sum()
+            else:
+                assert top_half[:, (2 * w) // 3 :].sum() > bot_half[:, (2 * w) // 3 :].sum() + 5000
+                assert top_half[:, (2 * w) // 3 :].sum() > top_half[:, : w // 3].sum()
+
+        # 1.23.1 Cyrillic 'А': upright (two separated feet at bottom, single narrow apex at top)
+        bus_a = np.asarray(Image.open(tex_dir / "t_gost_1_23_1_bus_a_o.png"))
+        bh, bw = bus_a.shape
+        assert bus_a[int(bh * 0.16), bw // 2] > 150
+        assert bus_a[int(bh * 0.84), int(bw * 0.26)] > 150
+        assert bus_a[int(bh * 0.84), int(bw * 0.74)] > 150
+        assert bus_a[int(bh * 0.84), bw // 2] < 10
+
+        # 1.13 yield triangles: bases at u=1 (x -> w, junction side), tips at u=0 (x -> 0, approaching driver)
+        yld = np.asarray(Image.open(tex_dir / "t_gost_1_13_yield_o.png"))
+        yh, yw = yld.shape
+        assert (yld[:, int(yw * 0.90)] > 100).sum() > (yld[:, int(yw * 0.12)] > 100).sum() * 3
+
+    def test_oneway_negative_one_and_twoway_backward_lane_alignment_and_stopline(self) -> None:
+        proj = SimpleNamespace(
+            geo_to_world=lambda lon, lat: ((lon - 41.0) / 1e-5, (lat - 57.0) / 1e-5),
+            geo_to_world_array=lambda lon, lat: ((np.asarray(lon) - 41.0) / 1e-5, (np.asarray(lat) - 57.0) / 1e-5),
+        )
+        # Way 1: oneway=-1 digitized East->West [(100,0)->(0,0)], so traffic flows West->East [(0,0)->(100,0)]
+        # Way 2: two-way asymmetric (2 forward + 1 backward) approaching junction at (100, 0)
+        # Cross street: North-South through (100, 0)
+        def _ll(x: float, y: float) -> tuple[float, float]:
+            return (41.0 + x * 1e-5, 57.0 + y * 1e-5)
+
+        osm = OsmData(
+            nodes={
+                1: _ll(0.0, 0.0),
+                2: _ll(100.0, 0.0),
+                3: _ll(100.0, 100.0),
+                4: _ll(100.0, -100.0),
+                5: _ll(200.0, 0.0),
+            },
+            ways=[
+                OsmWay(
+                    id=901,
+                    nodes=(2, 1),  # digitized against travel!
+                    tags={
+                        "highway": "primary",
+                        "oneway": "-1",
+                        "lanes:backward": "2",
+                        "turn:lanes:backward": "left|through",
+                        "surface": "asphalt",
+                    },
+                ),
+                OsmWay(
+                    id=902,
+                    nodes=(2, 5),
+                    tags={
+                        "highway": "primary",
+                        "lanes": "3",
+                        "lanes:forward": "1",
+                        "lanes:backward": "2",
+                        "turn:lanes:backward": "left|right",
+                        "surface": "asphalt",
+                    },
+                ),
+                OsmWay(id=903, nodes=(4, 2, 3), tags={"highway": "secondary", "lanes": "2", "surface": "asphalt"}),
+            ],
+            relations=[],
+            node_tags={2: {"highway": "traffic_signals"}},
+        )
+        ir = build_road_network_ir(osm, proj)
+
+        # Verify oneway=-1 reversed node order and applied turn:lanes:backward
+        s_oneway = ir.get_segment("way901")
+        assert s_oneway is not None
+        assert s_oneway.oneway is True
+        assert s_oneway.lanes_forward == 2
+        assert s_oneway.points_xy[0, 0] == pytest.approx(0.0, abs=0.1)
+        assert s_oneway.points_xy[-1, 0] == pytest.approx(100.0, abs=0.1)
+        assert s_oneway.lanes[0].turn_allowances == ("left",)
+        assert s_oneway.lanes[1].turn_allowances == ("through",)
+
+        arr_ow = generate_lane_arrow_decals(s_oneway, "lvl", has_start_junction=False, has_end_junction=True)
+        assert len(arr_ow) == 2
+        for a in arr_ow:
+            # Travel is +X: nodes[0] (tail) < nodes[-1] (tip)
+            assert a["nodes"][-1][0] > a["nodes"][0][0]
+        # Left lane sits at y > 0, right lane sits at y < 0
+        by_n = {a["name"]: a for a in arr_ow}
+        assert by_n["way901_arrow_l0"]["nodes"][0][1] > 0.0
+        assert by_n["way901_arrow_l1"]["nodes"][0][1] < 0.0
+
+        # Verify two-way backward lanes on way902 point -X toward junction (100,0) and sit on y > center_offset
+        s_twoway = ir.get_segment("way902")
+        assert s_twoway is not None
+        center_off_902 = s_twoway.half_width_m - s_twoway.lanes_backward * (s_twoway.width_m / 3.0)
+        arr_tw = generate_lane_arrow_decals(s_twoway, "lvl", has_start_junction=True, has_end_junction=False)
+        assert len(arr_tw) == 2
+        for a in arr_tw:
+            assert a["nodes"][-1][0] < a["nodes"][0][0]
+            assert a["nodes"][0][1] > center_off_902
+
+        # Verify stop lines on two-way road way902 are centered on the approaching backward half (y > 0),
+        # NOT straddling the centerline at y = 0
+        junc = ir.get_junction(2)
+        assert junc is not None
+        sl_902 = next(sl for sl in junc.stop_lines if sl.segment_id == "way902")
+        assert sl_902.xy[1] > 1.0
+
+    def test_t_junction_reconciles_inferred_arrows_and_avoids_crosswalks_and_islands(self) -> None:
+        proj = SimpleNamespace(
+            geo_to_world=lambda lon, lat: ((lon - 41.0) / 1e-5, (lat - 57.0) / 1e-5),
+            geo_to_world_array=lambda lon, lat: ((np.asarray(lon) - 41.0) / 1e-5, (np.asarray(lat) - 57.0) / 1e-5),
+        )
+
+        def _ll(x: float, y: float) -> tuple[float, float]:
+            return (41.0 + x * 1e-5, 57.0 + y * 1e-5)
+
+        # 4-lane road (way910) dead-ending at a T-junction (node 20) into cross street (way911):
+        # only left & right turns exist (NO straight exit!).
+        osm = OsmData(
+            nodes={
+                10: _ll(0.0, 0.0),
+                20: _ll(100.0, 0.0),
+                30: _ll(100.0, 100.0),
+                40: _ll(100.0, -100.0),
+                50: _ll(85.0, 0.0),
+            },
+            ways=[
+                OsmWay(id=910, nodes=(10, 20), tags={"highway": "primary", "lanes": "4", "surface": "asphalt"}),
+                OsmWay(id=911, nodes=(40, 20, 30), tags={"highway": "primary", "lanes": "2", "surface": "asphalt"}),
+            ],
+            relations=[],
+            node_tags={
+                20: {"highway": "traffic_signals"},
+                50: {"highway": "crossing", "crossing": "traffic_signals"},
+            },
+        )
+        ir = build_road_network_ir(osm, proj)
+        seg = ir.get_segment("way910")
+        assert seg is not None
+        # Inferred forward lanes at T-junction must NOT promise 'through' (straight)!
+        assert seg.lanes[0].turn_allowances == ("left",)
+        assert seg.lanes[1].turn_allowances == ("right",)
+
+        # Stop line must sit upstream of the crosswalk at s=85 (dist_cw=15 -> offset >= 18.5)
+        junc = ir.get_junction(20)
+        assert junc is not None
+        sl = next(s for s in junc.stop_lines if s.segment_id == "way910")
+        assert sl.offset_from_junction_m >= 18.0
+
+        # Arrows must be pushed upstream behind stop line & crosswalk, and suppressed if hitting an island
+        cw_list = [cw for cw in ir.crosswalks if cw.segment_id == "way910"]
+        arrows = generate_lane_arrow_decals(
+            seg,
+            "lvl",
+            has_start_junction=False,
+            has_end_junction=True,
+            stop_lines=junc.stop_lines,
+            crosswalks=cw_list,
+        )
+        assert len(arrows) == 2
+        for a in arrows:
+            # Tip x must be upstream (< 80.0 m) of both crosswalk (85 m) and stop line (~81.5 m)
+            assert a["nodes"][-1][0] <= 80.0
+
+        # If a channelizing island covers the arrow zone, arrow is suppressed instead of crossing island
+        blocking_island = IslandIR(
+            island_id="isl_block",
+            polygon_xy=((70.0, -8.0), (82.0, -8.0), (82.0, 8.0), (70.0, 8.0)),
+            kind="splitter",
+            gost_code="1.16.2",
+            provenance=_prov(),
+        )
+        arrows_with_isl = generate_lane_arrow_decals(
+            seg,
+            "lvl",
+            has_start_junction=False,
+            has_end_junction=True,
+            stop_lines=junc.stop_lines,
+            crosswalks=cw_list,
+            islands=(blocking_island,),
+        )
+        assert arrows_with_isl == []
+
+

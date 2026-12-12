@@ -30,7 +30,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -2238,6 +2238,8 @@ def _lane_allows_turn(lane: LaneSpec, turn_kind: str) -> bool:
         return True
     if turn_kind in lane.turn_allowances:
         return True
+    if turn_kind == "straight" and "through" in lane.turn_allowances:
+        return True
     if turn_kind == "slight_left" and "left" in lane.turn_allowances:
         return True
     if turn_kind == "slight_right" and "right" in lane.turn_allowances:
@@ -2245,6 +2247,79 @@ def _lane_allows_turn(lane: LaneSpec, turn_kind: str) -> bool:
     if turn_kind == "u_turn" and ("reverse" in lane.turn_allowances or "left" in lane.turn_allowances):
         return True
     return False
+
+
+_TURN_KIND_TO_CANONICAL: dict[str, str] = {
+    "straight": "through",
+    "left": "left",
+    "slight_left": "left",
+    "right": "right",
+    "slight_right": "right",
+}
+
+
+def _reconcile_dir_lanes_for_maneuvers(
+    lanes: Sequence[LaneSpec],
+    *,
+    direction: str,
+    avail_dirs: set[str],
+    junction_id: str,
+    osm_way_id: int,
+) -> tuple[list[LaneSpec], bool]:
+    """Constrain inferred lane ``turn_allowances`` to maneuvers allowed at ``junction_id``.
+
+    Explicit OSM ``turn:lanes*`` and ``MANUAL_OVERRIDE`` lanes are never altered.
+    """
+    dir_indices = [idx for idx, ln in enumerate(lanes) if ln.direction == direction]
+    if not dir_indices:
+        return list(lanes), False
+
+    n_dir = len(dir_indices)
+    out = list(lanes)
+    changed = False
+    reason = f"Reconciled with junction {junction_id} allowed maneuvers {sorted(avail_dirs)}"
+    new_prov = RuleProvenance("pdd_rf", ConfidenceLevel.INFERRED, reason, osm_way_id)
+
+    for rank, idx in enumerate(dir_indices):
+        ln = out[idx]
+        if ln.turn_provenance is not None and ln.turn_provenance.confidence != ConfidenceLevel.INFERRED:
+            continue
+        if not avail_dirs:
+            new_allow: tuple[str, ...] = ()
+        elif n_dir == 1:
+            new_allow = tuple(d for d in ("left", "through", "right") if d in avail_dirs)
+        elif avail_dirs == {"left", "through", "right"}:
+            if rank == 0:
+                new_allow = ("left", "through")
+            elif rank == n_dir - 1:
+                new_allow = ("through", "right")
+            else:
+                new_allow = ("through",)
+        elif avail_dirs == {"through"}:
+            new_allow = ("through",)
+        elif avail_dirs == {"left"}:
+            new_allow = ("left",)
+        elif avail_dirs == {"right"}:
+            new_allow = ("right",)
+        elif avail_dirs == {"left", "through"}:
+            new_allow = ("left", "through") if rank == 0 else ("through",)
+        elif avail_dirs == {"through", "right"}:
+            new_allow = ("through", "right") if rank == n_dir - 1 else ("through",)
+        elif avail_dirs == {"left", "right"}:
+            if rank == 0:
+                new_allow = ("left",)
+            elif rank == n_dir - 1:
+                new_allow = ("right",)
+            else:
+                new_allow = ("left",) if rank * 2 < n_dir else ("right",)
+        else:  # pragma: no cover - defensive
+            new_allow = tuple(d for d in ("left", "through", "right") if d in avail_dirs)
+
+        if new_allow != ln.turn_allowances:
+            out[idx] = replace(ln, turn_allowances=new_allow, turn_provenance=new_prov)
+            changed = True
+
+    return out, changed
 
 
 def _segments_cross_2d(
@@ -2584,9 +2659,20 @@ def build_road_network_ir(
         override = override_set.for_segment(seg_id, way.id)
         prov: dict[str, RuleProvenance] = {}
 
-        # Surface & paved
+        # Surface & paved (respect coherent street surface from Road hint when harmonized)
         raw_surface = tags.get("surface")
-        if raw_surface:
+        hint = road_hint_by_id.get(way.id)
+        if hint is not None and hint.surface_provenance in {"coherent_inferred", "coherent_smoothed"} and hint.surface:
+            surface = hint.surface.strip().lower()
+            paved = surface not in _UNPAVED_SURFACES and highway not in {"track", "path"}
+            prov["surface"] = RuleProvenance(
+                "surface_coherence",
+                ConfidenceLevel.INFERRED,
+                f"Coherent street surface={surface} ({hint.surface_provenance})",
+                way.id,
+                {"surface": raw_surface} if raw_surface else {},
+            )
+        elif raw_surface:
             surface = raw_surface.strip().lower()
             paved = surface not in _UNPAVED_SURFACES
             prov["surface"] = RuleProvenance("osm_tag", ConfidenceLevel.EXPLICIT, f"surface={surface}", way.id, {"surface": raw_surface})
@@ -2680,14 +2766,16 @@ def build_road_network_ir(
             lanes_bwd = 0 if oneway else (override.lanes_backward if override.lanes_backward is not None else 1)
             prov["lanes"] = RuleProvenance("manual_override", ConfidenceLevel.MANUAL_OVERRIDE, override.reason, way.id)
         elif oneway:
-            if raw_lf is not None:
-                lanes_fwd = raw_lf
-                prov["lanes"] = RuleProvenance("osm_tag", ConfidenceLevel.EXPLICIT, f"lanes:forward={raw_lf}", way.id, {"lanes:forward": tags["lanes:forward"]})
+            oneway_lf = (raw_lb if raw_lb is not None else raw_lf) if oneway_raw == "-1" else raw_lf
+            oneway_turn = (turn_bwd if turn_bwd is not None else (turn_fwd or turn_all)) if oneway_raw == "-1" else (turn_fwd or turn_all)
+            if oneway_lf is not None:
+                lanes_fwd = oneway_lf
+                prov["lanes"] = RuleProvenance("osm_tag", ConfidenceLevel.EXPLICIT, f"oneway lanes_forward={oneway_lf}", way.id)
             elif raw_lanes is not None:
                 lanes_fwd = raw_lanes
                 prov["lanes"] = RuleProvenance("osm_tag", ConfidenceLevel.EXPLICIT, f"oneway lanes={raw_lanes}", way.id, {"lanes": tags["lanes"]})
-            elif turn_fwd is not None or turn_all is not None:
-                lanes_fwd = len(turn_fwd or turn_all or ())
+            elif oneway_turn is not None:
+                lanes_fwd = len(oneway_turn)
                 prov["lanes"] = RuleProvenance("osm_tag", ConfidenceLevel.INFERRED, "Inferred oneway lane count from turn:lanes", way.id)
             else:
                 lanes_fwd = 1 if (highway.endswith("_link") or roundabout or highway in {"service", "residential", "track"}) else max(1, spec.lanes // 2)
@@ -2850,9 +2938,14 @@ def build_road_network_ir(
             )
         else:
             # Forward lanes (leftmost=0 -> rightmost=lanes_fwd-1)
-            fwd_turns_src = turn_fwd if turn_fwd is not None else (turn_all if oneway else None)
-            fwd_chg_src = chg_fwd if chg_fwd is not None else (chg_all if oneway else None)
-            fwd_bus_src = bus_fwd if bus_fwd is not None else (bus_all if oneway else None)
+            if oneway and oneway_raw == "-1":
+                fwd_turns_src = turn_bwd if turn_bwd is not None else (turn_fwd if turn_fwd is not None else turn_all)
+                fwd_chg_src = chg_bwd if chg_bwd is not None else (chg_fwd if chg_fwd is not None else chg_all)
+                fwd_bus_src = bus_bwd if bus_bwd is not None else (bus_fwd if bus_fwd is not None else bus_all)
+            else:
+                fwd_turns_src = turn_fwd if turn_fwd is not None else (turn_all if oneway else None)
+                fwd_chg_src = chg_fwd if chg_fwd is not None else (chg_all if oneway else None)
+                fwd_bus_src = bus_fwd if bus_fwd is not None else (bus_all if oneway else None)
             for li in range(lanes_fwd):
                 if fwd_turns_src is not None and li < len(fwd_turns_src) and fwd_turns_src[li]:
                     t_allow = fwd_turns_src[li]
@@ -3405,14 +3498,42 @@ def build_road_network_ir(
                 ctrl = ControlType.MAIN.value
                 c_prov = RuleProvenance("road_priority", ConfidenceLevel.INFERRED, f"Main priority rank {seg.priority_rank}", nid)
 
+            near_cws: list[tuple[float, PedestrianCrossingIR]] = []
+            for cw in crosswalk_by_seg_idx.get(seg.segment_id, ()):
+                dist_cw = cw.s_m if not at_end else (seg.length_m - cw.s_m)
+                if dist_cw <= 25.0:
+                    near_cws.append((dist_cw, cw))
+                    if cw.crossing_id not in junc_cw_ids:
+                        junc_cw_ids.append(cw.crossing_id)
+
             stop_offset = None
             if lanes_in > 0 and (
                 (ctrl in {ControlType.SIGNAL.value, ControlType.STOP.value, ControlType.YIELD.value} and len(arms) >= 3)
                 or (is_sig and len(arms) >= 2)
             ):
                 stop_offset = min(max(4.0, max(s.half_width_m for s, _ in arms) + 2.0), seg.length_m * 0.4)
+                for dist_cw, cw in near_cws:
+                    cw_clear = dist_cw + cw.width_m * 0.5 + 1.5
+                    if stop_offset < cw_clear:
+                        stop_offset = min(cw_clear, seg.length_m * 0.65)
                 sx = float(p0[0]) + ux * stop_offset
                 sy = float(p0[1]) + uy * stop_offset
+                if seg.oneway or (seg.lanes_forward == 1 and seg.lanes_backward == 0):
+                    sl_width = seg.width_m
+                else:
+                    total_l = max(1, seg.lanes_forward + seg.lanes_backward)
+                    lane_w = seg.width_m / float(total_l)
+                    center_off = seg.half_width_m - seg.lanes_backward * lane_w
+                    if at_end:
+                        lat_mid = center_off - 0.5 * seg.lanes_forward * lane_w
+                        sl_width = seg.lanes_forward * lane_w
+                        fwd_nx, fwd_ny = uy, -ux
+                    else:
+                        lat_mid = center_off + 0.5 * seg.lanes_backward * lane_w
+                        sl_width = seg.lanes_backward * lane_w
+                        fwd_nx, fwd_ny = -uy, ux
+                    sx += lat_mid * fwd_nx
+                    sy += lat_mid * fwd_ny
                 gost_sl = "1.13" if ctrl == ControlType.YIELD.value else "1.12"
                 stop_lines.append(
                     StopLineIR(
@@ -3420,17 +3541,12 @@ def build_road_network_ir(
                         segment_id=seg.segment_id,
                         xy=(sx, sy),
                         heading_xy=(-ux, -uy),
-                        width_m=seg.half_width_m if not seg.oneway else seg.width_m,
+                        width_m=sl_width,
                         gost_code=gost_sl,
                         offset_from_junction_m=stop_offset,
                         provenance=c_prov,
                     )
                 )
-
-            for cw in crosswalk_by_seg_idx.get(seg.segment_id, ()):
-                dist_cw = cw.s_m if not at_end else (seg.length_m - cw.s_m)
-                if dist_cw <= 25.0 and cw.crossing_id not in junc_cw_ids:
-                    junc_cw_ids.append(cw.crossing_id)
 
             approaches.append(
                 JunctionApproachIR(
@@ -3702,6 +3818,56 @@ def build_road_network_ir(
                 provenance=RuleProvenance("topology", ConfidenceLevel.INFERRED, f"Junction kind={jkind} ({len(approaches)} arms)", nid),
             )
         )
+
+    # 8b. Reconcile inferred lane turn_allowances against actual allowed junction maneuvers
+    for j_idx, junc in enumerate(junctions):
+        if junc.kind == JunctionKind.ROUNDABOUT.value or not junc.maneuvers:
+            continue
+        any_seg_changed = False
+        for app in junc.approaches:
+            if app.lanes_in <= 0:
+                continue
+            seg = seg_by_id.get(app.segment_id)
+            if seg is None:
+                continue
+            target_dir = LaneDirection.FORWARD.value if app.at_end else LaneDirection.BACKWARD.value
+            avail_dirs = {
+                _TURN_KIND_TO_CANONICAL[m.turn_kind]
+                for m in junc.maneuvers
+                if m.from_segment_id == app.segment_id and m.allowed and m.turn_kind in _TURN_KIND_TO_CANONICAL
+            }
+            new_lanes, changed = _reconcile_dir_lanes_for_maneuvers(
+                seg.lanes,
+                direction=target_dir,
+                avail_dirs=avail_dirs,
+                junction_id=junc.junction_id,
+                osm_way_id=seg.osm_way_id,
+            )
+            if changed:
+                updated_seg = replace(seg, lanes=tuple(new_lanes))
+                seg_by_id[seg.segment_id] = updated_seg
+                any_seg_changed = True
+        if any_seg_changed:
+            updated_mans: list[ManeuverIR] = []
+            app_by_seg_j = {a.segment_id: a for a in junc.approaches}
+            for m in junc.maneuvers:
+                seg_in = seg_by_id.get(m.from_segment_id)
+                app_in = app_by_seg_j.get(m.from_segment_id)
+                if seg_in is not None and app_in is not None:
+                    dir_in = LaneDirection.FORWARD.value if app_in.at_end else LaneDirection.BACKWARD.value
+                    cand_in = [
+                        ln for ln in seg_in.lanes
+                        if ln.direction in {dir_in, LaneDirection.BIDIRECTIONAL.value}
+                    ]
+                    matched_in = tuple(ln.index for ln in cand_in if _lane_allows_turn(ln, m.turn_kind))
+                    if not matched_in and cand_in and m.allowed:
+                        matched_in = (cand_in[0].index,)
+                    updated_mans.append(replace(m, from_lanes=matched_in))
+                else:
+                    updated_mans.append(m)
+            junctions[j_idx] = replace(junc, maneuvers=tuple(updated_mans))
+
+    segments = [seg_by_id[s.segment_id] for s in segments]
 
     # 9. Build P7 UrbanExportIR & populate SpatialReservationIndex
     res_index = SpatialReservationIndex(cell_size_m=16.0)

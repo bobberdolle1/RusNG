@@ -1765,6 +1765,79 @@ class TestGoldenSectorRoadOverhaul:
         assert "outside bridge deck footprint" in decal_check.detail
 
 
+class TestStreetSurfaceSpatialCoherence:
+    def test_missing_surface_tag_on_named_dirt_street_inherits_neighbor_surface(self, projection) -> None:
+        # Mirrors 2-ya Sosnevskaya: dirt -> missing surface -> dirt -> missing surface
+        osm = make_osm(
+            projection,
+            [
+                ([(0.0, 0.0), (150.0, 0.0)], {"highway": "residential", "name": "2-я Сосневская улица", "surface": "dirt"}, 1),
+                ([(150.0, 0.0), (240.0, 0.0)], {"highway": "residential", "name": "2-я Сосневская улица"}, 2),
+                ([(240.0, 0.0), (380.0, 0.0)], {"highway": "residential", "name": "2-я Сосневская улица", "surface": "dirt"}, 3),
+                ([(380.0, 0.0), (480.0, 0.0)], {"highway": "residential", "name": "2-я Сосневская улица"}, 4),
+            ],
+        )
+        roads = {r.osm_id: r for r in extract_roads(osm, projection, RoadSettings(), smooth_corners=False)}
+        assert [roads[i].surface for i in (1, 2, 3, 4)] == ["dirt", "dirt", "dirt", "dirt"]
+        assert roads[1].surface_provenance == "osm_tag"
+        assert roads[2].surface_provenance == "coherent_inferred"
+        assert roads[4].surface_provenance == "coherent_inferred"
+        assert roads[2].decal_material == "m_dirt_road"
+
+    def test_short_isolated_flip_is_smoothed_while_genuine_transitions_are_preserved(self, projection) -> None:
+        # 1) Short 50 m ground flip bracketed by 200 m asphalt on both sides -> smoothed
+        # 2) Bridge with concrete deck on same named street -> preserved
+        # 3) Sustained 200 m gravel tail at edge of town -> preserved
+        # 4) Rural track branching off -> preserved
+        osm = make_osm(
+            projection,
+            [
+                ([(0.0, 0.0), (200.0, 0.0)], {"highway": "residential", "name": "ул. Межевая", "surface": "asphalt"}, 10),
+                ([(200.0, 0.0), (250.0, 0.0)], {"highway": "residential", "name": "ул. Межевая", "surface": "ground"}, 11),
+                ([(250.0, 0.0), (450.0, 0.0)], {"highway": "residential", "name": "ул. Межевая", "surface": "asphalt"}, 12),
+                ([(450.0, 0.0), (500.0, 0.0)], {"highway": "residential", "name": "ул. Межевая", "surface": "concrete", "bridge": "yes"}, 13),
+                ([(500.0, 0.0), (700.0, 0.0)], {"highway": "residential", "name": "ул. Межевая", "surface": "asphalt"}, 14),
+                ([(700.0, 0.0), (920.0, 0.0)], {"highway": "residential", "name": "ул. Межевая", "surface": "gravel"}, 15),
+                ([(920.0, 0.0), (1050.0, 0.0)], {"highway": "track", "name": "ул. Межевая", "surface": "dirt"}, 16),
+            ],
+        )
+        roads = {r.osm_id: r for r in extract_roads(osm, projection, RoadSettings(), smooth_corners=False)}
+        assert roads[11].surface == "asphalt"
+        assert roads[11].surface_provenance == "coherent_smoothed"
+        assert roads[13].surface == "concrete"  # bridge preserved
+        assert roads[13].surface_provenance == "osm_tag"
+        assert roads[15].surface == "gravel"  # sustained end transition preserved
+        assert roads[15].surface_provenance == "osm_tag"
+        assert roads[16].surface == "dirt"  # track preserved
+
+    def test_differing_per_class_fallbacks_harmonize_and_secondary_not_downgraded(self, projection) -> None:
+        settings = RoadSettings.from_config({
+            "classes": {
+                "tertiary": {"surface": "asphalt"},
+                "residential": {"surface": "gravel"},
+            }
+        })
+        osm = make_osm(
+            projection,
+            [
+                # Untagged named street spanning tertiary (300 m) + residential (80 m) -> unified to asphalt
+                ([(0.0, 0.0), (300.0, 0.0)], {"highway": "tertiary", "name": "ул. Единая"}, 20),
+                ([(300.0, 0.0), (380.0, 0.0)], {"highway": "residential", "name": "ул. Единая"}, 21),
+                # Short secondary crossing residential dirt road sharing name must NOT turn to dirt
+                ([(0.0, 200.0), (150.0, 200.0)], {"highway": "residential", "name": "1-й Переулок", "surface": "dirt"}, 30),
+                ([(150.0, 200.0), (165.0, 200.0)], {"highway": "secondary", "name": "1-й Переулок", "surface": "asphalt"}, 31),
+                ([(165.0, 200.0), (315.0, 200.0)], {"highway": "residential", "name": "1-й Переулок", "surface": "dirt"}, 32),
+            ],
+        )
+        roads = {r.osm_id: r for r in extract_roads(osm, projection, settings, smooth_corners=False)}
+        assert roads[20].surface == "asphalt"
+        assert roads[21].surface == "asphalt"
+        assert roads[21].surface_provenance == "coherent_inferred"
+        assert roads[31].surface == "asphalt"
+        assert roads[31].surface_provenance == "osm_tag"
+
+
+
 
 
 

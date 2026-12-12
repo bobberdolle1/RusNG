@@ -137,6 +137,9 @@ class Road:
         decal_material: BeamNG decal material name.
         access: Access restrictions (e.g. "private", "no").
         service: Service road classification (e.g. "driveway", "parking_aisle").
+        surface_provenance: Provenance of ``surface`` (``"osm_tag"``,
+            ``"road_class_default"``, ``"coherent_inferred"``, or
+            ``"coherent_smoothed"``).
     """
 
     osm_id: int
@@ -157,6 +160,7 @@ class Road:
     decal_material: str
     access: str = ""
     service: str = ""
+    surface_provenance: str = "osm_tag"
 
     @property
     def half_width_m(self) -> float:
@@ -662,6 +666,222 @@ def round_road_corners(
     return out
 
 
+def _is_surface_harmonizable(road: Road) -> bool:
+    """Return True when a road belongs to named street surface coherence."""
+    if not road.drivable or road.bridge or road.tunnel:
+        return False
+    if road.highway in {"track", "path", "service"}:
+        return False
+    if road.service in {"driveway", "parking_aisle", "alley"}:
+        return False
+    return bool(road.name.strip()) and road.points.shape[0] >= 2
+
+
+def harmonize_street_surfaces(
+    roads: Sequence[Road],
+    *,
+    max_isolated_flip_m: float = 80.0,
+) -> list[Road]:
+    """Eliminate unmotivated mid-street surface jumps along continuous named streets.
+
+    1. Propagates explicit OSM ``surface`` tags onto connected untagged segments
+       sharing the same street ``name`` (or unifies all-untagged components across
+       differing per-class fallbacks) with ``surface_provenance="coherent_inferred"``.
+    2. Smooths short isolated tag flips (``<= max_isolated_flip_m``) that are
+       bracketed on both ends along the same named street by a single dominant
+       surface with ``surface_provenance="coherent_smoothed"``.
+
+    Bridges, tunnels, tracks, paths, service driveways, and genuine sustained or
+    end-of-street surface transitions are preserved unchanged.
+    """
+    if len(roads) < 2:
+        return list(roads)
+
+    out = list(roads)
+    by_name: dict[str, list[int]] = {}
+    for idx, road in enumerate(out):
+        if _is_surface_harmonizable(road):
+            by_name.setdefault(road.name.strip().lower(), []).append(idx)
+
+    def _mat_sig(r: Road) -> tuple[str, str]:
+        return (r.decal_material, r.material_key)
+
+    def _with_surface(r: Road, surface: str, provenance: str) -> Road:
+        return replace(
+            r,
+            surface=surface,
+            material_key=surface_to_material_key(surface, r.highway),
+            decal_material=decal_material_for(r.highway, surface),
+            surface_provenance=provenance,
+        )
+
+    for indices in by_name.values():
+        if len(indices) < 2:
+            continue
+
+        # Map endpoint keys within this named street to connected road indices
+        ep_map: dict[tuple[int, int], list[int]] = {}
+        ep_keys_of: dict[int, tuple[tuple[int, int], tuple[int, int]]] = {}
+        for idx in indices:
+            k0 = _node_key_xy(out[idx].points[0])
+            k1 = _node_key_xy(out[idx].points[-1])
+            ep_keys_of[idx] = (k0, k1)
+            ep_map.setdefault(k0, []).append(idx)
+            if k1 != k0:
+                ep_map.setdefault(k1, []).append(idx)
+
+        adj: dict[int, set[int]] = {idx: set() for idx in indices}
+        for group in ep_map.values():
+            if len(group) < 2:
+                continue
+            for a in group:
+                for b in group:
+                    if a != b:
+                        adj[a].add(b)
+
+        # Partition into topologically connected components
+        visited: set[int] = set()
+        components: list[list[int]] = []
+        for start in indices:
+            if start in visited:
+                continue
+            comp: list[int] = []
+            queue = [start]
+            visited.add(start)
+            while queue:
+                cur = queue.pop()
+                comp.append(cur)
+                for nxt in adj[cur]:
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        queue.append(nxt)
+            if len(comp) >= 2:
+                components.append(comp)
+
+        for comp in components:
+            resolved: dict[int, bool] = {
+                idx: (out[idx].surface_provenance == "osm_tag") for idx in comp
+            }
+            if any(resolved.values()) and not all(resolved.values()):
+                for _ in range(len(comp)):
+                    updates: dict[int, str] = {}
+                    for idx in comp:
+                        if resolved[idx]:
+                            continue
+                        res_nbrs = [
+                            n for n in adj[idx]
+                            if resolved[n] and (
+                                out[n].priority >= out[idx].priority
+                                or surface_to_material_key(out[n].surface, out[n].highway) in {"Asphalt", "Concrete"}
+                            )
+                        ]
+                        if not res_nbrs:
+                            continue
+                        sigs = {_mat_sig(out[n]) for n in res_nbrs}
+                        if len(sigs) == 1:
+                            chosen = out[res_nbrs[0]].surface
+                        else:
+                            same_hw = [n for n in res_nbrs if out[n].highway == out[idx].highway]
+                            if same_hw and len({_mat_sig(out[n]) for n in same_hw}) == 1:
+                                chosen = out[same_hw[0]].surface
+                            else:
+                                # Pick neighbor surface with greatest total length among resolved neighbors
+                                len_by_surf: dict[str, float] = {}
+                                for n in res_nbrs:
+                                    len_by_surf[out[n].surface] = len_by_surf.get(out[n].surface, 0.0) + out[n].length_m
+                                chosen = max(len_by_surf.items(), key=lambda kv: (kv[1], kv[0]))[0]
+                        updates[idx] = chosen
+                    if not updates:
+                        break
+                    for idx, surf in updates.items():
+                        out[idx] = _with_surface(out[idx], surf, "coherent_inferred")
+                        resolved[idx] = True
+            elif not any(resolved.values()):
+                sigs = {_mat_sig(out[idx]) for idx in comp}
+                if len(sigs) > 1:
+                    len_by_surf: dict[str, tuple[float, int]] = {}
+                    for idx in comp:
+                        r = out[idx]
+                        prev_l, prev_p = len_by_surf.get(r.surface, (0.0, -1))
+                        len_by_surf[r.surface] = (prev_l + r.length_m, max(prev_p, r.priority))
+                    dominant_surf = max(len_by_surf.items(), key=lambda kv: (kv[1][0], kv[1][1], kv[0]))[0]
+                    for idx in comp:
+                        if _mat_sig(out[idx]) != (
+                            decal_material_for(out[idx].highway, dominant_surf),
+                            surface_to_material_key(dominant_surf, out[idx].highway),
+                        ):
+                            out[idx] = _with_surface(out[idx], dominant_surf, "coherent_inferred")
+
+            # Step B: Smooth short isolated tag flips bracketed on both ends by one dominant surface
+            comp_set = set(comp)
+            seen_runs: set[int] = set()
+            runs: list[list[int]] = []
+            for idx in comp:
+                if idx in seen_runs:
+                    continue
+                sig0 = _mat_sig(out[idx])
+                run = []
+                stack = [idx]
+                seen_runs.add(idx)
+                while stack:
+                    cur = stack.pop()
+                    run.append(cur)
+                    for nxt in adj[cur]:
+                        if nxt in comp_set and nxt not in seen_runs and _mat_sig(out[nxt]) == sig0:
+                            seen_runs.add(nxt)
+                            stack.append(nxt)
+                runs.append(run)
+
+            for run in runs:
+                run_len = sum(out[idx].length_m for idx in run)
+                if run_len > max_isolated_flip_m:
+                    continue
+                run_set = set(run)
+                ext_nbrs: set[int] = set()
+                boundary_keys: set[tuple[int, int]] = set()
+                for idx in run:
+                    k0, k1 = ep_keys_of[idx]
+                    for ext in adj[idx]:
+                        if ext in comp_set and ext not in run_set:
+                            ext_nbrs.add(ext)
+                            ek0, ek1 = ep_keys_of[ext]
+                            if k0 == ek0 or k0 == ek1:
+                                boundary_keys.add(k0)
+                            if k1 == ek0 or k1 == ek1:
+                                boundary_keys.add(k1)
+                if len(boundary_keys) < 2 or len(ext_nbrs) < 2:
+                    continue
+                ext_sigs = {_mat_sig(out[ext]) for ext in ext_nbrs}
+                if len(ext_sigs) != 1:
+                    continue
+                max_run_prio = max(out[idx].priority for idx in run)
+                min_ext_prio = min(out[ext].priority for ext in ext_nbrs)
+                if max_run_prio > min_ext_prio:
+                    continue
+                target_sig = next(iter(ext_sigs))
+                if target_sig == _mat_sig(out[run[0]]):
+                    continue
+                # Measure full connected runs of those bracketing neighbors
+                target_surf = out[next(iter(ext_nbrs))].surface
+                bracket_len = 0.0
+                b_seen = set(run_set)
+                b_stack = list(ext_nbrs)
+                b_seen.update(ext_nbrs)
+                while b_stack:
+                    cur = b_stack.pop()
+                    bracket_len += out[cur].length_m
+                    for nxt in adj[cur]:
+                        if nxt in comp_set and nxt not in b_seen and _mat_sig(out[nxt]) == target_sig:
+                            b_seen.add(nxt)
+                            b_stack.append(nxt)
+                if bracket_len < max(60.0, 2.0 * run_len):
+                    continue
+                for idx in run:
+                    out[idx] = _with_surface(out[idx], target_surf, "coherent_smoothed")
+
+    return out
+
+
 def extract_roads(
     osm: OsmData,
     projection: RegionProjection,
@@ -729,7 +949,9 @@ def extract_roads(
         is_oneway = oneway_tag in _TRUTHY or oneway_tag == "-1"
         lanes = parse_lanes(way.tags.get("lanes")) or spec.lanes
         width = parse_width(way.tags.get("width")) or road_width_m(spec, lanes, oneway=is_oneway)
-        surface = (way.tags.get("surface") or spec.surface).strip().lower()
+        raw_surface = way.tags.get("surface")
+        surface = (raw_surface or spec.surface).strip().lower()
+        surface_prov = "osm_tag" if raw_surface else "road_class_default"
         maxspeed = parse_maxspeed_kph(way.tags.get("maxspeed")) or spec.speed_kph
         access = (way.tags.get("access") or "").strip().lower()
         service = (way.tags.get("service") or "").strip().lower()
@@ -757,12 +979,15 @@ def extract_roads(
             decal_material=decal_material_for(highway, surface),
             access=access,
             service=service,
+            surface_provenance=surface_prov,
         )
         if road.length_m < min_length_m:
             continue
         roads.append(road)
 
     roads.sort(key=lambda r: (-r.priority, r.osm_id))
+    if roads:
+        roads = harmonize_street_surfaces(roads)
     if smooth_corners and roads:
         roads = round_road_corners(roads)
     return roads
