@@ -39,6 +39,7 @@ EXCLUDED_TERRAIN_LAYERS = frozenset(
     {
         "Asphalt",
         "Asphalt_worn",
+        "Bridge",
         "Concrete",
         "Gravel",
         "Rock",
@@ -957,6 +958,21 @@ def build_groundcover_objects(
                     probability=0.45 if is_urban_turf else 0.55,
                     wind_scale=0.15 if is_urban_turf else 0.20,
                     max_slope=36.0 if is_urban_turf else 40.0,
+                )
+            )
+        if "UrbanTurf" in allowed_layers and "s_grass_green_short_01" in linked_shapes:
+            shape_types.append(
+                _make_shape_type(
+                    "UrbanTurf",
+                    linked_shapes["s_grass_green_short_01"],
+                    size_min=0.18,
+                    size_max=0.28,
+                    min_clump=2,
+                    max_clump=3,
+                    clump_radius=0.34,
+                    probability=0.35,
+                    wind_scale=0.10,
+                    max_slope=32.0,
                 )
             )
         if rural_tall_layer and "s_grass_green_long_01" in linked_shapes:

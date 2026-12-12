@@ -23,6 +23,8 @@ from ivanovo2beam.buildings.footprints import BuildingFootprint
 from ivanovo2beam.gis.projection import BBox, make_projection
 from ivanovo2beam.osm.types import OsmData, OsmRelation, OsmWay
 from ivanovo2beam.vegetation.extract import (
+    SCRUB_TAGS,
+    TreePoint,
     VegetationArea,
     extract_vegetation,
 )
@@ -226,16 +228,64 @@ class TestVegetationExtraction:
         # 500*500 - 300*300 + 100*100 = 170,000 m2
         assert total == pytest.approx(170000.0, rel=1e-2)
 
-    def test_linear_tree_row_extracted(self, projection) -> None:
-        # Unclosed linear way with natural=tree_row
+    def test_linear_tree_row_extracted_as_tree_row_not_scrub(self, projection) -> None:
+        # Unclosed linear way with natural=tree_row must yield tree_rows, never scrub
+        assert "tree_row" not in SCRUB_TAGS
         pts = [(0.0, 50.0), (100.0, 50.0)]
-        osm = _make_osm(projection, [(pts, {"natural": "tree_row"})])
+        osm = _make_osm(projection, [(pts, {"natural": "tree_row", "leaf_type": "broadleaved"})])
         areas, stats = extract_vegetation(osm, projection)
 
-        assert len(areas) == 1
-        assert stats.scrub_areas == 1
-        assert areas[0].kind == "scrub"
-        assert areas[0].area_m2 >= 500.0
+        assert len(areas) == 0
+        assert stats.scrub_areas == 0
+        assert stats.tree_rows == 1
+        assert len(areas.tree_rows) == 1
+        osm_id, pts_xy, leaf_type = areas.tree_rows[0]
+        assert osm_id == 1
+        assert leaf_type == "broadleaved"
+        assert pts_xy.shape == (2, 2)
+        assert pts_xy[0, 0] == pytest.approx(0.0, abs=1e-3)
+        assert pts_xy[1, 0] == pytest.approx(100.0, abs=1e-3)
+
+    def test_extract_tree_points_and_urban_green_polygons(self, projection) -> None:
+        shapes = [
+            (rectangle(80.0, 60.0, 20.0, 20.0).tolist(), {"leisure": "park", "name": "Skver"}),
+            (rectangle(40.0, 40.0, 140.0, 20.0).tolist(), {"leisure": "garden"}),
+            (rectangle(50.0, 50.0, 220.0, 20.0).tolist(), {"landuse": "village_green"}),
+        ]
+        osm = _make_osm(projection, shapes)
+        # Add 3 natural=tree point nodes (one outside clip_bounds)
+        tree_coords = [
+            (9001, (50.0, 50.0), {"natural": "tree", "leaf_type": "broadleaved", "height": "14 m"}),
+            (9002, (160.0, 50.0), {"natural": "tree", "leaf_cycle": "evergreen"}),
+            (9003, (900.0, 900.0), {"natural": "tree"}),
+        ]
+        for nid, (wx, wy), tags in tree_coords:
+            osm.nodes[nid] = projection.world_to_geo(wx, wy)
+            osm.node_tags[nid] = tags
+
+        areas, stats = extract_vegetation(
+            osm, projection, clip_bounds=(0.0, 0.0, 400.0, 400.0)
+        )
+
+        assert len(areas) == 3
+        assert stats.park_areas == 2
+        assert stats.meadow_areas == 1
+        assert stats.urban_green_areas == 3
+        assert stats.tree_points == 2
+        assert len(areas.tree_points) == 2
+
+        parks = [a for a in areas if a.kind == "park"]
+        assert len(parks) == 2
+        assert all(p.is_urban_green for p in parks)
+        vg = next(a for a in areas if a.kind == "meadow")
+        assert vg.is_urban_green is True
+
+        tp_by_id = {tp.osm_id: tp for tp in areas.tree_points}
+        assert set(tp_by_id) == {9001, 9002}
+        assert tp_by_id[9001].leaf_type == "broadleaved"
+        assert tp_by_id[9001].height_m == pytest.approx(14.0)
+        assert tp_by_id[9002].leaf_type == "needleleaved"
+        assert tp_by_id[9002].height_m is None
 
     def test_extract_farmland_and_multipolygon_landuse_holes(self, projection) -> None:
         outer_farm = rectangle(500.0, 400.0, 0.0, 0.0).tolist()
@@ -1454,3 +1504,256 @@ class TestGroundCoverAndMultiTierForest:
         assert ave_count >= 5
         assert yard_count >= 4
         assert court_count >= 3
+
+    def test_osm_tree_points_and_tree_rows_placed_as_real_trees(
+        self, tmp_path: Path, projection
+    ) -> None:
+        pts = [(40.0, 120.0), (140.0, 120.0)]  # 100m -> ~12 trees at ~8m spacing
+        osm = _make_osm(projection, [(pts, {"natural": "tree_row", "leaf_type": "broadleaved"})])
+        osm.nodes[5001] = projection.world_to_geo(200.0, 200.0)
+        osm.node_tags[5001] = {"natural": "tree", "height": "15 m", "leaf_type": "broadleaved"}
+        osm.nodes[5002] = projection.world_to_geo(220.0, 200.0)
+        osm.node_tags[5002] = {"natural": "tree"}
+
+        extracted, ex_stats = extract_vegetation(osm, projection)
+        assert bool(extracted) is True
+        assert ex_stats.tree_points == 2
+        assert ex_stats.tree_rows == 1
+
+        build = _MockBuild(size=512)
+        _, stats = export_vegetation(
+            extracted,
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            beamng_dir=False,
+        )
+        assert stats.osm_tree_points_placed == 2
+        assert stats.tree_row_trees_placed >= 10
+        assert stats.urban_trees_placed == stats.osm_tree_points_placed + stats.tree_row_trees_placed
+        assert stats.total_trees == stats.urban_trees_placed
+        # Tree rows and natural=tree must never become bush meshes
+        assert not any("bush" in sp for sp in stats.by_species)
+
+        # Verify height_m=15m tree scaled proportionally (~1.5)
+        placed_items: list[dict] = []
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    placed_items.append(json.loads(line))
+        tall = min(placed_items, key=lambda it: (it["pos"][0] - 200.0) ** 2 + (it["pos"][1] - 200.0) ** 2)
+        assert tall["pos"][0] == pytest.approx(200.0, abs=1e-3)
+        assert tall["scale"] == pytest.approx(1.5, abs=1e-3)
+
+    def test_reserved_urban_greenery_budget_under_small_max_trees(self, tmp_path: Path) -> None:
+        @dataclass
+        class _Road:
+            points: list[tuple[float, float]]
+            width_m: float = 8.0
+            highway: str = "residential"
+
+        build = _MockBuild(size=1024)  # 2048m x 2048m
+        road = _Road(points=[(60.0, 120.0), (460.0, 120.0)], width_m=8.0, highway="residential")
+        houses = [
+            BuildingFootprint(
+                osm_id=810 + i,
+                ring=rectangle(10.0, 10.0, 80.0 + i * 60.0, 150.0),
+                klass="house",
+                height_m=5.0,
+                levels=1.0,
+                name="",
+                area_m2=100.0,
+                height_source="default",
+            )
+            for i in range(5)
+        ]
+        # Huge rural forest along highway that would otherwise starve urban greenery
+        rural_forest = VegetationArea(
+            osm_id=9501,
+            ring=rectangle(500.0, 500.0, 700.0, 50.0),
+            kind="forest",
+            area_m2=250000.0,
+        )
+        urban_park = VegetationArea(
+            osm_id=9502,
+            ring=rectangle(120.0, 120.0, 100.0, 260.0),
+            kind="park",
+            area_m2=14400.0,
+            is_urban_green=True,
+        )
+        tree_points = [
+            TreePoint(osm_id=1 + i, xy=(70.0 + i * 20.0, 95.0), leaf_type="broadleaved")
+            for i in range(4)
+        ]
+        tree_rows = [
+            (
+                201,
+                np.array([[100.0, 230.0], [180.0, 230.0]], dtype=np.float64),
+                "broadleaved",
+            )
+        ]
+
+        _, stats = export_vegetation(
+            [rural_forest, urban_park],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[road],
+            buildings=houses,
+            tree_points=tree_points,
+            tree_rows=tree_rows,
+            max_trees=80,
+            min_urban_share=0.25,
+            beamng_dir=False,
+        )
+
+        assert stats.total_trees == 80
+        assert stats.osm_tree_points_placed == 4
+        assert stats.tree_row_trees_placed >= 8
+        assert stats.urban_trees_placed >= 20  # >= 25% reserved share
+        assert stats.skipped_budget > 0
+
+        # Confirm urban park actually received trees despite huge competing rural forest
+        park_trees = 0
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                x, y, _ = json.loads(line)["pos"]
+                if 100.0 <= x <= 220.0 and 260.0 <= y <= 380.0:
+                    park_trees += 1
+        assert park_trees >= 4
+
+    def test_zero_encroachment_sightlines_and_rejection_counters(self, tmp_path: Path) -> None:
+        @dataclass
+        class _Road:
+            points: list[tuple[float, float]]
+            width_m: float = 8.0
+            highway: str = "residential"
+
+        @dataclass
+        class _Pond:
+            ring: np.ndarray
+
+        build = _MockBuild(size=512)
+        road_ew = _Road(points=[(40.0, 200.0), (360.0, 200.0)], width_m=8.0, highway="residential")
+        road_ns = _Road(points=[(200.0, 40.0), (200.0, 360.0)], width_m=8.0, highway="residential")
+        bld = BuildingFootprint(
+            osm_id=990,
+            ring=rectangle(30.0, 30.0, 250.0, 250.0),
+            klass="apartments",
+            height_m=15.0,
+            levels=5.0,
+            name="",
+            area_m2=900.0,
+            height_source="default",
+        )
+        pond = _Pond(ring=rectangle(40.0, 40.0, 100.0, 260.0))
+        park = VegetationArea(
+            osm_id=9601,
+            ring=rectangle(240.0, 240.0, 80.0, 80.0),
+            kind="park",
+            area_m2=57600.0,
+            is_urban_green=True,
+        )
+        tree_points = [
+            TreePoint(osm_id=1, xy=(150.0, 200.0)),      # on road_ew -> skipped_road
+            TreePoint(osm_id=2, xy=(265.0, 265.0)),      # inside building -> skipped_building
+            TreePoint(osm_id=3, xy=(120.0, 280.0)),      # inside pond -> skipped_water
+            TreePoint(osm_id=4, xy=(207.5, 207.5)),      # inside junction sight triangle -> skipped_sightline
+            TreePoint(osm_id=5, xy=(120.0, 120.0)),      # valid clear spot
+            TreePoint(osm_id=6, xy=(120.8, 120.0)),      # <2.5m from #5 -> skipped_spacing
+        ]
+
+        _, stats = export_vegetation(
+            [park],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[road_ew, road_ns],
+            buildings=[bld],
+            water=[pond],
+            tree_points=tree_points,
+            beamng_dir=False,
+        )
+
+        assert stats.osm_tree_points_placed == 1
+        assert stats.skipped_road > 0
+        assert stats.skipped_building > 0
+        assert stats.skipped_water > 0
+        assert stats.skipped_sightline > 0
+        assert stats.skipped_spacing > 0
+
+        d = stats.as_dict()
+        for key in (
+            "skipped_road",
+            "skipped_building",
+            "skipped_water",
+            "skipped_sightline",
+            "skipped_spacing",
+            "skipped_budget",
+            "urban_trees_placed",
+            "osm_tree_points_placed",
+            "tree_row_trees_placed",
+        ):
+            assert key in d
+
+        # Verify zero encroachment across all placed trees
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                x, y, _ = json.loads(line)["pos"]
+                # Outside road carriageway + clearance
+                assert abs(y - 200.0) >= 4.0 + 3.2 - 1e-6 or (abs(x - 150.0) < 0.1 and False)
+                assert abs(x - 200.0) >= 4.0 + 3.2 - 1e-6
+                # Outside building (+2m)
+                assert not (248.0 < x < 282.0 and 248.0 < y < 282.0)
+                # Outside pond (+2m)
+                assert not (98.0 < x < 142.0 and 258.0 < y < 302.0)
+                # Outside NE corner sight triangle [(200,200),(216,200),(200,216)]
+                if x > 200.0 and y > 200.0:
+                    assert (x - 200.0) + (y - 200.0) > 16.0 - 1e-3
+
+    def test_narrow_urban_median_skips_insufficient_verge(self, tmp_path: Path) -> None:
+        @dataclass
+        class _Road:
+            points: list[tuple[float, float]]
+            width_m: float = 6.0
+            highway: str = "residential"
+
+        build = _MockBuild(size=512)
+        # Parallel narrow streets 10m apart -> inner gap between curbs is only 4.0m (< 2 * 3.2m)
+        r1 = _Road(points=[(40.0, 200.0), (400.0, 200.0)], width_m=6.0, highway="residential")
+        r2 = _Road(points=[(40.0, 210.0), (400.0, 210.0)], width_m=6.0, highway="residential")
+        # Nearby apartments trigger urban boulevard placement (outside [200..210] median)
+        bld = BuildingFootprint(
+            osm_id=301,
+            ring=rectangle(20.0, 12.0, 180.0, 240.0),
+            klass="apartments",
+            height_m=12.0,
+            levels=4.0,
+            name="",
+            area_m2=240.0,
+            height_source="default",
+        )
+        _, stats = export_vegetation(
+            [],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[r1, r2],
+            buildings=[bld],
+            beamng_dir=False,
+        )
+        assert stats.skipped_road > 0
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                _, y, _ = json.loads(line)["pos"]
+                # Nothing placed in the tight 4m median strip between r1 and r2
+                assert not (200.0 <= y <= 210.0)
+                # Clear of both curbs (>= 3.0 + 3.2 = 6.2m)
+                assert abs(y - 200.0) >= 6.2 - 1e-6
+                assert abs(y - 210.0) >= 6.2 - 1e-6

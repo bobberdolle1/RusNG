@@ -7,12 +7,13 @@ ecosystems.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from shapely.geometry import LineString, MultiPolygon, Polygon, box
+from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box
 from shapely.ops import linemerge, polygonize, unary_union
 from shapely.validation import make_valid
 
@@ -30,8 +31,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: Tag values for woodland / dense tree canopy
 FOREST_TAGS = frozenset({"wood", "forest"})
 
-#: Tag values for bushes / undergrowth
-SCRUB_TAGS = frozenset({"scrub", "tree_row", "heath"})
+#: Tag values for bushes / undergrowth (tree_row is extracted separately as real trees)
+SCRUB_TAGS = frozenset({"scrub", "heath"})
 
 #: Tag values for grassy meadows / clearings
 MEADOW_TAGS = frozenset(
@@ -41,6 +42,22 @@ MEADOW_TAGS = frozenset(
 #: Tag values for arable farmland / pastures
 FARMLAND_TAGS = frozenset({"farmland", "farmyard"})
 
+#: Urban park / garden / playground leisure tags
+PARK_LEISURE_TAGS = frozenset({"park", "garden", "playground"})
+
+#: Urban green landuse tags (distinguished from rural meadows via ``is_urban_green``)
+URBAN_GREEN_LANDUSE_TAGS = frozenset({"village_green", "grass", "recreation_ground"})
+
+
+@dataclass(frozen=True, slots=True)
+class TreePoint:
+    """One individual OSM ``natural=tree`` node in world metres."""
+
+    osm_id: int
+    xy: tuple[float, float]
+    leaf_type: str | None = None
+    height_m: float | None = None
+
 
 @dataclass(slots=True)
 class VegetationArea:
@@ -49,11 +66,12 @@ class VegetationArea:
     Attributes:
         osm_id: Source OSM way or relation id.
         ring: ``(n, 2)`` closed exterior ring of world coordinates (m).
-        kind: ``"forest"``, ``"scrub"``, or ``"meadow"``.
+        kind: ``"forest"``, ``"scrub"``, ``"meadow"``, ``"farmland"``, or ``"park"``.
         holes: Optional tuple of closed ``(m, 2)`` inner clearing rings.
         area_m2: Net area in square metres (excluding clearings).
         leaf_type: ``"broadleaved"``, ``"needleleaved"``, ``"mixed"``, or None.
         name: Area or forest name if tagged.
+        is_urban_green: True for urban parks, gardens, playgrounds, and town lawns.
     """
 
     osm_id: int
@@ -63,6 +81,7 @@ class VegetationArea:
     area_m2: float = 0.0
     leaf_type: str | None = None
     name: str = ""
+    is_urban_green: bool = False
 
     @property
     def bounds(self) -> tuple[float, float, float, float]:
@@ -76,6 +95,26 @@ class VegetationArea:
         return Polygon(self.ring, self.holes)
 
 
+class VegetationExtraction(list[VegetationArea]):
+    """Backward-compatible container of ``VegetationArea`` polygons plus OSM tree points & rows."""
+
+    def __init__(
+        self,
+        areas: Iterable[VegetationArea] = (),
+        *,
+        tree_points: Iterable[TreePoint] = (),
+        tree_rows: Iterable[tuple[int, NDArray[np.float64], str | None]] = (),
+        crosswalks: Iterable[tuple[float, float]] = (),
+    ) -> None:
+        super().__init__(areas)
+        self.tree_points: list[TreePoint] = list(tree_points)
+        self.tree_rows: list[tuple[int, NDArray[np.float64], str | None]] = list(tree_rows)
+        self.crosswalks: list[tuple[float, float]] = list(crosswalks)
+
+    def __bool__(self) -> bool:
+        return len(self) > 0 or bool(self.tree_points) or bool(self.tree_rows)
+
+
 @dataclass(slots=True)
 class VegetationStats:
     """Diagnostics from vegetation extraction."""
@@ -87,6 +126,10 @@ class VegetationStats:
     scrub_areas: int = 0
     meadow_areas: int = 0
     farmland_areas: int = 0
+    park_areas: int = 0
+    urban_green_areas: int = 0
+    tree_points: int = 0
+    tree_rows: int = 0
     worldcover_areas: int = 0
     skipped_area: int = 0
     skipped_invalid: int = 0
@@ -101,6 +144,10 @@ class VegetationStats:
             "scrub_areas": self.scrub_areas,
             "meadow_areas": self.meadow_areas,
             "farmland_areas": self.farmland_areas,
+            "park_areas": self.park_areas,
+            "urban_green_areas": self.urban_green_areas,
+            "tree_points": self.tree_points,
+            "tree_rows": self.tree_rows,
             "worldcover_areas": self.worldcover_areas,
             "relations": self.relations,
             "ways": self.ways,
@@ -109,7 +156,22 @@ class VegetationStats:
         }
 
 
-def _infer_leaf_type(tags: dict[str, str]) -> str | None:
+def _parse_height_m(tags: Mapping[str, str]) -> float | None:
+    """Parse OSM ``height`` or ``est_height`` tag into metres when valid."""
+    raw = tags.get("height") or tags.get("est_height")
+    if not raw:
+        return None
+    cleaned = raw.strip().lower().rstrip("mм").strip().replace(",", ".")
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None
+    if not np.isfinite(val) or val < 0.5 or val > 60.0:
+        return None
+    return val
+
+
+def _infer_leaf_type(tags: Mapping[str, str]) -> str | None:
     """Infer 'broadleaved', 'needleleaved', or 'mixed' from OSM vegetation tags."""
     lt = tags.get("leaf_type", "").strip().lower()
     if lt in {"broadleaved", "needleleaved", "mixed"}:
@@ -129,20 +191,31 @@ def _infer_leaf_type(tags: dict[str, str]) -> str | None:
     return None
 
 
-def _classify_vegetation(tags: dict[str, str]) -> str | None:
-    """Classify OSM tags into 'forest', 'scrub', 'meadow', or 'farmland'."""
+def _classify_vegetation_with_urban(tags: Mapping[str, str]) -> tuple[str | None, bool]:
+    """Classify OSM tags into ``(kind, is_urban_green)``."""
     nat = tags.get("natural", "").strip().lower()
     lu = tags.get("landuse", "").strip().lower()
+    leisure = tags.get("leisure", "").strip().lower()
 
+    if leisure in PARK_LEISURE_TAGS:
+        return "park", True
     if nat in FOREST_TAGS or lu in FOREST_TAGS:
-        return "forest"
+        return "forest", False
     if nat in SCRUB_TAGS or lu in SCRUB_TAGS:
-        return "scrub"
+        return "scrub", False
+    if lu in URBAN_GREEN_LANDUSE_TAGS:
+        return "meadow", True
     if nat in MEADOW_TAGS or lu in MEADOW_TAGS:
-        return "meadow"
+        return "meadow", False
     if lu in FARMLAND_TAGS:
-        return "farmland"
-    return None
+        return "farmland", False
+    return None, False
+
+
+def _classify_vegetation(tags: Mapping[str, str]) -> str | None:
+    """Classify OSM tags into 'forest', 'scrub', 'meadow', 'farmland', or 'park'."""
+    kind, _ = _classify_vegetation_with_urban(tags)
+    return kind
 
 
 def _orient_ring(coords: NDArray[np.float64], *, ccw: bool) -> NDArray[np.float64]:
@@ -351,6 +424,22 @@ def _assemble_vegetation_multipolygon(
     return assembled
 
 
+def _extract_linestrings(geom: Any) -> list[LineString]:
+    """Extract all non-empty LineString parts from any Shapely geometry."""
+    if geom is None or geom.is_empty:
+        return []
+    if isinstance(geom, LineString):
+        return [geom] if geom.length > 0 else []
+    if isinstance(geom, MultiLineString):
+        return [g for g in geom.geoms if isinstance(g, LineString) and not g.is_empty and g.length > 0]
+    if hasattr(geom, "geoms"):
+        out: list[LineString] = []
+        for g in geom.geoms:
+            out.extend(_extract_linestrings(g))
+        return out
+    return []
+
+
 def _append_clipped_polygons(
     polys: list[Polygon],
     *,
@@ -363,6 +452,7 @@ def _append_clipped_polygons(
     areas: list[VegetationArea],
     stats: VegetationStats,
     is_relation: bool,
+    is_urban_green: bool = False,
 ) -> None:
     """Clip polygons to bounds, validate winding, and append VegetationArea records."""
     part_idx = 0
@@ -406,6 +496,7 @@ def _append_clipped_polygons(
                     area_m2=area_m2,
                     leaf_type=leaf_type,
                     name=name,
+                    is_urban_green=is_urban_green,
                 )
             )
             if is_relation:
@@ -422,25 +513,74 @@ def extract_vegetation(
     min_area_m2: float = 100.0,
     simplify_tolerance_m: float = 2.0,
     worldcover_dir: str | Path | bool | None = None,
-) -> tuple[list[VegetationArea], VegetationStats]:
-    """Extract vegetation areas (forests, scrub, meadows, farmland) from OSM data.
+) -> tuple[VegetationExtraction, VegetationStats]:
+    """Extract vegetation polygons, ``natural=tree`` points, and ``natural=tree_row`` alleys.
 
-    Supports closed ways, linear ``natural=tree_row`` ways (buffered to narrow
-    belts), multipolygon relations with inner clearings, and optional cached
+    Supports closed ways, linear ``natural=tree_row`` ways (extracted as tree
+    polylines rather than scrub), point ``natural=tree`` nodes, urban
+    ``leisure=park|garden|playground`` and ``landuse=village_green|grass|recreation_ground``
+    polygons, multipolygon relations with inner clearings, and optional cached
     ESA WorldCover 10m canopy patches (when ``clip_bounds`` is given and
     ``worldcover_dir`` is not ``False``).
     """
     stats = VegetationStats()
     areas: list[VegetationArea] = []
+    tree_points: list[TreePoint] = []
+    tree_rows: list[tuple[int, NDArray[np.float64], str | None]] = []
+    crosswalks: list[tuple[float, float]] = []
     ways_by_id: dict[int, OsmWay] = {w.id: w for w in osm.ways}
     relation_outer_way_ids: set[int] = set()
     clip_box = box(*clip_bounds) if clip_bounds is not None else None
+
+    # 0. Process tagged point nodes (natural=tree and highway=crossing sightlines)
+    if osm.node_tags:
+        raw_tree_nodes: list[tuple[int, float, float, dict[str, str]]] = []
+        raw_crossings: list[tuple[float, float]] = []
+        for nid, ntags in osm.node_tags.items():
+            nat = ntags.get("natural", "").strip().lower()
+            if nat == "tree":
+                coord = osm.nodes.get(nid)
+                if coord is not None:
+                    raw_tree_nodes.append((nid, coord[0], coord[1], ntags))
+            elif ntags.get("highway", "").strip().lower() == "crossing":
+                coord = osm.nodes.get(nid)
+                if coord is not None:
+                    raw_crossings.append(coord)
+
+        if raw_tree_nodes:
+            lons = np.asarray([t[1] for t in raw_tree_nodes], dtype=np.float64)
+            lats = np.asarray([t[2] for t in raw_tree_nodes], dtype=np.float64)
+            xs, ys = projection.geo_to_world_array(lons, lats)
+            for (nid, _, _, ntags), wx, wy in zip(raw_tree_nodes, xs.tolist(), ys.tolist(), strict=True):
+                if clip_bounds is not None and not (
+                    clip_bounds[0] <= wx <= clip_bounds[2] and clip_bounds[1] <= wy <= clip_bounds[3]
+                ):
+                    continue
+                tree_points.append(
+                    TreePoint(
+                        osm_id=int(nid),
+                        xy=(float(wx), float(wy)),
+                        leaf_type=_infer_leaf_type(ntags),
+                        height_m=_parse_height_m(ntags),
+                    )
+                )
+
+        if raw_crossings:
+            lons = np.asarray([c[0] for c in raw_crossings], dtype=np.float64)
+            lats = np.asarray([c[1] for c in raw_crossings], dtype=np.float64)
+            xs, ys = projection.geo_to_world_array(lons, lats)
+            for wx, wy in zip(xs.tolist(), ys.tolist(), strict=True):
+                if clip_bounds is not None and not (
+                    clip_bounds[0] <= wx <= clip_bounds[2] and clip_bounds[1] <= wy <= clip_bounds[3]
+                ):
+                    continue
+                crosswalks.append((float(wx), float(wy)))
 
     # 1. Process multipolygon relations
     for relation in osm.relations:
         if relation.tags.get("type") != "multipolygon":
             continue
-        kind = _classify_vegetation(dict(relation.tags))
+        kind, is_urban_green = _classify_vegetation_with_urban(relation.tags)
         if kind is None:
             continue
 
@@ -460,46 +600,56 @@ def extract_vegetation(
             min_area_m2=min_area_m2,
             osm_id_base=relation.id,
             kind=kind,
-            leaf_type=_infer_leaf_type(dict(relation.tags)),
+            leaf_type=_infer_leaf_type(relation.tags),
             name=relation.tags.get("name", ""),
             areas=areas,
             stats=stats,
             is_relation=True,
+            is_urban_green=is_urban_green,
         )
 
-    # 2. Process closed ways and linear tree_row ways
+    # 2. Process natural=tree_row polylines and closed vegetation ways
     for way in osm.ways:
         if way.id in relation_outer_way_ids:
             continue
-        kind = _classify_vegetation(dict(way.tags))
-        if kind is None:
+        if way.tags.get("natural", "").strip().lower() == "tree_row":
+            coords = osm.way_coords(way)
+            if len(coords) < 2:
+                continue
+            lons = np.asarray([c[0] for c in coords], dtype=np.float64)
+            lats = np.asarray([c[1] for c in coords], dtype=np.float64)
+            xs, ys = projection.geo_to_world_array(lons, lats)
+            pts = np.column_stack((xs, ys))
+            line = LineString(pts)
+            if line.is_empty or line.length <= 0:
+                stats.skipped_invalid += 1
+                continue
+            if clip_box is not None:
+                if not line.intersects(clip_box):
+                    continue
+                segments = _extract_linestrings(line.intersection(clip_box))
+            else:
+                segments = [line]
+            leaf_type = _infer_leaf_type(way.tags)
+            for seg in segments:
+                seg_pts = np.asarray(seg.coords, dtype=np.float64)
+                if seg_pts.shape[0] >= 2 and seg.length > 0:
+                    tree_rows.append((int(way.id), seg_pts, leaf_type))
             continue
 
-        is_tree_row = (
-            not way.is_closed
-            and way.tags.get("natural", "").strip().lower() == "tree_row"
-        )
-        if not way.is_closed and not is_tree_row:
+        kind, is_urban_green = _classify_vegetation_with_urban(way.tags)
+        if kind is None or not way.is_closed:
             continue
 
         coords = osm.way_coords(way)
-        min_pts = 2 if is_tree_row else 3
-        if len(coords) < min_pts:
+        if len(coords) < 3:
             continue
         lons = np.asarray([c[0] for c in coords], dtype=np.float64)
         lats = np.asarray([c[1] for c in coords], dtype=np.float64)
         xs, ys = projection.geo_to_world_array(lons, lats)
         pts = np.column_stack((xs, ys))
 
-        if is_tree_row:
-            line = LineString(pts)
-            if line.is_empty or line.length <= 0:
-                stats.skipped_invalid += 1
-                continue
-            polys = _extract_polygons(line.buffer(3.0, cap_style="flat"))
-        else:
-            polys = _clean_polygon(pts, simplify_tolerance_m)
-
+        polys = _clean_polygon(pts, simplify_tolerance_m)
         if not polys:
             stats.skipped_invalid += 1
             continue
@@ -510,11 +660,12 @@ def extract_vegetation(
             min_area_m2=min_area_m2,
             osm_id_base=way.id,
             kind=kind,
-            leaf_type=_infer_leaf_type(dict(way.tags)),
+            leaf_type=_infer_leaf_type(way.tags),
             name=way.tags.get("name", ""),
             areas=areas,
             stats=stats,
             is_relation=False,
+            is_urban_green=is_urban_green,
         )
 
     # 3. Supplement unmapped tree canopy from cached ESA WorldCover 10m raster (when available)
@@ -536,7 +687,7 @@ def extract_vegetation(
             exclude_geoms = [
                 a.to_polygon()
                 for a in areas
-                if a.kind in {"forest", "farmland", "meadow", "scrub"}
+                if a.kind in {"forest", "farmland", "meadow", "scrub", "park"}
             ]
             wc_polys = worldcover_to_forest_polygons(
                 wc_grid,
@@ -574,6 +725,20 @@ def extract_vegetation(
             stats.meadow_areas += 1
         elif a.kind == "farmland":
             stats.farmland_areas += 1
+        elif a.kind == "park":
+            stats.park_areas += 1
+        if a.is_urban_green:
+            stats.urban_green_areas += 1
 
     stats.areas = len(areas)
-    return areas, stats
+    stats.tree_points = len(tree_points)
+    stats.tree_rows = len(tree_rows)
+    return (
+        VegetationExtraction(
+            areas,
+            tree_points=tree_points,
+            tree_rows=tree_rows,
+            crosswalks=crosswalks,
+        ),
+        stats,
+    )
