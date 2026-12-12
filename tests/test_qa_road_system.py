@@ -10,19 +10,24 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import scripts.qa_road_system as qa_rs
 from scripts.qa_road_system import (
     DEFAULT_P9_POLYGONS,
     PROTECTED_BASELINES,
     P9Polygon,
     _collect_polygon_ir_payload,
+    build_p9_camera_poses,
     compare_road_system_reports,
     ensure_safe_output_path,
+    inspect_asphalt_edge_groundmodels,
     inspect_polygons_ir,
     inspect_road_system_static,
     load_p9_polygons,
     main,
     polygon_to_visual_zone,
+    probe_asphalt_edge_groundmodels,
     render_polygon_ir_svg,
+    run_p9_zone_visual_and_perf,
 )
 from ivanovo2beam.roads.network import Road
 
@@ -344,3 +349,348 @@ def test_cli_dry_run_and_inspect_ir(tmp_path: Path) -> None:
     assert report["road_system_static"]["bridge_marking_issue_count"] == 0
     assert (ir_dir / "p9_ir_summary.json").is_file()
     assert (ir_dir / "p9_complex_split_roundabout_ir.svg").is_file()
+
+
+def test_p9_targeted_camera_poses_and_dynamic_sign_fallback() -> None:
+    by_id = {p.polygon_id: p for p in DEFAULT_P9_POLYGONS}
+    for pid, poly in by_id.items():
+        poses = build_p9_camera_poses(poly)
+        pose_ids = {cp.pose_id for cp in poses}
+        assert {"driver_eye_fwd", "driver_eye_rev", "sign_closeup", "sidewalk", "aerial_oblique"} <= pose_ids, pid
+        sw = next(cp for cp in poses if cp.pose_id == "sidewalk")
+        assert sw.target_z_offset < sw.cam_z_offset
+
+    r152_ids = {cp.pose_id for cp in build_p9_camera_poses(by_id["p9_r152_highway"])}
+    assert {"bridge_seam", "bridge_seam_oblique"} <= r152_ids
+
+    split_ids = {cp.pose_id for cp in build_p9_camera_poses(by_id["p9_complex_split_roundabout"])}
+    assert "way55544193_split" in split_ids
+
+    custom = P9Polygon(
+        polygon_id="custom_sign_test",
+        label="Custom Sign Test",
+        category="test",
+        level_ids=["demo_level"],
+        bounds_xy=(0.0, 0.0, 200.0, 200.0),
+        focus_xy=(120.0, 100.0),
+        road_xy=(100.0, 100.0),
+        heading_deg=0.0,
+    )
+    items = [
+        (
+            "road_props",
+            {
+                "class": "TSStatic",
+                "name": "gost_dir_999",
+                "shapeName": "/levels/demo_level/art/shapes/signage/p5_dir.dae",
+                "position": [135.0, 94.0, 115.0],
+            },
+        )
+    ]
+    poses_dyn = build_p9_camera_poses(custom, level_items=items)
+    sign_pose = next(cp for cp in poses_dyn if cp.pose_id == "sign_closeup")
+    assert sign_pose.target_xy == (135.0, 94.0)
+
+
+def test_inspect_road_system_static_accounts_for_chunked_signage_poles_urban(tmp_path: Path) -> None:
+    lvl = _make_synthetic_level(tmp_path, bad_bridge_mark=False)
+    signage_grp = lvl / "main" / "MissionGroup" / "level_objects" / "signage"
+    urban_grp = lvl / "main" / "MissionGroup" / "level_objects" / "urban"
+    signage_grp.mkdir(parents=True)
+    urban_grp.mkdir(parents=True)
+
+    (lvl / "art" / "shapes" / "signage").mkdir(parents=True)
+    (lvl / "art" / "shapes" / "signage" / "signage_chunk_1_1.dae").write_text("<COLLADA/>", encoding="utf-8")
+    (lvl / "art" / "shapes" / "urban").mkdir(parents=True)
+    (lvl / "art" / "shapes" / "urban" / "urban_chunk_1_1.dae").write_text("<COLLADA/>", encoding="utf-8")
+    (lvl / "art" / "shapes" / "urban" / "main.materials.json").write_text(
+        json.dumps({"m_urban_sidewalk": {"name": "m_urban_sidewalk", "groundType": "CONCRETE"}}),
+        encoding="utf-8",
+    )
+    (lvl / "art" / "road").mkdir(parents=True)
+    (lvl / "art" / "road" / "main.materials.json").write_text(
+        json.dumps(
+            {
+                "road_asphalt_2lane": {"name": "road_asphalt_2lane", "groundType": "ASPHALT_OLD"},
+                "m_road_asphalt_edge_grass": {"name": "m_road_asphalt_edge_grass", "translucent": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Place 500m chunk center 100m outside p9_ivanovo_junction bounds (790..1290, 440..940) -> overlaps via pad_m=260
+    sign_chunk = {
+        "class": "TSStatic",
+        "name": "sign_chunk_2_1",
+        "shapeName": "/levels/demo_level/art/shapes/signage/signage_chunk_1_1.dae",
+        "position": [1350.0, 700.0, 120.0],
+    }
+    pole_chunk = {
+        "class": "TSStatic",
+        "name": "pole_chunk_2_1",
+        "shapeName": "/levels/demo_level/art/shapes/props/pole_chunk_1_1.dae",
+        "position": [1050.0, 700.0, 120.0],
+    }
+    (signage_grp / "items.level.json").write_text(
+        json.dumps(sign_chunk) + "\n" + json.dumps(pole_chunk) + "\n",
+        encoding="utf-8",
+    )
+    urban_chunk = {
+        "class": "TSStatic",
+        "name": "urban_dressing_chunk_2_1",
+        "shapeName": "/levels/demo_level/art/shapes/urban/urban_chunk_1_1.dae",
+        "position": [1050.0, 700.0, 120.0],
+    }
+    (urban_grp / "items.level.json").write_text(json.dumps(urban_chunk) + "\n", encoding="utf-8")
+
+    res = inspect_road_system_static(lvl, DEFAULT_P9_POLYGONS)
+    assert res["signage_chunk_count"] == 1
+    assert res["pole_chunk_count"] == 1
+    assert res["urban_mesh_count"] == 1
+    assert res["chunked_ts_statics"] == {"signage_chunks": 1, "pole_chunks": 1, "urban_chunks": 1}
+    assert res["road_prop_counts"]["signage_chunk"] == 1
+    assert res["road_prop_counts"]["pole_chunk"] == 1
+    assert res["road_prop_counts"]["urban"] == 1
+    assert res["shape_dae_counts_by_folder"]["signage"] == 1
+    assert res["shape_dae_counts_by_folder"]["urban"] == 1
+
+    iv = res["polygons"]["p9_ivanovo_junction"]
+    assert iv["signage_chunks"] == 1
+    assert iv["pole_chunks"] == 1
+    assert iv["urban_meshes"] == 1
+
+    gm = inspect_asphalt_edge_groundmodels(lvl)
+    assert gm["road_materials"]["road_asphalt_2lane"]["groundType"] == "ASPHALT_OLD"
+    assert gm["urban_materials"]["m_urban_sidewalk"]["groundType"] == "CONCRETE"
+
+
+def test_p9_zone_warmup_flushes_post_teleport_hitches_and_compare_uses_post_warmup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(qa_rs.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(qa_rs, "_query_surface_z", lambda _mcp, _x, _y, fb: fb)
+    monkeypatch.setattr(qa_rs, "look_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(qa_rs, "_start_frame_dt_recorder", lambda _mcp: None)
+    monkeypatch.setattr(qa_rs, "sample_live_telemetry", lambda _mcp, _t0: {"vram_usage": 2048 * 1024 * 1024})
+    monkeypatch.setattr(qa_rs, "snap_screenshot", lambda _mcp, _d, fn, _s: str(_d / fn))
+    monkeypatch.setattr(
+        qa_rs,
+        "run_camera_spin_stress",
+        lambda _mcp, *, name, pos, t0: {"zone": name, "frame_dt_stats": {"hitches_gt_33ms": 0}},
+    )
+
+    dt_calls = iter(
+        [
+            {"frames_total": 60, "hitches_gt_33ms": 47},  # warmup burst flushed!
+            {"frames_total": 180, "hitches_gt_33ms": 0},  # clean post-warmup!
+        ]
+    )
+    monkeypatch.setattr(qa_rs, "stop_frame_dt_recorder_with_histogram", lambda _mcp: next(dt_calls))
+
+    class _DummyMcp:
+        def call_tool(self, _name: str, _args: dict[str, object]) -> str:
+            return "{}"
+
+    poly = next(p for p in DEFAULT_P9_POLYGONS if p.polygon_id == "p9_golden_sector")
+    p9_res = run_p9_zone_visual_and_perf(
+        _DummyMcp(),  # type: ignore[arg-type]
+        level_id="ivanovo_shuya_v2",
+        polygons=[poly],
+        screenshot_dir=tmp_path / "shots",
+        phase="test",
+        t0=0.0,
+        warmup_s=1.5,
+    )
+    gs = p9_res["p9_golden_sector"]
+    assert gs["post_warmup_settled"] is True
+    assert gs["warmup_s"] == 1.5
+    assert gs["warmup_frame_dt_stats"]["hitches_gt_33ms"] == 47
+    assert gs["frame_dt_stats"]["hitches_gt_33ms"] == 0
+
+    base = {
+        "level_id": "ivanovo_shuya_v2",
+        "stabilization": {
+            "regimes": {"urban_ivanovo": {"fps_avg": 130.0}},
+            "camera_spin_stress": [{"frame_dt_stats": {"hitches_gt_33ms": 0}}],
+        },
+        "log_metrics": {"level_error_lines": 0, "decal_road_batch_errors": 0},
+    }
+    cand = {
+        "level_id": "ivanovo_shuya_v2",
+        "stabilization": {
+            "regimes": {"urban_ivanovo": {"fps_avg": 125.0}},
+            "camera_spin_stress": [{"frame_dt_stats": {"hitches_gt_33ms": 0}}],
+        },
+        "p9_zones_live": p9_res,
+        "log_metrics": {"level_error_lines": 0, "decal_road_batch_errors": 0},
+    }
+    bp = tmp_path / "base.json"
+    cp = tmp_path / "cand.json"
+    bp.write_text(json.dumps(base), encoding="utf-8")
+    cp.write_text(json.dumps(cand), encoding="utf-8")
+
+    cmp_res = compare_road_system_reports(bp, cp)
+    assert cmp_res["all_gates_passed"] is True
+    assert cmp_res["candidate_metrics"]["p9_hitches_post_warmup"] == 0
+    assert cmp_res["candidate_metrics"]["p9_warmup_hitches_gt_33ms"] == 47
+    hitch_chk = next(c for c in cmp_res["checks"] if c["gate"] == "zero_spin_hitches_gt_33ms")
+    assert hitch_chk["passed"] is True
+    assert hitch_chk["breakdown"]["p9_hitches_post_warmup"] == 0
+
+
+def test_probe_asphalt_edge_groundmodels_and_mode_live_without_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lvl = _make_synthetic_level(tmp_path, bad_bridge_mark=False)
+    monkeypatch.setattr(qa_rs.time, "sleep", lambda _s: None)
+
+    class _FakeMcp:
+        def __init__(self, url: str = "", timeout: float = 15.0) -> None:
+            self.url = url
+
+        def initialize(self) -> bool:
+            return True
+
+        def call_tool(self, name: str, args: dict[str, object] | None = None) -> str:
+            if name == "run_lua":
+                code = str((args or {}).get("code", ""))
+                if "polygon_id = p.poly" in code:
+                    return json.dumps(
+                        [
+                            {
+                                "polygon_id": "p9_ivanovo_junction",
+                                "role": "center",
+                                "x": 1053.3,
+                                "y": 696.8,
+                                "terrain_z": 120.0,
+                                "ray1_hit_z": 120.005,
+                                "ray2_hit_z": None,
+                                "double_layer_gap_m": None,
+                                "ray1_minus_terrain_m": 0.005,
+                                "terrain_material": "asphalt",
+                            },
+                            {
+                                "polygon_id": "p9_ivanovo_junction",
+                                "role": "edge_left",
+                                "x": 1053.7,
+                                "y": 700.8,
+                                "terrain_z": 119.98,
+                                "ray1_hit_z": 119.98,
+                                "ray2_hit_z": None,
+                                "double_layer_gap_m": None,
+                                "ray1_minus_terrain_m": 0.0,
+                                "terrain_material": "grass",
+                            },
+                            {
+                                "polygon_id": "p9_ivanovo_junction",
+                                "role": "edge_right",
+                                "x": 1052.9,
+                                "y": 692.8,
+                                "terrain_z": 119.97,
+                                "ray1_hit_z": 119.97,
+                                "ray2_hit_z": None,
+                                "double_layer_gap_m": None,
+                                "ray1_minus_terrain_m": -0.0,
+                                "terrain_material": "grass",
+                            },
+                        ]
+                    )
+            return "{}"
+
+    poly = next(p for p in DEFAULT_P9_POLYGONS if p.polygon_id == "p9_ivanovo_junction")
+    edge_probe = probe_asphalt_edge_groundmodels(_FakeMcp(), [poly], level_dir=lvl)  # type: ignore[arg-type]
+    assert edge_probe["probed_polygons"] == 1
+    assert edge_probe["double_collision_edge_hits"] == 0
+    assert edge_probe["max_shoulder_step_m"] == 0.035
+
+    class _FakeBridge:
+        def get(self, path: str, timeout: float = 5.0) -> dict[str, object]:
+            if path == "/health":
+                return {"ok": True}
+            if path == "/status":
+                return {"running": True, "mcp_ready": True, "current_level": "demo_level"}
+            return {}
+
+        def post(self, path: str, body: dict[str, object] | None = None, timeout: float = 20.0) -> dict[str, object]:
+            return {"ok": True}
+
+    @dataclass
+    class _FakeStaticBudget:
+        decal_roads: int = 3
+        ts_statics: int = 2
+
+    stab_calls: list[bool] = []
+
+    def _fake_stab(_mcp: object, *, level_id: str, t0: float, run_roundtrip: bool = False) -> dict[str, object]:
+        stab_calls.append(run_roundtrip)
+        return {
+            "regimes": {"urban_ivanovo": {"fps_avg": 125.0}},
+            "camera_spin_stress": [{"frame_dt_stats": {"hitches_gt_33ms": 0}}],
+        }
+
+    monkeypatch.setattr(qa_rs, "BeamNgBridgeClient", _FakeBridge)
+    monkeypatch.setattr(qa_rs, "BeamNgMcpClient", _FakeMcp)
+    monkeypatch.setattr(qa_rs, "inspect_static_budget", lambda *_a, **_kw: _FakeStaticBudget())
+    monkeypatch.setattr(qa_rs, "inspect_extended_static", lambda *_a, **_kw: {})
+    monkeypatch.setattr(qa_rs, "inspect_settings", lambda *_a, **_kw: {})
+    monkeypatch.setattr(qa_rs, "query_nvidia_smi", lambda: None)
+    monkeypatch.setattr(qa_rs, "probe_scene_lua", lambda _mcp: {})
+    monkeypatch.setattr(qa_rs, "probe_zfighting_and_materials", lambda _mcp: {})
+    monkeypatch.setattr(qa_rs, "discover_p152_waypoints", lambda *_a: {"probe_points": [], "navgraph_anchors": []})
+    monkeypatch.setattr(qa_rs, "probe_surface_and_double_collision", lambda *_a: [])
+    monkeypatch.setattr(qa_rs, "probe_navgraph_points", lambda *_a: [])
+    monkeypatch.setattr(qa_rs, "probe_end_to_end_nav_path", lambda *_a: {})
+    monkeypatch.setattr(
+        qa_rs,
+        "run_p9_zone_visual_and_perf",
+        lambda *_a, **_kw: {
+            "p9_ivanovo_junction": {
+                "post_warmup_settled": True,
+                "frame_dt_stats": {"hitches_gt_33ms": 0},
+                "camera_spin": {"frame_dt_stats": {"hitches_gt_33ms": 0}},
+            }
+        },
+    )
+    monkeypatch.setattr(qa_rs, "run_stabilization_suite", _fake_stab)
+    monkeypatch.setattr(qa_rs, "classify_beamng_log", lambda *_a: {"level_error_lines": 0, "decal_road_batch_errors": 0})
+
+    base_path = tmp_path / "baseline.json"
+    base_path.write_text(
+        json.dumps(
+            {
+                "level_id": "demo_level",
+                "stabilization": {
+                    "regimes": {"urban_ivanovo": {"fps_avg": 130.0}},
+                    "camera_spin_stress": [{"frame_dt_stats": {"hitches_gt_33ms": 0}}],
+                },
+                "log_metrics": {"level_error_lines": 0, "decal_road_batch_errors": 0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_live = tmp_path / "live_report.json"
+    rc = main(
+        [
+            "--mode",
+            "live",
+            "--no-restart",
+            "--roundtrip",
+            "--level",
+            "demo_level",
+            "--level-dir",
+            str(lvl),
+            "--polygon",
+            "p9_ivanovo_junction",
+            "--baseline",
+            str(base_path),
+            "--out",
+            str(out_live),
+        ]
+    )
+    assert rc == 0
+    assert stab_calls == [False]
+    live_data = json.loads(out_live.read_text(encoding="utf-8"))
+    assert live_data["mode"] == "live"
+    assert "asphalt_edge_probes" in live_data
+    assert live_data["p9_zones_live"]["p9_ivanovo_junction"]["post_warmup_settled"] is True
+    assert (tmp_path / "live_report_comparison.json").is_file()

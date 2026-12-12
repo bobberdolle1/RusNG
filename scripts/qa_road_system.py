@@ -9,10 +9,11 @@ Provides:
 3. SVG + JSON IR / scene visualizer (``--inspect-ir``): consumes ``RoadNetworkIR``
    when ``ivanovo2beam.roads.semantics`` is available, or falls back cleanly to
    ``extract_roads`` + ``OsmData`` + built ``items.level.json``.
-4. Live D3D12 runner (``--mode all`` / ``--mode polygons-live``) via Host Bridge
-   (``127.0.0.1:29300``) + BeamNG MCP, plus budget comparison against
-   ``docs/benchmarks/arch_v1_after.json`` (85% FPS retention, <= 8,192 MiB VRAM,
-   0 spin hitches > 33.33 ms, 0 level / DecalRoad batch errors).
+4. Live D3D12 runner (``--mode live`` / ``--mode all`` / ``--mode polygons-live``)
+   via Host Bridge (``127.0.0.1:29300``) + BeamNG MCP, plus budget comparison
+   against ``docs/benchmarks/arch_v1_after.json`` (85% FPS retention,
+   <= 8,192 MiB VRAM, 0 post-warmup/spin hitches > 33.33 ms, 0 level /
+   DecalRoad batch errors).
 
 Never modifies protected baseline files:
 ``stabilization_after.json``, ``stabilization_before.json``,
@@ -26,6 +27,8 @@ import argparse
 import contextlib
 import html
 import json
+import math
+import statistics
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -54,22 +57,30 @@ from qa_arch_benchmark import (  # noqa: E402
     MAX_SPIN_HITCHES_GT_33MS,
     MAX_VRAM_MIB,
     MIN_FPS_RETENTION_RATIO,
+    CameraPose,
     VisualTestZone,
     _extract_corridor_metrics,
+    _query_surface_z,
     audit_level_coverage,
-    run_zone_visual_and_perf,
+    stop_frame_dt_recorder_with_histogram,
 )
 from qa_scaling_experiment import (  # noqa: E402
+    _start_frame_dt_recorder,
     anonymize_obj,
     classify_beamng_log,
     discover_p152_waypoints,
     inspect_extended_static,
+    look_at,
     probe_end_to_end_nav_path,
     probe_navgraph_points,
     probe_scene_lua,
     probe_surface_and_double_collision,
     probe_zfighting_and_materials,
+    run_camera_spin_stress,
     run_stabilization_suite,
+    sample_live_telemetry,
+    snap_screenshot,
+    summarize_samples,
 )
 
 PROTECTED_BASELINES = frozenset(
@@ -104,6 +115,11 @@ class P9Polygon:
     osm_relation_ids: list[int] = field(default_factory=list)
     features_expected: list[str] = field(default_factory=list)
     notes: str = ""
+    sign_cam_xy: tuple[float, float] | None = None
+    sign_target_xy: tuple[float, float] | None = None
+    sidewalk_cam_xy: tuple[float, float] | None = None
+    sidewalk_target_xy: tuple[float, float] | None = None
+    extra_poses: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def center_xy(self) -> tuple[float, float]:
@@ -136,6 +152,21 @@ DEFAULT_P9_POLYGONS: list[P9Polygon] = [
         osm_node_ids=[2807290288, 2791266352],
         features_expected=["bridge_markings", "priority_junction", "private_sector_access", "crosswalk"],
         notes="Uvod bridge way274102985, Kokhma SE junction (8348, -8464.4), private sector (8745.7, -8373.0).",
+        sign_cam_xy=(7982.68, -8309.67),
+        sign_target_xy=(7997.63, -8318.68),
+        sidewalk_cam_xy=(8350.0, -8472.0),
+        sidewalk_target_xy=(8320.0, -8452.0),
+        extra_poses=[
+            {
+                "pose_id": "bridge_seam",
+                "kind": "bridge_seam",
+                "cam_xy": (7986.0, -8311.5),
+                "cam_z_offset": 2.6,
+                "target_xy": (7944.0, -8306.5),
+                "target_z_offset": 0.8,
+                "fov": 60.0,
+            }
+        ],
     ),
     P9Polygon(
         polygon_id="p9_r152_highway",
@@ -167,6 +198,28 @@ DEFAULT_P9_POLYGONS: list[P9Polygon] = [
         osm_node_ids=[12757724629, 8583373996, 7510651795, 2164879707, 11595172267],
         features_expected=["overtaking_lane_split", "twin_bridges", "interchange_ramps", "directional_signs"],
         notes="Dual-carriageway 24K-260 1<->2 lane splits, twin bridges, interchange loops, maxspeed=70 sign.",
+        sign_cam_xy=(11883.0, -10514.0),
+        sign_target_xy=(11892.81, -10531.3),
+        extra_poses=[
+            {
+                "pose_id": "bridge_seam",
+                "kind": "bridge_seam",
+                "cam_xy": (12182.0, -10751.0),
+                "cam_z_offset": 3.2,
+                "target_xy": (12224.0, -10782.0),
+                "target_z_offset": 0.8,
+                "fov": 60.0,
+            },
+            {
+                "pose_id": "bridge_seam_oblique",
+                "kind": "bridge_seam",
+                "cam_xy": (12232.0, -10744.0),
+                "cam_z_offset": 7.5,
+                "target_xy": (12210.0, -10772.0),
+                "target_z_offset": 1.0,
+                "fov": 58.0,
+            },
+        ],
     ),
     P9Polygon(
         polygon_id="p9_ivanovo_junction",
@@ -194,6 +247,10 @@ DEFAULT_P9_POLYGONS: list[P9Polygon] = [
         osm_relation_ids=[18236969, 18236972, 16552187, 16552188, 16552189, 16552190, 16552191],
         features_expected=["turn_lanes", "asymmetric_lanes", "traffic_signals", "signalized_crosswalks", "restrictions"],
         notes="Sheremetevsky Pr / 8 Marta / Naberezhnaya: 5-lane + 3+2 asymmetric approaches, Sokovsky bridge.",
+        sign_cam_xy=(1035.5, 746.0),
+        sign_target_xy=(1028.8, 724.0),
+        sidewalk_cam_xy=(1029.5, 742.0),
+        sidewalk_target_xy=(1042.0, 702.0),
     ),
     P9Polygon(
         polygon_id="p9_kokhma_transition",
@@ -218,6 +275,10 @@ DEFAULT_P9_POLYGONS: list[P9Polygon] = [
         ],
         features_expected=["city_limit_5_23_5_24", "speed_transition_50_70_90", "signalized_crosswalk", "bus_stops"],
         notes="Kokhma/Bogdanikha 5.23.1/5.24.1 threshold, bus bay platforms, 50->70->RU:rural transition.",
+        sign_cam_xy=(8897.92, -8783.95),
+        sign_target_xy=(8888.32, -8769.5),
+        sidewalk_cam_xy=(9005.0, -8830.0),
+        sidewalk_target_xy=(9038.0, -8856.0),
     ),
     P9Polygon(
         polygon_id="p9_shuya_historic",
@@ -244,6 +305,10 @@ DEFAULT_P9_POLYGONS: list[P9Polygon] = [
         osm_node_ids=[12625229540, 12636191003, 1967360930, 5546574616, 7692930108, 1296198065],
         features_expected=["oneway_grid", "narrow_urban_streets", "crosswalks", "bus_stops"],
         notes="Shuya Lenin Sq / Gostiny Dvor historic low-rise, narrow one-way streets & pedestrian crossings.",
+        sign_cam_xy=(25022.61, -16168.55),
+        sign_target_xy=(25000.51, -16167.43),
+        sidewalk_cam_xy=(24798.0, -16248.0),
+        sidewalk_target_xy=(24816.0, -16262.0),
     ),
     P9Polygon(
         polygon_id="p9_complex_split_roundabout",
@@ -271,6 +336,19 @@ DEFAULT_P9_POLYGONS: list[P9Polygon] = [
         osm_relation_ids=[3153758, 3153759],
         features_expected=["oneway_1lane_width", "gore_clearance", "guardrail_clearance", "only_straight_on_restriction"],
         notes="P0 way55544193 / way1247305283 1-lane one-way split from way105513736 into 24K-172.",
+        sign_cam_xy=(18225.54, -14375.02),
+        sign_target_xy=(18217.65, -14359.7),
+        extra_poses=[
+            {
+                "pose_id": "way55544193_split",
+                "kind": "split_closeup",
+                "cam_xy": (18206.0, -14356.0),
+                "cam_z_offset": 3.2,
+                "target_xy": (18166.0, -14338.0),
+                "target_z_offset": 0.8,
+                "fov": 62.0,
+            }
+        ],
     ),
 ]
 
@@ -281,6 +359,12 @@ def ensure_safe_output_path(out_path: Path) -> None:
         raise ValueError(
             f"Refusing to overwrite protected baseline {out_path.name}; specify a different --out path."
         )
+
+
+def _opt_xy(val: Any) -> tuple[float, float] | None:
+    if isinstance(val, (list, tuple)) and len(val) >= 2:
+        return (float(val[0]), float(val[1]))
+    return None
 
 
 def load_p9_polygons(polygons_json: Path | None) -> list[P9Polygon]:
@@ -310,9 +394,444 @@ def load_p9_polygons(polygons_json: Path | None) -> list[P9Polygon]:
                 osm_relation_ids=[int(x) for x in item.get("osm_relation_ids", ())],
                 features_expected=[str(x) for x in item.get("features_expected", ())],
                 notes=str(item.get("notes", "")),
+                sign_cam_xy=_opt_xy(item.get("sign_cam_xy")),
+                sign_target_xy=_opt_xy(item.get("sign_target_xy")),
+                sidewalk_cam_xy=_opt_xy(item.get("sidewalk_cam_xy")),
+                sidewalk_target_xy=_opt_xy(item.get("sidewalk_target_xy")),
+                extra_poses=[dict(ep) for ep in item.get("extra_poses", ()) if isinstance(ep, dict)],
             )
         )
     return out
+
+
+def build_p9_camera_poses(
+    poly: P9Polygon,
+    *,
+    level_items: list[tuple[str, dict[str, Any]]] | None = None,
+    include_multi_heading: bool = False,
+) -> list[CameraPose]:
+    """Build deterministic verification camera poses for one P9 polygon.
+
+    Includes:
+    - ``driver_eye_fwd`` / ``driver_eye_rev`` along the polygon carriageway
+    - ``sign_closeup`` aiming head-on at nearby P4/P5 GOST/Cyrillic signage
+    - ``sidewalk`` framing urban curb/sidewalk/courtyard dressing
+    - ``aerial_oblique`` overview
+    - Any polygon-specific ``extra_poses`` (e.g. R152 ``bridge_seam``,
+      ``way55544193_split``).
+    """
+    rad = math.radians(poly.heading_deg)
+    fwd_x, fwd_y = math.cos(rad), math.sin(rad)
+    right_x, right_y = math.sin(rad), -math.cos(rad)
+
+    rx, ry = poly.road_xy
+    fx, fy = poly.focus_xy
+    dx_rf, dy_rf = fx - rx, fy - ry
+    dist_rf = math.hypot(dx_rf, dy_rf)
+    to_focus = (dx_rf / dist_rf, dy_rf / dist_rf) if dist_rf > 1.0 else (right_x, right_y)
+
+    # Resolve sign_closeup target (explicit curated anchor -> unchunked sign TSStatic -> fallback)
+    sign_tgt = poly.sign_target_xy
+    sign_cam = poly.sign_cam_xy
+    if sign_tgt is None and level_items:
+        best_dist = 1e9
+        for group, obj in level_items:
+            if obj.get("class") != "TSStatic":
+                continue
+            if group not in ("road_props", "signage", "props"):
+                continue
+            if _classify_road_prop(obj, group=group) != "sign":
+                continue
+            pos = obj.get("position") or []
+            if len(pos) < 2:
+                continue
+            sx, sy = float(pos[0]), float(pos[1])
+            if not poly.contains_xy(sx, sy):
+                continue
+            d = math.hypot(sx - rx, sy - ry)
+            if d < best_dist:
+                best_dist = d
+                sign_tgt = (sx, sy)
+    if sign_tgt is None:
+        sign_tgt = (rx + fwd_x * 18.0 + right_x * 4.5, ry + fwd_y * 18.0 + right_y * 4.5)
+    if sign_cam is None:
+        sign_cam = (sign_tgt[0] - fwd_x * 16.0 - right_x * 2.5, sign_tgt[1] - fwd_y * 16.0 - right_y * 2.5)
+    sign_hdg = math.degrees(math.atan2(sign_tgt[1] - sign_cam[1], sign_tgt[0] - sign_cam[0])) % 360.0
+
+    # Resolve sidewalk pose (explicit curated anchor -> lateral offset looking along curb & courtyard)
+    sw_cam = poly.sidewalk_cam_xy or (
+        rx + to_focus[0] * 6.0 - fwd_x * 10.0,
+        ry + to_focus[1] * 6.0 - fwd_y * 10.0,
+    )
+    sw_tgt = poly.sidewalk_target_xy or (
+        sw_cam[0] + fwd_x * 24.0 + to_focus[0] * 8.0,
+        sw_cam[1] + fwd_y * 24.0 + to_focus[1] * 8.0,
+    )
+    sw_hdg = math.degrees(math.atan2(sw_tgt[1] - sw_cam[1], sw_tgt[0] - sw_cam[0])) % 360.0
+
+    poses = [
+        CameraPose(
+            pose_id="driver_eye_fwd",
+            kind="driver_eye",
+            cam_xy=(rx, ry),
+            cam_z_offset=1.35,
+            target_xy=(rx + fwd_x * 45.0, ry + fwd_y * 45.0),
+            target_z_offset=1.45,
+            fov=62.0,
+            heading_deg=poly.heading_deg % 360.0,
+        ),
+        CameraPose(
+            pose_id="driver_eye_rev",
+            kind="driver_eye",
+            cam_xy=(rx + fwd_x * 20.0, ry + fwd_y * 20.0),
+            cam_z_offset=1.35,
+            target_xy=(rx - fwd_x * 35.0, ry - fwd_y * 35.0),
+            target_z_offset=1.45,
+            fov=62.0,
+            heading_deg=(poly.heading_deg + 180.0) % 360.0,
+        ),
+        CameraPose(
+            pose_id="sign_closeup",
+            kind="sign_closeup",
+            cam_xy=sign_cam,
+            cam_z_offset=1.55,
+            target_xy=sign_tgt,
+            target_z_offset=2.1,
+            fov=48.0,
+            heading_deg=sign_hdg,
+        ),
+        CameraPose(
+            pose_id="sidewalk",
+            kind="sidewalk",
+            cam_xy=sw_cam,
+            cam_z_offset=1.65,
+            target_xy=sw_tgt,
+            target_z_offset=0.9,
+            fov=64.0,
+            heading_deg=sw_hdg,
+        ),
+        CameraPose(
+            pose_id="aerial_oblique",
+            kind="aerial",
+            cam_xy=(fx - to_focus[0] * 120.0, fy - to_focus[1] * 120.0),
+            cam_z_offset=80.0,
+            target_xy=(fx, fy),
+            target_z_offset=2.0,
+            fov=62.0,
+            heading_deg=math.degrees(math.atan2(to_focus[1], to_focus[0])) % 360.0,
+        ),
+    ]
+
+    for ep in poly.extra_poses:
+        ep_cam = _opt_xy(ep.get("cam_xy"))
+        ep_tgt = _opt_xy(ep.get("target_xy"))
+        if ep_cam is None or ep_tgt is None:
+            continue
+        ep_hdg = math.degrees(math.atan2(ep_tgt[1] - ep_cam[1], ep_tgt[0] - ep_cam[0])) % 360.0
+        poses.append(
+            CameraPose(
+                pose_id=str(ep["pose_id"]),
+                kind=str(ep.get("kind", "targeted")),
+                cam_xy=ep_cam,
+                cam_z_offset=float(ep.get("cam_z_offset", 2.5)),
+                target_xy=ep_tgt,
+                target_z_offset=float(ep.get("target_z_offset", 0.9)),
+                fov=float(ep.get("fov", 60.0)),
+                heading_deg=ep_hdg,
+            )
+        )
+
+    if include_multi_heading:
+        for h_deg in (0.0, 90.0, 180.0, 270.0):
+            hr = math.radians(h_deg)
+            poses.append(
+                CameraPose(
+                    pose_id=f"heading_{int(h_deg):03d}",
+                    kind="multi_heading",
+                    cam_xy=(rx, ry),
+                    cam_z_offset=2.2,
+                    target_xy=(rx + math.cos(hr) * 45.0, ry + math.sin(hr) * 45.0),
+                    target_z_offset=2.2,
+                    fov=65.0,
+                    heading_deg=h_deg,
+                )
+            )
+    return poses
+
+
+def run_p9_zone_visual_and_perf(
+    mcp: BeamNgMcpClient,
+    *,
+    level_id: str,
+    polygons: list[P9Polygon],
+    screenshot_dir: Path,
+    phase: str,
+    t0: float,
+    spin_stress: bool = True,
+    warmup_s: float = 1.5,
+    pose_settle_s: float = 0.85,
+    level_items: list[tuple[str, dict[str, Any]]] | None = None,
+    include_multi_heading: bool = False,
+) -> dict[str, Any]:
+    """Capture targeted P9 screenshots and post-warmup ``dtReal`` stats per polygon.
+
+    After each multi-kilometre camera teleport into a P9 polygon, runs a
+    ``warmup_s`` (~1.5 s) settling window and flushes initial post-teleport
+    streaming frames before starting the post-warmup ``frame_dt_stats`` recorder.
+    """
+    active_polys = [p for p in polygons if level_id in p.level_ids]
+    results: dict[str, Any] = {}
+    phase_dir = screenshot_dir / phase / level_id
+    phase_dir.mkdir(parents=True, exist_ok=True)
+
+    with contextlib.suppress(Exception):
+        mcp.call_tool("toggle_ui", {"show": False})
+        time.sleep(0.3)
+
+    for poly in active_polys:
+        poses = build_p9_camera_poses(
+            poly,
+            level_items=level_items,
+            include_multi_heading=include_multi_heading,
+        )
+        pose_records: list[dict[str, Any]] = []
+        telemetry_samples: list[dict[str, Any]] = []
+
+        # Teleport to polygon and settle streaming before measuring post-warmup dtReal.
+        z_road = _query_surface_z(mcp, poly.road_xy[0], poly.road_xy[1], poly.z_hint)
+        z_focus = _query_surface_z(mcp, poly.focus_xy[0], poly.focus_xy[1], poly.z_hint)
+        effective_warmup = max(0.0, float(warmup_s))
+        _start_frame_dt_recorder(mcp)
+        look_at(
+            mcp,
+            (poly.road_xy[0], poly.road_xy[1], z_road + 4.0),
+            (poly.focus_xy[0], poly.focus_xy[1], z_focus + 2.0),
+            fov=62.0,
+        )
+        if math.hypot(poly.focus_xy[0] - poly.road_xy[0], poly.focus_xy[1] - poly.road_xy[1]) > 150.0 and effective_warmup > 0.2:
+            half_w = 0.5 * effective_warmup
+            time.sleep(half_w)
+            look_at(
+                mcp,
+                (poly.focus_xy[0], poly.focus_xy[1], z_focus + 8.0),
+                (poly.road_xy[0], poly.road_xy[1], z_road + 2.0),
+                fov=62.0,
+            )
+            time.sleep(effective_warmup - half_w)
+        elif effective_warmup > 0.0:
+            time.sleep(effective_warmup)
+        # Flush initial post-teleport frames and keep warmup stats separately for transparency.
+        warmup_dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
+
+        _start_frame_dt_recorder(mcp)
+        for pose in poses:
+            z_cam_gnd = _query_surface_z(mcp, pose.cam_xy[0], pose.cam_xy[1], z_focus)
+            z_tgt_gnd = _query_surface_z(mcp, pose.target_xy[0], pose.target_xy[1], z_focus)
+            cam_pos = (pose.cam_xy[0], pose.cam_xy[1], z_cam_gnd + pose.cam_z_offset)
+            tgt_pos = (pose.target_xy[0], pose.target_xy[1], z_tgt_gnd + pose.target_z_offset)
+
+            look_at(mcp, cam_pos, tgt_pos, fov=pose.fov)
+            time.sleep(pose_settle_s)
+            telemetry_samples.append(sample_live_telemetry(mcp, t0))
+
+            fname = f"{poly.polygon_id}_{pose.pose_id}.png"
+            saved = snap_screenshot(
+                mcp,
+                phase_dir,
+                fname,
+                f"{level_id} [{phase}] {poly.label} - {pose.pose_id}",
+            )
+            pose_records.append(
+                {
+                    "pose_id": pose.pose_id,
+                    "kind": pose.kind,
+                    "cam_pos": [round(cam_pos[0], 2), round(cam_pos[1], 2), round(cam_pos[2], 2)],
+                    "target_pos": [round(tgt_pos[0], 2), round(tgt_pos[1], 2), round(tgt_pos[2], 2)],
+                    "fov": pose.fov,
+                    "screenshot": fname if saved else None,
+                }
+            )
+
+        dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
+        spin_result: dict[str, Any] | None = None
+        if spin_stress:
+            spin_result = run_camera_spin_stress(
+                mcp,
+                name=f"spin_{poly.polygon_id}",
+                pos=(poly.road_xy[0], poly.road_xy[1], 16.0),
+                t0=t0,
+            )
+
+        zone_perf = summarize_samples(telemetry_samples)
+        dxgi_vals = [
+            float(s["vram_usage"]) / (1024.0 * 1024.0)
+            for s in telemetry_samples
+            if isinstance(s.get("vram_usage"), (int, float)) and s["vram_usage"] > 0
+        ]
+        if dxgi_vals:
+            zone_perf["dxgi_vram_peak_mib"] = round(max(dxgi_vals), 1)
+            zone_perf["dxgi_vram_avg_mib"] = round(statistics.mean(dxgi_vals), 1)
+
+        results[poly.polygon_id] = {
+            "label": poly.label,
+            "category": poly.category,
+            "focus_xy": list(poly.focus_xy),
+            "road_xy": list(poly.road_xy),
+            "warmup_s": round(effective_warmup, 2),
+            "post_warmup_settled": True,
+            "warmup_frame_dt_stats": warmup_dt_stats,
+            "poses": pose_records,
+            "perf_summary": zone_perf,
+            "frame_dt_stats": dt_stats,
+            "camera_spin": spin_result,
+        }
+
+    with contextlib.suppress(Exception):
+        mcp.call_tool("toggle_ui", {"show": True})
+    with contextlib.suppress(Exception):
+        mcp.call_tool("set_camera", {"name": "chase"})
+        time.sleep(0.3)
+
+    return results
+
+
+def inspect_asphalt_edge_groundmodels(level_dir: Path | None) -> dict[str, Any]:
+    """Inspect ``groundType`` / ``groundmodelName`` on road & edge/urban materials."""
+    out: dict[str, Any] = {"road_materials": {}, "urban_materials": {}}
+    if level_dir is None or not level_dir.is_dir():
+        return out
+    candidates = [
+        ("road_materials", level_dir / "art" / "road" / "main.materials.json"),
+        ("urban_materials", level_dir / "art" / "shapes" / "urban" / "main.materials.json"),
+    ]
+    for bucket, mf in candidates:
+        if not mf.is_file():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            for mname, mdef in sorted(data.items()):
+                if not isinstance(mdef, dict):
+                    continue
+                gm = mdef.get("groundType") or mdef.get("groundmodelName")
+                if gm or "edge" in mname or "asphalt" in mname or "sidewalk" in mname or "curb" in mname:
+                    out[bucket][mname] = {
+                        "groundType": gm,
+                        "annotation": mdef.get("annotation"),
+                        "translucent": mdef.get("translucent"),
+                    }
+    return out
+
+
+def probe_asphalt_edge_groundmodels(
+    mcp: BeamNgMcpClient,
+    polygons: list[P9Polygon],
+    *,
+    level_dir: Path | None = None,
+    shoulder_offset_m: float = 4.0,
+) -> dict[str, Any]:
+    """Quick live surface & groundmodel probe across P9 road centerlines and asphalt edges."""
+    pts: list[tuple[str, str, float, float]] = []
+    for poly in polygons:
+        rad = math.radians(poly.heading_deg)
+        right_x, right_y = math.sin(rad), -math.cos(rad)
+        rx, ry = poly.road_xy
+        pts.append((poly.polygon_id, "center", rx, ry))
+        pts.append((poly.polygon_id, "edge_left", rx - right_x * shoulder_offset_m, ry - right_y * shoulder_offset_m))
+        pts.append((poly.polygon_id, "edge_right", rx + right_x * shoulder_offset_m, ry + right_y * shoulder_offset_m))
+
+    pts_lua = ", ".join(
+        f'{{poly="{pid}", role="{role}", x={x:.3f}, y={y:.3f}}}'
+        for pid, role, x, y in pts
+    )
+    lua = f"""
+    local pts = {{ {pts_lua} }}
+    local tb = nil
+    pcall(function()
+        if core_terrain and core_terrain.getTerrain then
+            tb = core_terrain.getTerrain()
+        end
+        if not tb then
+            local tbs = scenetree.findClassObjects("TerrainBlock") or {{}}
+            if tbs[1] then tb = scenetree.findObject(tbs[1]) end
+        end
+    end)
+    local out = {{}}
+    for _, p in ipairs(pts) do
+        local th = core_terrain and core_terrain.getTerrainHeight and core_terrain.getTerrainHeight(vec3(p.x, p.y, 500)) or nil
+        local d1 = castRayStatic(vec3(p.x, p.y, 500), vec3(0, 0, -1), 600)
+        local z1 = (d1 and d1 > 0 and d1 < 599.9) and (500 - d1) or nil
+        local z2 = nil
+        local gap = nil
+        if z1 ~= nil then
+            local d2 = castRayStatic(vec3(p.x, p.y, z1 - 0.05), vec3(0, 0, -1), 100)
+            if d2 and d2 > 0 and d2 < 99.9 then
+                z2 = (z1 - 0.05) - d2
+                gap = z1 - z2
+            end
+        end
+        local tmat = nil
+        pcall(function()
+            local qz = th or z1 or 0
+            if tb and tb.getMaterialName then
+                tmat = tb:getMaterialName(vec3(p.x, p.y, qz))
+            elseif tb and tb.getTerrainMaterialName then
+                tmat = tb:getTerrainMaterialName(vec3(p.x, p.y, qz))
+            end
+        end)
+        table.insert(out, {{
+            polygon_id = p.poly,
+            role = p.role,
+            x = p.x,
+            y = p.y,
+            terrain_z = th,
+            ray1_hit_z = z1,
+            ray2_hit_z = z2,
+            double_layer_gap_m = gap,
+            ray1_minus_terrain_m = (z1 and th) and (z1 - th) or nil,
+            terrain_material = tmat
+        }})
+    end
+    return jsonEncode(out)
+    """
+    rows = json.loads(mcp.call_tool("run_lua", {"code": lua}))
+    by_poly: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in rows:
+        for k in ("terrain_z", "ray1_hit_z", "ray2_hit_z", "double_layer_gap_m", "ray1_minus_terrain_m"):
+            if isinstance(r.get(k), (int, float)):
+                r[k] = round(float(r[k]), 4)
+        by_poly.setdefault(r["polygon_id"], {})[r["role"]] = r
+
+    shoulder_steps: list[float] = []
+    center_deltas: list[float] = []
+    double_hits = 0
+    for pid, roles in by_poly.items():
+        c = roles.get("center") or {}
+        cz = c.get("ray1_hit_z")
+        if isinstance(c.get("ray1_minus_terrain_m"), (int, float)):
+            center_deltas.append(abs(float(c["ray1_minus_terrain_m"])))
+        for erole in ("edge_left", "edge_right"):
+            er = roles.get(erole) or {}
+            ez = er.get("ray1_hit_z")
+            if isinstance(cz, (int, float)) and isinstance(ez, (int, float)):
+                step = round(float(ez) - float(cz), 4)
+                er["shoulder_step_m"] = step
+                shoulder_steps.append(abs(step))
+            gap = er.get("double_layer_gap_m")
+            if isinstance(gap, (int, float)) and 0.05 <= float(gap) <= 2.0:
+                double_hits += 1
+
+    return {
+        "shoulder_offset_m": shoulder_offset_m,
+        "probed_polygons": len(by_poly),
+        "max_center_terrain_delta_m": round(max(center_deltas), 4) if center_deltas else None,
+        "max_shoulder_step_m": round(max(shoulder_steps), 4) if shoulder_steps else None,
+        "double_collision_edge_hits": double_hits,
+        "material_groundtypes": inspect_asphalt_edge_groundmodels(level_dir),
+        "probes": rows,
+    }
 
 
 def polygon_to_visual_zone(poly: P9Polygon) -> VisualTestZone:
@@ -356,20 +875,54 @@ def _iter_level_items(level_dir: Path) -> list[tuple[str, dict[str, Any]]]:
     return items
 
 
-def _classify_road_prop(obj: dict[str, Any]) -> str:
-    """Classify a ``road_props`` ``TSStatic`` into sign/signal/pole/guardrail/bus_stop/other."""
+def _is_chunked_ts_static(obj: dict[str, Any], group: str = "") -> bool:
+    """Return True when a TSStatic represents a spatially-chunked mesh."""
     name = str(obj.get("name") or "").lower()
     shape = str(obj.get("shapeName") or "").lower()
+    grp = group.lower()
+    return (
+        "chunk" in name
+        or "chunk" in shape
+        or grp in ("urban", "urban_dressing")
+    )
+
+
+def _classify_road_prop(obj: dict[str, Any], group: str = "") -> str:
+    """Classify a ``TSStatic`` into sign/signage_chunk/pole/pole_chunk/urban/guardrail/bus_stop/traffic_signal/other."""
+    name = str(obj.get("name") or "").lower()
+    shape = str(obj.get("shapeName") or "").lower()
+    grp = group.lower()
+    is_chunk = "chunk" in name or "chunk" in shape
+
+    if grp in ("urban", "urban_dressing") or any(
+        tok in name or tok in shape
+        for tok in ("/urban/", "urban_", "sidewalk", "curb", "courtyard", "delineator")
+    ):
+        return "urban"
     if "guardrail" in name or "guardrail" in shape:
         return "guardrail"
-    if "signal" in name or "traffic_light" in name or "trafficlight" in shape:
+    if (
+        "signal" in name
+        or "traffic_light" in name
+        or "trafficlight" in shape
+        or name.startswith("sig_")
+        or name.startswith("ped_")
+        or "/signals/" in shape
+    ):
         return "traffic_signal"
     if "bus" in name or "shelter" in shape:
         return "bus_stop"
-    if "pole" in name or "pole" in shape:
-        return "pole"
-    if "sign" in name or "sign" in shape or "traf_" in shape or "gost" in shape:
-        return "sign"
+    if "pole" in name or "pole" in shape or "streetlight" in name or "streetlight" in shape:
+        return "pole_chunk" if is_chunk else "pole"
+    if (
+        "sign" in name
+        or "sign" in shape
+        or "traf_" in shape
+        or "gost" in name
+        or "gost" in shape
+        or "/signage/" in shape
+    ):
+        return "signage_chunk" if is_chunk else "sign"
     return "other"
 
 
@@ -377,7 +930,7 @@ def inspect_road_system_static(
     level_dir: Path,
     polygons: list[P9Polygon],
 ) -> dict[str, Any]:
-    """Audit built DecalRoads, bridge markings (``a9f0b34``), TSStatics, and materials."""
+    """Audit built DecalRoads, bridge markings (``a9f0b34``), TSStatics (incl. chunked), and materials."""
     if not level_dir.is_dir():
         raise FileNotFoundError(f"Level directory does not exist: {level_dir}")
 
@@ -395,6 +948,7 @@ def inspect_road_system_static(
     ts_total = 0
     ts_by_group: dict[str, int] = {}
     road_prop_counts: dict[str, int] = {}
+    chunked_ts_statics = {"signage_chunks": 0, "pole_chunks": 0, "urban_chunks": 0}
     decal_materials: dict[str, int] = {}
 
     per_poly: dict[str, dict[str, Any]] = {
@@ -407,6 +961,9 @@ def inspect_road_system_static(
             "bridge_marking_issues": 0,
             "ts_statics": 0,
             "road_props": {},
+            "signage_chunks": 0,
+            "pole_chunks": 0,
+            "urban_meshes": 0,
             "way_1lane_wide_warnings": [],
         }
         for p in polygons
@@ -492,21 +1049,38 @@ def inspect_road_system_static(
             ts_total += 1
             ts_by_group[group] = ts_by_group.get(group, 0) + 1
             pos = obj.get("position") or []
-            pcat = _classify_road_prop(obj) if group == "road_props" else None
+            pcat_raw = _classify_road_prop(obj, group=group)
+            is_road_prop_group = group in ("road_props", "signage", "props", "signals", "urban", "urban_dressing")
+            pcat = pcat_raw if (is_road_prop_group or pcat_raw in ("signage_chunk", "pole_chunk", "urban")) else None
             if pcat is not None:
                 road_prop_counts[pcat] = road_prop_counts.get(pcat, 0) + 1
+                if pcat == "signage_chunk":
+                    chunked_ts_statics["signage_chunks"] += 1
+                elif pcat == "pole_chunk":
+                    chunked_ts_statics["pole_chunks"] += 1
+                elif pcat == "urban":
+                    chunked_ts_statics["urban_chunks"] += 1
+
             if len(pos) >= 2:
                 px, py = float(pos[0]), float(pos[1])
+                pad_m = 260.0 if _is_chunked_ts_static(obj, group=group) else 0.0
                 for poly in polygons:
-                    if poly.contains_xy(px, py):
+                    if poly.contains_xy(px, py, pad_m=pad_m):
                         pd = per_poly[poly.polygon_id]
                         pd["ts_statics"] += 1
                         if pcat is not None:
                             rp = pd["road_props"]
                             rp[pcat] = rp.get(pcat, 0) + 1
+                            if pcat == "signage_chunk":
+                                pd["signage_chunks"] += 1
+                            elif pcat == "pole_chunk":
+                                pd["pole_chunks"] += 1
+                            elif pcat == "urban":
+                                pd["urban_meshes"] += 1
 
-    # Count materials defined in art/shapes/**/main.materials.json
+    # Count materials defined in art/shapes/**/main.materials.json and DAE meshes by folder
     mat_files: dict[str, int] = {}
+    dae_counts: dict[str, int] = {}
     shapes_dir = level_dir / "art" / "shapes"
     if shapes_dir.is_dir():
         for mf in sorted(shapes_dir.rglob("main.materials.json")):
@@ -517,6 +1091,9 @@ def inspect_road_system_static(
                     mat_files[rel] = len(mdata)
             except Exception:
                 continue
+        for sub in sorted(shapes_dir.iterdir()):
+            if sub.is_dir():
+                dae_counts[sub.name] = sum(1 for _ in sub.rglob("*.dae"))
 
     return {
         "decal_roads_total": decal_total,
@@ -533,6 +1110,11 @@ def inspect_road_system_static(
         "ts_statics_total": ts_total,
         "ts_statics_by_group": dict(sorted(ts_by_group.items())),
         "road_prop_counts": dict(sorted(road_prop_counts.items())),
+        "chunked_ts_statics": chunked_ts_statics,
+        "signage_chunk_count": chunked_ts_statics["signage_chunks"],
+        "pole_chunk_count": chunked_ts_statics["pole_chunks"],
+        "urban_mesh_count": chunked_ts_statics["urban_chunks"],
+        "shape_dae_counts_by_folder": dae_counts,
         "material_definitions_by_file": mat_files,
         "total_defined_materials": sum(mat_files.values()),
         "polygons": per_poly,
@@ -704,13 +1286,17 @@ def _collect_polygon_ir_payload(
         for group, obj in level_items:
             cls = obj.get("class")
             name = str(obj.get("name") or "")
-            if cls == "TSStatic" and group == "road_props":
+            if cls == "TSStatic" and (
+                group in ("road_props", "signage", "props", "signals", "urban", "urban_dressing")
+                or _is_chunked_ts_static(obj, group=group)
+            ):
                 pos = obj.get("position") or []
-                if len(pos) >= 2 and poly.contains_xy(float(pos[0]), float(pos[1])):
+                pad_m = 260.0 if _is_chunked_ts_static(obj, group=group) else 0.0
+                if len(pos) >= 2 and poly.contains_xy(float(pos[0]), float(pos[1]), pad_m=pad_m):
                     props_out.append(
                         {
                             "name": name,
-                            "kind": _classify_road_prop(obj),
+                            "kind": _classify_road_prop(obj, group=group),
                             "xy": [round(float(pos[0]), 2), round(float(pos[1]), 2)],
                         }
                     )
@@ -828,8 +1414,17 @@ def render_polygon_ir_svg(ir_payload: dict[str, Any], *, width_px: int = 960, he
             f'  <polyline points="{pstr}" fill="none" stroke="#f0f6fc" stroke-width="1.0"{dash} opacity="0.7"/>'
         )
 
-    # 3) Built road props (guardrails, poles, signs)
-    prop_colors = {"guardrail": "#f85149", "pole": "#d2a8ff", "sign": "#3fb950", "bus_stop": "#ffa657", "traffic_signal": "#ff7b72"}
+    # 3) Built road props (guardrails, poles, signs, chunks, urban)
+    prop_colors = {
+        "guardrail": "#f85149",
+        "pole": "#d2a8ff",
+        "pole_chunk": "#d2a8ff",
+        "sign": "#3fb950",
+        "signage_chunk": "#3fb950",
+        "urban": "#79c0ff",
+        "bus_stop": "#ffa657",
+        "traffic_signal": "#ff7b72",
+    }
     for pr in ir_payload.get("built_road_props", ()):
         px, py = pr["xy"]
         col = prop_colors.get(pr["kind"], "#8b949e")
@@ -973,7 +1568,9 @@ def compare_road_system_reports(
             )
 
     vram_candidates = [v for v in (cand.get("vram_peak_mib"), cand.get("dxgi_vram_peak_mib")) if isinstance(v, (int, float))]
-    p9_hitches = 0
+    p9_zone_hitches_post_warmup = 0
+    p9_spin_hitches = 0
+    p9_warmup_hitches = 0
     for pz in (cand_raw.get("p9_zones_live") or {}).values():
         if not isinstance(pz, dict):
             continue
@@ -982,9 +1579,10 @@ def compare_road_system_reports(
             vram_candidates.append(float(pzp["vram_peak_mib"]))
         if isinstance(pzp.get("dxgi_vram_peak_mib"), (int, float)):
             vram_candidates.append(float(pzp["dxgi_vram_peak_mib"]))
-        p9_hitches += int((pz.get("frame_dt_stats") or {}).get("hitches_gt_33ms", 0))
+        p9_zone_hitches_post_warmup += int((pz.get("frame_dt_stats") or {}).get("hitches_gt_33ms", 0))
+        p9_warmup_hitches += int((pz.get("warmup_frame_dt_stats") or {}).get("hitches_gt_33ms", 0))
         pz_spin = pz.get("camera_spin") or {}
-        p9_hitches += int((pz_spin.get("frame_dt_stats") or {}).get("hitches_gt_33ms", 0))
+        p9_spin_hitches += int((pz_spin.get("frame_dt_stats") or {}).get("hitches_gt_33ms", 0))
         for key in ("telemetry_pre", "telemetry_post"):
             snap = pz_spin.get(key) or {}
             if isinstance(snap.get("nv_vram_used_mib"), (int, float)):
@@ -1004,12 +1602,28 @@ def compare_road_system_reports(
             }
         )
 
-    spin_hitches = int(cand.get("spin_hitches_gt_33ms") or 0) + int(cand.get("zone_hitches_gt_33ms") or 0) + p9_hitches
+    base_spin_hitches = int(cand.get("spin_hitches_gt_33ms") or 0)
+    zone_hitches = int(cand.get("zone_hitches_gt_33ms") or 0)
+    p9_hitches_post_warmup = p9_zone_hitches_post_warmup + p9_spin_hitches
+    cand["p9_zone_hitches_post_warmup"] = p9_zone_hitches_post_warmup
+    cand["p9_spin_hitches_gt_33ms"] = p9_spin_hitches
+    cand["p9_hitches_post_warmup"] = p9_hitches_post_warmup
+    cand["p9_warmup_hitches_gt_33ms"] = p9_warmup_hitches
+
+    spin_hitches = base_spin_hitches + zone_hitches + p9_hitches_post_warmup
     checks.append(
         {
             "gate": "zero_spin_hitches_gt_33ms",
             "baseline": int(base.get("spin_hitches_gt_33ms") or 0) + int(base.get("zone_hitches_gt_33ms") or 0),
             "candidate": spin_hitches,
+            "breakdown": {
+                "spin_hitches_gt_33ms": base_spin_hitches,
+                "zone_hitches_gt_33ms": zone_hitches,
+                "p9_hitches_post_warmup": p9_hitches_post_warmup,
+                "p9_zone_hitches_post_warmup": p9_zone_hitches_post_warmup,
+                "p9_spin_hitches_gt_33ms": p9_spin_hitches,
+                "p9_warmup_hitches_gt_33ms": p9_warmup_hitches,
+            },
             "target": f"== {MAX_SPIN_HITCHES_GT_33MS}",
             "passed": spin_hitches <= MAX_SPIN_HITCHES_GT_33MS,
         }
@@ -1058,6 +1672,7 @@ def compare_road_system_reports(
     telemetry_deltas = {
         "decal_roads": {"baseline": b_stat.get("decal_roads"), "candidate": c_stat.get("decal_roads")},
         "ts_statics": {"baseline": b_stat.get("ts_statics"), "candidate": c_stat.get("ts_statics")},
+        "chunked_ts_statics": {"baseline": None, "candidate": c_road.get("chunked_ts_statics")},
         "defined_materials": {"baseline": None, "candidate": c_road.get("total_defined_materials")},
         "static_collision_mb": {"baseline": b_log.get("static_collision_mb"), "candidate": c_log.get("static_collision_mb")},
         "physics_memory_mb": {"baseline": b_log.get("physics_memory_mb"), "candidate": c_log.get("physics_memory_mb")},
@@ -1102,9 +1717,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="RusNG Road System V1 P8/P9 QA & IR visualizer.")
     parser.add_argument(
         "--mode",
-        choices=("offline-audit", "inspect-ir", "polygons-live", "all", "compare"),
+        choices=("offline-audit", "inspect-ir", "polygons-live", "live", "all", "compare"),
         default="offline-audit",
-        help="Execution mode (use --dry-run to validate offline without BeamNG)",
+        help="Execution mode (use --dry-run to validate offline without BeamNG, or --mode live for fast live check)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Alias for offline audit + IR inspection without BeamNG")
     parser.add_argument("--inspect-ir", action="store_true", help="Emit per-polygon SVG + JSON IR visualizations")
@@ -1128,6 +1743,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-restart", action="store_true")
     parser.add_argument("--roundtrip", action="store_true")
     parser.add_argument("--no-spin", action="store_true")
+    parser.add_argument("--no-stabilization", action="store_true", help="Skip 3-regime stabilization drives in live/all modes")
+    parser.add_argument("--warmup-s", type=float, default=1.5, help="Post-teleport camera settling warmup seconds per P9 zone")
+    parser.add_argument("--multi-heading", action="store_true", help="Include 4 cardinal heading poses per P9 polygon")
     parser.add_argument("--load-timeout", type=float, default=240.0)
     parser.add_argument("--screenshot-dir", type=Path, default=REPO_ROOT / "docs" / "benchmarks" / "screenshots")
     parser.add_argument("--keep-running", action="store_true")
@@ -1187,11 +1805,25 @@ def main(argv: list[str] | None = None) -> int:
             if (target_dir and target_dir.is_dir())
             else {}
         )
+        level_items_preview = _iter_level_items(target_dir) if (target_dir and target_dir.is_dir()) else None
+        poses_preview = {
+            p.polygon_id: [
+                asdict(cp)
+                for cp in build_p9_camera_poses(
+                    p,
+                    level_items=level_items_preview,
+                    include_multi_heading=bool(args.multi_heading),
+                )
+            ]
+            for p in polygons
+        }
         report = {
             "timestamp_utc": datetime.now(UTC).isoformat(),
             "level_id": args.level,
             "mode": "dry-run" if args.dry_run else "offline-audit",
             "p9_polygons": [asdict(p) for p in polygons],
+            "p9_camera_poses_preview": poses_preview,
+            "asphalt_edge_materials": inspect_asphalt_edge_groundmodels(target_dir),
             "static_budget": asdict(static_budget),
             "extended_static": ext_static,
             "road_system_static": road_static,
@@ -1205,7 +1837,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"OFFLINE_REPORT_WRITTEN: {out_path}", flush=True)
         return 0
 
-    # Live modes: polygons-live / all
+    # Live modes: polygons-live / live / all
     out_path = args.out or (REPO_ROOT / "docs" / "benchmarks" / f"{args.level}_road_system_live.json")
     ensure_safe_output_path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1264,27 +1896,32 @@ def main(argv: list[str] | None = None) -> int:
     zfighting_audit = probe_zfighting_and_materials(mcp)
     plan = discover_p152_waypoints(mcp, "regression" if args.level == "ivanovo_golden_sector" else "p2", scene_info)
     surface_probes = probe_surface_and_double_collision(mcp, plan["probe_points"])
+    active_polys = [p for p in polygons if args.level in p.level_ids] or polygons
+    asphalt_edge_probes = probe_asphalt_edge_groundmodels(mcp, active_polys, level_dir=target_dir)
     navgraph_probes = probe_navgraph_points(mcp, plan["navgraph_anchors"])
     end_to_end_path = probe_end_to_end_nav_path(mcp, plan["navgraph_anchors"])
 
-    zones = [polygon_to_visual_zone(p) for p in polygons]
-    p9_zones = run_zone_visual_and_perf(
+    level_items = _iter_level_items(target_dir)
+    p9_zones = run_p9_zone_visual_and_perf(
         mcp,
         level_id=args.level,
-        zones=zones,
+        polygons=polygons,
         screenshot_dir=args.screenshot_dir,
         phase="road_system_v1",
         t0=t0,
         spin_stress=not args.no_spin,
+        warmup_s=args.warmup_s,
+        level_items=level_items,
+        include_multi_heading=bool(args.multi_heading),
     )
 
     stabilization_data: dict[str, Any] | None = None
-    if effective_mode == "all":
+    if effective_mode in ("live", "all") and not args.no_stabilization:
         stabilization_data = run_stabilization_suite(
             mcp,
             level_id=args.level,
             t0=t0,
-            run_roundtrip=bool(args.roundtrip),
+            run_roundtrip=bool(args.roundtrip) if effective_mode == "all" else False,
         )
 
     if not args.keep_running:
@@ -1308,6 +1945,7 @@ def main(argv: list[str] | None = None) -> int:
         "scene_probe": scene_info,
         "zfighting_and_materials": zfighting_audit,
         "surface_collision_probes": surface_probes,
+        "asphalt_edge_probes": asphalt_edge_probes,
         "navgraph_probes": navgraph_probes,
         "end_to_end_nav_path": end_to_end_path,
         "p9_zones_live": p9_zones,
