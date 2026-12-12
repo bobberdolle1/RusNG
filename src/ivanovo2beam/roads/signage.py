@@ -1742,7 +1742,7 @@ def emit_p5_cyrillic_atlases(
                 front_uv_rect=slot.uv_rect,
                 steel_uv_rect=slot.steel_uv_rect,
                 material_name=slot.material_name,
-                double_post=b.width_m >= 1.35,
+                double_post=b.width_m >= 1.75,
             )
             dae_path.write_text(xml, encoding="utf-8")
             dae_paths[ckey] = dae_path
@@ -1930,6 +1930,9 @@ class PlannedSign:
     destinations: tuple[str, ...] = ()
     label_text: str = ""
     confidence: str = ConfidenceLevel.INFERRED.value
+    has_sidewalk: bool = False
+    half_width_m: float = 0.0
+    anchor_xy: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1988,6 +1991,25 @@ def _speed_to_gost_code(speed_kph: float) -> str:
     return f"3.24_{best}"
 
 
+_SIDEWALK_SURFACE_OFFSET_M = 0.15
+_SIDEWALK_BAND_INNER_M = 0.20
+_SIDEWALK_BAND_OUTER_M = 2.25
+_OUTER_VERGE_OFFSET_M = 2.80
+
+
+def _segment_has_sidewalk(seg: RoadSegmentIR | None, sidewalk_seg_ids: set[str]) -> bool:
+    if seg is None or seg.bridge or seg.tunnel:
+        return False
+    if seg.segment_id in sidewalk_seg_ids:
+        return True
+    return seg.in_settlement and seg.role in {
+        RoadRole.ARTERIAL.value,
+        RoadRole.COLLECTOR.value,
+        RoadRole.URBAN_STREET.value,
+        RoadRole.RESIDENTIAL.value,
+    }
+
+
 def _side_offset_xy(
     cx: float,
     cy: float,
@@ -1998,9 +2020,16 @@ def _side_offset_xy(
     *,
     side: str = "right",
     extra_clearance_m: float = 0.65,
+    has_sidewalk: bool = False,
 ) -> tuple[float, float]:
-    # Minimum >= 0.5 m clear of carriageway edge + plate half width
-    offset = half_width_m + max(0.50 + plate_half_w, extra_clearance_m)
+    # Minimum >= 0.5 m clear of carriageway edge + plate half width.
+    # On urban roads with sidewalks, push signs onto the outer grass verge behind the sidewalk
+    # (half_width_m + 2.8 m) so wide boards and posts never block pedestrian paths.
+    if has_sidewalk:
+        verge_clear = max(_OUTER_VERGE_OFFSET_M, 2.35 + plate_half_w * 0.45, extra_clearance_m)
+        offset = half_width_m + verge_clear
+    else:
+        offset = half_width_m + max(0.50 + plate_half_w, extra_clearance_m)
     if side == "left":
         return (cx - ty * offset, cy + tx * offset)
     return (cx + ty * offset, cy - tx * offset)
@@ -2034,6 +2063,11 @@ def plan_gost_signage(
     settlement_dists = compute_settlement_distances(network_ir)
     bridge_rivers = extract_waterway_names_for_bridges(network_ir, osm_data, projection)
     settlement_by_name = {s.name.strip(): s for s in network_ir.settlements if s.name.strip()}
+    sidewalk_seg_ids: set[str] = (
+        {sw.segment_id for sw in network_ir.urban.sidewalk_corridors}
+        if network_ir.urban is not None
+        else set()
+    )
 
     # Index segment cumulative lengths
     seg_cum: dict[str, np.ndarray] = {}
@@ -2086,12 +2120,14 @@ def plan_gost_signage(
         if seg.bridge or not _is_major_signed_role(seg.role):
             continue
 
+        has_sw = _segment_has_sidewalk(seg, sidewalk_seg_ids)
+
         # Speed limit (3.24) near start of major roads when speed differs from default or explicit
         spd_prov = seg.provenance.get("speed_limit_kph")
         is_explicit_spd = spd_prov is not None and spd_prov.confidence == ConfidenceLevel.EXPLICIT
         if total_len >= 28.0 and (is_explicit_spd or seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value}):
             sx, sy, tx, ty = _sample_polyline_at(seg.points_xy, cum, min(18.0, total_len * 0.25))
-            px, py = _side_offset_xy(sx, sy, tx, ty, seg.half_width_m, 0.35)
+            px, py = _side_offset_xy(sx, sy, tx, ty, seg.half_width_m, 0.35, has_sidewalk=has_sw)
             gcode = _speed_to_gost_code(seg.speed_limit_kph)
             planned.append(
                 PlannedSign(
@@ -2105,11 +2141,14 @@ def plan_gost_signage(
                     plate_half_width_m=0.35,
                     label_text=f"{int(round(seg.speed_limit_kph))} км/ч",
                     confidence=(spd_prov.confidence.value if spd_prov else ConfidenceLevel.INFERRED.value),
+                    has_sidewalk=has_sw,
+                    half_width_m=seg.half_width_m,
+                    anchor_xy=(sx, sy),
                 )
             )
             if not seg.oneway and total_len >= 160.0 and seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value}:
                 sx2, sy2, tx2, ty2 = _sample_polyline_at(seg.points_xy, cum, total_len - 18.0)
-                px2, py2 = _side_offset_xy(sx2, sy2, -tx2, -ty2, seg.half_width_m, 0.35)
+                px2, py2 = _side_offset_xy(sx2, sy2, -tx2, -ty2, seg.half_width_m, 0.35, has_sidewalk=has_sw)
                 planned.append(
                     PlannedSign(
                         sign_id=_next_id("spdr"),
@@ -2122,6 +2161,9 @@ def plan_gost_signage(
                         plate_half_width_m=0.35,
                         label_text=f"{int(round(seg.speed_limit_kph))} км/ч",
                         confidence=(spd_prov.confidence.value if spd_prov else ConfidenceLevel.INFERRED.value),
+                        has_sidewalk=has_sw,
+                        half_width_m=seg.half_width_m,
+                        anchor_xy=(sx2, sy2),
                     )
                 )
 
@@ -2130,7 +2172,7 @@ def plan_gost_signage(
             for oz in seg.overtaking_zones:
                 if not oz.allow_forward and oz.reason in {"curve_sight_restricted", "crest_sight_restricted"} and (oz.s1_m - oz.s0_m) >= 35.0:
                     sx, sy, tx, ty = _sample_polyline_at(seg.points_xy, cum, max(6.0, oz.s0_m))
-                    px, py = _side_offset_xy(sx, sy, tx, ty, seg.half_width_m, 0.35)
+                    px, py = _side_offset_xy(sx, sy, tx, ty, seg.half_width_m, 0.35, has_sidewalk=has_sw)
                     planned.append(
                         PlannedSign(
                             sign_id=_next_id("noov"),
@@ -2142,6 +2184,9 @@ def plan_gost_signage(
                             side="right",
                             plate_half_width_m=0.35,
                             confidence=oz.provenance.confidence.value,
+                            has_sidewalk=has_sw,
+                            half_width_m=seg.half_width_m,
+                            anchor_xy=(sx, sy),
                         )
                     )
                     break
@@ -2160,7 +2205,7 @@ def plan_gost_signage(
                 if dot <= math.cos(math.radians(38.0)):
                     wd = max(5.0, float(cum[vi]) - 45.0)
                     wx, wy, wtx, wty = _sample_polyline_at(pts, cum, wd)
-                    px, py = _side_offset_xy(wx, wy, wtx, wty, seg.half_width_m, 0.45)
+                    px, py = _side_offset_xy(wx, wy, wtx, wty, seg.half_width_m, 0.45, has_sidewalk=has_sw)
                     planned.append(
                         PlannedSign(
                             sign_id=_next_id("bend"),
@@ -2171,6 +2216,9 @@ def plan_gost_signage(
                             travel_xy=(wtx, wty),
                             side="right",
                             plate_half_width_m=0.45,
+                            has_sidewalk=has_sw,
+                            half_width_m=seg.half_width_m,
+                            anchor_xy=(wx, wy),
                         )
                     )
                     break
@@ -2219,8 +2267,9 @@ def plan_gost_signage(
         if seg is None or seg.bridge or seg.tunnel:
             continue
         tx, ty = cw.heading_xy
+        has_sw = _segment_has_sidewalk(seg, sidewalk_seg_ids)
         # Near-side right 5.19.1
-        px_r, py_r = _side_offset_xy(cw.xy[0], cw.xy[1], tx, ty, seg.half_width_m, 0.43, side="right")
+        px_r, py_r = _side_offset_xy(cw.xy[0], cw.xy[1], tx, ty, seg.half_width_m, 0.43, side="right", has_sidewalk=has_sw)
         planned.append(
             PlannedSign(
                 sign_id=_next_id("cw"),
@@ -2232,11 +2281,14 @@ def plan_gost_signage(
                 side="right",
                 plate_half_width_m=0.43,
                 confidence=cw.provenance.confidence.value,
+                has_sidewalk=has_sw,
+                half_width_m=seg.half_width_m,
+                anchor_xy=(cw.xy[0], cw.xy[1]),
             )
         )
         # Opposite-side 5.19.2 on two-way or multi-lane roads
         if not seg.oneway or seg.total_lanes >= 2:
-            px_l, py_l = _side_offset_xy(cw.xy[0], cw.xy[1], -tx, -ty, seg.half_width_m, 0.43, side="right")
+            px_l, py_l = _side_offset_xy(cw.xy[0], cw.xy[1], -tx, -ty, seg.half_width_m, 0.43, side="right", has_sidewalk=has_sw)
             planned.append(
                 PlannedSign(
                     sign_id=_next_id("cwl"),
@@ -2248,6 +2300,9 @@ def plan_gost_signage(
                     side="right",
                     plate_half_width_m=0.43,
                     confidence=cw.provenance.confidence.value,
+                    has_sidewalk=has_sw,
+                    half_width_m=seg.half_width_m,
+                    anchor_xy=(cw.xy[0], cw.xy[1]),
                 )
             )
         # 1.22 advance warning on higher-speed roads
@@ -2256,7 +2311,7 @@ def plan_gost_signage(
             adv_s = max(5.0, cw.s_m - (120.0 if not seg.in_settlement else 50.0))
             if cw.s_m - adv_s >= 25.0:
                 wx, wy, wtx, wty = _sample_polyline_at(seg.points_xy, cum, adv_s)
-                px_w, py_w = _side_offset_xy(wx, wy, wtx, wty, seg.half_width_m, 0.45)
+                px_w, py_w = _side_offset_xy(wx, wy, wtx, wty, seg.half_width_m, 0.45, has_sidewalk=has_sw)
                 planned.append(
                     PlannedSign(
                         sign_id=_next_id("cwwarn"),
@@ -2267,6 +2322,9 @@ def plan_gost_signage(
                         travel_xy=(wtx, wty),
                         side="right",
                         plate_half_width_m=0.45,
+                        has_sidewalk=has_sw,
+                        half_width_m=seg.half_width_m,
+                        anchor_xy=(wx, wy),
                     )
                 )
 
@@ -2345,7 +2403,9 @@ def plan_gost_signage(
     # 5. Junction signs: priority (2.1/2.4/2.5), roundabout (4.3), oneway (5.5/5.6),
     #    lane dirs (5.15.1), settlement entry/exit (5.23/5.24), P5 directional (6.10.1 / 6.10.2)
     for junc in network_ir.junctions:
-        _plan_junction_signs(junc, network_ir, seg_cum, settlement_dists, settlement_by_name, planned, _next_id)
+        _plan_junction_signs(
+            junc, network_ir, seg_cum, settlement_dists, settlement_by_name, sidewalk_seg_ids, planned, _next_id
+        )
 
     return planned
 
@@ -2356,6 +2416,7 @@ def _plan_junction_signs(
     seg_cum: dict[str, np.ndarray],
     settlement_dists: dict[str, dict[int, float]],
     settlement_by_name: dict[str, SettlementZoneIR],
+    sidewalk_seg_ids: set[str],
     planned: list[PlannedSign],
     next_id: Any,
 ) -> None:
@@ -2399,7 +2460,10 @@ def _plan_junction_signs(
                     # Entering settlement -> 5.23.1/5.23.2; leaving -> 5.24.1/5.24.2
                     travel_enter = app_in.dir_xy
                     code_enter = "5.23.1" if is_white else "5.23.2"
-                    px, py = _side_offset_xy(junc.xy[0], junc.xy[1], travel_enter[0], travel_enter[1], in_seg.half_width_m, 0.90, extra_clearance_m=0.8)
+                    has_sw_in = _segment_has_sidewalk(in_seg, sidewalk_seg_ids)
+                    px, py = _side_offset_xy(
+                        junc.xy[0], junc.xy[1], travel_enter[0], travel_enter[1], in_seg.half_width_m, 0.90, extra_clearance_m=0.8, has_sidewalk=has_sw_in
+                    )
                     b_enter = CyrillicBoardSpec(
                         board_id=f"set_in_{sname}_{junc.node_id}",
                         gost_code=code_enter,
@@ -2423,12 +2487,18 @@ def _plan_junction_signs(
                             board=b_enter,
                             label_text=sname,
                             confidence=ConfidenceLevel.EXPLICIT.value,
+                            has_sidewalk=has_sw_in,
+                            half_width_m=in_seg.half_width_m,
+                            anchor_xy=(junc.xy[0], junc.xy[1]),
                         )
                     )
                     if not out_seg.oneway:
                         travel_exit = app_out.dir_xy
                         code_exit = "5.24.1" if is_white else "5.24.2"
-                        px2, py2 = _side_offset_xy(junc.xy[0], junc.xy[1], travel_exit[0], travel_exit[1], out_seg.half_width_m, 0.90, extra_clearance_m=0.8)
+                        has_sw_out = _segment_has_sidewalk(out_seg, sidewalk_seg_ids)
+                        px2, py2 = _side_offset_xy(
+                            junc.xy[0], junc.xy[1], travel_exit[0], travel_exit[1], out_seg.half_width_m, 0.90, extra_clearance_m=0.8, has_sidewalk=has_sw_out
+                        )
                         b_exit = CyrillicBoardSpec(
                             board_id=f"set_out_{sname}_{junc.node_id}",
                             gost_code=code_exit,
@@ -2453,6 +2523,9 @@ def _plan_junction_signs(
                                 board=b_exit,
                                 label_text=f"Конец {sname}",
                                 confidence=ConfidenceLevel.EXPLICIT.value,
+                                has_sidewalk=has_sw_out,
+                                half_width_m=out_seg.half_width_m,
+                                anchor_xy=(junc.xy[0], junc.xy[1]),
                             )
                         )
 
@@ -2470,11 +2543,12 @@ def _plan_junction_signs(
 
         # Incoming approach signs
         if app.lanes_in > 0:
+            has_sw = _segment_has_sidewalk(seg, sidewalk_seg_ids)
             tx, ty = -app.dir_xy[0], -app.dir_xy[1]
             dist_back = min(12.0, total_len * 0.35)
             s_pos = (total_len - dist_back) if app.at_end else dist_back
             sx, sy, _, _ = _sample_polyline_at(seg.points_xy, cum, s_pos)
-            px, py = _side_offset_xy(sx, sy, tx, ty, seg.half_width_m, 0.45)
+            px, py = _side_offset_xy(sx, sy, tx, ty, seg.half_width_m, 0.45, has_sidewalk=has_sw)
 
             if junc.kind == JunctionKind.ROUNDABOUT.value and not seg.roundabout:
                 planned.append(
@@ -2487,6 +2561,9 @@ def _plan_junction_signs(
                         travel_xy=(tx, ty),
                         side="right",
                         plate_half_width_m=0.35,
+                        has_sidewalk=has_sw,
+                        half_width_m=seg.half_width_m,
+                        anchor_xy=(sx, sy),
                     )
                 )
             elif not junc.signalized:
@@ -2502,6 +2579,9 @@ def _plan_junction_signs(
                             side="right",
                             plate_half_width_m=0.35,
                             confidence=app.provenance.confidence.value,
+                            has_sidewalk=has_sw,
+                            half_width_m=seg.half_width_m,
+                            anchor_xy=(sx, sy),
                         )
                     )
                 elif app.control == "yield":
@@ -2516,6 +2596,9 @@ def _plan_junction_signs(
                             side="right",
                             plate_half_width_m=0.45,
                             confidence=app.provenance.confidence.value,
+                            has_sidewalk=has_sw,
+                            half_width_m=seg.half_width_m,
+                            anchor_xy=(sx, sy),
                         )
                     )
                 elif app.control == "main" and seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value}:
@@ -2530,6 +2613,9 @@ def _plan_junction_signs(
                             side="right",
                             plate_half_width_m=0.35,
                             confidence=app.provenance.confidence.value,
+                            has_sidewalk=has_sw,
+                            half_width_m=seg.half_width_m,
+                            anchor_xy=(sx, sy),
                         )
                     )
             else:
@@ -2544,6 +2630,9 @@ def _plan_junction_signs(
                         travel_xy=(tx, ty),
                         side="right",
                         plate_half_width_m=0.40,
+                        has_sidewalk=has_sw,
+                        half_width_m=seg.half_width_m,
+                        anchor_xy=(sx, sy),
                     )
                 )
 
@@ -2552,7 +2641,7 @@ def _plan_junction_signs(
                 s_515 = (total_len - min(24.0, total_len * 0.55)) if app.at_end else min(24.0, total_len * 0.55)
                 if abs(s_515 - s_pos) >= 6.0:
                     sx5, sy5, _, _ = _sample_polyline_at(seg.points_xy, cum, s_515)
-                    px5, py5 = _side_offset_xy(sx5, sy5, tx, ty, seg.half_width_m, 0.58)
+                    px5, py5 = _side_offset_xy(sx5, sy5, tx, ty, seg.half_width_m, 0.58, has_sidewalk=has_sw)
                     planned.append(
                         PlannedSign(
                             sign_id=next_id("ldir"),
@@ -2564,6 +2653,9 @@ def _plan_junction_signs(
                             side="right",
                             plate_half_width_m=0.58,
                             confidence=ConfidenceLevel.EXPLICIT.value,
+                            has_sidewalk=has_sw,
+                            half_width_m=seg.half_width_m,
+                            anchor_xy=(sx5, sy5),
                         )
                     )
 
@@ -2573,7 +2665,16 @@ def _plan_junction_signs(
                 if dir_board is not None:
                     s_dir = (total_len - min(34.0, total_len * 0.72)) if app.at_end else min(34.0, total_len * 0.72)
                     sdx, sdy, _, _ = _sample_polyline_at(seg.points_xy, cum, s_dir)
-                    pxd, pyd = _side_offset_xy(sdx, sdy, tx, ty, seg.half_width_m, dir_board.width_m * 0.5, extra_clearance_m=0.85)
+                    pxd, pyd = _side_offset_xy(
+                        sdx,
+                        sdy,
+                        tx,
+                        ty,
+                        seg.half_width_m,
+                        dir_board.width_m * 0.5,
+                        extra_clearance_m=0.85,
+                        has_sidewalk=has_sw,
+                    )
                     planned.append(
                         PlannedSign(
                             sign_id=next_id("dir"),
@@ -2587,14 +2688,18 @@ def _plan_junction_signs(
                             board=dir_board,
                             destinations=dir_board.lines,
                             label_text=" / ".join(dir_board.lines),
+                            has_sidewalk=has_sw,
+                            half_width_m=seg.half_width_m,
+                            anchor_xy=(sdx, sdy),
                         )
                     )
 
         # 5.5 one-way entry sign on outgoing one-way arm
         if seg.oneway and app.lanes_out > 0 and total_len >= 20.0:
+            has_sw_out = _segment_has_sidewalk(seg, sidewalk_seg_ids)
             s_ow = 8.0 if not app.at_end else max(4.0, total_len - 8.0)
             sxo, syo, ox, oy = _sample_polyline_at(seg.points_xy, cum, s_ow)
-            pxo, pyo = _side_offset_xy(sxo, syo, ox, oy, seg.half_width_m, 0.35)
+            pxo, pyo = _side_offset_xy(sxo, syo, ox, oy, seg.half_width_m, 0.35, has_sidewalk=has_sw_out)
             planned.append(
                 PlannedSign(
                     sign_id=next_id("oneway"),
@@ -2605,6 +2710,9 @@ def _plan_junction_signs(
                     travel_xy=(ox, oy),
                     side="right",
                     plate_half_width_m=0.35,
+                    has_sidewalk=has_sw_out,
+                    half_width_m=seg.half_width_m,
+                    anchor_xy=(sxo, syo),
                 )
             )
 
@@ -2703,11 +2811,11 @@ def _build_junction_directional_board(
         px_w = min(640, max(360, int(round(w_m * 180))))
         px_h = 148 if len(chosen) == 1 else 232
     else:
-        # Urban 6.10.2 boards: 2.1-3.2 m span with crisp Cyrillic street names
-        w_m = min(3.20, max(2.10, 0.80 + max_chars * 0.120))
-        h_m = 0.72 if len(chosen) == 1 else 1.15
-        px_w = min(600, max(320, int(round(w_m * 180))))
-        px_h = 132 if len(chosen) == 1 else 204
+        # Urban 6.10.2 boards: compact driver-eye 1.35-2.25 m span, 0.55-0.95 m height
+        w_m = min(2.25, max(1.35, 0.65 + max_chars * 0.085))
+        h_m = 0.60 if len(chosen) == 1 else 0.92
+        px_w = min(480, max(280, int(round(w_m * 200))))
+        px_h = 124 if len(chosen) == 1 else 188
 
     return CyrillicBoardSpec(
         board_id=f"dir_{junc.node_id}_{app_in.segment_id}",
@@ -2827,6 +2935,7 @@ def place_gost_signage_for_network(
         "mandatory": 12.0,
     }
     placed_by_cat_code: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    placed_footprints: list[tuple[float, float, float, float, float]] = []
     chunk_items: dict[tuple[int, int], list[dict[str, Any]]] = {}
     p4_steel_uv = _cell_uv_rect(*_GALV_CELL)
 
@@ -2834,13 +2943,29 @@ def place_gost_signage_for_network(
         tx, ty = p.travel_xy
         # Right-hand outward normal
         ox, oy = ty, -tx
-        # Try nominal position, then small longitudinal/lateral nudge if blocked by nearby sign/guardrail
+        # Try nominal position, then longitudinal shifts along verge so signs never occlude each other
         candidates = [
             (p.xy[0], p.xy[1]),
-            (p.xy[0] - tx * 4.0, p.xy[1] - ty * 4.0),
-            (p.xy[0] + tx * 4.0, p.xy[1] + ty * 4.0),
+            (p.xy[0] - tx * 4.5, p.xy[1] - ty * 4.5),
+            (p.xy[0] + tx * 4.5, p.xy[1] + ty * 4.5),
+            (p.xy[0] - tx * 8.5, p.xy[1] - ty * 8.5),
+            (p.xy[0] + tx * 8.5, p.xy[1] + ty * 8.5),
             (p.xy[0] + ox * 0.45, p.xy[1] + oy * 0.45),
         ]
+        # Compact single-post urban signs (never wide/double-post boards) can fall back to narrow curb verge
+        # if the outer verge behind the sidewalk is blocked by a building.
+        if p.has_sidewalk and p.plate_half_width_m < 0.62 and p.anchor_xy is not None:
+            curb_off = p.half_width_m + max(0.55 + p.plate_half_width_m, 0.90)
+            sign_dir = -1.0 if p.side == "left" else 1.0
+            cb_x = p.anchor_xy[0] + sign_dir * ty * curb_off
+            cb_y = p.anchor_xy[1] - sign_dir * tx * curb_off
+            candidates.extend(
+                [
+                    (cb_x, cb_y),
+                    (cb_x - tx * 4.5, cb_y - ty * 4.5),
+                    (cb_x + tx * 4.5, cb_y + ty * 4.5),
+                ]
+            )
 
         dedupe_r = cat_dedupe_dist.get(p.category, 20.0)
         prev_pts = placed_by_cat_code.get((p.category, p.gost_code), ())
@@ -2853,7 +2978,21 @@ def place_gost_signage_for_network(
                 continue
             if not _carriageway_clear(cx, cy, carriageway_index, min_dist_from_edge_m=0.50):
                 continue
-            # Also check SpatialReservationIndex against all blocked kinds + 0.50 m edge clearance
+            # Prevent same-pole / line-of-sight occlusion with already placed signs
+            occluded = False
+            for ex, ey, etx, ety, ehw in placed_footprints:
+                d_sq = (cx - ex) ** 2 + (cy - ey) ** 2
+                if d_sq < 2.5 * 2.5:
+                    occluded = True
+                    break
+                if (tx * etx + ty * ety) > 0.65:
+                    min_sep = max(5.5, p.plate_half_width_m + ehw + 3.5)
+                    if d_sq < min_sep * min_sep:
+                        occluded = True
+                        break
+            if occluded:
+                continue
+            # Also check SpatialReservationIndex against all blocked kinds using pole footprint
             if res_idx.try_reserve_prop(
                 f"sign_{p.sign_id}",
                 ReservationKind.SIGN.value,
@@ -2871,7 +3010,12 @@ def place_gost_signage_for_network(
             continue
 
         cx, cy = chosen_xy
-        gz = _sample_z(cx, cy, build) - 0.04
+        on_sidewalk_band = False
+        if p.has_sidewalk and p.anchor_xy is not None:
+            d_from_center = abs((cx - p.anchor_xy[0]) * ty - (cy - p.anchor_xy[1]) * tx)
+            if (p.half_width_m + _SIDEWALK_BAND_INNER_M) <= d_from_center <= (p.half_width_m + _SIDEWALK_BAND_OUTER_M):
+                on_sidewalk_band = True
+        gz = _sample_z(cx, cy, build) + (_SIDEWALK_SURFACE_OFFSET_M if on_sidewalk_band else 0.0) - 0.04
         yaw = _sign_yaw_for_travel(tx, ty)
 
         if use_chunking:
@@ -2882,16 +3026,19 @@ def place_gost_signage_for_network(
                 slot = packed.slots_by_key.get(p.board.content_key)
                 if slot is not None:
                     b = slot.board
+                    mount_z = _p5_mount_z(b.gost_code)
+                    if p.has_sidewalk and b.gost_code != "6.13":
+                        mount_z = max(mount_z, 2.25)
                     chunk_items.setdefault(cell_key, []).append(
                         {
                             "shape": "rect_wide",
                             "width_m": b.width_m,
                             "height_m": b.height_m,
-                            "mount_z_m": _p5_mount_z(b.gost_code),
+                            "mount_z_m": mount_z,
                             "front_uv_rect": slot.uv_rect,
                             "steel_uv_rect": slot.steel_uv_rect,
                             "material_name": slot.material_name,
-                            "double_post": b.width_m >= 1.35,
+                            "double_post": b.width_m >= 1.75,
                             "x": cx,
                             "y": cy,
                             "z": gz,
@@ -2901,12 +3048,15 @@ def place_gost_signage_for_network(
             else:
                 spec = GOST_SIGN_CATALOG.get(p.gost_code)
                 if spec is not None:
+                    mount_z = _p4_mount_z(spec.code)
+                    if p.has_sidewalk and spec.code not in {"4.2.1", "4.2.2"}:
+                        mount_z = max(mount_z, 2.25)
                     chunk_items.setdefault(cell_key, []).append(
                         {
                             "shape": spec.shape,
                             "width_m": spec.width_m,
                             "height_m": spec.height_m,
-                            "mount_z_m": _p4_mount_z(spec.code),
+                            "mount_z_m": mount_z,
                             "front_uv_rect": spec.uv_rect,
                             "steel_uv_rect": p4_steel_uv,
                             "material_name": GOST_P4_MATERIAL,
@@ -2949,6 +3099,7 @@ def place_gost_signage_for_network(
             tree.add_object(group_path, obj)
 
         placed_by_cat_code.setdefault((p.category, p.gost_code), []).append((cx, cy))
+        placed_footprints.append((cx, cy, tx, ty, p.plate_half_width_m))
         placed.append(
             PlacedSign(
                 sign_id=p.sign_id,

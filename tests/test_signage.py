@@ -856,11 +856,13 @@ class TestSignageBatchingWindingAndReadability:
         assert 2 <= counts_c["pole_chunks"] < counts_c["poles"]
 
         objs_c = tree_c.objects[ROAD_PROPS_GROUP]
-        sign_chunks = [o for o in objs_c if "/art/shapes/signage/sign_chunk_" in o["shapeName"]]
-        pole_chunks = [o for o in objs_c if "/art/shapes/props/rusng_pole_chunk_" in o["shapeName"]]
+        sign_chunks = [o for o in objs_c if "/art/shapes/signage/sign_chunk_" in o.get("shapeName", "")]
+        pole_chunks = [o for o in objs_c if "/art/shapes/props/rusng_pole_chunk_" in o.get("shapeName", "")]
+        spot_lights_c = [o for o in objs_c if o.get("class") == "SpotLight"]
         assert len(sign_chunks) == counts_c["sign_chunks"]
         assert len(pole_chunks) == counts_c["pole_chunks"]
-        assert len(objs_c) == counts_c["sign_chunks"] + counts_c["pole_chunks"]
+        assert len(spot_lights_c) == counts_c["spot_lights"]
+        assert len(objs_c) == counts_c["sign_chunks"] + counts_c["pole_chunks"] + counts_c["spot_lights"]
 
         # Verify props materials + pole textures + Colmesh-1 + LODs
         props_mat_path = chunk_dir / "art" / "shapes" / "props" / "main.materials.json"
@@ -890,9 +892,9 @@ class TestSignageBatchingWindingAndReadability:
         assert counts_f["signs"] == counts_c["signs"]
         assert counts_f["poles"] == counts_c["poles"]
         objs_f = tree_f.objects[ROAD_PROPS_GROUP]
-        assert len(objs_f) == counts_f["signs"] + counts_f["poles"]
-        assert any(o["shapeName"] == POLE_LIGHT_SINGLE for o in objs_f)
-        assert any(o["shapeName"] == POLE_WOOD_OLD for o in objs_f)
+        assert len(objs_f) == counts_f["signs"] + counts_f["poles"] + counts_f["spot_lights"]
+        assert any(o.get("shapeName") == POLE_LIGHT_SINGLE for o in objs_f)
+        assert any(o.get("shapeName") == POLE_WOOD_OLD for o in objs_f)
 
     def test_p5_highway_board_scale_lod_and_overflow_integrity(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         import ivanovo2beam.roads.signage as signage_mod
@@ -1043,5 +1045,91 @@ class TestSignageBatchingWindingAndReadability:
                 for u, v in back_uvs:
                     assert st_uv[0] - 1e-5 <= u <= st_uv[2] + 1e-5
                     assert st_uv[1] - 1e-5 <= v <= st_uv[3] + 1e-5
+
+    def test_urban_6102_scale_sidewalk_verge_clearance_z_anchor_and_separation(self, tmp_path: Path) -> None:
+        from ivanovo2beam.roads.semantics import SidewalkCorridorIR
+
+        prov = RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test")
+        seg_in = _make_seg(
+            "urb_in", 10, 1, 2, np.array([[-120.0, 0.0], [0.0, 0.0]]),
+            role=RoadRole.ARTERIAL.value, highway="secondary", width_m=7.0, speed_kph=60.0,
+            in_settlement=True, settlement_name="Иваново", street_name="ул. Лежневская",
+        )
+        seg_out = _make_seg(
+            "urb_out", 11, 2, 3, np.array([[0.0, 0.0], [120.0, 0.0]]),
+            role=RoadRole.ARTERIAL.value, highway="secondary", width_m=7.0, speed_kph=60.0,
+            in_settlement=True, settlement_name="Иваново", street_name="ул. Лежневская",
+        )
+        seg_side = _make_seg(
+            "urb_side", 12, 2, 4, np.array([[0.0, 0.0], [0.0, 100.0]]),
+            role=RoadRole.COLLECTOR.value, highway="tertiary", width_m=6.5, speed_kph=60.0,
+            in_settlement=True, settlement_name="Иваново", street_name="ул. Станкостроителей",
+        )
+        junc = JunctionIR(
+            junction_id="j_urb", node_id=2, xy=(0.0, 0.0), z=0.0, kind=JunctionKind.T_JUNCTION.value,
+            approaches=(
+                JunctionApproachIR("urb_in", 10, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "secondary", 1, 1, 7.0, 60, "main"),
+                JunctionApproachIR("urb_out", 11, False, 90.0, (1.0, 0.0), RoadRole.ARTERIAL.value, "secondary", 1, 1, 7.0, 60, "main"),
+                JunctionApproachIR("urb_side", 12, False, 0.0, (0.0, 1.0), RoadRole.COLLECTOR.value, "tertiary", 1, 1, 6.5, 60, "yield"),
+            ),
+            maneuvers=(), turn_restrictions=(), conflict_pairs=(), stop_lines=(), crosswalks=(), islands=(), signalized=False, signal_groups=(),
+        )
+        sw = SidewalkCorridorIR("sw_urb_in_R", "urb_in", "right", np.array([[-120.0, -5.75], [0.0, -5.75]]), 2.0, 1.5)
+        res_idx = SpatialReservationIndex()
+        urban = UrbanExportIR((), (), (sw,), (), (), (), (), res_idx)
+        ir = RoadNetworkIR(
+            segments=(seg_in, seg_out, seg_side), junctions=(junc,),
+            crosswalks=(), bus_stops=(), level_crossings=(), settlements=(), rules=(), turn_restrictions=(),
+            urban=urban,
+        )
+
+        # 1. Verify urban 6.10.2 board dimensions are compact driver-eye scale & placed on outer verge behind sidewalk
+        plans = plan_gost_signage(ir)
+        b6102 = [p for p in plans if p.gost_code == "6.10.2"]
+        assert b6102
+        for p in b6102:
+            assert p.board is not None
+            assert 1.35 <= p.board.width_m <= 2.25
+            assert 0.55 <= p.board.height_m <= 0.95
+            assert p.has_sidewalk is True
+            # Outer verge offset behind sidewalk: >= half_width_m + 2.8 m
+            assert abs(p.xy[1]) >= p.half_width_m + 2.80 - 1e-4
+
+        elev = np.full((16, 16), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-200.0, origin_y=-200.0, cell_size_m=40.0)
+        tree = SceneTree(level_id="urb_lvl")
+        placed, _ = place_gost_signage_for_network(
+            tree, ir, build, level_dir=tmp_path / "outer", batch_chunks=False
+        )
+        # No placed sign occludes another same-direction sign within 5.5 m
+        for i in range(len(placed)):
+            for j in range(i + 1, len(placed)):
+                d = math.hypot(placed[i].x - placed[j].x, placed[i].y - placed[j].y)
+                assert d >= 2.5
+                if abs(placed[i].yaw_rad - placed[j].yaw_rad) < 0.35:
+                    assert d >= 5.5 - 1e-4
+        # Outer verge signs anchor directly to terrain (100.0 - 0.04)
+        urb_6102 = next(ps for ps in placed if ps.gost_code == "6.10.2")
+        assert abs(urb_6102.y) >= 3.5 + 2.80 - 1e-4
+        assert urb_6102.z == pytest.approx(99.96, abs=1e-3)
+
+        # 2. Block outer verge along urb_in with a building; compact signs fall back to curb verge with +0.15 m Z
+        res_blocked = SpatialReservationIndex()
+        res_blocked.reserve_polygon(
+            "facade_block",
+            ReservationKind.BUILDING.value,
+            [(-120.0, -10.0), (0.0, -10.0), (0.0, -5.8), (-120.0, -5.8)],
+            margin_m=0.0,
+        )
+        tree_fb = SceneTree(level_id="urb_fb")
+        placed_fb, _ = place_gost_signage_for_network(
+            tree_fb, ir, build, level_dir=tmp_path / "fallback", reservation_index=res_blocked, batch_chunks=False
+        )
+        # Compact 3.24 speed sign falls back onto sidewalk/curb band and anchors at +0.15 m sidewalk surface
+        fb_spd = next(ps for ps in placed_fb if ps.segment_id == "urb_in" and ps.gost_code.startswith("3.24_"))
+        assert 3.5 + 0.20 <= abs(fb_spd.y) <= 3.5 + 2.25
+        assert fb_spd.z == pytest.approx(100.0 + 0.15 - 0.04, abs=1e-3)
+        # Wide 6.10.2 board NEVER falls back onto the middle of the sidewalk
+        assert not any(ps.gost_code == "6.10.2" and 3.5 + 0.20 <= abs(ps.y) <= 3.5 + 2.25 for ps in placed_fb)
 
 

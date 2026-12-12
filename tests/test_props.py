@@ -108,7 +108,7 @@ class TestRoadsideProps:
         assert counts["guardrails"] >= 4
 
         objs = tree.objects[ROAD_PROPS_GROUP]
-        shapes = [o["shapeName"] for o in objs]
+        shapes = [o["shapeName"] for o in objs if o.get("class") == "TSStatic"]
         assert SIGN_SHAPES["speed_60"] in shapes
         assert SIGN_SHAPES["bridge"] in shapes
         assert SIGN_SHAPES["zebra"] in shapes
@@ -117,9 +117,10 @@ class TestRoadsideProps:
         assert POLE_WOOD_OLD in shapes
         assert BUS_STOP_SHELTER in shapes
         assert BUS_STOP_SIGN in shapes
+        assert counts["spot_lights"] >= 1
 
         # Bus stop rotation opens toward road (+Y inward = (-cos, -sin) -> cos=0, sin=-1)
-        bus_obj = next(o for o in objs if o["shapeName"] == BUS_STOP_SHELTER)
+        bus_obj = next(o for o in objs if o.get("shapeName") == BUS_STOP_SHELTER)
         rm = bus_obj["rotationMatrix"]
         # Local -X = (-rm[0], -rm[3]) must point north (+Y) toward road centerline y=0
         assert -rm[3] > 0.9
@@ -132,7 +133,7 @@ class TestRoadsideProps:
         for tex in mat_doc[GUARDRAIL_MATERIAL]["Stages"][0].values():
             if isinstance(tex, str) and tex.startswith("/"):
                 assert tex.endswith(".dds")
-        for gr_obj in (o for o in objs if "/road_props/guardrail_" in o["shapeName"]):
+        for gr_obj in (o for o in objs if "/road_props/guardrail_" in o.get("shapeName", "")):
             rel = gr_obj["shapeName"].split("/test_level/", 1)[1]
             assert (tmp_path / rel).is_file()
             assert gr_obj["collisionType"] == "Collision Mesh"
@@ -145,6 +146,10 @@ class TestRoadsideProps:
 
         # Collision & instancing optimization checks
         for o in objs:
+            if o.get("class") == "SpotLight":
+                assert o["nightLight"] == "1"
+                assert o["isEnabled"] is False
+                continue
             assert o["meshCulling"] is True
             sn = o["shapeName"]
             if sn in {POLE_LIGHT_SINGLE, POLE_WOOD_OLD, BUS_STOP_SHELTER}:
@@ -195,6 +200,8 @@ class TestRoadsideProps:
 
         idx = build_carriageway_index([bridge, curved_app, hairpin, short_unnamed])
         for o in objs:
+            if o.get("class") == "SpotLight":
+                continue
             px, py, _ = o["position"]
             if "guardrail_" in o["name"]:
                 rel = o["shapeName"].split("/test_level/", 1)[1]
@@ -317,4 +324,124 @@ class TestRoadsideProps:
         pos_vals = [float(v) for v in root.find(".//c:geometry[1]//c:source[1]/c:float_array", ns).text.split()]
         wire_zs = [chunk_z + pos_vals[i + 2] for i in range(0, len(pos_vals), 3) if 104.0 < chunk_z + pos_vals[i + 2] < 107.15]
         assert wire_zs and min(wire_zs) >= 100.0 + 4.8
+
+    def test_pole_lit_cantilever_faces_road_centerline_and_emits_night_spotlights(self, tmp_path: Path) -> None:
+        import math
+        from ivanovo2beam.roads.props import RUSNG_POLE_LAMP_MATERIAL, STREETLIGHT_SPOT_SPACING_M
+        from ivanovo2beam.roads.semantics import (
+            ConfidenceLevel,
+            LaneDirection,
+            LaneSpec,
+            RoadNetworkIR,
+            RoadRole,
+            RoadSegmentIR,
+            RuleProvenance,
+            SpatialReservationIndex,
+        )
+
+        prov = RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test")
+        # Eastbound (+X) primary road at y=0, and Northbound (+Y) secondary road at x=300
+        pts_ew = np.array([[0.0, 0.0], [220.0, 0.0]], dtype=np.float64)
+        pts_ns = np.array([[300.0, 0.0], [300.0, 220.0]], dtype=np.float64)
+        seg_ew = RoadSegmentIR(
+            "lit_ew", 701, 1, 2, (1, 2), pts_ew, None, 220.0, "primary", RoadRole.ARTERIAL.value,
+            "asphalt", True, True, False, False, 0, False, False, False, 8.0, 1, 1,
+            (
+                LaneSpec(0, 0, LaneDirection.FORWARD.value, ("through",), 60.0, 4.0, False, False, prov),
+                LaneSpec(1, 0, LaneDirection.BACKWARD.value, ("through",), 60.0, 4.0, False, False, prov),
+            ),
+            60.0, (), (), True, "Иваново", "city", "", "ул. Лежневская", 80,
+        )
+        seg_ns = RoadSegmentIR(
+            "lit_ns", 702, 3, 4, (3, 4), pts_ns, None, 220.0, "secondary", RoadRole.ARTERIAL.value,
+            "asphalt", True, True, False, False, 0, False, False, False, 8.0, 1, 1,
+            (
+                LaneSpec(0, 0, LaneDirection.FORWARD.value, ("through",), 60.0, 4.0, False, False, prov),
+                LaneSpec(1, 0, LaneDirection.BACKWARD.value, ("through",), 60.0, 4.0, False, False, prov),
+            ),
+            60.0, (), (), True, "Иваново", "city", "", "ул. Станкостроителей", 70,
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_ew, seg_ns), junctions=(), adjacency={}, settlements=(),
+            crosswalks=(), bus_stops=(), level_crossings=(), rules=(), turn_restrictions=(), urban=None,
+        )
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-100.0, origin_y=-100.0, cell_size_m=30.0)
+        tree = SceneTree(level_id="lit_lvl")
+        roads = [
+            _road(701, pts_ew, highway="primary", name="ул. Лежневская", width_m=8.0),
+            _road(702, pts_ns, highway="secondary", name="ул. Станкостроителей", width_m=8.0),
+        ]
+
+        counts = add_roadside_props_to_scene(
+            tree,
+            roads,
+            build,
+            level_dir=tmp_path,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=True,
+        )
+        assert counts["poles"] >= 6
+        assert counts["spot_lights"] >= 6
+
+        objs = tree.objects[ROAD_PROPS_GROUP]
+        pole_chunks = [o for o in objs if "rusng_pole_chunk_" in o.get("shapeName", "")]
+        assert len(pole_chunks) >= 2
+        for pole_chunk in pole_chunks:
+            assert pole_chunk["nightEmissive"] == "1"
+            assert pole_chunk["instanceColor"] == [0.0, 0.0, 0.0, 1.0]
+            assert pole_chunk["useInstanceRenderData"] is True
+
+        mat_doc = json.loads((tmp_path / "art" / "shapes" / "props" / "main.materials.json").read_text(encoding="utf-8"))
+        assert RUSNG_POLE_LAMP_MATERIAL in mat_doc
+        lamp_s0 = mat_doc[RUSNG_POLE_LAMP_MATERIAL]["Stages"][0]
+        assert lamp_s0["emissive"] is True
+        assert lamp_s0["instanceEmissive"] is True
+        assert lamp_s0["emissiveIntensityNits"] == 3500
+
+        # Verify lamp diffuser geometry in COLLADA overhangs TOWARD roadway centerline (never outward)
+        ns = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
+        lamp_world_pts: list[tuple[float, float, float]] = []
+        for pole_chunk in pole_chunks:
+            rel = pole_chunk["shapeName"].split("/lit_lvl/", 1)[1]
+            root = ET.parse(tmp_path / rel).getroot()
+            lamp_tris = root.find(f".//c:geometry[1]//c:triangles[@material='{RUSNG_POLE_LAMP_MATERIAL}']", ns)
+            assert lamp_tris is not None
+            p_vals = [float(v) for v in root.find(".//c:geometry[1]//c:source[1]/c:float_array", ns).text.split()]
+            idxs = [int(v) for v in lamp_tris.find("c:p", ns).text.split()]
+            cx, cy, cz = pole_chunk["position"]
+            lamp_world_pts.extend(
+                (cx + p_vals[idxs[k] * 3], cy + p_vals[idxs[k] * 3 + 1], cz + p_vals[idxs[k] * 3 + 2])
+                for k in range(0, len(idxs), 3)
+            )
+        # Eastbound road (y=0) poles stand at y = -5.65; lamp heads must lean inward toward y=0 (y > -5.0)
+        ew_lamps = [pt for pt in lamp_world_pts if pt[0] < 240.0]
+        assert ew_lamps
+        assert all(-5.0 < pt[1] < -3.0 for pt in ew_lamps)
+        # Northbound road (x=300) poles stand at x = +305.65; lamp heads must lean inward toward x=300 (x < 305.0)
+        ns_lamps = [pt for pt in lamp_world_pts if pt[0] > 260.0]
+        assert ns_lamps
+        assert all(303.0 < pt[0] < 305.0 for pt in ns_lamps)
+
+        # Verify SpotLight objects, parameters, coordinates, downward -Z aim, and >= 38 m spacing
+        spots = [o for o in objs if o.get("class") == "SpotLight"]
+        assert len(spots) == counts["spot_lights"]
+        for i, sp in enumerate(spots):
+            assert sp["nightLight"] == "1"
+            assert sp["isEnabled"] is False
+            assert sp["castShadows"] is False
+            assert sp["color"] == [1.0, 0.78, 0.46, 1.0]
+            assert sp["innerAngle"] == 65
+            assert sp["outerAngle"] == 140
+            assert sp["range"] == 24
+            assert sp["brightness"] == pytest.approx(2.2)
+            assert sp["intensity"] == 2500
+            assert sp["priority"] == 3
+            assert sp["rotationMatrix"] == [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0]
+            # Ground is 100.0, z_embed = 0.15 -> z = 99.85 + 7.85 = 107.70
+            assert sp["position"][2] == pytest.approx(107.70, abs=1e-3)
+            for j in range(i + 1, len(spots)):
+                d = math.hypot(sp["position"][0] - spots[j]["position"][0], sp["position"][1] - spots[j]["position"][1])
+                assert d >= STREETLIGHT_SPOT_SPACING_M - 1e-3
 

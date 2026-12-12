@@ -155,13 +155,27 @@ SIGNAL_SCENE_GROUP = "road_props"
 MAT_SIGNAL_HOUSING = "rusng_signal_housing"
 MAT_SIGNAL_POLE = "rusng_signal_pole_galv"
 MAT_SIGNAL_BACKBOARD = "rusng_signal_backboard"
-MAT_SIGNAL_RED = "rusng_signal_red"
-MAT_SIGNAL_YELLOW = "rusng_signal_yellow"
-MAT_SIGNAL_GREEN = "rusng_signal_green"
-MAT_SIGNAL_ARROW_LEFT = "rusng_signal_arrow_left"
-MAT_SIGNAL_ARROW_RIGHT = "rusng_signal_arrow_right"
-MAT_SIGNAL_PED_RED = "rusng_signal_ped_red"
-MAT_SIGNAL_PED_GREEN = "rusng_signal_ped_green"
+MAT_SIGNAL_LENSES = "rusng_signal_lenses"
+
+#: Minimum center-to-center spacing (m) between placed P.1 pedestrian poles.
+MIN_PEDESTRIAN_POLE_SPACING_M = 6.0
+
+# 4x2 palette atlas UV rects (in OpenGL/COLLADA UV space where V=1 is top of PNG).
+def _lens_atlas_uv(col: int, row: int) -> tuple[float, float, float, float]:
+    u0 = col / 4.0
+    u1 = (col + 1) / 4.0
+    v1 = 1.0 - row / 2.0
+    v0 = 1.0 - (row + 1) / 2.0
+    return (u0, v0, u1, v1)
+
+
+_LENS_UV_RED = _lens_atlas_uv(0, 0)
+_LENS_UV_YELLOW = _lens_atlas_uv(1, 0)
+_LENS_UV_GREEN = _lens_atlas_uv(2, 0)
+_LENS_UV_ARROW_LEFT = _lens_atlas_uv(3, 0)
+_LENS_UV_ARROW_RIGHT = _lens_atlas_uv(0, 1)
+_LENS_UV_PED_RED = _lens_atlas_uv(1, 1)
+_LENS_UV_PED_GREEN = _lens_atlas_uv(2, 1)
 
 _BLOCKED_PROP_KINDS: tuple[str, ...] = (
     ReservationKind.CARRIAGEWAY.value,
@@ -1082,17 +1096,23 @@ def _append_lens_disc(
     cz: float,
     radius: float,
     sides: int = 12,
+    uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
 ) -> None:
     """Append a circular lens disc facing local ``-Y`` (toward oncoming traffic)."""
     norm = (0.0, -1.0, 0.0)
-    center = _add_vertex(mesh, (cx, y_front, cz), norm, (0.5, 0.5))
+    u0, v0, u1, v1 = uv_rect
+    uc = 0.5 * (u0 + u1)
+    vc = 0.5 * (v0 + v1)
+    ur = 0.46 * (u1 - u0)
+    vr = 0.46 * (v1 - v0)
+    center = _add_vertex(mesh, (cx, y_front, cz), norm, (uc, vc))
     ring: list[tuple[int, int, int]] = []
     for i in range(sides):
         ang = 2.0 * math.pi * i / sides
         ca, sa = math.cos(ang), math.sin(ang)
         px = cx + radius * ca
         pz = cz + radius * sa
-        uv = (0.5 + 0.48 * ca, 0.5 + 0.48 * sa)
+        uv = (uc + ur * ca, vc + vr * sa)
         ring.append(_add_vertex(mesh, (px, y_front, pz), norm, uv))
     for i in range(sides):
         j = (i + 1) % sides
@@ -1229,10 +1249,13 @@ def build_signal_mesh(signal_type: str, mount_style: str) -> SignalMeshData:
         _append_box(mesh, housing_sm, head_x, head_cy, head_cz, head_hx, head_hy, head_hz)
         _append_box(mesh, lod1_housing_sm, head_x, head_cy, head_cz, head_hx, head_hy, head_hz)
 
-        ped_red_sm = SignalSubmesh("ped_red", MAT_SIGNAL_PED_RED)
-        ped_green_sm = SignalSubmesh("ped_green", MAT_SIGNAL_PED_GREEN)
-        for cz_lens, sm in ((head_cz + step_z * 0.5, ped_red_sm), (head_cz - step_z * 0.5, ped_green_sm)):
-            _append_lens_disc(mesh, sm, head_x, y_front, cz_lens, lens_r, sides=12)
+        ped_red_sm = SignalSubmesh("ped_red", MAT_SIGNAL_LENSES)
+        ped_green_sm = SignalSubmesh("ped_green", MAT_SIGNAL_LENSES)
+        for cz_lens, sm, uv_rect in (
+            (head_cz + step_z * 0.5, ped_red_sm, _LENS_UV_PED_RED),
+            (head_cz - step_z * 0.5, ped_green_sm, _LENS_UV_PED_GREEN),
+        ):
+            _append_lens_disc(mesh, sm, head_x, y_front, cz_lens, lens_r, sides=12, uv_rect=uv_rect)
             _append_visor(mesh, housing_sm, head_x, y_front, cz_lens, lens_r + 0.015, depth=0.14)
         mesh.lod0_submeshes.extend([pole_sm, housing_sm, ped_red_sm, ped_green_sm])
         mesh.lod1_submeshes.extend([lod1_pole_sm, lod1_housing_sm])
@@ -1244,16 +1267,20 @@ def build_signal_mesh(signal_type: str, mount_style: str) -> SignalMeshData:
     _append_box(mesh, housing_sm, head_x, head_cy, head_cz, head_hx, head_hy, head_hz)
     _append_box(mesh, lod1_housing_sm, head_x, head_cy, head_cz, head_hx, head_hy, head_hz)
 
-    red_sm = SignalSubmesh("main_red", MAT_SIGNAL_RED)
-    yel_sm = SignalSubmesh("main_yellow", MAT_SIGNAL_YELLOW)
-    grn_sm = SignalSubmesh("main_green", MAT_SIGNAL_GREEN)
+    red_sm = SignalSubmesh("main_red", MAT_SIGNAL_LENSES)
+    yel_sm = SignalSubmesh("main_yellow", MAT_SIGNAL_LENSES)
+    grn_sm = SignalSubmesh("main_green", MAT_SIGNAL_LENSES)
 
     z_top = head_cz + step_z
     z_mid = head_cz
     z_bot = head_cz - step_z
 
-    for cz_lens, sm in ((z_top, red_sm), (z_mid, yel_sm), (z_bot, grn_sm)):
-        _append_lens_disc(mesh, sm, head_x, y_front, cz_lens, lens_r, sides=12)
+    for cz_lens, sm, uv_rect in (
+        (z_top, red_sm, _LENS_UV_RED),
+        (z_mid, yel_sm, _LENS_UV_YELLOW),
+        (z_bot, grn_sm, _LENS_UV_GREEN),
+    ):
+        _append_lens_disc(mesh, sm, head_x, y_front, cz_lens, lens_r, sides=12, uv_rect=uv_rect)
         _append_visor(mesh, housing_sm, head_x, y_front, cz_lens, lens_r + 0.02, depth=0.20)
 
     extra_submeshes: list[SignalSubmesh] = []
@@ -1261,16 +1288,16 @@ def build_signal_mesh(signal_type: str, mount_style: str) -> SignalMeshData:
     if has_left:
         lx = head_x - (head_hx + sec_w * 0.5)
         _append_box(mesh, housing_sm, lx, head_cy, z_bot, sec_w * 0.5, head_hy, sec_w * 0.5)
-        left_sm = SignalSubmesh("left_green", MAT_SIGNAL_ARROW_LEFT)
-        _append_lens_disc(mesh, left_sm, lx, y_front, z_bot, lens_r * 0.92, sides=12)
+        left_sm = SignalSubmesh("left_green", MAT_SIGNAL_LENSES)
+        _append_lens_disc(mesh, left_sm, lx, y_front, z_bot, lens_r * 0.92, sides=12, uv_rect=_LENS_UV_ARROW_LEFT)
         _append_visor(mesh, housing_sm, lx, y_front, z_bot, lens_r + 0.015, depth=0.18)
         extra_submeshes.append(left_sm)
 
     if has_right:
         rx = head_x + (head_hx + sec_w * 0.5)
         _append_box(mesh, housing_sm, rx, head_cy, z_bot, sec_w * 0.5, head_hy, sec_w * 0.5)
-        right_sm = SignalSubmesh("right_green", MAT_SIGNAL_ARROW_RIGHT)
-        _append_lens_disc(mesh, right_sm, rx, y_front, z_bot, lens_r * 0.92, sides=12)
+        right_sm = SignalSubmesh("right_green", MAT_SIGNAL_LENSES)
+        _append_lens_disc(mesh, right_sm, rx, y_front, z_bot, lens_r * 0.92, sides=12, uv_rect=_LENS_UV_ARROW_RIGHT)
         _append_visor(mesh, housing_sm, rx, y_front, z_bot, lens_r + 0.015, depth=0.18)
         extra_submeshes.append(right_sm)
 
@@ -1504,64 +1531,72 @@ def export_signal_dae(path: Path, mesh: SignalMeshData, name: str) -> SignalGeom
 
 
 def emit_signal_textures(signals_dir: Path) -> dict[str, Path]:
-    """Generate procedural GOST signal lens & silhouette PNG maps under ``signals_dir``."""
+    """Generate procedural GOST signal lens & palette-mask PNG maps under ``signals_dir``."""
     signals_dir.mkdir(parents=True, exist_ok=True)
-    size = 128
+    cell = 128
+    atlas_w, atlas_h = cell * 4, cell * 2
     out: dict[str, Path] = {}
 
-    def _solid_lens(filename: str, color: tuple[int, int, int]) -> None:
-        img = Image.new("RGB", (size, size), (14, 14, 16))
-        draw = ImageDraw.Draw(img)
-        draw.ellipse((8, 8, size - 8, size - 8), fill=color)
-        p = signals_dir / filename
-        img.save(p, format="PNG")
-        out[filename] = p
+    base_img = Image.new("RGB", (atlas_w, atlas_h), (14, 14, 16))
+    pal_img = Image.new("RGB", (atlas_w, atlas_h), (0, 0, 0))
+    db = ImageDraw.Draw(base_img)
+    dp = ImageDraw.Draw(pal_img)
 
-    _solid_lens("rusng_lens_red.color.png", (235, 34, 34))
-    _solid_lens("rusng_lens_yellow.color.png", (248, 192, 24))
-    _solid_lens("rusng_lens_green.color.png", (26, 214, 96))
+    def _cell_origin(col: int, row: int) -> tuple[int, int]:
+        return col * cell, row * cell
 
-    # Arrow masks (black disc background, bright green GOST arrow)
-    for fname, direction in (("rusng_arrow_left.color.png", -1), ("rusng_arrow_right.color.png", 1)):
-        img = Image.new("RGB", (size, size), (14, 14, 16))
-        draw = ImageDraw.Draw(img)
-        col = (26, 224, 102)
+    def _solid_lens(col: int, row: int, color: tuple[int, int, int], pal_color: tuple[int, int, int]) -> None:
+        ox, oy = _cell_origin(col, row)
+        db.ellipse((ox + 8, oy + 8, ox + cell - 8, oy + cell - 8), fill=color)
+        dp.ellipse((ox + 8, oy + 8, ox + cell - 8, oy + cell - 8), fill=pal_color)
+
+    # Row 0: red, yellow, green, left arrow
+    _solid_lens(0, 0, (235, 34, 34), (255, 0, 0))
+    _solid_lens(1, 0, (248, 192, 24), (0, 255, 0))
+    _solid_lens(2, 0, (26, 214, 96), (0, 0, 255))
+
+    for col, row, direction in ((3, 0, -1), (0, 1, 1)):
+        ox, oy = _cell_origin(col, row)
+        acol = (26, 224, 102)
+        pcol = (0, 0, 255)
         if direction < 0:
-            # Left arrow shaft + head
-            draw.rectangle((42, 54, 104, 74), fill=col)
-            draw.polygon(((20, 64), (56, 32), (56, 96)), fill=col)
+            db.rectangle((ox + 42, oy + 54, ox + 104, oy + 74), fill=acol)
+            db.polygon(((ox + 20, oy + 64), (ox + 56, oy + 32), (ox + 56, oy + 96)), fill=acol)
+            dp.rectangle((ox + 42, oy + 54, ox + 104, oy + 74), fill=pcol)
+            dp.polygon(((ox + 20, oy + 64), (ox + 56, oy + 32), (ox + 56, oy + 96)), fill=pcol)
         else:
-            draw.rectangle((24, 54, 86, 74), fill=col)
-            draw.polygon(((108, 64), (72, 32), (72, 96)), fill=col)
-        p = signals_dir / fname
-        img.save(p, format="PNG")
-        out[fname] = p
+            db.rectangle((ox + 24, oy + 54, ox + 86, oy + 74), fill=acol)
+            db.polygon(((ox + 108, oy + 64), (ox + 72, oy + 32), (ox + 72, oy + 96)), fill=acol)
+            dp.rectangle((ox + 24, oy + 54, ox + 86, oy + 74), fill=pcol)
+            dp.polygon(((ox + 108, oy + 64), (ox + 72, oy + 32), (ox + 72, oy + 96)), fill=pcol)
 
-    # Pedestrian standing (red) and walking (green) silhouettes
-    img_pr = Image.new("RGB", (size, size), (14, 14, 16))
-    dr = ImageDraw.Draw(img_pr)
+    # Row 1: col 1 = ped_red (R=255), col 2 = ped_green (B=255)
+    ox, oy = _cell_origin(1, 1)
     r_col = (240, 38, 38)
-    dr.ellipse((54, 18, 74, 38), fill=r_col)
-    dr.rectangle((52, 42, 76, 78), fill=r_col)
-    dr.rectangle((54, 78, 62, 112), fill=r_col)
-    dr.rectangle((66, 78, 74, 112), fill=r_col)
-    p_pr = signals_dir / "rusng_ped_red.color.png"
-    img_pr.save(p_pr, format="PNG")
-    out["rusng_ped_red.color.png"] = p_pr
+    pr_pal = (255, 0, 0)
+    for d, fill_c in ((db, r_col), (dp, pr_pal)):
+        d.ellipse((ox + 54, oy + 18, ox + 74, oy + 38), fill=fill_c)
+        d.rectangle((ox + 52, oy + 42, ox + 76, oy + 78), fill=fill_c)
+        d.rectangle((ox + 54, oy + 78, ox + 62, oy + 112), fill=fill_c)
+        d.rectangle((ox + 66, oy + 78, ox + 74, oy + 112), fill=fill_c)
 
-    img_pg = Image.new("RGB", (size, size), (14, 14, 16))
-    dg = ImageDraw.Draw(img_pg)
+    ox, oy = _cell_origin(2, 1)
     g_col = (26, 224, 102)
-    dg.ellipse((54, 18, 74, 38), fill=g_col)
-    dg.polygon(((52, 42), (74, 42), (72, 76), (50, 76)), fill=g_col)
-    dg.polygon(((52, 76), (62, 76), (44, 112), (34, 112)), fill=g_col)
-    dg.polygon(((62, 76), (72, 76), (92, 110), (82, 112)), fill=g_col)
-    dg.line(((52, 48), (34, 68)), fill=g_col, width=7)
-    dg.line(((72, 48), (92, 64)), fill=g_col, width=7)
-    p_pg = signals_dir / "rusng_ped_green.color.png"
-    img_pg.save(p_pg, format="PNG")
-    out["rusng_ped_green.color.png"] = p_pg
+    pg_pal = (0, 0, 255)
+    for d, fill_c in ((db, g_col), (dp, pg_pal)):
+        d.ellipse((ox + 54, oy + 18, ox + 74, oy + 38), fill=fill_c)
+        d.polygon(((ox + 52, oy + 42), (ox + 74, oy + 42), (ox + 72, oy + 76), (ox + 50, oy + 76)), fill=fill_c)
+        d.polygon(((ox + 52, oy + 76), (ox + 62, oy + 76), (ox + 44, oy + 112), (ox + 34, oy + 112)), fill=fill_c)
+        d.polygon(((ox + 62, oy + 76), (ox + 72, oy + 76), (ox + 92, oy + 110), (ox + 82, oy + 112)), fill=fill_c)
+        d.line(((ox + 52, oy + 48), (ox + 34, oy + 68)), fill=fill_c, width=7)
+        d.line(((ox + 72, oy + 48), (ox + 92, oy + 64)), fill=fill_c, width=7)
 
+    p_base = signals_dir / "rusng_signal_lenses_b.color.png"
+    p_pal = signals_dir / "rusng_signal_lenses_p.color.png"
+    base_img.save(p_base, format="PNG")
+    pal_img.save(p_pal, format="PNG")
+    out["rusng_signal_lenses_b.color.png"] = p_base
+    out["rusng_signal_lenses_p.color.png"] = p_pal
     return out
 
 
@@ -1577,30 +1612,19 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
         base_color: list[float],
         metallic: float,
         roughness: float,
-        emissive_factor: list[float] | None = None,
-        color_map: str | None = None,
-        emissive_nits: int | None = None,
     ) -> dict[str, Any]:
         stage0: dict[str, Any] = {
             "baseColorFactor": base_color,
             "metallicFactor": metallic,
             "roughnessFactor": roughness,
         }
-        if color_map is not None:
-            stage0["baseColorMap"] = color_map
-            stage0["emissiveMap"] = color_map
-        if emissive_factor is not None:
-            stage0["emissiveFactor"] = emissive_factor
-            stage0["instanceDiffuse"] = True
-            stage0["instanceEmissive"] = True
-        if emissive_nits is not None:
-            stage0["emissiveIntensityNits"] = emissive_nits
         return {
             "name": name,
             "mapTo": name,
             "class": "Material",
             "persistentId": stable_uuid(level_id, "Material", name),
             "Stages": [stage0, {}, {}, {}],
+            "alphaRef": 0,
             "version": 1.5,
         }
 
@@ -1615,69 +1639,34 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
         MAT_SIGNAL_BACKBOARD: _pbr(
             MAT_SIGNAL_BACKBOARD, base_color=[0.94, 0.94, 0.94, 1.0], metallic=0.05, roughness=0.45
         ),
-        MAT_SIGNAL_RED: _pbr(
-            MAT_SIGNAL_RED,
-            base_color=[0.92, 0.14, 0.14, 1.0],
-            metallic=0.0,
-            roughness=0.22,
-            emissive_factor=[1.0, 0.15, 0.15],
-            color_map=f"{sig_tex_root}/rusng_lens_red.color.png",
-            emissive_nits=5000,
-        ),
-        MAT_SIGNAL_YELLOW: _pbr(
-            MAT_SIGNAL_YELLOW,
-            base_color=[0.97, 0.75, 0.10, 1.0],
-            metallic=0.0,
-            roughness=0.22,
-            emissive_factor=[1.0, 0.78, 0.10],
-            color_map=f"{sig_tex_root}/rusng_lens_yellow.color.png",
-            emissive_nits=5000,
-        ),
-        MAT_SIGNAL_GREEN: _pbr(
-            MAT_SIGNAL_GREEN,
-            base_color=[0.12, 0.86, 0.38, 1.0],
-            metallic=0.0,
-            roughness=0.22,
-            emissive_factor=[0.12, 1.0, 0.42],
-            color_map=f"{sig_tex_root}/rusng_lens_green.color.png",
-            emissive_nits=5000,
-        ),
-        MAT_SIGNAL_ARROW_LEFT: _pbr(
-            MAT_SIGNAL_ARROW_LEFT,
-            base_color=[0.12, 0.90, 0.40, 1.0],
-            metallic=0.0,
-            roughness=0.22,
-            emissive_factor=[0.12, 1.0, 0.42],
-            color_map=f"{sig_tex_root}/rusng_arrow_left.color.png",
-            emissive_nits=5000,
-        ),
-        MAT_SIGNAL_ARROW_RIGHT: _pbr(
-            MAT_SIGNAL_ARROW_RIGHT,
-            base_color=[0.12, 0.90, 0.40, 1.0],
-            metallic=0.0,
-            roughness=0.22,
-            emissive_factor=[0.12, 1.0, 0.42],
-            color_map=f"{sig_tex_root}/rusng_arrow_right.color.png",
-            emissive_nits=5000,
-        ),
-        MAT_SIGNAL_PED_RED: _pbr(
-            MAT_SIGNAL_PED_RED,
-            base_color=[0.95, 0.15, 0.15, 1.0],
-            metallic=0.0,
-            roughness=0.25,
-            emissive_factor=[1.0, 0.15, 0.15],
-            color_map=f"{sig_tex_root}/rusng_ped_red.color.png",
-            emissive_nits=4000,
-        ),
-        MAT_SIGNAL_PED_GREEN: _pbr(
-            MAT_SIGNAL_PED_GREEN,
-            base_color=[0.12, 0.88, 0.40, 1.0],
-            metallic=0.0,
-            roughness=0.25,
-            emissive_factor=[0.12, 1.0, 0.42],
-            color_map=f"{sig_tex_root}/rusng_ped_green.color.png",
-            emissive_nits=4000,
-        ),
+        MAT_SIGNAL_LENSES: {
+            "name": MAT_SIGNAL_LENSES,
+            "mapTo": MAT_SIGNAL_LENSES,
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", MAT_SIGNAL_LENSES),
+            "Stages": [
+                {
+                    "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                    "baseColorMap": f"{sig_tex_root}/rusng_signal_lenses_b.color.png",
+                    "colorPaletteMap": f"{sig_tex_root}/rusng_signal_lenses_p.color.png",
+                    "emissive": True,
+                    "emissiveFactor": [1.0, 1.0, 1.0],
+                    "emissiveMap": f"{sig_tex_root}/rusng_signal_lenses_b.color.png",
+                    "emissiveIntensityNits": 5000,
+                    "instanceDiffuse": True,
+                    "instanceEmissive": True,
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.22,
+                },
+                {},
+                {},
+                {},
+            ],
+            "alphaRef": 0,
+            "annotation": "TRAFFIC_SIGNALS",
+            "castShadows": False,
+            "version": 1.5,
+        },
     }
     mat_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
     return mat_path
@@ -2101,6 +2090,9 @@ def _make_signal_tsstatic(
         "decalType": "None",
         "meshCulling": True,
         "useInstanceRenderData": True,
+        "instanceColor": "1 1 1 1",
+        "instanceColor1": "0 0 0 1",
+        "instanceColor2": "0 0 0 1",
         "signalInstance": signal_instance,
     }
 
@@ -2118,6 +2110,7 @@ def _try_place_near(
     along_y: float,
     prop_radius_m: float,
     min_clearance_m: float,
+    candidate_filter: Callable[[float, float], bool] | None = None,
 ) -> tuple[float, float] | None:
     """Search deterministic lateral + longitudinal offsets via ``try_reserve_prop``."""
     lat_steps = (0.0, 0.5, 1.0, 1.6, 2.4)
@@ -2126,6 +2119,8 @@ def _try_place_near(
         for d_lat in lat_steps:
             cx = base_x + out_nx * d_lat + along_x * d_long
             cy = base_y + out_ny * d_lat + along_y * d_long
+            if candidate_filter is not None and not candidate_filter(cx, cy):
+                continue
             if res_index.try_reserve_prop(
                 reservation_id,
                 ReservationKind.SIGNAL.value,
@@ -2270,7 +2265,7 @@ def place_traffic_signals(
                 z=pz,
                 yaw_rad=yaw_rad,
                 parent=parent_group,
-                signal_instance=f"{plan.controller_id}_g{ph_indices[0]}",
+                signal_instance=sig_id,
             )
             tsstatics.append(ts_obj)
             placed.append(
@@ -2295,7 +2290,13 @@ def place_traffic_signals(
                 )
             )
 
-        # Pedestrian П.1 heads at signalized crosswalks
+        # Pedestrian П.1 heads at signalized crosswalks (dedupe within 6 m)
+        placed_ped_xy: list[tuple[float, float]] = []
+        min_ped_sq = MIN_PEDESTRIAN_POLE_SPACING_M * MIN_PEDESTRIAN_POLE_SPACING_M
+
+        def _ped_clear_of_existing(cx: float, cy: float) -> bool:
+            return all((cx - ex) ** 2 + (cy - ey) ** 2 >= min_ped_sq for ex, ey in placed_ped_xy)
+
         for cw in model.crosswalks:
             seg = network.get_segment(cw.segment_id)
             half_w = seg.half_width_m if seg is not None else 4.5
@@ -2311,6 +2312,11 @@ def place_traffic_signals(
                 base_x = cw.xy[0] + sign * cross_lx * (half_w + 1.0)
                 base_y = cw.xy[1] + sign * cross_ly * (half_w + 1.0)
                 ped_id = f"ped_{model.node_id}_{cw.crossing_id}_{side_tag}"
+                if not _ped_clear_of_existing(base_x, base_y):
+                    skipped.append(
+                        f"{ped_id}: deduplicated within {MIN_PEDESTRIAN_POLE_SPACING_M:.1f}m of existing P.1"
+                    )
+                    continue
                 pos = _try_place_near(
                     res_index,
                     reservation_id=f"res_{ped_id}",
@@ -2323,11 +2329,13 @@ def place_traffic_signals(
                     along_y=hy,
                     prop_radius_m=0.20,
                     min_clearance_m=0.25,
+                    candidate_filter=_ped_clear_of_existing,
                 )
                 if pos is None:
-                    skipped.append(f"{ped_id}: blocked in SpatialReservationIndex")
+                    skipped.append(f"{ped_id}: blocked or within {MIN_PEDESTRIAN_POLE_SPACING_M:.1f}m of existing P.1")
                     continue
                 px, py = pos
+                placed_ped_xy.append((px, py))
                 pz = float(elevation_sampler(px, py)) if elevation_sampler is not None else model.z
                 # Mesh front faces -Y; to face (face_x, face_y), travel vector is (-face_x, -face_y)
                 yaw_rad = math.atan2(face_x, -face_y)
@@ -2341,7 +2349,7 @@ def place_traffic_signals(
                     z=pz,
                     yaw_rad=yaw_rad,
                     parent=parent_group,
-                    signal_instance=f"{plan.controller_id}_ped_{ped_ph[0]}",
+                    signal_instance=ped_id,
                 )
                 tsstatics.append(ts_obj)
                 placed.append(
@@ -2497,6 +2505,176 @@ def export_beamng_traffic_signals(
         "instances": beamng_instances,
     }
     traffic_signals_path.write_text(json.dumps(traffic_signals_doc, indent=2), encoding="utf-8")
+
+    # Native BeamNG 0.40 core_trafficSignals file at level_dir / "signals.json"
+    native_controllers: list[dict[str, Any]] = []
+    native_sequences: list[dict[str, Any]] = []
+    veh_native_instances: list[dict[str, Any]] = []
+    ped_native_instances: list[dict[str, Any]] = []
+    next_uid = 1
+
+    for plan in controllers:
+        ctrl_sigs = by_ctrl.get(plan.controller_id, ())
+        if not ctrl_sigs:
+            continue
+        seq_id = next_uid
+        next_uid += 1
+        veh_ctrl_by_phase: dict[int, int] = {}
+        ped_ctrl_by_phase: dict[int, int] = {}
+        seq_phases: list[dict[str, Any]] = []
+
+        for ph in plan.phases:
+            phase_ctrl_ids: list[int] = []
+            if ph.is_pedestrian_only:
+                ped_cid = next_uid
+                next_uid += 1
+                ped_states = [
+                    {"name": "State", "state": "greenTrafficLight", "duration": round(float(ph.green_s), 3)},
+                    {"name": "State", "state": "greenFlashingTrafficLight", "duration": round(float(ph.green_blink_s), 3)},
+                    {"name": "State", "state": "redTrafficLight", "duration": round(float(ph.all_red_s), 3)},
+                ]
+                native_controllers.append(
+                    {
+                        "id": ped_cid,
+                        "name": f"{plan.controller_id}_ped_ph{ph.phase_index}",
+                        "type": "lightsBasicEU",
+                        "defaultIndex": len(ped_states),
+                        "isSimple": False,
+                        "states": ped_states,
+                    }
+                )
+                ped_ctrl_by_phase[ph.phase_index] = ped_cid
+                phase_ctrl_ids.append(ped_cid)
+                phase_dur = round(sum(float(s["duration"]) for s in ped_states), 3)
+            else:
+                veh_cid = next_uid
+                next_uid += 1
+                veh_states = [
+                    {"name": "State", "state": "redYellowTrafficLight", "duration": round(float(ph.red_yellow_s), 3)},
+                    {"name": "State", "state": "greenTrafficLight", "duration": round(float(ph.green_s), 3)},
+                    {"name": "State", "state": "greenFlashingTrafficLight", "duration": round(float(ph.green_blink_s), 3)},
+                    {"name": "State", "state": "yellowTrafficLight", "duration": round(float(ph.yellow_s), 3)},
+                    {"name": "State", "state": "redTrafficLight", "duration": round(float(ph.all_red_s), 3)},
+                ]
+                native_controllers.append(
+                    {
+                        "id": veh_cid,
+                        "name": f"{plan.controller_id}_ph{ph.phase_index}",
+                        "type": "lightsBasicEU",
+                        "defaultIndex": len(veh_states),
+                        "isSimple": False,
+                        "states": veh_states,
+                    }
+                )
+                veh_ctrl_by_phase[ph.phase_index] = veh_cid
+                phase_ctrl_ids.append(veh_cid)
+                phase_dur = round(sum(float(s["duration"]) for s in veh_states), 3)
+                if ph.pedestrian_crossing_ids:
+                    ped_cid = next_uid
+                    next_uid += 1
+                    ped_states = [
+                        {
+                            "name": "State",
+                            "state": "greenTrafficLight",
+                            "duration": round(float(ph.red_yellow_s + ph.green_s), 3),
+                        },
+                        {
+                            "name": "State",
+                            "state": "greenFlashingTrafficLight",
+                            "duration": round(float(ph.green_blink_s), 3),
+                        },
+                        {
+                            "name": "State",
+                            "state": "redTrafficLight",
+                            "duration": round(float(ph.yellow_s + ph.all_red_s), 3),
+                        },
+                    ]
+                    native_controllers.append(
+                        {
+                            "id": ped_cid,
+                            "name": f"{plan.controller_id}_ped_ph{ph.phase_index}",
+                            "type": "lightsBasicEU",
+                            "defaultIndex": len(ped_states),
+                            "isSimple": False,
+                            "states": ped_states,
+                        }
+                    )
+                    ped_ctrl_by_phase[ph.phase_index] = ped_cid
+                    phase_ctrl_ids.append(ped_cid)
+
+            seq_phases.append(
+                {
+                    "autoReset": True,
+                    "controllerIds": phase_ctrl_ids,
+                    "totalDuration": phase_dur,
+                }
+            )
+
+        native_sequences.append(
+            {
+                "id": seq_id,
+                "name": f"seq_{plan.controller_id}",
+                "ignoreTimer": False,
+                "startDisabled": False,
+                "startTime": 0,
+                "phases": seq_phases,
+            }
+        )
+
+        ref_veh_sig = next((vs for vs in ctrl_sigs if vs.signal_type != "P.1"), None)
+        fallback_veh_cid = next(iter(veh_ctrl_by_phase.values()), None)
+        fallback_ped_cid = next(iter(ped_ctrl_by_phase.values()), fallback_veh_cid)
+
+        for sig in ctrl_sigs:
+            ph_idx = sig.phase_indices[0] if sig.phase_indices else 0
+            inst_id = next_uid
+            next_uid += 1
+            if sig.signal_type == "P.1":
+                cid = ped_ctrl_by_phase.get(ph_idx, fallback_ped_cid)
+                if cid is None:
+                    continue
+                # Anchor mapNodeSignals lookup behind an incoming vehicle signal so AI cars never stop for P.1 red
+                if ref_veh_sig is not None:
+                    inst_pos = [round(ref_veh_sig.x, 4), round(ref_veh_sig.y, 4), round(ref_veh_sig.z, 4)]
+                    inst_dir = [round(-ref_veh_sig.dir_xy[0], 6), round(-ref_veh_sig.dir_xy[1], 6), 0.0]
+                else:
+                    inst_pos = [round(sig.x, 4), round(sig.y, 4), round(sig.z, 4)]
+                    inst_dir = [round(sig.dir_xy[0], 6), round(sig.dir_xy[1], 6), 0.0]
+                ped_native_instances.append(
+                    {
+                        "id": inst_id,
+                        "name": sig.signal_id,
+                        "controllerId": cid,
+                        "sequenceId": seq_id,
+                        "pos": inst_pos,
+                        "dir": inst_dir,
+                        "group": sig.junction_id,
+                        "startDisabled": False,
+                    }
+                )
+            else:
+                cid = veh_ctrl_by_phase.get(ph_idx, fallback_veh_cid)
+                if cid is None:
+                    continue
+                veh_native_instances.append(
+                    {
+                        "id": inst_id,
+                        "name": sig.signal_id,
+                        "controllerId": cid,
+                        "sequenceId": seq_id,
+                        "pos": [round(sig.x, 4), round(sig.y, 4), round(sig.z, 4)],
+                        "dir": [round(-sig.dir_xy[0], 6), round(-sig.dir_xy[1], 6), 0.0],
+                        "group": sig.junction_id,
+                        "startDisabled": False,
+                    }
+                )
+
+    native_signals_doc = {
+        "controllers": native_controllers,
+        "sequences": native_sequences,
+        "instances": veh_native_instances + ped_native_instances,
+    }
+    (base_dir / "signals.json").write_text(json.dumps(native_signals_doc, indent=2), encoding="utf-8")
 
     # Phase 6 AI / Navgraph traffic_interface.json
     intersections_doc = []

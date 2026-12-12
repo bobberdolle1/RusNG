@@ -317,8 +317,18 @@ class TestSignalMeshesCantileverAndPlacement:
         mat_path = signals_dir / "main.materials.json"
         assert mat_path.exists()
         mats = json.loads(mat_path.read_text(encoding="utf-8"))
-        assert "rusng_signal_red" in mats
-        assert mats["rusng_signal_red"]["Stages"][0]["instanceEmissive"] is True
+        assert "rusng_signal_lenses" in mats
+        lens_stage = mats["rusng_signal_lenses"]["Stages"][0]
+        assert lens_stage["instanceDiffuse"] is True
+        assert lens_stage["instanceEmissive"] is True
+        assert lens_stage["emissive"] is True
+        assert lens_stage["emissiveIntensityNits"] == 5000
+        assert "colorPaletteMap" in lens_stage
+        assert "baseColorMap" in lens_stage
+        assert mats["rusng_signal_lenses"]["alphaRef"] == 0
+        assert "instanceEmissive" not in mats["rusng_signal_housing"]["Stages"][0]
+        assert (signals_dir / "rusng_signal_lenses_b.color.png").is_file()
+        assert (signals_dir / "rusng_signal_lenses_p.color.png").is_file()
 
         # Check T.1 post, T.1.l cantilever, T.1.p, P.1 post
         for key in (("T.1", "post"), ("T.1.l", "cantilever"), ("T.1.p", "post"), ("P.1", "post")):
@@ -476,6 +486,41 @@ class TestSignalMeshesCantileverAndPlacement:
         assert iface_doc["schema"] == "rusng.traffic_interface.v1"
         assert iface_doc["controllers"][0]["verifiedConflictFree"] is True
 
+        # Verify native BeamNG 0.40 signals.json at level_dir / "signals.json"
+        native_path = tmp_path / "signals.json"
+        assert native_path.is_file()
+        native_doc = json.loads(native_path.read_text(encoding="utf-8"))
+        assert len(native_doc["controllers"]) >= 1
+        assert len(native_doc["sequences"]) == 1
+        assert len(native_doc["instances"]) == len(report.placed_signals)
+
+        # Globally unique IDs across controllers + sequences + instances (elementsById)
+        all_ids = (
+            [c["id"] for c in native_doc["controllers"]]
+            + [s["id"] for s in native_doc["sequences"]]
+            + [i["id"] for i in native_doc["instances"]]
+        )
+        assert len(all_ids) == len(set(all_ids))
+        for ctrl in native_doc["controllers"]:
+            assert ctrl["isSimple"] is False
+            assert ctrl["states"][ctrl["defaultIndex"] - 1]["state"] == "redTrafficLight"
+        ts_by_name = {o["name"]: o for o in report.tsstatic_objects}
+        for inst in native_doc["instances"]:
+            ts_obj = ts_by_name[inst["name"]]
+            assert ts_obj["signalInstance"] == inst["name"]
+            assert ts_obj["instanceColor"] == "1 1 1 1"
+            assert ts_obj["instanceColor1"] == "0 0 0 1"
+            assert ts_obj["instanceColor2"] == "0 0 0 1"
+        # Vehicle instances come before P.1 instances so AI road lookup selects vehicle signal
+        seen_ped = False
+        ped_names = {s.signal_id for s in ped_sigs}
+        for inst in native_doc["instances"]:
+            if inst["name"] in ped_names:
+                seen_ped = True
+            else:
+                assert not seen_ped
+                assert inst["dir"][0] != 0.0 or inst["dir"][1] != 0.0
+
         # Verify P7 UrbanExportIR serialization includes updated signal reservations
         urban_path = export_urban_interface(
             network,
@@ -522,3 +567,50 @@ class TestSignalMeshesCantileverAndPlacement:
         assert any(s.junction_id == "junc_900" for s in report.placed_signals)
         assert any(s.junction_id == "junc_902" for s in report.placed_signals)
         assert any("ctrl_901" in reason for reason in report.skipped_reasons)
+
+    def test_p1_deduplication_within_6m_and_rotated_minus_y_facing(self, projection, tmp_path: Path) -> None:
+        # Four-way signalized junction with narrow 4m arms + crosswalks on all 4 arms
+        # so adjacent corner P.1 poles would land < 6m apart without deduplication.
+        ways = [
+            ([(-60.0, 0.0), (-6.0, 0.0), (0.0, 0.0)], {"highway": "secondary", "lanes": "2", "width": "6.0"}, 1001, [None, 1011, 1000]),
+            ([(0.0, 0.0), (6.0, 0.0), (60.0, 0.0)], {"highway": "secondary", "lanes": "2", "width": "6.0"}, 1002, [1000, 1012, None]),
+            ([(0.0, -60.0), (0.0, -6.0), (0.0, 0.0)], {"highway": "secondary", "lanes": "2", "width": "6.0"}, 1003, [None, 1013, 1000]),
+            ([(0.0, 0.0), (0.0, 6.0), (0.0, 60.0)], {"highway": "secondary", "lanes": "2", "width": "6.0"}, 1004, [1000, 1014, None]),
+        ]
+        tagged_nodes = [
+            (1000, (0.0, 0.0), {"highway": "traffic_signals"}),
+            (1011, (-6.0, 0.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (1012, (6.0, 0.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (1013, (0.0, -6.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (1014, (0.0, 6.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+        ]
+        osm = _build_osm(projection, ways=ways, tagged_nodes=tagged_nodes)
+        network = build_road_network_ir(osm, projection, RoadSettings())
+        models = build_intersection_models(network)
+        report = place_traffic_signals(network, models, level_dir=tmp_path, level_id="ped_test")
+
+        ped_sigs = [s for s in report.placed_signals if s.signal_type == "P.1"]
+        assert len(ped_sigs) >= 2
+        # Verify zero P.1 pairs are stacked closer than 6.0 m
+        for i in range(len(ped_sigs)):
+            for j in range(i + 1, len(ped_sigs)):
+                d = math.hypot(ped_sigs[i].x - ped_sigs[j].x, ped_sigs[i].y - ped_sigs[j].y)
+                assert d >= 6.0 - 1e-6, f"Stacked P.1 poles {ped_sigs[i].signal_id} & {ped_sigs[j].signal_id} at d={d:.2f}m"
+
+        # Verify rotated local -Y front faces oncoming drivers (vehicle) and across crosswalk (P.1)
+        for sig in report.placed_signals:
+            rm = sig.tsstatic["rotationMatrix"]
+            # Local -Y rotated by rm = (-rm[1], -rm[4])
+            front_xy = (-rm[1], -rm[4])
+            assert math.hypot(front_xy[0], front_xy[1]) == pytest.approx(1.0, abs=1e-4)
+            if sig.signal_type == "P.1":
+                # Front must match P.1 crosswalk-facing dir_xy and point across road toward cw center
+                assert front_xy[0] * sig.dir_xy[0] + front_xy[1] * sig.dir_xy[1] > 0.99
+                cw = next(c for c in network.crosswalks if c.crossing_id == sig.crossing_id)
+                to_cw = (cw.xy[0] - sig.x, cw.xy[1] - sig.y)
+                assert front_xy[0] * to_cw[0] + front_xy[1] * to_cw[1] > 0.0
+            else:
+                # Vehicle signal faces oncoming traffic (away from junction center)
+                assert front_xy[0] * sig.dir_xy[0] + front_xy[1] * sig.dir_xy[1] > 0.99
+                to_junc = (-sig.x, -sig.y)
+                assert front_xy[0] * to_junc[0] + front_xy[1] * to_junc[1] < 0.0

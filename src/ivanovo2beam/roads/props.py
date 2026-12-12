@@ -83,7 +83,9 @@ BUS_STOP_SIGN = "/art/shapes/objects/s_sign_busstop.dae"
 
 DEFAULT_PROP_CHUNK_SIZE_M = 750.0
 RUSNG_POLE_MATERIAL = "rusng_pole_atlas"
+RUSNG_POLE_LAMP_MATERIAL = "rusng_pole_lamp"
 POLE_ATLAS_SIZE = 512
+STREETLIGHT_SPOT_SPACING_M = 38.0
 
 _LIT_HIGHWAYS = frozenset({"motorway", "trunk", "primary", "primary_link", "secondary"})
 _UTILITY_POLE_HIGHWAYS = frozenset({"tertiary", "residential"})
@@ -276,6 +278,7 @@ def _make_tsstatic(
     decal_type: str = "None",
     mesh_culling: bool = True,
     use_instance_render_data: bool = True,
+    extra_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     eff_col = collision_type if collision_type is not None else _collision_type_for_shape(shape_name)
     obj: dict[str, Any] = {
@@ -293,7 +296,40 @@ def _make_tsstatic(
     }
     if use_instance_render_data:
         obj["useInstanceRenderData"] = True
+    if extra_fields:
+        obj.update(extra_fields)
     return obj
+
+
+def _make_streetlight_spotlight(
+    level_id: str,
+    *,
+    key: str,
+    x: float,
+    y: float,
+    z: float,
+    parent: str,
+) -> dict[str, Any]:
+    """Build a native BeamNG ``SpotLight`` aimed downward (-Z) with nightLight enabled."""
+    return {
+        "name": key,
+        "class": "SpotLight",
+        "persistentId": stable_uuid(level_id, "SpotLight", key),
+        "__parent": parent,
+        "position": [round(x, 4), round(y, 4), round(z, 4)],
+        # In BeamNG, local +Y is the SpotLight cone axis; Rx(+90) maps +Y -> world -Z.
+        "rotationMatrix": [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0],
+        "nightLight": "1",
+        "isEnabled": False,
+        "castShadows": False,
+        "color": [1.0, 0.78, 0.46, 1.0],
+        "innerAngle": 65,
+        "outerAngle": 140,
+        "range": 24,
+        "brightness": 2.2,
+        "intensity": 2500,
+        "priority": 3,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -820,6 +856,30 @@ def emit_rusng_pole_assets(level_dir: Path, level_id: str) -> Path:
         ],
         "version": 1.5,
     }
+    doc[RUSNG_POLE_LAMP_MATERIAL] = {
+        "name": RUSNG_POLE_LAMP_MATERIAL,
+        "mapTo": RUSNG_POLE_LAMP_MATERIAL,
+        "class": "Material",
+        "persistentId": stable_uuid(level_id, "Material", RUSNG_POLE_LAMP_MATERIAL),
+        "Stages": [
+            {
+                "baseColorMap": f"/levels/{level_id}/art/shapes/props/{b_name}",
+                "emissive": True,
+                "emissiveFactor": [1.0, 0.78, 0.46],
+                "emissiveMap": f"/levels/{level_id}/art/shapes/props/{b_name}",
+                "emissiveIntensityNits": 3500,
+                "instanceEmissive": True,
+                "roughnessMap": f"/levels/{level_id}/art/shapes/props/{r_name}",
+                "metallicMap": f"/levels/{level_id}/art/shapes/props/{m_name}",
+                "roughnessFactor": 1.0,
+                "metallicFactor": 1.0,
+            },
+            {},
+            {},
+            {},
+        ],
+        "version": 1.5,
+    }
     mat_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
     return mat_path
 
@@ -895,6 +955,7 @@ def _append_pole_box(
     z1: float,
     uv_rect: tuple[float, float, float, float],
     bottom_uv_rect: tuple[float, float, float, float] | None = None,
+    bottom_tri: list[tuple[int, int, int]] | None = None,
 ) -> None:
     _append_pole_quad(pos, nrm, uv, tri, (x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1), uv_rect)
     _append_pole_quad(pos, nrm, uv, tri, (x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1), uv_rect)
@@ -905,7 +966,7 @@ def _append_pole_box(
         pos,
         nrm,
         uv,
-        tri,
+        bottom_tri if bottom_tri is not None else tri,
         (x0, y1, z0),
         (x1, y1, z0),
         (x1, y0, z0),
@@ -931,15 +992,19 @@ def _append_pole_instance(
     col_nrm: list[tuple[float, float, float]],
     col_uv: list[tuple[float, float]],
     col_tri: list[tuple[int, int, int]],
+    lod0_lamp_tri: list[tuple[int, int, int]] | None = None,
+    lod1_lamp_tri: list[tuple[int, int, int]] | None = None,
 ) -> None:
     l0_p: list[tuple[float, float, float]] = []
     l0_n: list[tuple[float, float, float]] = []
     l0_u: list[tuple[float, float]] = []
     l0_t: list[tuple[int, int, int]] = []
+    l0_lt: list[tuple[int, int, int]] = []
     l1_p: list[tuple[float, float, float]] = []
     l1_n: list[tuple[float, float, float]] = []
     l1_u: list[tuple[float, float]] = []
     l1_t: list[tuple[int, int, int]] = []
+    l1_lt: list[tuple[int, int, int]] = []
     c_p: list[tuple[float, float, float]] = []
     c_n: list[tuple[float, float, float]] = []
     c_u: list[tuple[float, float]] = []
@@ -954,11 +1019,17 @@ def _append_pole_instance(
         _append_pole_quad(l0_p, l0_n, l0_u, l0_t, (0.0, -hw_a, z_a0 - hh_a), (rx, -hw_a, z_a1 - hh_a), (rx, -hw_a, z_a1 + hh_a), (0.0, -hw_a, z_a0 + hh_a), _POLE_UV_GALV)
         _append_pole_quad(l0_p, l0_n, l0_u, l0_t, (0.0, -hw_a, z_a0 + hh_a), (rx, -hw_a, z_a1 + hh_a), (rx, hw_a, z_a1 + hh_a), (0.0, hw_a, z_a0 + hh_a), _POLE_UV_GALV)
         _append_pole_quad(l0_p, l0_n, l0_u, l0_t, (0.0, hw_a, z_a0 - hh_a), (rx, hw_a, z_a1 - hh_a), (rx, -hw_a, z_a1 - hh_a), (0.0, -hw_a, z_a0 - hh_a), _POLE_UV_GALV)
-        _append_pole_box(l0_p, l0_n, l0_u, l0_t, 1.50, 2.06, -0.13, 0.13, 7.91, 8.04, _POLE_UV_HOUSING, bottom_uv_rect=_POLE_UV_LAMP)
+        _append_pole_box(
+            l0_p, l0_n, l0_u, l0_t, 1.50, 2.06, -0.13, 0.13, 7.91, 8.04, _POLE_UV_HOUSING,
+            bottom_uv_rect=_POLE_UV_LAMP, bottom_tri=(l0_lt if lod0_lamp_tri is not None else l0_t),
+        )
 
         _append_tapered_prism(l1_p, l1_n, l1_u, l1_t, z0=-0.25, z1=7.80, r_bot=0.085, r_top=0.065, sides=4, uv_rect=_POLE_UV_GALV)
         _append_pole_box(l1_p, l1_n, l1_u, l1_t, 0.0, 1.95, -0.04, 0.04, 7.55, 7.64, _POLE_UV_GALV)
-        _append_pole_box(l1_p, l1_n, l1_u, l1_t, 1.50, 2.05, -0.13, 0.13, 7.60, 7.75, _POLE_UV_HOUSING, bottom_uv_rect=_POLE_UV_LAMP)
+        _append_pole_box(
+            l1_p, l1_n, l1_u, l1_t, 1.50, 2.05, -0.13, 0.13, 7.60, 7.75, _POLE_UV_HOUSING,
+            bottom_uv_rect=_POLE_UV_LAMP, bottom_tri=(l1_lt if lod1_lamp_tri is not None else l1_t),
+        )
 
         _append_pole_box(c_p, c_n, c_u, c_t, -0.11, 0.11, -0.11, 0.11, 0.0, 7.60, _POLE_UV_GALV)
     else:
@@ -986,6 +1057,8 @@ def _append_pole_instance(
         dst_n: list[tuple[float, float, float]],
         dst_u: list[tuple[float, float]],
         dst_t: list[tuple[int, int, int]],
+        src_lamp_t: list[tuple[int, int, int]] | None = None,
+        dst_lamp_t: list[tuple[int, int, int]] | None = None,
     ) -> None:
         base = len(dst_p)
         for lx, ly, lz in src_p:
@@ -995,9 +1068,12 @@ def _append_pole_instance(
         dst_u.extend(src_u)
         for a, b, c in src_t:
             dst_t.append((base + a, base + b, base + c))
+        if src_lamp_t and dst_lamp_t is not None:
+            for a, b, c in src_lamp_t:
+                dst_lamp_t.append((base + a, base + b, base + c))
 
-    _merge(l0_p, l0_n, l0_u, l0_t, lod0_pos, lod0_nrm, lod0_uv, lod0_tri)
-    _merge(l1_p, l1_n, l1_u, l1_t, lod1_pos, lod1_nrm, lod1_uv, lod1_tri)
+    _merge(l0_p, l0_n, l0_u, l0_t, lod0_pos, lod0_nrm, lod0_uv, lod0_tri, l0_lt, lod0_lamp_tri)
+    _merge(l1_p, l1_n, l1_u, l1_t, lod1_pos, lod1_nrm, lod1_uv, lod1_tri, l1_lt, lod1_lamp_tri)
     _merge(c_p, c_n, c_u, c_t, col_pos, col_nrm, col_uv, col_tri)
 
 
@@ -1080,10 +1156,12 @@ def build_pole_chunk_xml(
     lod0_nrm: list[tuple[float, float, float]] = []
     lod0_uv: list[tuple[float, float]] = []
     lod0_tri: list[tuple[int, int, int]] = []
+    lod0_lamp_tri: list[tuple[int, int, int]] = []
     lod1_pos: list[tuple[float, float, float]] = []
     lod1_nrm: list[tuple[float, float, float]] = []
     lod1_uv: list[tuple[float, float]] = []
     lod1_tri: list[tuple[int, int, int]] = []
+    lod1_lamp_tri: list[tuple[int, int, int]] = []
     col_pos: list[tuple[float, float, float]] = []
     col_nrm: list[tuple[float, float, float]] = []
     col_uv: list[tuple[float, float]] = []
@@ -1107,6 +1185,8 @@ def build_pole_chunk_xml(
             col_nrm=col_nrm,
             col_uv=col_uv,
             col_tri=col_tri,
+            lod0_lamp_tri=lod0_lamp_tri,
+            lod1_lamp_tri=lod1_lamp_tri,
         )
 
     for p_start, p_end, sag_m in wire_spans:
@@ -1129,8 +1209,18 @@ def build_pole_chunk_xml(
         return " ".join(f"{v:.{prec}f}".rstrip("0").rstrip(".") or "0" for v in vals)
 
     mat_name = RUSNG_POLE_MATERIAL
+    lamp_mat_name = RUSNG_POLE_LAMP_MATERIAL
+    has_lamp = bool(lod0_lamp_tri or lod1_lamp_tri)
 
-    def _geom(gid: str, pos: list[tuple[float, float, float]], nrm: list[tuple[float, float, float]], uv: list[tuple[float, float]], tri: list[tuple[int, int, int]], with_uv: bool) -> str:
+    def _geom(
+        gid: str,
+        pos: list[tuple[float, float, float]],
+        nrm: list[tuple[float, float, float]],
+        uv: list[tuple[float, float]],
+        tri: list[tuple[int, int, int]],
+        with_uv: bool,
+        lamp_tri: list[tuple[int, int, int]] = (),
+    ) -> str:
         p_txt = _fmt([c for p in pos for c in p])
         n_txt = _fmt([c for n in nrm for c in n])
         uv_src = ""
@@ -1144,10 +1234,26 @@ def build_pole_chunk_xml(
         </source>"""
             uv_inp = f'\n          <input semantic="TEXCOORD" source="#{gid}-map1" offset="2" set="0"/>'
             p_str = " ".join(f"{a} {a} {a} {b} {b} {b} {c} {c} {c}" for a, b, c in tri)
-            mat_attr = f' material="{mat_name}"'
+            tri_blocks = f"""        <triangles material="{mat_name}" count="{len(tri)}">
+          <input semantic="VERTEX" source="#{gid}-vtx" offset="0"/>
+          <input semantic="NORMAL" source="#{gid}-nrm" offset="1"/>{uv_inp}
+          <p>{p_str}</p>
+        </triangles>"""
+            if lamp_tri:
+                lp_str = " ".join(f"{a} {a} {a} {b} {b} {b} {c} {c} {c}" for a, b, c in lamp_tri)
+                tri_blocks += f"""
+        <triangles material="{lamp_mat_name}" count="{len(lamp_tri)}">
+          <input semantic="VERTEX" source="#{gid}-vtx" offset="0"/>
+          <input semantic="NORMAL" source="#{gid}-nrm" offset="1"/>{uv_inp}
+          <p>{lp_str}</p>
+        </triangles>"""
         else:
             p_str = " ".join(f"{a} {a} {b} {b} {c} {c}" for a, b, c in tri)
-            mat_attr = ""
+            tri_blocks = f"""        <triangles count="{len(tri)}">
+          <input semantic="VERTEX" source="#{gid}-vtx" offset="0"/>
+          <input semantic="NORMAL" source="#{gid}-nrm" offset="1"/>
+          <p>{p_str}</p>
+        </triangles>"""
         return f"""    <geometry id="{gid}" name="{gid}">
       <mesh>
         <source id="{gid}-pos">
@@ -1159,11 +1265,7 @@ def build_pole_chunk_xml(
           <technique_common><accessor source="#{gid}-nrm-array" count="{len(nrm)}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
         </source>{uv_src}
         <vertices id="{gid}-vtx"><input semantic="POSITION" source="#{gid}-pos"/></vertices>
-        <triangles{mat_attr} count="{len(tri)}">
-          <input semantic="VERTEX" source="#{gid}-vtx" offset="0"/>
-          <input semantic="NORMAL" source="#{gid}-nrm" offset="1"/>{uv_inp}
-          <p>{p_str}</p>
-        </triangles>
+{tri_blocks}
       </mesh>
     </geometry>"""
 
@@ -1171,6 +1273,26 @@ def build_pole_chunk_xml(
     g0_id = f"{smid}_a40-mesh"
     g1_id = f"{smid}_a12-mesh"
     gc_id = f"{smid}-colmesh"
+    lamp_effect_xml = (
+        f"""
+    <effect id="{lamp_mat_name}-effect">
+      <profile_COMMON>
+        <technique sid="common"><lambert><diffuse><color>1 0.8 0.5 1</color></diffuse></lambert></technique>
+      </profile_COMMON>
+    </effect>"""
+        if has_lamp
+        else ""
+    )
+    lamp_mat_xml = (
+        f'\n    <material id="{lamp_mat_name}" name="{lamp_mat_name}"><instance_effect url="#{lamp_mat_name}-effect"/></material>'
+        if has_lamp
+        else ""
+    )
+    lamp_bind_xml = (
+        f'<instance_material symbol="{lamp_mat_name}" target="#{lamp_mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material>'
+        if has_lamp
+        else ""
+    )
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
   <asset>
@@ -1185,14 +1307,14 @@ def build_pole_chunk_xml(
       <profile_COMMON>
         <technique sid="common"><lambert><diffuse><color>0.8 0.8 0.8 1</color></diffuse></lambert></technique>
       </profile_COMMON>
-    </effect>
+    </effect>{lamp_effect_xml}
   </library_effects>
   <library_materials>
-    <material id="{mat_name}" name="{mat_name}"><instance_effect url="#{mat_name}-effect"/></material>
+    <material id="{mat_name}" name="{mat_name}"><instance_effect url="#{mat_name}-effect"/></material>{lamp_mat_xml}
   </library_materials>
   <library_geometries>
-{_geom(g0_id, lod0_pos, lod0_nrm, lod0_uv, lod0_tri, True)}
-{_geom(g1_id, lod1_pos, lod1_nrm, lod1_uv, lod1_tri, True)}
+{_geom(g0_id, lod0_pos, lod0_nrm, lod0_uv, lod0_tri, True, lod0_lamp_tri)}
+{_geom(g1_id, lod1_pos, lod1_nrm, lod1_uv, lod1_tri, True, lod1_lamp_tri)}
 {_geom(gc_id, col_pos, col_nrm, col_uv, col_tri, False)}
   </library_geometries>
   <library_visual_scenes>
@@ -1204,13 +1326,13 @@ def build_pole_chunk_xml(
           <node id="{smid}_a40" name="{smid}_a40" type="NODE">
             <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
             <instance_geometry url="#{g0_id}" name="{smid}_a40">
-              <bind_material><technique_common><instance_material symbol="{mat_name}" target="#{mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material></technique_common></bind_material>
+              <bind_material><technique_common><instance_material symbol="{mat_name}" target="#{mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material>{lamp_bind_xml}</technique_common></bind_material>
             </instance_geometry>
           </node>
           <node id="{smid}_a12" name="{smid}_a12" type="NODE">
             <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
             <instance_geometry url="#{g1_id}" name="{smid}_a12">
-              <bind_material><technique_common><instance_material symbol="{mat_name}" target="#{mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material></technique_common></bind_material>
+              <bind_material><technique_common><instance_material symbol="{mat_name}" target="#{mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material>{lamp_bind_xml}</technique_common></bind_material>
             </instance_geometry>
           </node>
           <node id="Colmesh-1" name="Colmesh-1" type="NODE">
@@ -1270,8 +1392,9 @@ def add_roadside_props_to_scene(
         else (network_ir.urban.reservation_index if network_ir is not None else None)
     )
     dedupe = _SpatialDedupe()
-    counts = {"signs": 0, "poles": 0, "bus_stops": 0, "guardrails": 0, "sign_chunks": 0, "pole_chunks": 0}
+    counts = {"signs": 0, "poles": 0, "bus_stops": 0, "guardrails": 0, "sign_chunks": 0, "pole_chunks": 0, "spot_lights": 0}
     prop_seq = 0
+    spot_seq = 0
     use_chunking = bool(
         level_dir is not None
         and chunk_size_m > 0.0
@@ -1935,6 +2058,24 @@ def add_roadside_props_to_scene(
                         ck = (math.floor(sx / chunk_size_m), math.floor(sy / chunk_size_m))
                         pole_chunks.setdefault(ck, []).append((pole_cat, sx, sy, gz, yaw))
                         counts["poles"] += 1
+                        if pole_cat == "pole_lit":
+                            lx = sx + math.cos(yaw) * 1.78
+                            ly = sy + math.sin(yaw) * 1.78
+                            lz = gz + 7.85
+                            if dedupe.allow("spot_light", lx, ly, STREETLIGHT_SPOT_SPACING_M):
+                                spot_seq += 1
+                                tree.add_object(
+                                    group_path,
+                                    _make_streetlight_spotlight(
+                                        tree.level_id,
+                                        key=f"spot_{road.osm_id}_{spot_seq}",
+                                        x=lx,
+                                        y=ly,
+                                        z=lz,
+                                        parent=parent_name,
+                                    ),
+                                )
+                                counts["spot_lights"] += 1
                         if prev_pole is not None:
                             p_cat, p_sx, p_sy, p_gz, p_yaw, p_ck = prev_pole
                             span_dist = math.hypot(sx - p_sx, sy - p_sy)
@@ -1969,6 +2110,24 @@ def add_roadside_props_to_scene(
                         prev_pole = (pole_cat, sx, sy, gz, yaw, ck)
                 elif _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
                     counts["poles"] += 1
+                    if pole_cat == "pole_lit":
+                        lx = sx + math.cos(yaw) * 1.78
+                        ly = sy + math.sin(yaw) * 1.78
+                        lz = gz + 7.85
+                        if dedupe.allow("spot_light", lx, ly, STREETLIGHT_SPOT_SPACING_M):
+                            spot_seq += 1
+                            tree.add_object(
+                                group_path,
+                                _make_streetlight_spotlight(
+                                    tree.level_id,
+                                    key=f"spot_{road.osm_id}_{spot_seq}",
+                                    x=lx,
+                                    y=ly,
+                                    z=lz,
+                                    parent=parent_name,
+                                ),
+                            )
+                            counts["spot_lights"] += 1
             d += spacing
 
     if use_chunking and level_dir is not None and pole_chunks:
@@ -1986,6 +2145,16 @@ def add_roadside_props_to_scene(
                 wire_spans=wire_chunks.get((ix, iy), ()),
             )
             (props_out_dir / f"{chunk_name}.dae").write_text(xml, encoding="utf-8")
+            has_lit_poles = any(p[0] == "pole_lit" for p in p_list)
+            extra_fields = (
+                {
+                    "instanceColor": [0.0, 0.0, 0.0, 1.0],
+                    "nightEmissive": "1",
+                    "nightEmissiveColor": "255 199 117",
+                }
+                if has_lit_poles
+                else None
+            )
             obj = _make_tsstatic(
                 tree.level_id,
                 key=chunk_name,
@@ -1996,7 +2165,8 @@ def add_roadside_props_to_scene(
                 yaw_rad=0.0,
                 parent=parent_name,
                 collision_type="Collision Mesh",
-                use_instance_render_data=False,
+                use_instance_render_data=has_lit_poles,
+                extra_fields=extra_fields,
             )
             tree.add_object(group_path, obj)
             counts["pole_chunks"] += 1
