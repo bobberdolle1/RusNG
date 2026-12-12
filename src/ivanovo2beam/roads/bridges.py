@@ -718,19 +718,18 @@ def _populate_bridge_geometry(
             _quad_face_normal(tl[i], tl[i + 1], tr[i + 1], (0.0, 0.0, 1.0)),
             (0.0, s0), (0.0, s1), (1.0, s1), (1.0, s0),
         )
-        if deck_geom is not None:
-            # Open-bottom 0.15m top skirt sheet: no underside or end caps so
-            # overObjects downward DecalRoad casts only hit the +Z deck surface.
-            deck_geom.add_quad(
-                sl[i], sl[i + 1], tl[i + 1], tl[i],
-                _quad_face_normal(sl[i], sl[i + 1], tl[i + 1], (-float(normals[i, 0]), -float(normals[i, 1]), 0.0)),
-                (0.0, s0), (0.0, s1), (1.0, s1), (1.0, s0),
-            )
-            deck_geom.add_quad(
-                tr[i], tr[i + 1], sr[i + 1], sr[i],
-                _quad_face_normal(tr[i], tr[i + 1], sr[i + 1], (float(normals[i, 0]), float(normals[i, 1]), 0.0)),
-                (0.0, s0), (0.0, s1), (1.0, s1), (1.0, s0),
-            )
+        # Vertical 0.15m top-edge skirt stays on structural mesh (decalType="None")
+        # so overObjects DecalRoads only project onto +Z deck surfaces without inf tangents.
+        struct_geom.add_quad(
+            sl[i], sl[i + 1], tl[i + 1], tl[i],
+            _quad_face_normal(sl[i], sl[i + 1], tl[i + 1], (-float(normals[i, 0]), -float(normals[i, 1]), 0.0)),
+            (0.0, s0), (0.0, s1), (1.0, s1), (1.0, s0),
+        )
+        struct_geom.add_quad(
+            tr[i], tr[i + 1], sr[i + 1], sr[i],
+            _quad_face_normal(tr[i], tr[i + 1], sr[i + 1], (float(normals[i, 0]), float(normals[i, 1]), 0.0)),
+            (0.0, s0), (0.0, s1), (1.0, s1), (1.0, s0),
+        )
 
         # Bottom face (-Z) & slab sides on structural mesh
         struct_geom.add_quad(
@@ -1121,9 +1120,9 @@ def build_bridge_split_geometry(
 ) -> tuple[BridgeGeometry, BridgeGeometry]:
     """Build split ``(deck_geom, structure_geom)`` sharing the same centroid origin.
 
-    ``deck_geom`` carries only the road deck top + 0.15m edge skirt for
+    ``deck_geom`` carries only the upward-facing road deck top surface for
     ``decalType="Visible Mesh"``, while ``structure_geom`` carries parapets,
-    girders, end lips, abutments, and grounded piers for ``decalType="None"``.
+    edge skirts, girders, end lips, abutments, and grounded piers for ``decalType="None"``.
     """
     deck_geom = BridgeGeometry()
     struct_geom = BridgeGeometry()

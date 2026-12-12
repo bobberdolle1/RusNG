@@ -613,7 +613,7 @@ def _emit_curb_run(
     ground_z: Callable[[float, float], float],
 ) -> int:
     """Emit a beveled precast concrete curb run (detail60, detail18, Colmesh-1)."""
-    dense = _resample_polyline(pts, max_step_m=4.5)
+    dense = _resample_polyline(pts, max_step_m=10.0)
     if dense.shape[0] < 2:
         return 0
     norms = _vertex_normals_for_side(dense, side)
@@ -708,7 +708,7 @@ def _emit_sidewalk_run(
     default_width_m: float = 1.90,
 ) -> int:
     """Emit a terrain-hugging concrete sidewalk strip with downward skirt."""
-    dense = _resample_polyline(pts, max_step_m=4.5)
+    dense = _resample_polyline(pts, max_step_m=10.0)
     if dense.shape[0] < 2:
         return 0
     norms = _vertex_normals_for_side(dense, side)
@@ -809,19 +809,17 @@ def _emit_sidewalk_run(
         as0, as1 = in_skirts[i], in_skirts[i + 1]
         bs0, bs1 = out_skirts[i], out_skirts[i + 1]
 
-        # Top deck (upward normal) + outer skirt + inner skirt
+        # Top deck (upward normal) + outer skirt + inner skirt (ground terrain handles flat collision)
         if is_left:
             # Moving along tangent from i->i+1, out is LEFT: (a0, a1, b1, b0) -> (tangent x out) = +Z!
             lod0.add_quad(a0, a1, b1, b0, uvs=((u0, 0.0), (u1, 0.0), (u1, v_w), (u0, v_w)), material="urb_sidewalk_paving")
             lod1.add_quad(a0, a1, b1, b0, uvs=((u0, 0.0), (u1, 0.0), (u1, v_w), (u0, v_w)), material="urb_sidewalk_paving")
-            col.add_quad(a0, a1, b1, b0, material="colmesh")
             lod0.add_quad(bs0, bs1, b1, b0, uvs=((u0, 0.0), (u1, 0.0), (u1, 0.2), (u0, 0.2)), material="urb_sidewalk_paving")
             lod0.add_quad(a0, a1, as1, as0, uvs=((u0, 0.0), (u1, 0.0), (u1, 0.2), (u0, 0.2)), material="urb_sidewalk_paving")
         else:
             # Out is RIGHT: (a1, a0, b0, b1) -> (-tangent x out) = +Z!
             lod0.add_quad(a1, a0, b0, b1, uvs=((u1, 0.0), (u0, 0.0), (u0, v_w), (u1, v_w)), material="urb_sidewalk_paving")
             lod1.add_quad(a1, a0, b0, b1, uvs=((u1, 0.0), (u0, 0.0), (u0, v_w), (u1, v_w)), material="urb_sidewalk_paving")
-            col.add_quad(a1, a0, b0, b1, material="colmesh")
             lod0.add_quad(bs1, bs0, b0, b1, uvs=((u1, 0.0), (u0, 0.0), (u0, 0.2), (u1, 0.2)), material="urb_sidewalk_paving")
             lod0.add_quad(a1, a0, as0, as1, uvs=((u1, 0.0), (u0, 0.0), (u0, 0.2), (u1, 0.2)), material="urb_sidewalk_paving")
         emitted += 1
@@ -917,7 +915,6 @@ def _emit_bus_stop_pad(
 
     lod0.add_quad(top_pts[0], top_pts[1], top_pts[2], top_pts[3], uvs=uv_pad, material="urb_sidewalk_paving")
     lod1.add_quad(top_pts[0], top_pts[1], top_pts[2], top_pts[3], uvs=uv_pad, material="urb_sidewalk_paving")
-    col.add_quad(top_pts[0], top_pts[1], top_pts[2], top_pts[3], material="colmesh")
 
     for k in range(4):
         kn = (k + 1) % 4
@@ -980,7 +977,6 @@ def _emit_polygon_apron(
         lod0.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
         if include_lod1:
             lod1.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
-        col.add_roof_triangles(sub, _lift_top, material="colmesh", up=True, tile_size_m=tile_size_m)
 
         ring = np.asarray(sub.exterior.coords, dtype=np.float64)
         # Ensure CCW for outward skirt
@@ -1217,10 +1213,14 @@ def export_urban_dressing(
     )
 
     # 2. Urban Sidewalks & Beveled Curbs
+    seg_by_id = {s.segment_id: s for s in net.segments} if net is not None else {}
     valid_edge_points: list[tuple[float, float]] = []
     if urban is not None:
         for edge in urban.carriageway_edges:
             if not edge.has_curb or edge.bridge or edge.points_xy.shape[0] < 2:
+                continue
+            seg_info = seg_by_id.get(edge.segment_id)
+            if seg_info is not None and (not seg_info.paved or (seg_info.role == RoadRole.RESIDENTIAL.value and seg_info.half_width_m < 2.8)):
                 continue
             line = LineString(edge.points_xy)
             if line.length < 3.0:
@@ -1579,11 +1579,10 @@ def export_urban_dressing(
                 "position": [round(chunk_cx, 4), round(chunk_cy, 4), 0.0],
                 "shapeName": f"{asset_prefix}/{dae_filename}",
                 "scale": [1.0, 1.0, 1.0],
-                "collisionType": "Collision Mesh" if col_mesh.triangle_count > 0 else "Visible Mesh Final",
+                "collisionType": "Collision Mesh" if col_mesh.triangle_count > 0 else "None",
                 "decalType": "None",
                 "meshCulling": True,
                 "useInstanceRenderData": True,
-                "annotation": "URBAN",
             }
         )
 

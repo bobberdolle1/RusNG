@@ -575,7 +575,7 @@ def generate_segment_gost_markings(
             )
             clean_line = sanitize_road_nodes(
                 raw_line,
-                min_spacing_m=0.5 if segment_ir.bridge else _MIN_NODE_DIST_M,
+                min_spacing_m=0.75,
                 reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
             )
             if clean_line.shape[0] < 2 or _polyline_arc_length_xy(clean_line) < 0.5:
@@ -632,10 +632,10 @@ def generate_segment_gost_markings(
                 for seg_idx, sub_line in enumerate(line_slices):
                     clean_sub = finalize_decal_nodes_3d(
                         sub_line,
-                        min_spacing_m=0.5 if segment_ir.bridge else _MIN_NODE_DIST_M,
+                        min_spacing_m=0.75,
                         reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
                         min_nodes=MIN_BRIDGE_NODES if segment_ir.bridge else 2,
-                        min_arc_len_m=MIN_BRIDGE_SEGMENT_LENGTH_M if segment_ir.bridge else 0.5,
+                        min_arc_len_m=MIN_BRIDGE_SEGMENT_LENGTH_M if segment_ir.bridge else 0.75,
                         max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
                     )
                     if clean_sub.shape[0] < (MIN_BRIDGE_NODES if segment_ir.bridge else 2):

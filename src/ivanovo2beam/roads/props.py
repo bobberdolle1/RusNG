@@ -1085,8 +1085,8 @@ def build_pole_chunk_xml(
     </geometry>"""
 
     smid = escape(chunk_id)
-    g0_id = f"detail_{smid}_40-mesh"
-    g1_id = f"detail_{smid}_12-mesh"
+    g0_id = f"{smid}_a40-mesh"
+    g1_id = f"{smid}_a12-mesh"
     gc_id = f"{smid}-colmesh"
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
@@ -1118,15 +1118,15 @@ def build_pole_chunk_xml(
         <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
         <node id="start01" name="start01" type="NODE">
           <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
-          <node id="detail_{smid}_40" name="detail_{smid}_40" type="NODE">
+          <node id="{smid}_a40" name="{smid}_a40" type="NODE">
             <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
-            <instance_geometry url="#{g0_id}" name="detail_{smid}_40">
+            <instance_geometry url="#{g0_id}" name="{smid}_a40">
               <bind_material><technique_common><instance_material symbol="{mat_name}" target="#{mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material></technique_common></bind_material>
             </instance_geometry>
           </node>
-          <node id="detail_{smid}_12" name="detail_{smid}_12" type="NODE">
+          <node id="{smid}_a12" name="{smid}_a12" type="NODE">
             <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
-            <instance_geometry url="#{g1_id}" name="detail_{smid}_12">
+            <instance_geometry url="#{g1_id}" name="{smid}_a12">
               <bind_material><technique_common><instance_material symbol="{mat_name}" target="#{mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material></technique_common></bind_material>
             </instance_geometry>
           </node>

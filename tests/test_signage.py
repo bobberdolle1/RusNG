@@ -74,8 +74,8 @@ def _count_colmesh_tris(dae_path: Path, *, expected_nulldetail: str = f"nulldeta
     assert "Colmesh-1" in node_ids
     assert "collision-1" in node_ids
     assert expected_nulldetail in node_ids
-    assert any(nid and nid.endswith("_40") for nid in node_ids)
-    assert any(nid and nid.endswith("_12") for nid in node_ids)
+    assert any(nid and nid.endswith("_a40") for nid in node_ids)
+    assert any(nid and nid.endswith("_a12") for nid in node_ids)
     col_geom = next(
         (g for g in root.findall(".//c:geometry", _COLLADA_NS) if g.attrib.get("id", "").endswith("-colmesh")),
         None,
@@ -701,7 +701,7 @@ def _parse_lod0_triangle_normals(xml_text: str) -> list[tuple[tuple[float, float
     """Return ``(declared_normal, geometric_cross_normal)`` for every triangle in LOD0."""
     root = ET.fromstring(xml_text)
     geom = next(
-        g for g in root.findall(".//c:geometry", _COLLADA_NS) if g.attrib.get("id", "").endswith("_40-mesh")
+        g for g in root.findall(".//c:geometry", _COLLADA_NS) if g.attrib.get("id", "").endswith("_a40-mesh")
     )
     pos_fa = next(s.find("c:float_array", _COLLADA_NS) for s in geom.findall(".//c:source", _COLLADA_NS) if s.attrib["id"].endswith("-pos"))
     nrm_fa = next(s.find("c:float_array", _COLLADA_NS) for s in geom.findall(".//c:source", _COLLADA_NS) if s.attrib["id"].endswith("-nrm"))

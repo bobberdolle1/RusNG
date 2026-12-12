@@ -401,10 +401,10 @@ class TestBridgeDeckAndGeometry:
         )
         deck_z = np.array([105.0, 105.2, 105.0])
         deck_geom, struct_geom = build_bridge_split_geometry(road, deck_z, ground_sampler=lambda _x, _y: 100.0, localize=True)
-        # Open-bottom top+0.15m side-skirt sheet: 2 segments * (top + left skirt + right skirt) * 2 tris = 12 tris, zero -Z faces
-        assert len(deck_geom.triangles) == 12
+        # Pure upward-facing top deck sheet: 2 segments * 2 tris = 4 tris, zero vertical/underside faces
+        assert len(deck_geom.triangles) == 4
         for fn in deck_geom.normals:
-            assert fn[2] >= -1e-6
+            assert fn[2] >= 0.99
 
         deck_dae = tmp_path / "bridge_way183556845_deck.dae"
         struct_dae = tmp_path / "bridge_way183556845.dae"
@@ -448,8 +448,8 @@ class TestBridgeDeckAndGeometry:
         deck_geom, struct_geom = build_bridge_split_geometry(road, deck_z, ground_sampler=bed_sampler, localize=True)
         assert deck_geom.origin == struct_geom.origin
         assert max(p[2] for p in deck_geom.positions) + deck_geom.origin[2] == pytest.approx(104.5, abs=0.01)
-        # 0.15m top skirt on _deck
-        assert min(p[2] for p in deck_geom.positions) + deck_geom.origin[2] == pytest.approx(104.0 - 0.15, abs=0.01)
+        # Top deck sheet only (vertical edge skirt moved to struct_geom)
+        assert min(p[2] for p in deck_geom.positions) + deck_geom.origin[2] == pytest.approx(104.0, abs=0.01)
         # Grounded piers/abutments reach 1.5m below 96.0m riverbed -> 94.5m
         assert min(p[2] for p in struct_geom.positions) + struct_geom.origin[2] == pytest.approx(94.5, abs=0.05)
 

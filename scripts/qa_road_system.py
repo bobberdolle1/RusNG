@@ -623,7 +623,23 @@ def run_p9_zone_visual_and_perf(
         # Flush initial post-teleport frames and keep warmup stats separately for transparency.
         warmup_dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
 
+        # Measure steady-state post-warmup frame_dt on primary driver view BEFORE
+        # taking PNG screenshots so disk readback/compression never pollutes dtReal.
+        if poses:
+            p0 = poses[0]
+            p0_cam_gnd = _query_surface_z(mcp, p0.cam_xy[0], p0.cam_xy[1], z_focus)
+            p0_tgt_gnd = _query_surface_z(mcp, p0.target_xy[0], p0.target_xy[1], z_focus)
+            look_at(
+                mcp,
+                (p0.cam_xy[0], p0.cam_xy[1], p0_cam_gnd + p0.cam_z_offset),
+                (p0.target_xy[0], p0.target_xy[1], p0_tgt_gnd + p0.target_z_offset),
+                fov=p0.fov,
+            )
+            time.sleep(max(0.4, float(pose_settle_s)))
         _start_frame_dt_recorder(mcp)
+        time.sleep(2.5)
+        dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
+
         for pose in poses:
             z_cam_gnd = _query_surface_z(mcp, pose.cam_xy[0], pose.cam_xy[1], z_focus)
             z_tgt_gnd = _query_surface_z(mcp, pose.target_xy[0], pose.target_xy[1], z_focus)
@@ -651,8 +667,6 @@ def run_p9_zone_visual_and_perf(
                     "screenshot": fname if saved else None,
                 }
             )
-
-        dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
         spin_result: dict[str, Any] | None = None
         if spin_stress:
             spin_result = run_camera_spin_stress(
