@@ -109,6 +109,12 @@ _GROUND_ROAD_REVERSAL_DOT = _OFFSET_STRIP_REVERSAL_DOT
 #: Default BeamNG DecalRoad spline sampling detail (0.5 avoids 2 m-node dropout).
 DECAL_ROAD_DETAIL = 0.5
 
+#: Bridge DecalRoads require at least 3 nodes and >= 4.0 m arc length so tiny tail stubs
+#: (e.g. 2-node overObjects=True fragments) never reach SceneStaticDecalRoadManager.
+MIN_BRIDGE_SEGMENT_LENGTH_M = 4.0
+MIN_BRIDGE_NODES = 3
+MAX_ALLOWED_BBOX_SPAN_M = 1800.0
+
 #: BeamNG 0.40 renderPriority convention: LOWER values render ON TOP.
 EDGE_LINE_RENDER_PRIORITY = 1
 CENTER_LINE_RENDER_PRIORITY = 2
@@ -118,9 +124,9 @@ AI_INVISIBLE_RENDER_PRIORITY = 26
 SURFACE_RENDER_PRIORITY: dict[str, int] = {
     "motorway": 11,
     "trunk": 12,
-    "motorway_link": 13,
-    "trunk_link": 13,
     "primary": 13,
+    "motorway_link": 14,
+    "trunk_link": 14,
     "primary_link": 14,
     "secondary": 15,
     "secondary_link": 16,
@@ -193,6 +199,14 @@ def surface_render_priority_for(road: Road) -> int:
     if road.decal_material == "road_invisible":
         return AI_INVISIBLE_RENDER_PRIORITY
     return SURFACE_RENDER_PRIORITY.get(road.highway, _DEFAULT_SURFACE_RENDER_PRIORITY)
+
+
+def surface_decal_bias_for(road: Road) -> float:
+    """Return stratified ``decalBias`` so higher-tier surfaces draw cleanly above minor ones."""
+    if road.bridge:
+        return 0.002
+    prio = surface_render_priority_for(road)
+    return round(max(0.0010, min(0.0018, 0.0015 + (13 - prio) * 0.00005)), 5)
 
 
 def texture_length_for(road: Road) -> float:
@@ -285,7 +299,16 @@ def _collapse_close_nodes(pts: np.ndarray, min_spacing_m: float) -> np.ndarray:
         if math.hypot(float(curr[0] - prev[0]), float(curr[1] - prev[1])) >= min_spacing_m:
             kept.append(curr)
         elif i == n - 1 and len(kept) >= 2:
-            kept[-1] = curr
+            if len(kept) >= 3:
+                prev2 = kept[-2]
+                if math.hypot(float(curr[0] - prev2[0]), float(curr[1] - prev2[1])) >= min_spacing_m:
+                    kept[-1] = curr
+                else:
+                    kept.pop()
+                    if math.hypot(float(curr[0] - kept[-1][0]), float(curr[1] - kept[-1][1])) >= min_spacing_m:
+                        kept.append(curr)
+            else:
+                kept[-1] = curr
     return np.asarray(kept, dtype=np.float64)
 
 
@@ -358,7 +381,7 @@ def sanitize_road_nodes(
     if out.shape[0] < 2:
         return np.empty((0, cols), dtype=np.float64)
 
-    for _ in range(5):
+    for _ in range(16):
         if out.shape[0] < 2:
             break
         collapsed = _collapse_close_nodes(out, min_spacing_m)
@@ -368,7 +391,39 @@ def sanitize_road_nodes(
         if stable:
             break
 
+    if out.shape[0] < 2:
+        return np.empty((0, cols), dtype=np.float64)
+    out = _collapse_close_nodes(out, min_spacing_m)
+    if out.shape[0] == 2 and math.hypot(float(out[1, 0] - out[0, 0]), float(out[1, 1] - out[0, 1])) < min_spacing_m:
+        return np.empty((0, cols), dtype=np.float64)
     return out if out.shape[0] >= 2 else np.empty((0, cols), dtype=np.float64)
+
+
+def finalize_decal_nodes_3d(
+    points_3d: np.ndarray,
+    *,
+    min_spacing_m: float = MIN_ROAD_NODE_SPACING_M,
+    reversal_dot: float = _OFFSET_STRIP_REVERSAL_DOT,
+    min_nodes: int = 2,
+    min_arc_len_m: float = 0.4,
+    max_bbox_span_m: float = MAX_ALLOWED_BBOX_SPAN_M,
+) -> np.ndarray:
+    """Round coordinates to BeamNG precision and enforce safe node spacing & bbox bounds."""
+    pts = np.asarray(points_3d, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] < min_nodes or pts.shape[1] < 3:
+        return np.empty((0, 3), dtype=np.float64)
+    clean = sanitize_road_nodes(pts[:, :3], min_spacing_m=min_spacing_m, reversal_dot=reversal_dot)
+    if clean.shape[0] < min_nodes:
+        return np.empty((0, 3), dtype=np.float64)
+    rounded = np.round(clean, 5)
+    clean = sanitize_road_nodes(rounded, min_spacing_m=min_spacing_m, reversal_dot=reversal_dot)
+    if clean.shape[0] < min_nodes:
+        return np.empty((0, 3), dtype=np.float64)
+    if _polyline_arc_length_xy(clean) < min_arc_len_m:
+        return np.empty((0, 3), dtype=np.float64)
+    if _bbox_span(clean) > max_bbox_span_m:
+        return np.empty((0, 3), dtype=np.float64)
+    return clean
 
 
 def _sanitize_road_decal_points(
@@ -482,12 +537,68 @@ def _clamp_fade_for_length(fade: tuple[float, float], arc_len_m: float) -> tuple
     return (sf, ef)
 
 
+def _subdivide_long_segments(pts: np.ndarray, max_step_m: float) -> np.ndarray:
+    """Linearly subdivide any consecutive segment longer than ``max_step_m``."""
+    if pts.shape[0] < 2 or max_step_m <= 0.0:
+        return pts
+    out: list[np.ndarray] = [pts[0]]
+    for i in range(pts.shape[0] - 1):
+        a = pts[i]
+        b = pts[i + 1]
+        seg_len = math.hypot(float(b[0] - a[0]), float(b[1] - a[1]))
+        if seg_len > max_step_m:
+            steps = max(2, math.ceil(seg_len / max_step_m))
+            for k in range(1, steps):
+                out.append(a + (b - a) * (k / steps))
+        out.append(b)
+    return np.asarray(out, dtype=np.float64)
+
+
+def _slice_3d_arc_window(pts: np.ndarray, s0_m: float, s1_m: float) -> np.ndarray:
+    """Extract a 3D sub-polyline over XY arc-length ``[s0_m, s1_m]``."""
+    if pts.shape[0] < 2:
+        return np.empty((0, pts.shape[1]), dtype=np.float64)
+    deltas = np.diff(pts[:, :2], axis=0)
+    seg_lens = np.hypot(deltas[:, 0], deltas[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(seg_lens)))
+    total = float(cum[-1])
+    if total <= 1e-6:
+        return np.empty((0, pts.shape[1]), dtype=np.float64)
+    a = max(0.0, min(float(s0_m), total))
+    b = max(0.0, min(float(s1_m), total))
+    if b - a <= 1e-3:
+        return np.empty((0, pts.shape[1]), dtype=np.float64)
+
+    def _interp(target_s: float) -> np.ndarray:
+        idx = int(np.searchsorted(cum, target_s, side="right") - 1)
+        idx = max(0, min(idx, pts.shape[0] - 2))
+        s_lo = float(cum[idx])
+        s_hi = float(cum[idx + 1])
+        seg = s_hi - s_lo
+        t = 0.0 if seg <= 1e-9 else (target_s - s_lo) / seg
+        return pts[idx] + (pts[idx + 1] - pts[idx]) * t
+
+    out: list[np.ndarray] = [_interp(a)]
+    for i in range(pts.shape[0]):
+        s_val = float(cum[i])
+        if a + 1e-4 < s_val < b - 1e-4:
+            out.append(pts[i])
+    out.append(_interp(b))
+    return np.asarray(out, dtype=np.float64)
+
+
 def _split_points_by_span(
     pts: np.ndarray,
     max_segment_length_m: float,
     max_bbox_span_m: float,
+    *,
+    min_tail_m: float = 0.0,
+    min_tail_nodes: int = 2,
 ) -> list[np.ndarray]:
     """Split a 3D polyline into contiguous slices bounded by arc length, bbox span, and origin distance."""
+    eff_bbox_span = min(float(max_bbox_span_m), MAX_ALLOWED_BBOX_SPAN_M)
+    max_step = max(1.0, min(eff_bbox_span * 0.5, float(max_segment_length_m) * 0.5))
+    pts = _subdivide_long_segments(pts, max_step)
     n = pts.shape[0]
     if n < 2:
         return []
@@ -495,14 +606,15 @@ def _split_points_by_span(
     deltas = np.diff(pts[:, :2], axis=0)
     seg_lengths = np.hypot(deltas[:, 0], deltas[:, 1])
     total_len = float(seg_lengths.sum())
-    if total_len < 0.4:
+    min_len_req = max(0.4, float(min_tail_m))
+    if total_len < min_len_req:
         return []
 
     max_dist_from_start = float(
         np.hypot(pts[:, 0] - pts[0, 0], pts[:, 1] - pts[0, 1]).max()
     )
-    if total_len <= max_segment_length_m and _bbox_span(pts) <= max_bbox_span_m and max_dist_from_start <= max_bbox_span_m:
-        return [pts]
+    if total_len <= max_segment_length_m and _bbox_span(pts) <= eff_bbox_span and max_dist_from_start <= eff_bbox_span:
+        return [pts] if n >= min_tail_nodes else []
 
     slices: list[np.ndarray] = []
     start_idx = 0
@@ -521,8 +633,8 @@ def _split_points_by_span(
             cand_dist = math.hypot(float(nxt[0]) - sx, float(nxt[1]) - sy)
             if (
                 current_len + step > max_segment_length_m
-                or cand_span > max_bbox_span_m
-                or cand_dist > max_bbox_span_m
+                or cand_span > eff_bbox_span
+                or cand_dist > eff_bbox_span
             ) and end_idx > start_idx:
                 break
             current_len += step
@@ -533,6 +645,40 @@ def _split_points_by_span(
         if _polyline_arc_length_xy(sub) >= 0.4:
             slices.append(sub)
         start_idx = end_idx
+
+    if not slices:
+        return []
+
+    if len(slices) >= 2 and (min_tail_m > 0.0 or min_tail_nodes > 2):
+        tail = slices[-1]
+        tail_len = _polyline_arc_length_xy(tail)
+        if tail_len < min_tail_m or tail.shape[0] < min_tail_nodes:
+            combined = np.vstack((slices[-2], tail[1:]))
+            comb_len = _polyline_arc_length_xy(combined)
+            comb_dist = float(np.hypot(combined[:, 0] - combined[0, 0], combined[:, 1] - combined[0, 1]).max())
+            if comb_len <= max_segment_length_m and _bbox_span(combined) <= eff_bbox_span and comb_dist <= eff_bbox_span:
+                slices[-2:] = [combined]
+            else:
+                half = comb_len * 0.5
+                left_h = _slice_3d_arc_window(combined, 0.0, half)
+                right_h = _slice_3d_arc_window(combined, half, comb_len)
+                if (
+                    left_h.shape[0] >= min_tail_nodes
+                    and right_h.shape[0] >= min_tail_nodes
+                    and _polyline_arc_length_xy(left_h) >= min_tail_m
+                    and _polyline_arc_length_xy(right_h) >= min_tail_m
+                ):
+                    slices[-2:] = [left_h, right_h]
+                elif comb_len <= max_segment_length_m + max(4.5, min_tail_m) and _bbox_span(combined) <= eff_bbox_span:
+                    slices[-2:] = [combined]
+                else:
+                    slices.pop()
+
+    if min_tail_m > 0.0 or min_tail_nodes > 2:
+        slices = [
+            s for s in slices
+            if s.shape[0] >= min_tail_nodes and _polyline_arc_length_xy(s) >= min_tail_m
+        ]
     return slices
 
 
@@ -758,8 +904,23 @@ def road_to_decal_object(
         width_m=road.width_m,
         half_width_m=road.half_width_m,
     )
+    if road.bridge and points.shape[0] == 2 and _polyline_arc_length_xy(points) >= MIN_BRIDGE_SEGMENT_LENGTH_M:
+        points = _sanitize_xyz_points(_resample_xyz_uniform(points, 2.0), min_dist_m=0.5)
+
+    min_nodes_req = MIN_BRIDGE_NODES if road.bridge else 2
+    min_len_req = MIN_BRIDGE_SEGMENT_LENGTH_M if road.bridge else 0.4
+    points = finalize_decal_nodes_3d(
+        points,
+        min_spacing_m=_GROUND_ROAD_MIN_SPACING_M,
+        reversal_dot=SPIKE_REVERSAL_DOT if road.bridge else _GROUND_ROAD_REVERSAL_DOT,
+        min_nodes=min_nodes_req,
+        min_arc_len_m=min_len_req,
+        max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
+    )
+    if points.shape[0] < min_nodes_req:
+        return None
     arc_len = _polyline_arc_length_xy(points)
-    if points.shape[0] < 2 or arc_len < 0.4:
+    if arc_len < min_len_req:
         return None
 
     # Public roads are not gated; only private/no access or driveways/parking aisles are gated.
@@ -819,7 +980,7 @@ def road_to_decal_object(
         obj["overObjects"] = True
         obj["decalBias"] = 0.002
     else:
-        obj["decalBias"] = 0.0015
+        obj["decalBias"] = surface_decal_bias_for(road)
 
     return obj
 
@@ -874,7 +1035,13 @@ def road_to_decal_objects(
     if pts.shape[0] < 2:
         return []
 
-    slices = _split_points_by_span(pts, eff_seg_len, eff_bbox_span)
+    slices = _split_points_by_span(
+        pts,
+        eff_seg_len,
+        eff_bbox_span,
+        min_tail_m=MIN_BRIDGE_SEGMENT_LENGTH_M if road.bridge else 0.0,
+        min_tail_nodes=MIN_BRIDGE_NODES if road.bridge else 2,
+    )
     if not slices:
         return []
     if len(slices) == 1:
@@ -1298,6 +1465,9 @@ def generate_lane_markings(
     include_bus_symbols: bool = True,
     has_start_junction_approach: bool = False,
     has_end_junction_approach: bool = False,
+    start_clip_override_m: float | None = None,
+    end_clip_override_m: float | None = None,
+    junction_blockers: Sequence[tuple[float, float, float]] | None = None,
 ) -> list[dict[str, object]]:
     """Generate GOST markings for multi-lane roads (lanes >= 4) and wide 2-lane highways.
 
@@ -1359,6 +1529,9 @@ def generate_lane_markings(
             include_bus_symbols=include_bus_symbols,
             has_start_junction_approach=has_start_junction_approach,
             has_end_junction_approach=has_end_junction_approach,
+            start_clip_override_m=start_clip_override_m,
+            end_clip_override_m=end_clip_override_m,
+            junction_blockers=junction_blockers,
         )
 
     if not _should_generate_markings(road):
@@ -1380,8 +1553,12 @@ def generate_lane_markings(
         math.hypot(float(clean_pts[0, 0] - clean_pts[-1, 0]), float(clean_pts[0, 1] - clean_pts[-1, 1])) < 0.5
     )
     effective_clip = crossing_margin_m if carriageway_index is not None else clip_distance_m
-    start_clip = 0.0 if is_closed_loop else (effective_clip if is_start_junction else 0.0)
-    end_clip = total_len if is_closed_loop else (total_len - (effective_clip if is_end_junction else 0.0))
+    start_clip = 0.0 if is_closed_loop else (
+        float(start_clip_override_m) if start_clip_override_m is not None else (effective_clip if is_start_junction else 0.0)
+    )
+    end_clip = total_len if is_closed_loop else (
+        total_len - (float(end_clip_override_m) if end_clip_override_m is not None else (effective_clip if is_end_junction else 0.0))
+    )
     min_len = 6.0 if carriageway_index is not None else 12.0
 
     if end_clip - start_clip < min_len:
@@ -1438,34 +1615,64 @@ def generate_lane_markings(
             continue
 
         is_edge_line = key_prefix.endswith(("_line_left", "_line_right"))
-        if carriageway_index is not None:
+        if carriageway_index is not None or junction_blockers:
+            def _is_line_blocked(
+                x: float,
+                y: float,
+                z: float,
+                tx: float,
+                ty: float,
+                _edge: bool = is_edge_line,
+            ) -> bool:
+                if junction_blockers:
+                    for jx, jy, jr in junction_blockers:
+                        if (x - jx) * (x - jx) + (y - jy) * (y - jy) < jr * jr:
+                            return True
+                if carriageway_index is not None:
+                    return carriageway_index.is_blocked(
+                        x,
+                        y,
+                        margin_m=crossing_margin_m,
+                        tangent=(tx, ty),
+                        owner_id=road.osm_id,
+                        layer=road.layer,
+                        z=z,
+                        cut_parallel_inside=(_edge or is_link_road),
+                        ignored_ids=ignored_ids,
+                        caller_highway=road.highway,
+                        skip_minor_crossings=skip_minor,
+                        end_cap_m=crossing_margin_m,
+                    )
+                return False
+
             piece_runs = cut_polyline_at_crossings(
                 clean_line,
-                lambda x, y, z, tx, ty, _edge=is_edge_line: carriageway_index.is_blocked(
-                    x,
-                    y,
-                    margin_m=crossing_margin_m,
-                    tangent=(tx, ty),
-                    owner_id=road.osm_id,
-                    layer=road.layer,
-                    z=z,
-                    cut_parallel_inside=(_edge or is_link_road),
-                    ignored_ids=ignored_ids,
-                    caller_highway=road.highway,
-                    skip_minor_crossings=skip_minor,
-                    end_cap_m=crossing_margin_m,
-                ),
-                min_piece_m=4.0,
+                _is_line_blocked,
+                min_piece_m=4.5,
             )
         else:
             piece_runs = [clean_line]
 
         for piece_idx, piece in enumerate(piece_runs):
-            line_slices = _split_points_by_span(piece, eff_seg_len, eff_bbox_span)
+            line_slices = _split_points_by_span(
+                piece,
+                eff_seg_len,
+                eff_bbox_span,
+                min_tail_m=MIN_BRIDGE_SEGMENT_LENGTH_M if road.bridge else 0.0,
+                min_tail_nodes=MIN_BRIDGE_NODES if road.bridge else 2,
+            )
             for seg_idx, sub_line in enumerate(line_slices):
-                if _polyline_arc_length_xy(sub_line) < 0.5:
+                clean_sub = finalize_decal_nodes_3d(
+                    sub_line,
+                    min_spacing_m=0.5 if road.bridge else MIN_ROAD_NODE_SPACING_M,
+                    reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
+                    min_nodes=MIN_BRIDGE_NODES if road.bridge else 2,
+                    min_arc_len_m=MIN_BRIDGE_SEGMENT_LENGTH_M if road.bridge else 0.5,
+                    max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
+                )
+                if clean_sub.shape[0] < (MIN_BRIDGE_NODES if road.bridge else 2):
                     continue
-                line_nodes = [[float(p[0]), float(p[1]), float(p[2]), 0.15] for p in sub_line]
+                line_nodes = [[float(p[0]), float(p[1]), float(p[2]), 0.15] for p in clean_sub]
                 if len(piece_runs) == 1 and len(line_slices) == 1:
                     line_key = key_prefix
                 elif len(piece_runs) == 1:
@@ -1515,7 +1722,7 @@ def generate_edge_decals(
     max_bbox_span_m: float = MAX_SEGMENT_BBOX_SPAN_M,
     carriageway_index: CarriagewayIndex | None = None,
     ignored_ids: frozenset[int] | set[int] | None = None,
-    margin_m: float = 1.25,
+    margin_m: float = 1.5,
 ) -> list[dict[str, object]]:
     """Generate feathered asphalt-to-grass shoulder edge decals along ground asphalt roads.
 
@@ -1584,10 +1791,18 @@ def generate_edge_decals(
             oriented = piece[::-1] if reverse_nodes else piece
             strip_slices = _split_points_by_span(oriented, max_segment_length_m, max_bbox_span_m)
             for seg_idx, sub_strip in enumerate(strip_slices):
-                slice_len = _polyline_arc_length_xy(sub_strip)
-                if slice_len < 2.0:
+                clean_sub = finalize_decal_nodes_3d(
+                    sub_strip,
+                    min_spacing_m=0.25,
+                    reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
+                    min_nodes=2,
+                    min_arc_len_m=2.0,
+                    max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
+                )
+                if clean_sub.shape[0] < 2:
                     continue
-                strip_nodes = [[float(p[0]), float(p[1]), float(p[2]), edge_width] for p in sub_strip]
+                slice_len = _polyline_arc_length_xy(clean_sub)
+                strip_nodes = [[float(p[0]), float(p[1]), float(p[2]), edge_width] for p in clean_sub]
                 if len(piece_runs) == 1 and len(strip_slices) == 1:
                     edge_key = f"{base_key}_{side_name}"
                 elif len(piece_runs) == 1:
@@ -1615,7 +1830,7 @@ def generate_edge_decals(
                 edge_obj["detail"] = DECAL_ROAD_DETAIL
                 edge_obj["startTangent"] = 0
                 edge_obj["endTangent"] = 0
-                edge_obj["decalBias"] = 0.0025
+                edge_obj["decalBias"] = 0.0008
                 edge_obj["autoJunction"] = False
                 edge_obj["autoLanes"] = False
                 edges.append(edge_obj)
@@ -2023,6 +2238,185 @@ def sample_surface_z(road: Road, build: object) -> np.ndarray:
     return sample_points_z(road.points, build)
 
 
+def _decal_owner_osm_id(name: str) -> int | None:
+    if not name.startswith("way"):
+        return None
+    head = name[3:].split("_", 1)[0]
+    try:
+        return int(head)
+    except ValueError:
+        return None
+
+
+def _is_mergeable_ground_decal(obj: dict[str, Any]) -> str | None:
+    if obj.get("class") != "DecalRoad" or bool(obj.get("overObjects")):
+        return None
+    name = str(obj.get("name") or "")
+    if "_arrow_" in name or "_bus_a_" in name or name.startswith("gost_"):
+        return None
+    nodes = obj.get("nodes")
+    if not isinstance(nodes, list) or len(nodes) < 2:
+        return None
+    if "_edge_" in name:
+        return "edge"
+    if "_mark_" in name or "_line_" in name:
+        return "mark"
+    return None
+
+
+def _merge_contiguous_decals(
+    decals: list[dict[str, Any]],
+    *,
+    three_way_pts: Sequence[tuple[float, float]] = (),
+    same_owner_only: bool = False,
+    max_gap_m: float = 0.65,
+    min_tangent_dot: float = 0.65,
+    max_length_m: float = MAX_SEGMENT_LENGTH_M,
+    max_bbox_span_m: float = MAX_SEGMENT_BBOX_SPAN_M,
+) -> list[dict[str, Any]]:
+    """Merge contiguous ground marking or edge DecalRoads sharing attributes and heading."""
+    if len(decals) < 2:
+        return decals
+
+    passthrough: list[dict[str, Any]] = []
+    chains: list[dict[str, Any]] = []
+    sigs: list[tuple[Any, ...]] = []
+    owners: list[int | None] = []
+
+    for obj in decals:
+        kind = _is_mergeable_ground_decal(obj)
+        if kind is None:
+            passthrough.append(obj)
+            continue
+        nodes = obj["nodes"]
+        w0 = round(float(nodes[0][3]), 3)
+        if any(abs(float(n[3]) - w0) > 0.02 for n in nodes):
+            passthrough.append(obj)
+            continue
+        sig = (
+            kind,
+            str(obj.get("material") or ""),
+            w0,
+            round(float(obj.get("textureLength", 0.0)), 3),
+            int(obj.get("renderPriority", 0)),
+            bool(obj.get("oneWay", False)),
+            bool(obj.get("improvedSpline", True)),
+            round(float(obj.get("decalBias", 0.0)), 5),
+        )
+        chains.append(dict(obj))
+        sigs.append(sig)
+        owners.append(_decal_owner_osm_id(str(obj.get("name") or "")))
+
+    if len(chains) < 2:
+        return decals
+
+    cell_m = 2.0
+    start_grid: dict[tuple[tuple[Any, ...], int, int], list[int]] = {}
+    for idx, ch in enumerate(chains):
+        s_pt = ch["nodes"][0]
+        key = (sigs[idx], math.floor(float(s_pt[0]) / cell_m), math.floor(float(s_pt[1]) / cell_m))
+        start_grid.setdefault(key, []).append(idx)
+
+    alive = [True] * len(chains)
+
+    def _near_three_way(x: float, y: float) -> bool:
+        for jx, jy in three_way_pts:
+            if (x - jx) * (x - jx) + (y - jy) * (y - jy) <= 100.0:
+                return True
+        return False
+
+    for i in range(len(chains)):
+        if not alive[i]:
+            continue
+        while True:
+            nodes_a = chains[i]["nodes"]
+            ax1, ay1, az1, w_val = (
+                float(nodes_a[-1][0]),
+                float(nodes_a[-1][1]),
+                float(nodes_a[-1][2]),
+                float(nodes_a[0][3]),
+            )
+            ax0, ay0 = float(nodes_a[-2][0]), float(nodes_a[-2][1])
+            da_x, da_y = ax1 - ax0, ay1 - ay0
+            da_len = math.hypot(da_x, da_y)
+            if da_len < 1e-6:
+                break
+            ta_x, ta_y = da_x / da_len, da_y / da_len
+            sig = sigs[i]
+            cx = math.floor(ax1 / cell_m)
+            cy = math.floor(ay1 / cell_m)
+
+            best_j = -1
+            best_gap = max_gap_m + 1.0
+            for gx in (cx - 1, cx, cx + 1):
+                for gy in (cy - 1, cy, cy + 1):
+                    for j in start_grid.get((sig, gx, gy), ()):
+                        if j == i or not alive[j]:
+                            continue
+                        if owners[i] != owners[j]:
+                            if same_owner_only:
+                                continue
+                            if _near_three_way(ax1, ay1):
+                                continue
+                        nodes_b = chains[j]["nodes"]
+                        bx0, by0, bz0 = float(nodes_b[0][0]), float(nodes_b[0][1]), float(nodes_b[0][2])
+                        gap = math.hypot(bx0 - ax1, by0 - ay1)
+                        if gap > max_gap_m or abs(bz0 - az1) > 0.25 or gap >= best_gap:
+                            continue
+                        bx1, by1 = float(nodes_b[1][0]), float(nodes_b[1][1])
+                        db_x, db_y = bx1 - bx0, by1 - by0
+                        db_len = math.hypot(db_x, db_y)
+                        if db_len < 1e-6:
+                            continue
+                        tb_x, tb_y = db_x / db_len, db_y / db_len
+                        if ta_x * tb_x + ta_y * tb_y < min_tangent_dot:
+                            continue
+                        best_j = j
+                        best_gap = gap
+
+            if best_j < 0:
+                break
+
+            nodes_b = chains[best_j]["nodes"]
+            arr_a = np.asarray(nodes_a, dtype=np.float64)[:, :3]
+            arr_b = np.asarray(nodes_b, dtype=np.float64)[:, :3]
+            if best_gap <= 0.25:
+                comb = np.vstack((arr_a, arr_b[1:]))
+            else:
+                comb = np.vstack((arr_a, arr_b))
+            comb = sanitize_road_nodes(comb, min_spacing_m=0.15, reversal_dot=_OFFSET_STRIP_REVERSAL_DOT)
+            if comb.shape[0] < 2:
+                break
+            if comb.shape[0] >= 4:
+                comb = _simplify_3d_z_aware(comb, tol_xy=0.05, tol_z=0.015, max_seg_m=250.0)
+            comb = finalize_decal_nodes_3d(
+                comb,
+                min_spacing_m=0.15,
+                reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
+                min_nodes=2,
+                min_arc_len_m=0.5,
+                max_bbox_span_m=max_bbox_span_m,
+            )
+            if comb.shape[0] < 2:
+                break
+            if _polyline_arc_length_xy(comb) > max_length_m:
+                break
+            max_dist = float(np.hypot(comb[:, 0] - comb[0, 0], comb[:, 1] - comb[0, 1]).max())
+            if max_dist > max_bbox_span_m:
+                break
+
+            merged_nodes = [[float(p[0]), float(p[1]), float(p[2]), w_val] for p in comb]
+            chains[i]["nodes"] = merged_nodes
+            chains[i]["position"] = merged_nodes[0][:3]
+            if sig[0] == "edge":
+                arc_len = _polyline_arc_length_xy(comb)
+                chains[i]["startEndFade"] = list(_clamp_fade_for_length((0.5, 0.5), arc_len))
+            alive[best_j] = False
+
+    merged_out = [ch for idx, ch in enumerate(chains) if alive[idx]]
+    return [*merged_out, *passthrough]
+
+
 def add_network_to_scene(
     tree: SceneTree,
     roads: Sequence[Road],
@@ -2227,6 +2621,26 @@ def add_network_to_scene(
             elevation_sampler=elev_fn,
         )
 
+    bridge_portal_keys: set[tuple[int, int]] = set()
+    junction_blockers_all: list[tuple[float, float, float]] = []
+    if active_ir is not None:
+        for seg_ir in active_ir.segments:
+            if seg_ir.bridge and seg_ir.points_xy.shape[0] >= 2:
+                bridge_portal_keys.add((round(float(seg_ir.points_xy[0, 0] * 2)), round(float(seg_ir.points_xy[0, 1] * 2))))
+                bridge_portal_keys.add((round(float(seg_ir.points_xy[-1, 0] * 2)), round(float(seg_ir.points_xy[-1, 1] * 2))))
+        for junc in active_ir.junctions:
+            if junc.kind in {"four_way", "multilane", "roundabout"} or len(junc.approaches) >= 4:
+                max_hw = max((float(a.width_m) * 0.5 for a in junc.approaches), default=4.0)
+                conflict_r = min(11.0, max(4.5, max_hw + 1.5))
+                junction_blockers_all.append((float(junc.xy[0]), float(junc.xy[1]), conflict_r))
+
+    three_way_pts: list[tuple[float, float]] = []
+    for key, arms in endpoint_arms.items():
+        if len(arms) >= 3 or vertex_counts.get(key, 0) >= 3:
+            three_way_pts.append((float(key[0]) * 0.5, float(key[1]) * 0.5))
+
+    pending_overlay_decals: list[dict[str, object]] = []
+
     for road, objs, is_start_junc, is_end_junc in exported_bases:
         emit_edges = _should_generate_edge_decals(road)
         ir_segs = active_ir.segments_by_osm_way.get(road.osm_id, ()) if active_ir is not None else ()
@@ -2236,6 +2650,23 @@ def add_network_to_scene(
 
         e_partners = frozenset(edge_partners.get(road.osm_id, ()))
         m_partners = frozenset(through_partners.get(road.osm_id, ()))
+        road_start_bridge_portal = (
+            road.points.shape[0] >= 2
+            and (round(float(road.points[0, 0] * 2)), round(float(road.points[0, 1] * 2))) in bridge_portal_keys
+        )
+        road_end_bridge_portal = (
+            road.points.shape[0] >= 2
+            and (round(float(road.points[-1, 0] * 2)), round(float(road.points[-1, 1] * 2))) in bridge_portal_keys
+        )
+        if road_start_bridge_portal and objs:
+            fade = objs[0].get("startEndFade")
+            if isinstance(fade, list) and len(fade) == 2:
+                fade[0] = 0.0
+        if road_end_bridge_portal and objs:
+            fade = objs[-1].get("startEndFade")
+            if isinstance(fade, list) and len(fade) == 2:
+                fade[1] = 0.0
+
         for seg_idx, obj in enumerate(objs):
             obj_nodes = np.asarray(obj["nodes"], dtype=np.float64)[:, :3]
             base_k = f"way{road.osm_id}_{seg_idx}" if len(objs) > 1 else f"way{road.osm_id}"
@@ -2249,19 +2680,16 @@ def add_network_to_scene(
                     carriageway_index=carriageway_index,
                     ignored_ids=e_partners,
                 )
-                for edge_obj in edge_objs:
-                    tree.add_object(group_path, edge_obj)
-                    exported += 1
-                    nodes += len(edge_obj["nodes"])  # type: ignore[arg-type]
+                pending_overlay_decals.extend(edge_objs)
 
             if emit_marks:
                 seg_is_start = (
-                    is_start_junc and (road.osm_id, False) not in continuous_ends
+                    is_start_junc and (road.osm_id, False) not in continuous_ends and not road_start_bridge_portal
                     if seg_idx == 0
                     else False
                 )
                 seg_is_end = (
-                    is_end_junc and (road.osm_id, True) not in continuous_ends
+                    is_end_junc and (road.osm_id, True) not in continuous_ends and not road_end_bridge_portal
                     if seg_idx == len(objs) - 1
                     else False
                 )
@@ -2270,18 +2698,47 @@ def add_network_to_scene(
 
                     matches = match_segment_irs_for_piece(obj_nodes, ir_segs)
                     multi_ir = len(matches) > 1
-                    markings = []
+                    markings: list[dict[str, object]] = []
                     for m_idx, (seg_ir, piece_pts, s_win) in enumerate(matches):
                         j_start = active_ir.get_junction(seg_ir.start_node_id)
                         j_end = active_ir.get_junction(seg_ir.end_node_id)
+                        start_is_bp = (
+                            seg_ir.points_xy.shape[0] >= 2
+                            and (round(float(seg_ir.points_xy[0, 0] * 2)), round(float(seg_ir.points_xy[0, 1] * 2))) in bridge_portal_keys
+                        )
+                        end_is_bp = (
+                            seg_ir.points_xy.shape[0] >= 2
+                            and (round(float(seg_ir.points_xy[-1, 0] * 2)), round(float(seg_ir.points_xy[-1, 1] * 2))) in bridge_portal_keys
+                        )
+
+                        def _junc_clip(junc: Any, is_bp: bool) -> float | None:
+                            if is_bp or junc is None or junc.kind == "simple":
+                                return None
+                            if len(junc.approaches) < 3 and not junc.signalized and not junc.crosswalks and not junc.stop_lines:
+                                return None
+                            # Keep shallow Y-forks tight unless signalized or multi-crossing
+                            dirs = [(float(a.dir_xy[0]), float(a.dir_xy[1])) for a in junc.approaches]
+                            has_crossing = any(
+                                abs(dirs[i][0] * dirs[k][0] + dirs[i][1] * dirs[k][1]) < 0.75
+                                for i in range(len(dirs))
+                                for k in range(i + 1, len(dirs))
+                            )
+                            if not has_crossing and not junc.signalized and not junc.crosswalks and not junc.stop_lines:
+                                return None
+                            other_hws = [float(a.width_m) * 0.5 for a in junc.approaches if a.osm_way_id != road.osm_id]
+                            max_hw = max(other_hws) if other_hws else max((float(a.width_m) * 0.5 for a in junc.approaches), default=4.0)
+                            return min(10.5, max(2.5, max_hw + 1.5))
+
+                        start_clip_ov = _junc_clip(j_start, start_is_bp)
+                        end_clip_ov = _junc_clip(j_end, end_is_bp)
                         sub_key = f"{base_k}_s{m_idx}" if multi_ir else base_k
                         markings.extend(
                             generate_lane_markings(
                                 road,
                                 tree.level_id,
                                 piece_pts,
-                                is_start_junction=seg_is_start,
-                                is_end_junction=seg_is_end,
+                                is_start_junction=(seg_is_start if m_idx == 0 else (j_start is not None and j_start.kind != "simple" and not start_is_bp)),
+                                is_end_junction=(seg_is_end if m_idx == len(matches) - 1 else (j_end is not None and j_end.kind != "simple" and not end_is_bp)),
                                 parent_key=sub_key,
                                 parent=parent_name,
                                 carriageway_index=carriageway_index,
@@ -2292,8 +2749,13 @@ def add_network_to_scene(
                                 include_bus_symbols=True,
                                 has_start_junction_approach=(j_start is not None and j_start.kind != "simple"),
                                 has_end_junction_approach=(j_end is not None and j_end.kind != "simple"),
+                                start_clip_override_m=start_clip_ov,
+                                end_clip_override_m=end_clip_ov,
+                                junction_blockers=junction_blockers_all,
                             )
                         )
+                    if multi_ir and len(markings) >= 2:
+                        markings = _merge_contiguous_decals(markings, same_owner_only=True)
                 else:
                     markings = generate_lane_markings(
                         road,
@@ -2305,11 +2767,20 @@ def add_network_to_scene(
                         parent=parent_name,
                         carriageway_index=carriageway_index,
                         ignored_ids=m_partners,
+                        junction_blockers=junction_blockers_all,
                     )
-                for mark_obj in markings:
-                    tree.add_object(group_path, mark_obj)
-                    exported += 1
-                    nodes += len(mark_obj["nodes"])  # type: ignore[arg-type]
+                pending_overlay_decals.extend(markings)
+
+    if pending_overlay_decals:
+        merged_overlays = _merge_contiguous_decals(
+            pending_overlay_decals,
+            three_way_pts=three_way_pts,
+            same_owner_only=False,
+        )
+        for ov_obj in merged_overlays:
+            tree.add_object(group_path, ov_obj)
+            exported += 1
+            nodes += len(ov_obj["nodes"])  # type: ignore[arg-type]
 
     if active_ir is not None:
         from ivanovo2beam.roads.markings import generate_junction_gost_markings

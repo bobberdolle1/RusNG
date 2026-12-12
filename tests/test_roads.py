@@ -1573,6 +1573,158 @@ class TestGoldenSectorRoadOverhaul:
             assert m["improvedSpline"] is False
             assert m["breakAngle"] == pytest.approx(0.5)
 
+    def test_bridge_tail_stub_rebalanced_and_short_bridge_dropped(self) -> None:
+        # 122 m bridge would naively split into 120 m + 2 m stub (way980883095_3);
+        # rebalancing ensures every slice has >= 3 nodes and >= 4.0 m arc length.
+        pts_122 = np.column_stack((np.linspace(0.0, 122.0, 62), np.zeros(62)))
+        b_122 = self._road(980883095, pts_122, highway="primary", bridge=True, layer=1, width_m=10.0)
+        objs = road_to_decal_objects(b_122, "test_level", ground_z=np.full(62, 110.0))
+        assert len(objs) == 2
+        for obj in objs:
+            ns = obj["nodes"]
+            assert len(ns) >= 3
+            arc_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(ns))
+            assert arc_len >= 4.0
+            assert arc_len <= 120.0 + 1e-3
+
+        # Standalone < 4 m bridge is dropped cleanly
+        tiny_bridge = self._road(980883096, np.array([[0.0, 0.0], [2.5, 0.0]]), bridge=True, layer=1)
+        assert road_to_decal_objects(tiny_bridge, "test_level", ground_z=np.array([10.0, 10.0])) == []
+
+    def test_long_two_node_road_splits_under_1800m_bbox(self) -> None:
+        from ivanovo2beam.roads.build import _split_points_by_span
+
+        pts_3d = np.array([[0.0, 0.0, 0.0], [2500.0, 0.0, 0.0]], dtype=np.float64)
+        slices = _split_points_by_span(pts_3d, 1500.0, 800.0)
+        assert len(slices) >= 4
+        for s in slices:
+            spans = np.max(s, axis=0) - np.min(s, axis=0)
+            assert float(np.max(spans)) <= 800.0 + 1e-6
+
+    def test_render_priority_decal_bias_and_no_zwrite_on_surface_materials(self) -> None:
+        from ivanovo2beam.roads.materials import build_road_materials_json
+
+        mats = build_road_materials_json("test_level")
+        for key in ("road_asphalt_2lane", "AsphaltRoad_variation_two_way", "road1_concrete", "m_dirt_road", "m_dirt_road_gravels"):
+            assert mats[key]["translucentZWrite"] is False
+
+        pts = np.array([[0.0, 0.0], [80.0, 0.0]])
+        pri = road_to_decal_object(self._road(611, pts, highway="primary"), "test_level")
+        link = road_to_decal_object(self._road(612, pts, highway="trunk_link"), "test_level")
+        sec = road_to_decal_object(self._road(613, pts, highway="secondary"), "test_level")
+        assert pri is not None and link is not None and sec is not None
+        assert pri["renderPriority"] < link["renderPriority"] < sec["renderPriority"]
+        assert pri["decalBias"] > link["decalBias"] > sec["decalBias"]
+
+    def test_collinear_chain_merges_markings_and_edge_decals(self) -> None:
+        from types import SimpleNamespace
+
+        from ivanovo2beam.beamng.level import SceneTree
+        from ivanovo2beam.roads.build import add_network_to_scene
+
+        elev = np.zeros((8, 16), dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=50.0)
+        tree = SceneTree(level_id="test_level")
+
+        # 4 chained collinear 80 m primary ways (320 m total) split at degree-2 nodes
+        chain = [
+            self._road(
+                700 + i,
+                np.array([[i * 80.0, 0.0], [(i + 1) * 80.0, 0.0]]),
+                highway="primary",
+                lanes=2,
+                width_m=10.0,
+            )
+            for i in range(4)
+        ]
+        add_network_to_scene(tree, chain, build)
+        objs = tree.objects[("level_objects", "road_network")]
+        mark_objs = [o for o in objs if "_mark_" in o["name"] or "_line_" in o["name"]]
+        edge_objs = [o for o in objs if "_edge_" in o["name"]]
+        # Without merging: 4 * 3 = 12 markings and 4 * 2 = 8 edges (20 overlays).
+        # With degree-2 merging: 3 markings + 2 edges = 5 overlays.
+        assert len(mark_objs) == 3
+        assert len(edge_objs) == 2
+
+    def test_decal_road_geometry_linter_catches_all_violations(self, tmp_path) -> None:
+        import json
+
+        from ivanovo2beam.roads.bridges import export_bridge_bundle
+        from ivanovo2beam.validation.level import lint_decal_roads, validate_level
+
+        # 1. Pure linter checks
+        bad_objs = [
+            {"class": "DecalRoad", "name": "one_node", "nodes": [[0.0, 0.0, 0.0, 6.0]]},
+            {
+                "class": "DecalRoad",
+                "name": "tiny_step",
+                "nodes": [[0.0, 0.0, 0.0, 1.0], [0.02, 0.0, 0.0, 1.0], [10.0, 0.0, 0.0, 1.0]],
+            },
+            {
+                "class": "DecalRoad",
+                "name": "huge_bbox",
+                "nodes": [[0.0, 0.0, 0.0, 6.0], [1900.0, 0.0, 0.0, 6.0]],
+            },
+            {
+                "class": "DecalRoad",
+                "name": "bad_over_objects_stub",
+                "overObjects": True,
+                "improvedSpline": False,
+                "nodes": [[0.0, 0.0, 10.0, 6.0], [2.0, 0.0, 10.0, 6.0]],
+            },
+        ]
+        issues = lint_decal_roads(bad_objs)
+        assert len(issues) == 4
+        assert any("<2 nodes" in msg for msg in issues)
+        assert any("0.05m" in msg for msg in issues)
+        assert any("1800m" in msg for msg in issues)
+        assert any("overObjects=True" in msg for msg in issues)
+
+        # 2. Full validate_level footprint check against real bridge _deck.dae
+        lvl = tmp_path / "lint_lvl"
+        (lvl / "main" / "MissionGroup" / "road_network").mkdir(parents=True)
+        (lvl / "main" / "MissionGroup" / "bridges").mkdir(parents=True)
+        (lvl / "art" / "terrains").mkdir(parents=True)
+        (lvl / "info.json").write_text("{}", encoding="utf-8")
+        (lvl / "theTerrain.ter").write_bytes(b"")
+        (lvl / "theTerrain.terrain.json").write_text("{}", encoding="utf-8")
+        (lvl / "art" / "terrains" / "main.materials.json").write_text("{}", encoding="utf-8")
+        (lvl / "main" / "items.level.json").write_text(
+            json.dumps({"name": "MissionGroup", "class": "SimGroup"}) + "\n", encoding="utf-8"
+        )
+        (lvl / "main" / "MissionGroup" / "items.level.json").write_text(
+            "\n".join([
+                json.dumps({"name": "level_objects", "class": "SimGroup", "__parent": "MissionGroup"}),
+                json.dumps({"name": "road_network", "class": "SimGroup", "__parent": "level_objects"}),
+                json.dumps({"name": "bridges", "class": "SimGroup", "__parent": "level_objects"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        bridge_road = self._road(991, np.array([[0.0, 0.0], [20.0, 0.0], [40.0, 0.0]]), bridge=True, layer=1)
+        bridges_dir = lvl / "art" / "shapes" / "bridges"
+        bridges_dir.mkdir(parents=True)
+        ts_objs = export_bridge_bundle(bridge_road, np.full(3, 10.0), "lint_lvl", bridges_dir)
+        (lvl / "main" / "MissionGroup" / "bridges" / "items.level.json").write_text(
+            "\n".join(json.dumps(o) for o in ts_objs) + "\n", encoding="utf-8"
+        )
+        # Island placed far off bridge deck with overObjects=True must fail validation
+        stray_island = {
+            "class": "DecalRoad",
+            "name": "gost_isl_bad",
+            "__parent": "road_network",
+            "overObjects": True,
+            "improvedSpline": False,
+            "nodes": [[500.0, 500.0, 0.0, 2.0], [503.0, 500.0, 0.0, 2.0], [506.0, 500.0, 0.0, 2.0]],
+        }
+        (lvl / "main" / "MissionGroup" / "road_network" / "items.level.json").write_text(
+            json.dumps(stray_island) + "\n", encoding="utf-8"
+        )
+        report = validate_level(lvl)
+        decal_check = next(c for c in report.checks if c.name == "decal_road_geometry")
+        assert not decal_check.ok
+        assert "outside bridge deck footprint" in decal_check.detail
+
+
 
 
 

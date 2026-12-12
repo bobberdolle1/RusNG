@@ -205,7 +205,7 @@ def slice_polyline_by_arc_length(
     out: list[np.ndarray] = [_interp(a)]
     for i in range(arr.shape[0]):
         s_val = float(cum[i])
-        if a + 1e-6 < s_val < b - 1e-6:
+        if a + 0.05 < s_val < b - 0.05:
             out.append(arr[i])
     out.append(_interp(b))
     sliced = np.asarray(out, dtype=np.float64)
@@ -399,7 +399,7 @@ def _coalesce_marking_zones(zones: Sequence[MarkingZone]) -> list[MarkingZone]:
                 and out[-1].lane_boundary_index == z.lane_boundary_index
                 and out[-1].gost_code == z.gost_code
                 and out[-1].solid_side == z.solid_side
-                and abs(out[-1].s1_m - z.s0_m) <= 0.25
+                and abs(out[-1].s1_m - z.s0_m) <= 0.50
             ):
                 prev = out[-1]
                 out[-1] = MarkingZone(
@@ -437,6 +437,9 @@ def generate_segment_gost_markings(
     include_bus_symbols: bool = True,
     has_start_junction_approach: bool = False,
     has_end_junction_approach: bool = False,
+    start_clip_override_m: float | None = None,
+    end_clip_override_m: float | None = None,
+    junction_blockers: Sequence[tuple[float, float, float]] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate longitudinal GOST markings (and optional lane symbols) for ``segment_ir``.
 
@@ -449,6 +452,9 @@ def generate_segment_gost_markings(
         return []
 
     from ivanovo2beam.roads.build import (
+        MAX_ALLOWED_BBOX_SPAN_M,
+        MIN_BRIDGE_NODES,
+        MIN_BRIDGE_SEGMENT_LENGTH_M,
         _MINOR_UNCUT_HIGHWAYS,
         _clip_polyline_endpoints,
         _compute_polyline_normals,
@@ -457,6 +463,7 @@ def generate_segment_gost_markings(
         _sanitize_xyz_points,
         _split_points_by_span,
         cut_polyline_at_crossings,
+        finalize_decal_nodes_3d,
         sanitize_road_nodes,
     )
 
@@ -469,8 +476,12 @@ def generate_segment_gost_markings(
         math.hypot(float(clean_pts[0, 0] - clean_pts[-1, 0]), float(clean_pts[0, 1] - clean_pts[-1, 1])) < 0.5
     )
     eff_clip = crossing_margin_m if carriageway_index is not None else clip_distance_m
-    start_clip = 0.0 if is_closed else (eff_clip if is_start_junction else 0.0)
-    end_clip = total_len if is_closed else (total_len - (eff_clip if is_end_junction else 0.0))
+    start_clip = 0.0 if is_closed else (
+        float(start_clip_override_m) if start_clip_override_m is not None else (eff_clip if is_start_junction else 0.0)
+    )
+    end_clip = total_len if is_closed else (
+        total_len - (float(end_clip_override_m) if end_clip_override_m is not None else (eff_clip if is_end_junction else 0.0))
+    )
     min_len = 6.0 if carriageway_index is not None else 12.0
     if end_clip - start_clip < min_len:
         return []
@@ -571,33 +582,63 @@ def generate_segment_gost_markings(
                 continue
 
             is_edge_line = tag in {"line_left", "line_right"}
-            if carriageway_index is not None:
+            if carriageway_index is not None or junction_blockers:
+                def _is_zone_blocked(
+                    x: float,
+                    y: float,
+                    z: float,
+                    tx: float,
+                    ty: float,
+                    _edge: bool = is_edge_line,
+                ) -> bool:
+                    if junction_blockers:
+                        for jx, jy, jr in junction_blockers:
+                            if (x - jx) * (x - jx) + (y - jy) * (y - jy) < jr * jr:
+                                return True
+                    if carriageway_index is not None:
+                        return carriageway_index.is_blocked(
+                            x,
+                            y,
+                            margin_m=crossing_margin_m,
+                            tangent=(tx, ty),
+                            owner_id=segment_ir.osm_way_id,
+                            layer=segment_ir.layer,
+                            z=z,
+                            cut_parallel_inside=(_edge or is_link_road),
+                            ignored_ids=ignored_ids,
+                            caller_highway=segment_ir.highway,
+                            skip_minor_crossings=skip_minor,
+                            end_cap_m=crossing_margin_m,
+                        )
+                    return False
+
                 piece_runs = cut_polyline_at_crossings(
                     clean_line,
-                    lambda x, y, z, tx, ty, _edge=is_edge_line: carriageway_index.is_blocked(
-                        x,
-                        y,
-                        margin_m=crossing_margin_m,
-                        tangent=(tx, ty),
-                        owner_id=segment_ir.osm_way_id,
-                        layer=segment_ir.layer,
-                        z=z,
-                        cut_parallel_inside=(_edge or is_link_road),
-                        ignored_ids=ignored_ids,
-                        caller_highway=segment_ir.highway,
-                        skip_minor_crossings=skip_minor,
-                        end_cap_m=crossing_margin_m,
-                    ),
-                    min_piece_m=2.0 if multi_zone else 4.0,
+                    _is_zone_blocked,
+                    min_piece_m=4.5,
                 )
             else:
                 piece_runs = [clean_line]
 
             key_prefix = f"{base_key}_{tag}_z{z_idx}" if multi_zone else f"{base_key}_{tag}"
             for piece_idx, piece in enumerate(piece_runs):
-                line_slices = _split_points_by_span(piece, eff_seg_len, eff_bbox_span)
+                line_slices = _split_points_by_span(
+                    piece,
+                    eff_seg_len,
+                    eff_bbox_span,
+                    min_tail_m=MIN_BRIDGE_SEGMENT_LENGTH_M if segment_ir.bridge else 0.0,
+                    min_tail_nodes=MIN_BRIDGE_NODES if segment_ir.bridge else 2,
+                )
                 for seg_idx, sub_line in enumerate(line_slices):
-                    if _polyline_arc_length_xy(sub_line) < 0.5:
+                    clean_sub = finalize_decal_nodes_3d(
+                        sub_line,
+                        min_spacing_m=0.5 if segment_ir.bridge else _MIN_NODE_DIST_M,
+                        reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
+                        min_nodes=MIN_BRIDGE_NODES if segment_ir.bridge else 2,
+                        min_arc_len_m=MIN_BRIDGE_SEGMENT_LENGTH_M if segment_ir.bridge else 0.5,
+                        max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
+                    )
+                    if clean_sub.shape[0] < (MIN_BRIDGE_NODES if segment_ir.bridge else 2):
                         continue
                     if len(piece_runs) == 1 and len(line_slices) == 1:
                         line_key = key_prefix
@@ -612,7 +653,7 @@ def generate_segment_gost_markings(
                         _make_marking_decal(
                             level_id,
                             key=line_key,
-                            nodes_xyz=sub_line,
+                            nodes_xyz=clean_sub,
                             width_m=spec.width_m,
                             material=spec.material,
                             texture_length=spec.texture_length_m,
@@ -744,11 +785,22 @@ def generate_lane_arrow_decals(
             )
         )
         arrow_w = max(0.9, min(1.8, lane.width_m * 0.55))
+        from ivanovo2beam.roads.build import finalize_decal_nodes_3d
+
+        clean_arrow = finalize_decal_nodes_3d(
+            arrow_pts,
+            min_spacing_m=0.5 if segment_ir.bridge else _MIN_NODE_DIST_M,
+            reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
+            min_nodes=2,
+            min_arc_len_m=1.0,
+        )
+        if clean_arrow.shape[0] < 2:
+            continue
         arrows.append(
             _make_marking_decal(
                 level_id,
                 key=f"{base_key}_arrow_l{lane.index}",
-                nodes_xyz=arrow_pts,
+                nodes_xyz=clean_arrow,
                 width_m=arrow_w,
                 material=mat_name,
                 texture_length=arrow_len,
@@ -813,6 +865,8 @@ def generate_bus_lane_decals(
                 reverse=(not is_fwd),
             )
             if sub.shape[0] >= 2:
+                from ivanovo2beam.roads.build import finalize_decal_nodes_3d
+
                 sub_normals = _compute_polyline_normals(sub)
                 bus_pts = np.column_stack(
                     (
@@ -821,11 +875,21 @@ def generate_bus_lane_decals(
                         sub[:, 2] + z_delta,
                     )
                 )
+                clean_bus = finalize_decal_nodes_3d(
+                    bus_pts,
+                    min_spacing_m=0.5 if segment_ir.bridge else _MIN_NODE_DIST_M,
+                    reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
+                    min_nodes=2,
+                    min_arc_len_m=1.0,
+                )
+                if clean_bus.shape[0] < 2:
+                    s_cursor += spacing_m
+                    continue
                 out.append(
                     _make_marking_decal(
                         level_id,
                         key=f"{base_key}_bus_a_l{lane.index}_{seq}",
-                        nodes_xyz=bus_pts,
+                        nodes_xyz=clean_bus,
                         width_m=stencil_w,
                         material="m_marking_bus_A",
                         texture_length=stencil_len,
@@ -881,11 +945,14 @@ def generate_stop_line_decal(
     z_sampler: Callable[[np.ndarray], np.ndarray] | None = None,
     default_z: float = 0.0,
     parent: str = "road_network",
+    bridge_override: bool | None = None,
 ) -> dict[str, Any] | None:
     """Emit a GOST ``1.12`` stop line or ``1.13`` yield-triangle line DecalRoad."""
     if segment_ir is not None and _is_suppressed_segment(segment_ir):
         return None
-    is_bridge = bool(segment_ir.bridge) if segment_ir is not None else False
+    from ivanovo2beam.roads.build import finalize_decal_nodes_3d
+
+    is_bridge = bool(bridge_override) if bridge_override is not None else (bool(segment_ir.bridge) if segment_ir is not None else False)
     max_w = segment_ir.width_m if segment_ir is not None else stop_line.width_m
     half_span = max(1.1, min(float(stop_line.width_m), float(max_w)) * 0.5 - 0.12)
     pts = _sample_transverse_ribbon(
@@ -897,6 +964,9 @@ def generate_stop_line_decal(
         z_sampler=z_sampler,
         default_z=default_z,
     )
+    clean_pts = finalize_decal_nodes_3d(pts, min_spacing_m=_MIN_NODE_DIST_M, min_nodes=2, min_arc_len_m=1.0)
+    if clean_pts.shape[0] < 2:
+        return None
     is_yield = stop_line.gost_code == "1.13"
     material = "m_marking_yield_triangles" if is_yield else "m_marking_stopline"
     bar_width = 0.50 if is_yield else 0.40
@@ -904,7 +974,7 @@ def generate_stop_line_decal(
     return _make_marking_decal(
         level_id,
         key=f"gost_{stop_line.stop_line_id}",
-        nodes_xyz=pts,
+        nodes_xyz=clean_pts,
         width_m=bar_width,
         material=material,
         texture_length=tex_len,
@@ -924,14 +994,16 @@ def generate_crosswalk_decal(
     z_sampler: Callable[[np.ndarray], np.ndarray] | None = None,
     default_z: float = 0.0,
     parent: str = "road_network",
+    bridge_override: bool | None = None,
 ) -> dict[str, Any] | None:
     """Emit a GOST ``1.14.1`` / ``1.14.2`` zebra crosswalk DecalRoad."""
     if not crossing.has_zebra:
         return None
     if segment_ir is not None and _is_suppressed_segment(segment_ir):
         return None
+    from ivanovo2beam.roads.build import finalize_decal_nodes_3d
 
-    is_bridge = bool(segment_ir.bridge) if segment_ir is not None else False
+    is_bridge = bool(bridge_override) if bridge_override is not None else (bool(segment_ir.bridge) if segment_ir is not None else False)
     road_half_w = segment_ir.half_width_m if segment_ir is not None else 3.5
     half_span = max(1.5, road_half_w - 0.15)
     pts = _sample_transverse_ribbon(
@@ -943,6 +1015,9 @@ def generate_crosswalk_decal(
         z_sampler=z_sampler,
         default_z=default_z,
     )
+    clean_pts = finalize_decal_nodes_3d(pts, min_spacing_m=_MIN_NODE_DIST_M, min_nodes=2, min_arc_len_m=1.0)
+    if clean_pts.shape[0] < 2:
+        return None
 
     raw_tags = crossing.provenance.raw_tags if crossing.provenance else {}
     mark_tag = str(raw_tags.get("crossing:markings", "")).strip().lower()
@@ -963,7 +1038,7 @@ def generate_crosswalk_decal(
     return _make_marking_decal(
         level_id,
         key=f"gost_{crossing.crossing_id}",
-        nodes_xyz=pts,
+        nodes_xyz=clean_pts,
         width_m=stripe_len,
         material=material,
         texture_length=tex_len,
@@ -988,7 +1063,11 @@ def generate_island_decals(
     if len(island.polygon_xy) < 3:
         return []
 
-    poly = np.asarray(island.polygon_xy, dtype=np.float64)
+    from ivanovo2beam.roads.build import finalize_decal_nodes_3d, sanitize_road_nodes
+
+    poly = sanitize_road_nodes(np.asarray(island.polygon_xy, dtype=np.float64), min_spacing_m=_MIN_NODE_DIST_M)
+    if poly.shape[0] < 3:
+        return []
     # Build tapered centerline along major span from vertex 0 (apex) to opposite base midpoint
     apex = poly[0]
     rest = poly[1:]
@@ -1029,15 +1108,33 @@ def generate_island_decals(
         if z_sampler is not None
         else np.full(spine_xy.shape[0], default_z, dtype=np.float64)
     ) + z_off
-    spine_xyz = np.column_stack((spine_xy, spine_z))
+    spine_xyz = np.round(np.column_stack((spine_xy, spine_z)), 5)
+    # Keep widths aligned if spine vertices are closer than _MIN_NODE_DIST_M
+    spine_deltas = np.diff(spine_xyz[:, :2], axis=0)
+    if spine_deltas.shape[0] == 0 or float(np.min(np.hypot(spine_deltas[:, 0], spine_deltas[:, 1]))) < _MIN_NODE_DIST_M:
+        spine_xyz = np.vstack((spine_xyz[0], spine_xyz[-1]))
+        widths = [widths[0], widths[-1]]
 
-    border_xy = np.vstack((poly, poly[:1]))
+    close_poly = poly
+    if math.hypot(float(close_poly[-1, 0] - close_poly[0, 0]), float(close_poly[-1, 1] - close_poly[0, 1])) < _MIN_NODE_DIST_M:
+        close_poly = close_poly[:-1]
+    if close_poly.shape[0] < 3:
+        return []
+    border_xy = np.vstack((close_poly, close_poly[:1]))
     border_z = (
         np.asarray(z_sampler(border_xy), dtype=np.float64)
         if z_sampler is not None
         else np.full(border_xy.shape[0], default_z, dtype=np.float64)
     ) + z_off + 0.002
-    border_xyz = np.column_stack((border_xy, border_z))
+    border_xyz = finalize_decal_nodes_3d(
+        np.column_stack((border_xy, border_z)),
+        min_spacing_m=_MIN_NODE_DIST_M,
+        reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
+        min_nodes=3 if bridge else 2,
+        min_arc_len_m=1.0,
+    )
+    if border_xyz.shape[0] < 2:
+        return []
 
     return [
         _make_marking_decal(
@@ -1120,6 +1217,39 @@ def match_segment_irs_for_piece(
     return matched
 
 
+def _points_on_bridge_deck(
+    points_xy: np.ndarray,
+    bridge_decks: Sequence[tuple[np.ndarray, float]],
+) -> bool:
+    """Return ``True`` only when every XY point lies strictly inside a bridge deck footprint."""
+    if not bridge_decks or points_xy.ndim != 2 or points_xy.shape[0] == 0:
+        return False
+    for k in range(points_xy.shape[0]):
+        px, py = float(points_xy[k, 0]), float(points_xy[k, 1])
+        inside_any = False
+        for seg_xy, half_w in bridge_decks:
+            for i in range(seg_xy.shape[0] - 1):
+                ax, ay = float(seg_xy[i, 0]), float(seg_xy[i, 1])
+                bx, by = float(seg_xy[i + 1, 0]), float(seg_xy[i + 1, 1])
+                dx, dy = bx - ax, by - ay
+                len2 = dx * dx + dy * dy
+                if len2 <= 1e-9:
+                    continue
+                raw_t = ((px - ax) * dx + (py - ay) * dy) / len2
+                if raw_t < 0.0 or raw_t > 1.0:
+                    continue
+                cx = ax + raw_t * dx
+                cy = ay + raw_t * dy
+                if math.hypot(px - cx, py - cy) <= half_w:
+                    inside_any = True
+                    break
+            if inside_any:
+                break
+        if not inside_any:
+            return False
+    return True
+
+
 def generate_junction_gost_markings(
     network_ir: RoadNetworkIR,
     level_id: str,
@@ -1132,6 +1262,12 @@ def generate_junction_gost_markings(
     out: list[dict[str, Any]] = []
     emitted_keys: set[str] = set()
 
+    bridge_decks: list[tuple[np.ndarray, float]] = [
+        (np.asarray(seg.points_xy, dtype=np.float64), float(seg.half_width_m) + 0.55)
+        for seg in network_ir.segments
+        if seg.bridge and seg.points_xy.shape[0] >= 2
+    ]
+
     def _seg_exported(seg: RoadSegmentIR | None) -> bool:
         if seg is None:
             return False
@@ -1140,10 +1276,6 @@ def generate_junction_gost_markings(
         return not _is_suppressed_segment(seg)
 
     for junc in network_ir.junctions:
-        j_bridge = any(
-            (seg := network_ir.get_segment(a.segment_id)) is not None and seg.bridge
-            for a in junc.approaches
-        )
         j_any_exported = any(
             _seg_exported(network_ir.get_segment(a.segment_id))
             for a in junc.approaches
@@ -1155,6 +1287,12 @@ def generate_junction_gost_markings(
             seg = network_ir.get_segment(sl.segment_id)
             if not _seg_exported(seg):
                 continue
+            sl_on_bridge = False
+            if seg is not None and seg.bridge:
+                sl_on_bridge = _points_on_bridge_deck(
+                    np.array([[float(sl.xy[0]), float(sl.xy[1])]], dtype=np.float64),
+                    bridge_decks,
+                )
             obj = generate_stop_line_decal(
                 sl,
                 seg,
@@ -1162,18 +1300,21 @@ def generate_junction_gost_markings(
                 z_sampler=z_sampler,
                 default_z=junc.z,
                 parent=parent,
+                bridge_override=sl_on_bridge,
             )
             if obj is not None and obj["name"] not in emitted_keys:
                 emitted_keys.add(str(obj["name"]))
                 out.append(obj)
 
         for island in junc.islands:
+            poly_arr = np.asarray(island.polygon_xy, dtype=np.float64)
+            island_on_bridge = _points_on_bridge_deck(poly_arr, bridge_decks)
             for obj in generate_island_decals(
                 island,
                 level_id,
                 z_sampler=z_sampler,
                 default_z=junc.z,
-                bridge=j_bridge,
+                bridge=island_on_bridge,
                 parent=parent,
             ):
                 if obj["name"] not in emitted_keys:
@@ -1184,12 +1325,19 @@ def generate_junction_gost_markings(
         seg = network_ir.get_segment(cw.segment_id)
         if not _seg_exported(seg):
             continue
+        cw_on_bridge = False
+        if seg is not None and seg.bridge:
+            cw_on_bridge = _points_on_bridge_deck(
+                np.array([[float(cw.xy[0]), float(cw.xy[1])]], dtype=np.float64),
+                bridge_decks,
+            )
         obj = generate_crosswalk_decal(
             cw,
             seg,
             level_id,
             z_sampler=z_sampler,
             parent=parent,
+            bridge_override=cw_on_bridge,
         )
         if obj is not None and obj["name"] not in emitted_keys:
             emitted_keys.add(str(obj["name"]))

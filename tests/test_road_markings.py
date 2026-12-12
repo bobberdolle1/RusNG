@@ -778,4 +778,188 @@ class TestTransverseAndJunctionMarkings:
             diffs = np.diff(nodes, axis=0)
             arc_len = float(np.sum(np.hypot(diffs[:, 0], diffs[:, 1])))
             assert arc_len <= MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M + 1.0
-            assert len(nodes) <= 26
+            assert arc_len >= 4.0
+            assert 3 <= len(nodes) <= 26
+
+    def test_arrow_and_island_micro_nodes_sanitized_above_15cm(self) -> None:
+        # Reproduce way101374586_0_s1_arrow_l1: dense OSM vertex 0.01 m inside arrow window
+        pts_xy = np.array([[0.0, 0.0], [74.51, 0.0], [75.0, 0.0], [81.99, 0.0], [100.0, 0.0]], dtype=np.float64)
+        exp_prov = _prov(ConfidenceLevel.EXPLICIT, "turn:lanes")
+        lanes = (
+            LaneSpec(0, 0, "forward", ("left",), 60.0, 3.5, False, True, exp_prov, turn_provenance=exp_prov),
+            LaneSpec(1, 1, "forward", ("through",), 60.0, 3.5, True, False, exp_prov, turn_provenance=exp_prov),
+        )
+        seg_ir = _make_seg_ir(pts_xy=pts_xy, lanes_forward=2, lanes_backward=0, oneway=True, width_m=7.0, speed_limit_kph=60.0, lanes=lanes)
+        arrows = generate_lane_arrow_decals(seg_ir, "test_level", has_end_junction=True)
+        assert len(arrows) == 2
+        for a in arrows:
+            for p0, p1 in itertools.pairwise(a["nodes"]):
+                assert math.hypot(p1[0] - p0[0], p1[1] - p0[1]) >= 0.15 - 1e-6
+
+        # Island polygon with near-duplicate 0.02 m vertex must sanitize cleanly
+        island = IslandIR(
+            island_id="isl_micro",
+            polygon_xy=((0.0, 0.0), (0.02, 0.0), (10.0, 2.5), (10.0, -2.5)),
+            kind="splitter",
+            gost_code="1.16.2",
+            provenance=_prov(),
+        )
+        isl_objs = generate_island_decals(island, "test_level")
+        assert len(isl_objs) == 2
+        for obj in isl_objs:
+            for p0, p1 in itertools.pairwise(obj["nodes"]):
+                assert math.hypot(p1[0] - p0[0], p1[1] - p0[1]) >= 0.15 - 1e-6
+
+    def test_island_on_ground_approach_of_bridge_junction_stays_over_objects_false(self) -> None:
+        seg_bridge = _make_seg_ir(
+            "way701",
+            701,
+            np.array([[100.0, 0.0], [180.0, 0.0]], dtype=np.float64),
+            bridge=True,
+            width_m=10.0,
+        )
+        seg_ground = _make_seg_ir(
+            "way702",
+            702,
+            np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64),
+            bridge=False,
+            width_m=10.0,
+        )
+        ground_island = IslandIR(
+            island_id="isl_ground",
+            polygon_xy=((80.0, -1.0), (92.0, 1.5), (92.0, -2.5)),
+            kind="splitter",
+            gost_code="1.16.2",
+            provenance=_prov(),
+        )
+        junc = JunctionIR(
+            junction_id="j_mix",
+            node_id=10,
+            xy=(100.0, 0.0),
+            z=0.0,
+            kind=JunctionKind.ONEWAY_SPLIT_MERGE.value,
+            approaches=(
+                JunctionApproachIR("way701", 701, False, 90.0, (1.0, 0.0), RoadRole.HIGHWAY.value, "primary", 1, 1, 10.0, 80, "none"),
+                JunctionApproachIR("way702", 702, True, 270.0, (-1.0, 0.0), RoadRole.HIGHWAY.value, "primary", 1, 1, 10.0, 80, "none"),
+            ),
+            maneuvers=(),
+            turn_restrictions=(),
+            conflict_pairs=(),
+            stop_lines=(),
+            crosswalks=(),
+            islands=(ground_island,),
+            signalized=False,
+            signal_groups=(),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_bridge, seg_ground),
+            junctions=(junc,),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        jm = generate_junction_gost_markings(ir, "test_level", exported_osm_ids={701, 702})
+        assert len(jm) == 2
+        assert all(obj["overObjects"] is False for obj in jm)
+
+    def test_urban_crossroads_trims_longitudinal_dashes_clear_of_conflict_zone(self) -> None:
+        elev = np.zeros((10, 10), dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=50.0)
+        tree = SceneTree(level_id="test_level")
+
+        ew_pts = np.array([[0.0, 100.0], [200.0, 100.0]], dtype=np.float64)
+        ns_pts = np.array([[100.0, 0.0], [100.0, 200.0]], dtype=np.float64)
+        r_ew = _make_road(801, ew_pts, highway="primary", lanes=4, width_m=14.0, maxspeed_kph=60.0)
+        r_ns = _make_road(802, ns_pts, highway="secondary", lanes=2, width_m=10.0, maxspeed_kph=60.0)
+
+        seg_ew_w = _make_seg_ir(
+            "way801_s0",
+            801,
+            np.array([[0.0, 100.0], [100.0, 100.0]], dtype=np.float64),
+            lanes_forward=2,
+            lanes_backward=2,
+            width_m=14.0,
+            marking_zones=(MarkingZone(0.0, 100.0, "1.5", "lane_divider", lane_boundary_index=0),),
+        )
+        seg_ew_e = _make_seg_ir(
+            "way801_s1",
+            801,
+            np.array([[100.0, 100.0], [200.0, 100.0]], dtype=np.float64),
+            lanes_forward=2,
+            lanes_backward=2,
+            width_m=14.0,
+            marking_zones=(MarkingZone(0.0, 100.0, "1.5", "lane_divider", lane_boundary_index=0),),
+        )
+        seg_ns_s = _make_seg_ir(
+            "way802_s0",
+            802,
+            np.array([[100.0, 0.0], [100.0, 100.0]], dtype=np.float64),
+            lanes_forward=1,
+            lanes_backward=1,
+            width_m=10.0,
+            highway="secondary",
+            marking_zones=(MarkingZone(0.0, 100.0, "1.5", "center"),),
+        )
+        seg_ns_n = _make_seg_ir(
+            "way802_s1",
+            802,
+            np.array([[100.0, 100.0], [100.0, 200.0]], dtype=np.float64),
+            lanes_forward=1,
+            lanes_backward=1,
+            width_m=10.0,
+            highway="secondary",
+            marking_zones=(MarkingZone(0.0, 100.0, "1.5", "center"),),
+        )
+        # Assign junction node ids at intersection (100, 100) -> node 999
+        from dataclasses import replace as _dc_replace
+
+        seg_ew_w = _dc_replace(seg_ew_w, end_node_id=999)
+        seg_ew_e = _dc_replace(seg_ew_e, start_node_id=999)
+        seg_ns_s = _dc_replace(seg_ns_s, end_node_id=999)
+        seg_ns_n = _dc_replace(seg_ns_n, start_node_id=999)
+
+        junc = JunctionIR(
+            junction_id="j_cross",
+            node_id=999,
+            xy=(100.0, 100.0),
+            z=0.0,
+            kind=JunctionKind.FOUR_WAY.value,
+            approaches=(
+                JunctionApproachIR("way801_s0", 801, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 80, "signal"),
+                JunctionApproachIR("way801_s1", 801, False, 90.0, (1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 80, "signal"),
+                JunctionApproachIR("way802_s0", 802, True, 180.0, (0.0, -1.0), RoadRole.COLLECTOR.value, "secondary", 1, 1, 10.0, 60, "signal"),
+                JunctionApproachIR("way802_s1", 802, False, 0.0, (0.0, 1.0), RoadRole.COLLECTOR.value, "secondary", 1, 1, 10.0, 60, "signal"),
+            ),
+            maneuvers=(),
+            turn_restrictions=(),
+            conflict_pairs=(),
+            stop_lines=(),
+            crosswalks=(),
+            islands=(),
+            signalized=True,
+            signal_groups=(),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_ew_w, seg_ew_e, seg_ns_s, seg_ns_n),
+            junctions=(junc,),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        add_network_to_scene(tree, [r_ew, r_ns], build, include_props=False, network_ir=ir)
+        objs = tree.objects[("level_objects", "road_network")]
+        mark_objs = [o for o in objs if "_mark_" in o["name"] or "_line_" in o["name"]]
+        assert mark_objs
+        # Zero nodes or dashes inside the intersection box [95..105] x [95..105]
+        for m in mark_objs:
+            for n in m["nodes"]:
+                assert math.hypot(n[0] - 100.0, n[1] - 100.0) >= 6.0 - 0.1
+

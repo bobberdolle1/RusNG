@@ -76,7 +76,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "materialTag1": "beamng",
             "specularStrength0": "0",
             "translucent": True,
-            "translucentZWrite": True,
+            "translucentZWrite": False,
             "version": 1.5,
         },
         "road1_concrete": {
@@ -103,7 +103,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "materialTag1": "beamng",
             "specularStrength0": "0",
             "translucent": True,
-            "translucentZWrite": True,
+            "translucentZWrite": False,
             "version": 1.5,
         },
         "m_dirt_road": {
@@ -130,7 +130,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "materialTag1": "beamng",
             "specularStrength0": "0",
             "translucent": True,
-            "translucentZWrite": True,
+            "translucentZWrite": False,
             "version": 1.5,
         },
         "m_dirt_road_gravels": {
@@ -157,7 +157,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "materialTag1": "beamng",
             "specularStrength0": "0",
             "translucent": True,
-            "translucentZWrite": True,
+            "translucentZWrite": False,
             "version": 1.5,
         },
         "road_invisible": {

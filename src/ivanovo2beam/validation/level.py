@@ -13,15 +13,23 @@ and it costs nothing to detect.
 from __future__ import annotations
 
 import json
+import math
+import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ivanovo2beam.beamng.ter import HOLE, TerrainFormatError, read_ter
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from collections.abc import Sequence
+
     from ivanovo2beam.config import ProjectConfig
+
+MAX_DECAL_ROAD_BBOX_SPAN_M = 1800.0
+MIN_DECAL_ROAD_NODE_DIST_M = 0.05
+MIN_OVER_OBJECTS_ARC_LEN_M = 4.0
 
 #: Files every generated level must contain. Collected from a shipped level.
 REQUIRED_FILES: tuple[str, ...] = (
@@ -200,6 +208,167 @@ def _check_scene_tree(report: ValidationReport) -> None:
             f"{len(local_shapes)} local shape meshes, {len(missing_shapes)} missing"
             + (f": {missing_shapes[:5]}" if missing_shapes else ""),
         )
+
+
+def _collect_scene_objects(level_dir: Path) -> list[dict[str, Any]]:
+    """Read all valid object dictionaries from ``main/**/items.level.json``."""
+    main = level_dir / "main"
+    if not main.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for path in sorted(main.rglob("items.level.json")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and "class" in obj:
+                out.append(obj)
+    return out
+
+
+def _bridge_deck_aabbs(
+    level_dir: Path,
+    objects: Sequence[dict[str, Any]],
+    *,
+    pad_m: float = 2.5,
+) -> list[tuple[float, float, float, float]]:
+    """Extract world XY bounding boxes for ``Visible Mesh`` bridge deck ``TSStatic``s."""
+    level_prefix = f"/levels/{level_dir.name}/"
+    boxes: list[tuple[float, float, float, float]] = []
+    for obj in objects:
+        if obj.get("class") != "TSStatic":
+            continue
+        if obj.get("decalType") != "Visible Mesh":
+            continue
+        shape_name = obj.get("shapeName")
+        pos = obj.get("position")
+        if not isinstance(shape_name, str) or not isinstance(pos, list) or len(pos) < 2:
+            continue
+        if not shape_name.startswith(level_prefix):
+            continue
+        dae_path = level_dir / shape_name.removeprefix(level_prefix)
+        if not dae_path.is_file():
+            continue
+        try:
+            root = ET.fromstring(dae_path.read_text(encoding="utf-8"))
+        except (ET.ParseError, OSError):
+            continue
+        xs: list[float] = []
+        ys: list[float] = []
+        px, py = float(pos[0]), float(pos[1])
+        for fa in root.iter():
+            if fa.tag.endswith("float_array") and "positions" in fa.attrib.get("id", "") and fa.text:
+                vals = [float(v) for v in fa.text.split()]
+                for i in range(0, len(vals) - 2, 3):
+                    xs.append(px + vals[i])
+                    ys.append(py + vals[i + 1])
+        if xs and ys:
+            boxes.append((min(xs) - pad_m, min(ys) - pad_m, max(xs) + pad_m, max(ys) + pad_m))
+    return boxes
+
+
+def lint_decal_roads(
+    objects: Sequence[dict[str, Any]],
+    *,
+    level_dir: Path | None = None,
+) -> list[str]:
+    """Lint ``DecalRoad`` objects for degenerate nodes, oversized bbox, and bad ``overObjects``.
+
+    Catches:
+    - Fewer than 2 nodes, invalid node tuples, non-finite coordinates, or non-positive widths.
+    - Consecutive node XY separation ``< 0.05 m``.
+    - Axis-aligned bounding-box span ``> 1800 m``.
+    - Degenerate ``overObjects=True`` placement (``improvedSpline != False``, ``< 3`` nodes
+      or ``< 4 m`` bridge stub, or nodes falling outside ``Visible Mesh`` bridge deck bounds).
+    """
+    problems: list[str] = []
+    deck_boxes: list[tuple[float, float, float, float]] | None = None
+
+    for obj in objects:
+        if obj.get("class") != "DecalRoad":
+            continue
+        name = str(obj.get("name") or obj.get("persistentId") or "<unnamed>")
+        raw_nodes = obj.get("nodes")
+        if not isinstance(raw_nodes, list) or len(raw_nodes) < 2:
+            n_count = len(raw_nodes) if isinstance(raw_nodes, list) else 0
+            problems.append(f"{name}: <2 nodes ({n_count})")
+            continue
+
+        parsed: list[tuple[float, float, float, float]] = []
+        bad_node = False
+        for node in raw_nodes:
+            if not isinstance(node, (list, tuple)) or len(node) < 4:
+                bad_node = True
+                break
+            x, y, z, w = float(node[0]), float(node[1]), float(node[2]), float(node[3])
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z) and math.isfinite(w)) or w <= 0.0:
+                bad_node = True
+                break
+            parsed.append((x, y, z, w))
+        if bad_node:
+            problems.append(f"{name}: non-finite coordinate or non-positive width")
+            continue
+
+        xs = [n[0] for n in parsed]
+        ys = [n[1] for n in parsed]
+        zs = [n[2] for n in parsed]
+        span = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+        if span > MAX_DECAL_ROAD_BBOX_SPAN_M:
+            problems.append(f"{name}: bbox span {span:.1f}m > {MAX_DECAL_ROAD_BBOX_SPAN_M:.0f}m")
+
+        seg_dists = [
+            math.hypot(parsed[i + 1][0] - parsed[i][0], parsed[i + 1][1] - parsed[i][1])
+            for i in range(len(parsed) - 1)
+        ]
+        min_d = min(seg_dists)
+        if min_d < MIN_DECAL_ROAD_NODE_DIST_M:
+            problems.append(f"{name}: consecutive node dist {min_d:.4f}m < {MIN_DECAL_ROAD_NODE_DIST_M:.2f}m")
+
+        if bool(obj.get("overObjects")):
+            if obj.get("improvedSpline", True) is not False:
+                problems.append(f"{name}: overObjects=True requires improvedSpline=False")
+            is_stencil = any(tok in name for tok in ("_arrow_", "_bus_a_", "gost_sl_", "gost_cw_"))
+            is_short_stencil = any(tok in name for tok in ("_arrow_", "_bus_a_"))
+            arc_len = sum(seg_dists)
+            if len(parsed) < 3 and not is_short_stencil:
+                problems.append(f"{name}: degenerate overObjects=True with {len(parsed)} nodes (<3)")
+            elif not is_stencil and arc_len < MIN_OVER_OBJECTS_ARC_LEN_M:
+                problems.append(
+                    f"{name}: degenerate overObjects=True stub ({arc_len:.2f}m < {MIN_OVER_OBJECTS_ARC_LEN_M:.1f}m)"
+                )
+
+            if level_dir is not None:
+                if deck_boxes is None:
+                    deck_boxes = _bridge_deck_aabbs(level_dir, objects)
+                if not deck_boxes:
+                    problems.append(f"{name}: overObjects=True without any Visible Mesh bridge deck")
+                elif not all(
+                    any(bx0 <= n[0] <= bx1 and by0 <= n[1] <= by1 for bx0, by0, bx1, by1 in deck_boxes)
+                    for n in parsed
+                ):
+                    problems.append(f"{name}: overObjects=True extends outside bridge deck footprint")
+
+    return problems
+
+
+def _check_decal_roads(report: ValidationReport) -> None:
+    """Validate geometry and ``overObjects`` placement of all ``DecalRoad``s."""
+    objects = _collect_scene_objects(report.level_dir)
+    decal_count = sum(1 for o in objects if o.get("class") == "DecalRoad")
+    problems = lint_decal_roads(objects, level_dir=report.level_dir)
+    report.add(
+        "decal_road_geometry",
+        not problems,
+        f"{decal_count} DecalRoads checked, {len(problems)} issues"
+        + (f": {'; '.join(problems[:5])}" if problems else ""),
+    )
 
 
 def _check_terrain(report: ValidationReport) -> None:
@@ -420,6 +589,7 @@ def validate_level(
     install = Path(beamng_install) if beamng_install else None
     _check_required_files(report)
     _check_scene_tree(report)
+    _check_decal_roads(report)
     _check_terrain(report)
     _check_materials(report, install)
     if config is not None:

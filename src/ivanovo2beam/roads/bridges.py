@@ -76,7 +76,7 @@ PIER_SPACING_M = 25.0
 PIER_THICKNESS_M = 1.6
 PIER_FOOTING_M = 1.5
 ABUTMENT_LENGTH_M = 3.5
-END_LIP_M = 1.6
+END_LIP_M = 2.5
 END_LIP_UNDER_M = 0.05
 DECK_STEP_M = 2.0
 DECK_MAX_GRADE = 0.06
@@ -1006,13 +1006,13 @@ def _populate_bridge_geometry(
         struct_geom.add_box(c000, c100, c110, c010, c001, c101, c111, c011)
 
         # End lip extending END_LIP_M past portal along deck tangent, flush at portal (-4mm)
-        # and sloping down to <= -0.05m past 1.25m under terrain notch
+        # and sloping down smoothly under terrain while grounded down to bot_z to seal shoulder holes.
         seg_d = max(1e-3, math.hypot(px - adj_pt[0], py - adj_pt[1]))
         lip_rise = ((z_deck - z_adj) / seg_d) * END_LIP_M
         lip_top0 = z_deck - 0.004
-        lip_top1 = min(z_deck - 0.06, lip_top0 + lip_rise - 0.06)
-        lip_bot0 = lip_top0 - thickness
-        lip_bot1 = lip_top1 - thickness
+        lip_top1 = min(z_deck - 0.08, lip_top0 + lip_rise - 0.08)
+        lip_bot0 = min(lip_top0 - thickness, bot_z)
+        lip_bot1 = min(lip_top1 - thickness, bot_z)
         lx_out = px - END_LIP_M * tx
         ly_out = py - END_LIP_M * ty
 
@@ -1626,8 +1626,8 @@ def snap_bridge_profile_portals(
     tz0: float | None,
     tz1: float | None,
     *,
-    max_snap_m: float = 0.80,
-    blend_len_m: float = 20.0,
+    max_snap_m: float = 1.50,
+    blend_len_m: float = 24.0,
 ) -> np.ndarray:
     """Cosine-blend bridge portals onto final quantized TerrainBlock elevations."""
     z_out = np.asarray(deck_z, dtype=np.float64).copy()
