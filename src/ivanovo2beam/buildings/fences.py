@@ -107,29 +107,167 @@ def build_road_keepout_geoms(
     roads: Sequence[Any] | None,
     *,
     extra_margin_m: float = 1.2,
+    paved_extra_margin_m: float | None = None,
 ) -> list[Polygon]:
-    """Buffer road/path/track centrelines into 2D keepout polygons."""
+    """Buffer road/path/track centrelines and junction mouths into 2D keepout polygons."""
     if not roads:
         return []
     out: list[Polygon] = []
+    endpoint_hits: dict[tuple[int, int], list[float]] = {}
+    _unpaved_hw = {"track", "path", "footway", "cycleway", "steps"}
+
     for road in roads:
         pts = getattr(road, "points", None)
         if pts is None or len(pts) < 2:
             continue
         width = float(getattr(road, "width_m", 4.0) or 4.0)
-        hw = max(1.2, width * 0.5 + extra_margin_m)
+        hw_tag = str(getattr(road, "highway", "") or "").strip().lower()
+        is_paved = hw_tag not in _unpaved_hw and bool(getattr(road, "drivable", True))
+        margin = (
+            paved_extra_margin_m
+            if (is_paved and paved_extra_margin_m is not None)
+            else extra_margin_m
+        )
+        hw = max(1.2, width * 0.5 + margin)
         try:
             line = LineString(pts)
             if line.length < 0.2:
                 continue
-            buf = line.buffer(hw, cap_style="flat", join_style="mitre")
+            buf = line.buffer(hw, cap_style="round" if is_paved else "flat", join_style="mitre", mitre_limit=2.0)
             if isinstance(buf, Polygon) and not buf.is_empty and buf.area > 0:
                 out.append(buf)
             elif isinstance(buf, MultiPolygon):
                 out.extend(g for g in buf.geoms if not g.is_empty and g.area > 0)
+            if is_paved:
+                for p in (pts[0], pts[-1]):
+                    jkey = (round(float(p[0]) * 2.0), round(float(p[1]) * 2.0))
+                    endpoint_hits.setdefault(jkey, []).append(hw)
         except Exception:
             continue
+
+    # Add modest intersection disks where >=3 paved road arms meet
+    for (jx2, jy2), hws in endpoint_hits.items():
+        if len(hws) >= 3:
+            r = max(hws) + 1.5
+            out.append(Point(jx2 * 0.5, jy2 * 0.5).buffer(r))
     return out
+
+
+_RESIDENTIAL_OSM_TAGS = frozenset(
+    {
+        "house",
+        "detached",
+        "semidetached_house",
+        "terrace",
+        "dacha",
+        "cottage",
+        "cabin",
+        "bungalow",
+        "farm",
+        "allotment_house",
+        "residential",
+    }
+)
+
+_NON_RESIDENTIAL_LANDUSE = frozenset({"industrial", "commercial", "retail", "garages", "railway"})
+
+
+def _is_zigzag_or_fragment(coords: NDArray[np.float64], *, min_length_m: float = 3.0) -> bool:
+    """Return True if a fence polyline is a tiny stub or stair-step zigzag artifact."""
+    if coords.shape[0] < 2:
+        return True
+    diffs = np.diff(coords[:, :2], axis=0)
+    seg_lens = np.hypot(diffs[:, 0], diffs[:, 1])
+    total_len = float(np.sum(seg_lens))
+    if total_len < min_length_m:
+        return True
+
+    # Filter consecutive non-zero segments for turning-angle analysis
+    dirs: list[tuple[float, float, float]] = []
+    for i, slen in enumerate(seg_lens):
+        if slen >= 0.25:
+            dirs.append((float(diffs[i, 0] / slen), float(diffs[i, 1] / slen), float(slen)))
+    if len(dirs) < 3:
+        return False
+
+    # Count sharp alternating reversals (+90, -90, +90...) typical of stair-step zigzags;
+    # convex rectangular plots always turn in the same signed direction.
+    sharp_signs: list[int] = []
+    short_sharp_turns = 0
+    for i in range(len(dirs) - 1):
+        ux, uy, l0 = dirs[i]
+        vx, vy, l1 = dirs[i + 1]
+        dot = max(-1.0, min(1.0, ux * vx + uy * vy))
+        cross = ux * vy - uy * vx
+        ang = math.degrees(math.acos(dot))
+        if ang >= 55.0 and abs(cross) > 0.25:
+            sharp_signs.append(1 if cross > 0 else -1)
+            if min(l0, l1) < 14.0:
+                short_sharp_turns += 1
+
+    alternating_flips = sum(
+        1 for i in range(len(sharp_signs) - 1) if sharp_signs[i] != sharp_signs[i + 1]
+    )
+    if alternating_flips >= 2 and short_sharp_turns >= 2:
+        return True
+    # Extreme meandering / hairball in open field (chord << arc length while open)
+    chord = float(math.hypot(coords[-1, 0] - coords[0, 0], coords[-1, 1] - coords[0, 1]))
+    is_closed = chord < 2.0
+    if not is_closed and len(dirs) >= 6 and chord > 1.0 and (total_len / chord) > 2.6 and alternating_flips >= 1:
+        return True
+    return False
+
+
+def _collect_building_context_from_osm(
+    osm: OsmData,
+    projection: RegionProjection,
+    clip_bounds: tuple[float, float, float, float] | None,
+) -> tuple[bool, list[Polygon], list[Polygon]]:
+    """Extract ``(has_buildings, residential_polys, all_building_polys)`` from ``OsmData``."""
+    res_polys: list[Polygon] = []
+    all_polys: list[Polygon] = []
+    for way in getattr(osm, "ways", ()) or ():
+        btag = (way.tags.get("building") or "").strip().lower()
+        if not btag or btag == "no":
+            continue
+        coords = osm.way_coords(way)
+        if len(coords) < 3:
+            continue
+        lons = np.asarray([c[0] for c in coords], dtype=np.float64)
+        lats = np.asarray([c[1] for c in coords], dtype=np.float64)
+        xs, ys = projection.geo_to_world_array(lons, lats)
+        pts = np.column_stack((xs, ys))
+        if clip_bounds is not None:
+            x0, y0, x1, y1 = clip_bounds
+            if (
+                float(pts[:, 0].max()) < x0 - 40.0
+                or float(pts[:, 0].min()) > x1 + 40.0
+                or float(pts[:, 1].max()) < y0 - 40.0
+                or float(pts[:, 1].min()) > y1 + 40.0
+            ):
+                continue
+        try:
+            poly = Polygon(pts)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if not isinstance(poly, Polygon) or poly.is_empty or poly.area < 12.0:
+                continue
+        except Exception:
+            continue
+        all_polys.append(poly)
+        lu = (way.tags.get("landuse") or "").strip().lower()
+        if lu in _NON_RESIDENTIAL_LANDUSE:
+            continue
+        levels_str = (way.tags.get("building:levels") or "").strip()
+        try:
+            levels = float(levels_str.split()[0]) if levels_str else 1.0
+        except Exception:
+            levels = 1.0
+        if btag in _RESIDENTIAL_OSM_TAGS and levels <= 3.0 and poly.area <= 420.0:
+            res_polys.append(poly)
+        elif btag == "yes" and 25.0 <= poly.area <= 360.0 and levels <= 2.5:
+            res_polys.append(poly)
+    return (len(all_polys) > 0, res_polys, all_polys)
 
 
 def _resolve_osm_barrier_style(tags: Any, oid: int) -> tuple[str, float]:
@@ -162,9 +300,11 @@ def _clip_polyline_outside_keepout(
     line: LineString,
     keepout_tree: STRtree | None,
     keepout_geoms: Sequence[Polygon],
+    *,
+    min_length_m: float = 2.5,
 ) -> list[NDArray[np.float64]]:
-    """Subtract road/path keepouts from a fence line and return valid >=2m polylines."""
-    if line.is_empty or line.length < 1.5:
+    """Subtract road/path keepouts from a fence line and return valid polylines."""
+    if line.is_empty or line.length < min_length_m:
         return []
     geom: Any = line
     if keepout_tree is not None and keepout_geoms:
@@ -180,11 +320,123 @@ def _clip_polyline_outside_keepout(
         return []
     parts = getattr(geom, "geoms", [geom])
     for part in parts:
-        if part.geom_type == "LineString" and part.length >= 1.8:
-            coords = np.asarray(part.coords, dtype=np.float64)
+        if part.geom_type == "LineString" and part.length >= min_length_m:
+            simplified = part.simplify(0.15, preserve_topology=True)
+            coords = np.asarray(simplified.coords, dtype=np.float64)
             if coords.shape[0] >= 2:
                 lines.append(coords)
     return lines
+
+
+def filter_valid_yard_fences(
+    segments: Sequence[FenceSegment],
+    *,
+    buildings: Sequence[BuildingFootprint] | None = None,
+    residential_polys: Sequence[Polygon] | None = None,
+    roads: Sequence[Any] | None = None,
+    junction_polys: Sequence[Any] | None = None,
+    max_house_dist_m: float = 20.0,
+    min_length_m: float = 3.0,
+) -> list[FenceSegment]:
+    """Keep only fences tightly bound to valid residential yards, free of zigzags & roads."""
+    res_list: list[Polygon] = list(residential_polys or ())
+    if buildings is not None:
+        for b in buildings:
+            if b.klass not in {"house", "yes"} or b.part or b.levels > 3.0:
+                continue
+            if not (25.0 <= b.area_m2 <= 420.0):
+                continue
+            if (b.landuse_zone or "").lower() in _NON_RESIDENTIAL_LANDUSE:
+                continue
+            p = Polygon(b.ring, b.holes)
+            if not p.is_valid:
+                p = p.buffer(0)
+            if isinstance(p, Polygon) and not p.is_empty and p.area > 0:
+                res_list.append(p)
+
+    res_buffers = [p.buffer(max_house_dist_m) for p in res_list]
+    res_buf_tree = STRtree(res_buffers) if res_buffers else None
+
+    keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=1.2, paved_extra_margin_m=1.6)
+    if junction_polys:
+        for jpoly in junction_polys:
+            try:
+                jp = Polygon(jpoly) if not isinstance(jpoly, Polygon) else jpoly
+                if not jp.is_valid:
+                    jp = jp.buffer(0)
+                if isinstance(jp, Polygon) and not jp.is_empty:
+                    keepout_geoms.append(jp.buffer(0.6))
+            except Exception:
+                continue
+    keepout_tree = STRtree(keepout_geoms) if keepout_geoms else None
+
+    kept: list[FenceSegment] = []
+    for seg in segments:
+        if seg.points.shape[0] < 2:
+            continue
+        line = LineString(seg.points)
+        if line.is_empty or (not seg.has_gate and line.length < min_length_m):
+            continue
+
+        # Clip away paved roads, junctions, and non-residential stretches
+        clipped_coords = _clip_polyline_outside_keepout(
+            line,
+            keepout_tree,
+            keepout_geoms,
+            min_length_m=(2.0 if seg.has_gate else min_length_m),
+        )
+        for coords in clipped_coords:
+            cand_line = LineString(coords)
+            if not seg.has_gate and _is_zigzag_or_fragment(coords, min_length_m=min_length_m):
+                continue
+
+            if res_buffers and res_buf_tree is not None:
+                hits = res_buf_tree.query(cand_line)
+                if len(hits) == 0:
+                    continue
+                yard_zone = unary_union([res_buffers[int(i)] for i in hits])
+                try:
+                    in_yard = cand_line.intersection(yard_zone)
+                except Exception:
+                    continue
+                if in_yard.is_empty:
+                    continue
+                parts = getattr(in_yard, "geoms", [in_yard])
+                for part in parts:
+                    if part.geom_type != "LineString":
+                        continue
+                    p_len = float(part.length)
+                    if p_len < (2.0 if seg.has_gate else min_length_m):
+                        continue
+                    p_coords = np.asarray(part.coords, dtype=np.float64)
+                    if not seg.has_gate and _is_zigzag_or_fragment(p_coords, min_length_m=min_length_m):
+                        continue
+                    kept.append(
+                        FenceSegment(
+                            osm_id=seg.osm_id,
+                            points=p_coords,
+                            style=seg.style,
+                            height_m=seg.height_m,
+                            has_gate=seg.has_gate,
+                            gate_center=seg.gate_center,
+                            gate_width_m=seg.gate_width_m,
+                            source=seg.source,
+                        )
+                    )
+            else:
+                kept.append(
+                    FenceSegment(
+                        osm_id=seg.osm_id,
+                        points=coords,
+                        style=seg.style,
+                        height_m=seg.height_m,
+                        has_gate=seg.has_gate,
+                        gate_center=seg.gate_center,
+                        gate_width_m=seg.gate_width_m,
+                        source=seg.source,
+                    )
+                )
+    return kept
 
 
 def extract_osm_barriers(
@@ -193,15 +445,64 @@ def extract_osm_barriers(
     *,
     clip_bounds: tuple[float, float, float, float] | None = None,
     roads: Sequence[Any] | None = None,
+    buildings: Sequence[BuildingFootprint] | None = None,
+    junction_polys: Sequence[Any] | None = None,
+    max_house_dist_m: float = 20.0,
 ) -> list[FenceSegment]:
-    """Extract explicit OSM ``barrier=fence|wall|hedge|gate`` ways clipped outside roads."""
-    keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=1.0)
+    """Extract explicit OSM ``barrier=fence|wall|hedge|gate`` ways tied to residential yards.
+
+    Filters out open-field/park barriers, retaining walls, zigzag fragments,
+    and segments intersecting paved carriageways or junctions.
+    """
+    keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=1.0, paved_extra_margin_m=1.5)
+    if junction_polys:
+        for jpoly in junction_polys:
+            try:
+                jp = Polygon(jpoly) if not isinstance(jpoly, Polygon) else jpoly
+                if not jp.is_valid:
+                    jp = jp.buffer(0)
+                if isinstance(jp, Polygon) and not jp.is_empty:
+                    keepout_geoms.append(jp.buffer(0.6))
+            except Exception:
+                continue
+
+    has_buildings_ctx = False
+    res_polys: list[Polygon] = []
+    all_bld_polys: list[Polygon] = []
+    if buildings is not None:
+        has_buildings_ctx = True
+        for b in buildings:
+            p = Polygon(b.ring, b.holes)
+            if not p.is_valid:
+                p = p.buffer(0)
+            if not isinstance(p, Polygon) or p.is_empty or p.area <= 0:
+                continue
+            all_bld_polys.append(p)
+            if (
+                b.klass in {"house", "yes"}
+                and not b.part
+                and b.levels <= 3.0
+                and 25.0 <= b.area_m2 <= 420.0
+                and (b.landuse_zone or "").lower() not in _NON_RESIDENTIAL_LANDUSE
+            ):
+                res_polys.append(p)
+    else:
+        has_buildings_ctx, res_polys, all_bld_polys = _collect_building_context_from_osm(
+            osm, projection, clip_bounds
+        )
+
+    for bp in all_bld_polys:
+        keepout_geoms.append(bp.buffer(0.25))
+
     keepout_tree = STRtree(keepout_geoms) if keepout_geoms else None
-    segments: list[FenceSegment] = []
+    raw_segments: list[FenceSegment] = []
 
     for way in osm.ways:
         barrier = (way.tags.get("barrier") or "").strip().lower()
-        if barrier not in {"fence", "wall", "hedge", "gate", "retaining_wall"}:
+        if barrier not in {"fence", "wall", "hedge", "gate"}:
+            continue
+        # When building context exists, skip barriers explicitly inside non-residential landuse
+        if has_buildings_ctx and not res_polys:
             continue
         coords = osm.way_coords(way)
         if len(coords) < 2:
@@ -222,8 +523,15 @@ def extract_osm_barriers(
         except Exception:
             height_m = default_h
 
-        for clipped in _clip_polyline_outside_keepout(LineString(pts), keepout_tree, keepout_geoms):
-            segments.append(
+        for clipped in _clip_polyline_outside_keepout(
+            LineString(pts),
+            keepout_tree,
+            keepout_geoms,
+            min_length_m=1.8 if barrier == "gate" else 3.0,
+        ):
+            if barrier != "gate" and _is_zigzag_or_fragment(clipped, min_length_m=3.0):
+                continue
+            raw_segments.append(
                 FenceSegment(
                     osm_id=way.id,
                     points=clipped,
@@ -238,7 +546,18 @@ def extract_osm_barriers(
                     source="osm:barrier",
                 )
             )
-    return segments
+
+    if not has_buildings_ctx:
+        return raw_segments
+    if not res_polys:
+        return []
+    return filter_valid_yard_fences(
+        raw_segments,
+        residential_polys=res_polys,
+        roads=None,
+        max_house_dist_m=max_house_dist_m,
+        min_length_m=3.0,
+    )
 
 
 def _oriented_plot_polygon(
@@ -347,16 +666,28 @@ def generate_private_sector_yards(
     *,
     roads: Sequence[Any] | None = None,
     explicit_barriers: Sequence[FenceSegment] | None = None,
+    junction_polys: Sequence[Any] | None = None,
     synthesize_outbuildings: bool = True,
 ) -> list[PrivateYard]:
     """Synthesize private-sector fences, gates, yard pads, and optional sheds/garages.
 
-    Guaranteed to never cross road/path carriageways or intersect existing buildings.
+    Guaranteed to tightly enclose valid residential houses, never cross paved
+    carriageways or junctions, and never emit disconnected/zigzag stubs.
     """
     if not buildings:
         return []
 
-    keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=1.2)
+    keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=1.2, paved_extra_margin_m=1.5)
+    if junction_polys:
+        for jpoly in junction_polys:
+            try:
+                jp = Polygon(jpoly) if not isinstance(jpoly, Polygon) else jpoly
+                if not jp.is_valid:
+                    jp = jp.buffer(0)
+                if isinstance(jp, Polygon) and not jp.is_empty:
+                    keepout_geoms.append(jp.buffer(0.6))
+            except Exception:
+                continue
     keepout_tree = STRtree(keepout_geoms) if keepout_geoms else None
 
     road_lines: list[LineString] = []
@@ -388,6 +719,8 @@ def generate_private_sector_yards(
         gram = grammars.get(fp.osm_id)
         if gram is None or not gram.has_private_yard or gram.fence_style is None:
             continue
+        if fp.klass not in {"house", "yes"} or fp.part or not (25.0 <= fp.area_m2 <= 380.0):
+            continue
 
         house_poly = bld_polys[b_idx]
         if house_poly.is_empty or house_poly.area <= 0:
@@ -402,18 +735,18 @@ def generate_private_sector_yards(
 
         # Find nearest road point to orient front gate and setback
         nearest_road_pt: tuple[float, float] | None = None
+        nearest_road_dist = float("inf")
         front_dir = (0.0, -1.0)
         if road_line_tree is not None:
             search_box = box(cx - 80.0, cy - 80.0, cx + 80.0, cy + 80.0)
             cand_indices = road_line_tree.query(search_box)
             if len(cand_indices) > 0:
                 pt_c = Point(cx, cy)
-                best_d = float("inf")
                 for ridx in cand_indices:
                     rl = road_lines[int(ridx)]
                     d = float(rl.distance(pt_c))
-                    if d < best_d:
-                        best_d = d
+                    if d < nearest_road_dist:
+                        nearest_road_dist = d
                         proj_pt = rl.interpolate(rl.project(pt_c))
                         nearest_road_pt = (float(proj_pt.x), float(proj_pt.y))
                 if nearest_road_pt is not None:
@@ -422,6 +755,9 @@ def generate_private_sector_yards(
                     dist = math.hypot(dx, dy)
                     if dist > 1e-3:
                         front_dir = (dx / dist, dy / dist)
+            # Isolated huts/barns > 65 m from any mapped road should not sprout synthetic fences
+            if nearest_road_pt is None or nearest_road_dist > 65.0:
+                continue
 
         plot_poly: Any = _oriented_plot_polygon(house_poly, front_dir=front_dir, oid=fp.osm_id)
 
@@ -472,11 +808,20 @@ def generate_private_sector_yards(
                 except Exception:
                     continue
 
-        # Re-select polygon piece containing house centroid
+        # Re-select polygon piece containing house centroid and simplify tiny road-clip notches
         if isinstance(plot_poly, MultiPolygon):
             pt_c = Point(cx, cy)
             containing = [g for g in plot_poly.geoms if g.contains(pt_c) or g.distance(pt_c) < 0.5]
-            plot_poly = max(containing, key=lambda g: g.area) if containing else max(plot_poly.geoms, key=lambda g: g.area)
+            if not containing:
+                continue
+            plot_poly = max(containing, key=lambda g: g.area)
+        if not isinstance(plot_poly, Polygon) or plot_poly.is_empty:
+            continue
+        if not plot_poly.contains(Point(cx, cy)) and plot_poly.distance(Point(cx, cy)) > 0.5:
+            continue
+        if plot_poly.area < house_poly.area + 18.0:
+            continue
+        plot_poly = plot_poly.simplify(0.20, preserve_topology=True)
         if not isinstance(plot_poly, Polygon) or plot_poly.is_empty or plot_poly.area < house_poly.area + 18.0:
             continue
 
@@ -769,5 +1114,6 @@ __all__ = [
     "emit_fence_segment_geometry",
     "emit_yard_pad_geometry",
     "extract_osm_barriers",
+    "filter_valid_yard_fences",
     "generate_private_sector_yards",
 ]

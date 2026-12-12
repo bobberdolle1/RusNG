@@ -219,7 +219,7 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
         geom_stem="t_bld_brick_industrial",
         tile_width_m=2.4,
         tile_height_m=2.0,
-        normal_strength=0.45,
+        normal_strength=0.55,
     ),
     BuildingMaterialSpec(
         key="bld_brick_residential",
@@ -238,7 +238,7 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
         texture_stem="t_bld_concrete_panel",
         tile_width_m=3.2,
         tile_height_m=2.8,
-        normal_strength=0.45,
+        normal_strength=0.55,
     ),
     BuildingMaterialSpec(
         key="bld_plaster_civic",
@@ -247,7 +247,7 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
         texture_stem="t_bld_plaster_civic",
         tile_width_m=4.0,
         tile_height_m=3.0,
-        normal_strength=0.32,
+        normal_strength=0.40,
     ),
     BuildingMaterialSpec(
         key="bld_wood_wall",
@@ -304,7 +304,7 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
         texture_stem="t_bld_plinth_stone",
         tile_width_m=3.0,
         tile_height_m=1.2,
-        normal_strength=0.50,
+        normal_strength=0.58,
     ),
     BuildingMaterialSpec(
         key="bld_courtyard_pad",
@@ -367,7 +367,7 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
         texture_stem="t_bld_roof_tar",
         tile_width_m=4.0,
         tile_height_m=4.0,
-        normal_strength=0.35,
+        normal_strength=0.45,
     ),
     # --- Master Atlases & Trim Sheets (3 materials) ---
     BuildingMaterialSpec(
@@ -377,7 +377,7 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
         texture_stem="t_bld_atlas_facade",
         tile_width_m=1.0,
         tile_height_m=1.0,
-        normal_strength=0.55,
+        normal_strength=0.62,
         metallic_factor=1.0,
         has_metallic=True,
         is_atlas=True,
@@ -389,7 +389,7 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
         texture_stem="t_bld_atlas_strips",
         tile_width_m=12.0,
         tile_height_m=3.0,
-        normal_strength=0.48,
+        normal_strength=0.58,
         metallic_factor=1.0,
         has_metallic=True,
         is_atlas=True,
@@ -880,22 +880,25 @@ def _synth_concrete_panel(size: int, seed_key: str) -> tuple[NDArray[np.uint8], 
     fx = xx - px
 
     seam = np.minimum(np.minimum(fy, 1.0 - fy), np.minimum(fx, 1.0 - fx))
-    seam_mask = np.clip(seam / 0.025, 0.0, 1.0)
+    seam_mask = np.clip(seam / 0.032, 0.0, 1.0)
 
-    panel_shift = rng.uniform(-6.0, 6.0, size=(2, 2)).astype(np.float32)[py % 2, px % 2]
+    # Subtle Soviet precast panel mosaic/spandrel band + alternating warm/cool panel shift
+    panel_shift = rng.uniform(-9.0, 9.0, size=(2, 2)).astype(np.float32)[py % 2, px % 2]
+    warm_shift = rng.uniform(-4.0, 5.0, size=(2, 2)).astype(np.float32)[py % 2, px % 2]
+    spandrel = (fy > 0.62).astype(np.float32) * 0.12
     coarse = _periodic_fbm(size, size, ((3, 3, 0.5), (8, 8, 0.35), (16, 16, 0.15)), rng)
     aggregate = _periodic_fbm(size, size, ((32, 32, 0.5), (80, 80, 0.5)), rng)
     rain = _periodic_fbm(size, size, ((2, 18, 0.6), (4, 36, 0.4)), rng)
     streak = np.clip(rain, 0.0, 1.0) * (1.0 - np.clip(fy * 1.4, 0.0, 1.0))
 
-    base = 148.0 + panel_shift + coarse * 9.0 + aggregate * 7.0 - streak * 16.0
-    # Darken recessed mastic joint
-    base = base * (0.58 + 0.42 * seam_mask)
-    albedo = np.stack((base + 1.5, base + 1.0, base - 2.0), axis=-1)
-    height = seam_mask * 0.75 + aggregate * 0.10 + coarse * 0.05
-    normal = _height_to_normal(height, strength=2.2)
-    rough = 0.85 + aggregate * 0.06 - (1.0 - seam_mask) * 0.18
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.45, 0.97) * 255.0)
+    base = 152.0 + panel_shift - spandrel * 110.0 + coarse * 10.0 + aggregate * 7.5 - streak * 16.0
+    # Darken recessed mastic joint clearly
+    base = base * (0.50 + 0.50 * seam_mask)
+    albedo = np.stack((base + 3.5 + warm_shift, base + 1.5 + warm_shift * 0.4, base - 3.5 - warm_shift), axis=-1)
+    height = seam_mask * 0.78 - spandrel * 0.15 + aggregate * 0.12 + coarse * 0.05
+    normal = _height_to_normal(height, strength=2.6)
+    rough = 0.84 + aggregate * 0.06 - (1.0 - seam_mask) * 0.20
+    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.42, 0.97) * 255.0)
 
 
 def _synth_plaster_civic(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
@@ -904,13 +907,14 @@ def _synth_plaster_civic(size: int, seed_key: str) -> tuple[NDArray[np.uint8], N
     trowel = _periodic_fbm(size, size, ((20, 20, 0.5), (48, 48, 0.5)), rng)
     damp = _periodic_fbm(size, size, ((2, 12, 0.6), (5, 24, 0.4)), rng)
 
-    base_r = 178.0 + coarse * 10.0 + trowel * 4.5 - np.clip(damp, 0.0, 1.0) * 14.0
-    base_g = 173.0 + coarse * 9.5 + trowel * 4.5 - np.clip(damp, 0.0, 1.0) * 13.0
-    base_b = 161.0 + coarse * 8.5 + trowel * 4.0 - np.clip(damp, 0.0, 1.0) * 12.0
+    # Warm Central Russian heritage cream-ochre plaster instead of stark flat white
+    base_r = 188.0 + coarse * 10.0 + trowel * 5.0 - np.clip(damp, 0.0, 1.0) * 14.0
+    base_g = 171.0 + coarse * 9.0 + trowel * 4.5 - np.clip(damp, 0.0, 1.0) * 13.0
+    base_b = 136.0 + coarse * 7.5 + trowel * 4.0 - np.clip(damp, 0.0, 1.0) * 11.0
     albedo = np.stack((base_r, base_g, base_b), axis=-1)
-    height = coarse * 0.18 + trowel * 0.12
-    normal = _height_to_normal(height, strength=1.4)
-    rough = 0.88 + trowel * 0.05
+    height = coarse * 0.20 + trowel * 0.14
+    normal = _height_to_normal(height, strength=1.6)
+    rough = 0.87 + trowel * 0.05
     return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.65, 0.98) * 255.0)
 
 
@@ -975,19 +979,24 @@ def _synth_wood_shed(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArr
 
 def _synth_plinth_stone(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
     rng = _seeded_rng(seed_key)
-    mask, relief, jitter = _brick_pattern(size, courses=4, bricks_per_row=5, seed_key=seed_key)
+    mask, relief, jitter = _brick_pattern(size, courses=6, bricks_per_row=6, seed_key=seed_key)
     grain = _periodic_fbm(size, size, ((16, 16, 0.5), (48, 48, 0.5)), rng)
-    damp_grad = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
-    damp = 0.78 + 0.22 * (1.0 - damp_grad)  # darker at ground contact (bottom row = size - 1)
+    yy_norm = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
+    # Subtle water-table cap ledge at top + ground splash darkening near base
+    cap_course = (yy_norm < 0.13).astype(np.float32)
+    cap_shadow = np.clip((yy_norm - 0.13) / 0.06, 0.0, 1.0)
+    cap_AO = 0.86 + 0.14 * cap_shadow
+    damp = 0.84 + 0.16 * (1.0 - np.clip((yy_norm - 0.62) / 0.38, 0.0, 1.0))
 
-    stone_val = (94.0 + jitter * 11.0 + grain * 10.0) * damp
-    mortar_val = (70.0 + grain * 6.0) * damp
+    stone_val = (122.0 + jitter * 9.0 + grain * 9.0) * damp * cap_AO
+    mortar_val = (94.0 + grain * 5.0) * damp * cap_AO
     val = stone_val * mask + mortar_val * (1.0 - mask)
-    albedo = np.stack((val + 2.0, val + 1.0, val - 2.0), axis=-1)
-    height = relief * 0.80 + grain * 0.18
+    val = val * (1.0 - cap_course) + (142.0 + grain * 6.0) * cap_course
+    albedo = np.stack((val + 4.0, val + 2.0, val - 3.0), axis=-1)
+    height = np.where(cap_course > 0.5, 0.96, relief * 0.78 + grain * 0.16)
     normal = _height_to_normal(height, strength=2.6)
-    rough = 0.88 + grain * 0.05
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.65, 0.98) * 255.0)
+    rough = 0.86 + grain * 0.05
+    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.62, 0.98) * 255.0)
 
 
 def _synth_courtyard_pad(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
@@ -1082,16 +1091,18 @@ def _synth_roof_tar(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArra
     rng = _seeded_rng(seed_key)
     xx = np.linspace(0.0, 4.0, size, endpoint=False, dtype=np.float32)[None, :]
     fx = xx - np.floor(xx)
-    roll_seam = np.clip(fx / 0.03, 0.0, 1.0)
+    roll_seam = np.clip(fx / 0.035, 0.0, 1.0)
+    seam_ridge = np.exp(-((fx - 0.025) / 0.015) ** 2) * 0.35
     coarse = _periodic_fbm(size, size, ((3, 3, 0.5), (9, 9, 0.35), (20, 20, 0.15)), rng)
     grit = _periodic_fbm(size, size, ((48, 48, 0.55), (110, 110, 0.45)), rng)
 
-    val = (58.0 + coarse * 8.0 + grit * 7.0) * (0.80 + 0.20 * roll_seam)
-    albedo = np.stack((val, val + 1.0, val + 3.0), axis=-1)
-    height = roll_seam * 0.25 + grit * 0.16 + coarse * 0.08
-    normal = _height_to_normal(height, strength=1.8)
-    rough = 0.82 + grit * 0.06 - coarse * 0.06
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.55, 0.96) * 255.0)
+    # Built-up tar felt + gravel ballast texture + subtle weathered tonal depth
+    val = (66.0 + coarse * 11.0 + grit * 9.0) * (0.76 + 0.24 * roll_seam) - seam_ridge * 18.0
+    albedo = np.stack((val + 2.0, val + 2.0, val + 3.0), axis=-1)
+    height = roll_seam * 0.25 + seam_ridge * 0.40 + grit * 0.22 + coarse * 0.10
+    normal = _height_to_normal(height, strength=2.2)
+    rough = 0.80 + grit * 0.07 - coarse * 0.07 - seam_ridge * 0.18
+    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.50, 0.96) * 255.0)
 
 
 # ---------------------------------------------------------------------------
@@ -1193,9 +1204,19 @@ def _render_window_tile(
     pad_bot = int(size * (0.08 if storefront else 0.12))
     ox0, oy0, ox1, oy1 = pad_x, pad_top, size - pad_x, size - pad_bot
 
-    # Darkened recessed masonry/wood reveal
-    _fill_rect(albedo, ox0, oy0, ox1, oy1, (frame_rgb[0] * 0.55, frame_rgb[1] * 0.55, frame_rgb[2] * 0.55))
-    _fill_rect(height, ox0, oy0, ox1, oy1, 0.35)
+    # Recessed masonry reveal & upper lintel AO shadow for authentic facade depth
+    lintel_h = max(3, int(size * 0.045))
+    _fill_rect(
+        albedo,
+        max(0, ox0 - 2),
+        max(0, oy0 - lintel_h),
+        min(size, ox1 + 2),
+        oy0,
+        (surround_rgb[0] * 0.72, surround_rgb[1] * 0.72, surround_rgb[2] * 0.72),
+    )
+    _fill_rect(height, max(0, ox0 - 2), max(0, oy0 - lintel_h), min(size, ox1 + 2), oy0, 0.95)
+    _fill_rect(albedo, ox0, oy0, ox1, oy1, (frame_rgb[0] * 0.48, frame_rgb[1] * 0.48, frame_rgb[2] * 0.48))
+    _fill_rect(height, ox0, oy0, ox1, oy1, 0.30)
 
     fw = max(4, int(size * 0.05))
     ix0, iy0, ix1, iy1 = ox0 + fw, oy0 + fw, ox1 - fw, oy1 - fw
@@ -1602,13 +1623,13 @@ def _synthesize_strips_atlas(
     bay_w = atlas_size // 4
 
     # Prepare wall tile substrates sized to inner_bh (1 storey) and tiled horizontally
-    brick_kh_a, brick_kh_n, brick_kh_r = _synth_brick(inner_bh, seed_key="strip_kh", brick_rgb=(176.0, 166.0, 148.0), mortar_rgb=(126.0, 124.0, 118.0), variation=(11.0, 10.0, 9.0), soot_strength=0.10)
-    brick_in_a, _, brick_in_r = _synth_brick(inner_bh, seed_key="strip_in", brick_rgb=(128.0, 78.0, 66.0), mortar_rgb=(144.0, 138.0, 128.0), variation=(13.0, 8.0, 7.0), soot_strength=0.22)
-    brick_co_a, _, brick_co_r = _synth_brick(inner_bh, seed_key="strip_co", brick_rgb=(136.0, 90.0, 74.0), mortar_rgb=(150.0, 144.0, 134.0), variation=(11.0, 8.0, 6.0), soot_strength=0.10)
+    brick_kh_a, brick_kh_n, brick_kh_r = _synth_brick(inner_bh, seed_key="strip_kh", brick_rgb=(164.0, 126.0, 102.0), mortar_rgb=(172.0, 164.0, 148.0), variation=(12.0, 10.0, 8.0), soot_strength=0.12)
+    brick_in_a, _, brick_in_r = _synth_brick(inner_bh, seed_key="strip_in", brick_rgb=(132.0, 82.0, 68.0), mortar_rgb=(148.0, 140.0, 130.0), variation=(13.0, 8.0, 7.0), soot_strength=0.22)
+    brick_co_a, _, brick_co_r = _synth_brick(inner_bh, seed_key="strip_co", brick_rgb=(142.0, 92.0, 72.0), mortar_rgb=(156.0, 148.0, 136.0), variation=(12.0, 8.0, 6.0), soot_strength=0.10)
     panel_a, _, panel_r = _synth_concrete_panel(inner_bh, "strip_panel")
     plaster_a, _, plaster_r = _synth_plaster_civic(inner_bh, "strip_plaster")
-    wood_nat_a, _, wood_nat_r = _synth_wood_clapboard(inner_bh, seed_key="strip_wood_nat", base_rgb=(136.0, 110.0, 84.0), planks=10, paint_wear=0.05)
-    wood_sage_a, _, wood_sage_r = _synth_wood_clapboard(inner_bh, seed_key="strip_wood_sage", base_rgb=(106.0, 122.0, 100.0), planks=10, paint_wear=0.20)
+    wood_nat_a, _, wood_nat_r = _synth_wood_clapboard(inner_bh, seed_key="strip_wood_nat", base_rgb=(138.0, 110.0, 82.0), planks=10, paint_wear=0.05)
+    wood_sage_a, _, wood_sage_r = _synth_wood_clapboard(inner_bh, seed_key="strip_wood_sage", base_rgb=(104.0, 122.0, 98.0), planks=10, paint_wear=0.20)
 
     def _tile_h(tile: NDArray[np.uint8]) -> NDArray[np.uint8]:
         reps = math.ceil(atlas_size / tile.shape[1])
@@ -1632,6 +1653,40 @@ def _synthesize_strips_atlas(
         band_h_arr = np.full((inner_bh, atlas_size), 0.78, dtype=np.float32)
         band_m = np.zeros((inner_bh, atlas_size), dtype=np.float32)
 
+        # Architectural storey depth: belt courses, panel seams, and civic pilasters
+        if sname == "strip_khrushchevka_brick":
+            # Pale silicate belt course under sills & upper lintel header
+            b0, b1 = int(inner_bh * 0.76), int(inner_bh * 0.88)
+            band_a[b0:b1, :, 0] = np.clip(band_a[b0:b1, :, 0].astype(np.float32) * 0.65 + 68.0, 0, 255).astype(np.uint8)
+            band_a[b0:b1, :, 1] = np.clip(band_a[b0:b1, :, 1].astype(np.float32) * 0.65 + 64.0, 0, 255).astype(np.uint8)
+            band_a[b0:b1, :, 2] = np.clip(band_a[b0:b1, :, 2].astype(np.float32) * 0.65 + 56.0, 0, 255).astype(np.uint8)
+            band_h_arr[b0:b1, :] = 0.88
+        elif sname == "strip_brezhnevka_panel":
+            # Top floor slab cornice seam + subtle sage-taupe spandrel band under windows
+            sp0, sp1 = int(inner_bh * 0.76), inner_bh
+            band_a[sp0:sp1, :, 0] = np.clip(band_a[sp0:sp1, :, 0].astype(np.float32) * 0.86, 0, 255).astype(np.uint8)
+            band_a[sp0:sp1, :, 1] = np.clip(band_a[sp0:sp1, :, 1].astype(np.float32) * 0.88, 0, 255).astype(np.uint8)
+            band_a[sp0:sp1, :, 2] = np.clip(band_a[sp0:sp1, :, 2].astype(np.float32) * 0.85, 0, 255).astype(np.uint8)
+            band_a[: max(2, inner_bh // 24), :] = (92, 92, 90)
+            band_h_arr[: max(2, inner_bh // 24), :] = 0.35
+        elif sname == "strip_civic_plaster":
+            # Lighter cream cornice trim & bay pilasters for Russian civic/historic facades
+            c_h = max(3, int(inner_bh * 0.08))
+            band_a[:c_h, :] = (204, 196, 176)
+            band_h_arr[:c_h, :] = 0.94
+            pil_w = max(4, bay_w // 10)
+            for bay in range(4):
+                px0 = bay * bay_w
+                band_a[:, px0 : px0 + pil_w] = (198, 188, 166)
+                band_h_arr[:, px0 : px0 + pil_w] = 0.90
+        elif sname == "strip_commercial_shop":
+            # Grounded stone/granite pier pilasters between retail storefronts
+            pil_w = max(5, bay_w // 8)
+            for bay in range(4):
+                px0 = bay * bay_w
+                band_a[:, px0 : px0 + pil_w] = (104, 100, 94)
+                band_h_arr[:, px0 : px0 + pil_w] = 0.92
+
         win_w = int(bay_w * (0.72 if win_kind == "storefront" else 0.42))
         win_h = int(inner_bh * (0.78 if win_kind in {"storefront", "industrial"} else 0.56))
         win_sz = min(win_w, win_h)
@@ -1643,15 +1698,15 @@ def _synthesize_strips_atlas(
             if win_kind == "apt_pvc":
                 wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(210.0, 208.0, 204.0), surround_rgb=(150.0, 150.0, 146.0), sill_rgb=(162.0, 165.0, 168.0), panes_x=2, curtain_style=c_style)
             elif win_kind == "apt_wood":
-                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(194.0, 188.0, 174.0), surround_rgb=(168.0, 160.0, 144.0), sill_rgb=(150.0, 152.0, 154.0), panes_x=3, has_transom=True, curtain_style=c_style)
+                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(194.0, 188.0, 174.0), surround_rgb=(168.0, 156.0, 138.0), sill_rgb=(150.0, 152.0, 154.0), panes_x=3, has_transom=True, curtain_style=c_style)
             elif win_kind == "industrial":
                 wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(64.0, 66.0, 68.0), surround_rgb=(122.0, 62.0, 48.0), sill_rgb=(110.0, 108.0, 104.0), panes_x=3, arched=True, curtain_style="none")
             elif win_kind == "storefront":
-                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(58.0, 62.0, 66.0), surround_rgb=(168.0, 164.0, 156.0), sill_rgb=(110.0, 110.0, 108.0), panes_x=3, curtain_style="blinds", storefront=True)
+                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(58.0, 62.0, 66.0), surround_rgb=(168.0, 158.0, 142.0), sill_rgb=(110.0, 110.0, 108.0), panes_x=3, curtain_style="blinds", storefront=True)
             elif win_kind == "nalichnik_white":
-                wa, wh, wr, wm = _render_nalichnik_tile(win_sz, seed_key=f"{sname}_{bay}", casing_rgb=(204.0, 200.0, 192.0), accent_rgb=(184.0, 180.0, 170.0), surround_rgb=(136.0, 110.0, 84.0))
+                wa, wh, wr, wm = _render_nalichnik_tile(win_sz, seed_key=f"{sname}_{bay}", casing_rgb=(204.0, 200.0, 192.0), accent_rgb=(184.0, 180.0, 170.0), surround_rgb=(138.0, 110.0, 82.0))
             else:  # nalichnik_blue
-                wa, wh, wr, wm = _render_nalichnik_tile(win_sz, seed_key=f"{sname}_{bay}", casing_rgb=(112.0, 144.0, 162.0), accent_rgb=(204.0, 202.0, 196.0), surround_rgb=(106.0, 122.0, 100.0))
+                wa, wh, wr, wm = _render_nalichnik_tile(win_sz, seed_key=f"{sname}_{bay}", casing_rgb=(112.0, 144.0, 162.0), accent_rgb=(204.0, 202.0, 196.0), surround_rgb=(104.0, 122.0, 98.0))
 
             band_a[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = wa
             band_h_arr[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = wh
@@ -1873,9 +1928,9 @@ def write_building_textures(
     # Tileable surface specs
     surface_specs: dict[str, tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8] | None]] = {}
     if "bld_brick_industrial" in selected_set:
-        surface_specs["bld_brick_industrial"] = (*_synth_brick(tex_size, seed_key="bld_brick_industrial", brick_rgb=(128.0, 78.0, 66.0), mortar_rgb=(146.0, 138.0, 128.0), variation=(13.0, 8.0, 7.0), soot_strength=0.22), None)
+        surface_specs["bld_brick_industrial"] = (*_synth_brick(tex_size, seed_key="bld_brick_industrial", brick_rgb=(132.0, 82.0, 68.0), mortar_rgb=(148.0, 140.0, 130.0), variation=(13.0, 8.0, 7.0), soot_strength=0.22), None)
     if "bld_brick_khrushchevka" in selected_set:
-        surface_specs["bld_brick_khrushchevka"] = (*_synth_brick(tex_size, seed_key="bld_brick_khrushchevka", brick_rgb=(176.0, 165.0, 148.0), mortar_rgb=(126.0, 124.0, 118.0), variation=(11.0, 10.0, 9.0), soot_strength=0.10), None)
+        surface_specs["bld_brick_khrushchevka"] = (*_synth_brick(tex_size, seed_key="bld_brick_khrushchevka", brick_rgb=(164.0, 126.0, 102.0), mortar_rgb=(172.0, 164.0, 148.0), variation=(12.0, 10.0, 8.0), soot_strength=0.12), None)
     if "bld_brick_residential" in selected_set:
         surface_specs["bld_brick_residential"] = (*_synth_brick(tex_size, seed_key="bld_brick_residential", brick_rgb=(136.0, 90.0, 74.0), mortar_rgb=(150.0, 144.0, 134.0), variation=(11.0, 8.0, 6.0), soot_strength=0.10), None)
     if "bld_concrete_panel" in selected_set:

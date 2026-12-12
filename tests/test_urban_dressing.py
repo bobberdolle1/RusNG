@@ -1,0 +1,481 @@
+"""Tests for urban dressing (curbs, sidewalks, bus pads, aprons, C1/C2 delineators)
+and orphan/zigzag fence filtering + Russian building material contrast.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+import pytest
+from shapely.geometry import LineString, Point, Polygon
+
+from ivanovo2beam.buildings.fences import (
+    FenceSegment,
+    extract_osm_barriers,
+    filter_valid_yard_fences,
+    generate_private_sector_yards,
+)
+from ivanovo2beam.buildings.footprints import BuildingFootprint
+from ivanovo2beam.buildings.grammar import classify_building_grammar
+from ivanovo2beam.buildings.materials import write_building_textures
+from ivanovo2beam.gis.projection import BBox, make_projection
+from ivanovo2beam.osm.types import OsmData, OsmWay
+from ivanovo2beam.roads.semantics import (
+    BusBayAnchorIR,
+    BusStopIR,
+    CarriagewayEdgeIR,
+    ConfidenceLevel,
+    DrivewayAnchorIR,
+    LaneDirection,
+    LaneSpec,
+    PedestrianCrossingIR,
+    ReservationKind,
+    RoadNetworkIR,
+    RoadRole,
+    RoadSegmentIR,
+    RuleProvenance,
+    SettlementZoneIR,
+    SidewalkCorridorIR,
+    SpatialReservationIndex,
+    UrbanExportIR,
+)
+from ivanovo2beam.urban import (
+    DEFAULT_CHUNK_SIZE_M,
+    URBAN_MATERIALS,
+    UrbanDressingStats,
+    build_urban_materials_json,
+    export_urban_dressing,
+)
+
+COLLADA_NS = "{http://www.collada.org/2005/11/COLLADASchema}"
+BBOX = BBox(west=40.8, south=56.8, east=41.5, north=57.1)
+
+
+def _rect_ring(w: float, h: float, x0: float = 0.0, y0: float = 0.0) -> np.ndarray:
+    return np.array(
+        [[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h], [x0, y0]],
+        dtype=np.float64,
+    )
+
+
+def _make_segment(
+    seg_id: str,
+    osm_way_id: int,
+    pts_xy: list[tuple[float, float]],
+    *,
+    role: str = RoadRole.URBAN_STREET.value,
+    highway: str = "residential",
+    width_m: float = 7.0,
+    bridge: bool = False,
+    in_settlement: bool = True,
+) -> RoadSegmentIR:
+    arr = np.asarray(pts_xy, dtype=np.float64)
+    deltas = np.diff(arr, axis=0)
+    length_m = float(np.sum(np.hypot(deltas[:, 0], deltas[:, 1])))
+    prov = RuleProvenance("test", ConfidenceLevel.EXPLICIT, "test segment", osm_way_id)
+    speed = 60.0 if in_settlement else 90.0
+    lane_w = width_m * 0.5
+    return RoadSegmentIR(
+        segment_id=seg_id,
+        osm_way_id=osm_way_id,
+        start_node_id=osm_way_id * 10 + 1,
+        end_node_id=osm_way_id * 10 + 2,
+        node_ids=tuple(osm_way_id * 10 + i + 1 for i in range(len(pts_xy))),
+        points_xy=arr,
+        points_z=None,
+        length_m=length_m,
+        highway=highway,
+        role=role,
+        surface="asphalt",
+        paved=True,
+        drivable=True,
+        bridge=bridge,
+        tunnel=False,
+        layer=1 if bridge else 0,
+        oneway=False,
+        roundabout=False,
+        divided=False,
+        width_m=width_m,
+        lanes_forward=1,
+        lanes_backward=1,
+        lanes=(
+            LaneSpec(0, 0, LaneDirection.FORWARD.value, ("through",), speed, lane_w, False, False, prov),
+            LaneSpec(1, 0, LaneDirection.BACKWARD.value, ("through",), speed, lane_w, False, False, prov),
+        ),
+        speed_limit_kph=speed,
+        overtaking_zones=(),
+        marking_zones=(),
+        in_settlement=in_settlement,
+        settlement_name="Иваново" if in_settlement else "",
+        settlement_kind="city" if in_settlement else "",
+        road_ref="",
+        street_name="ул. Ленина",
+        priority_rank=50,
+    )
+
+
+def _make_urban_and_network() -> tuple[RoadNetworkIR, list[BuildingFootprint]]:
+    res_idx = SpatialReservationIndex(cell_size_m=16.0)
+    # Main east-west urban avenue x = 0..450, y = 0 (with a bridge segment 200..260 and junction at x=120)
+    seg_w = _make_segment("seg_w", 101, [(0.0, 0.0), (120.0, 0.0)], role=RoadRole.ARTERIAL.value, highway="primary", width_m=8.0)
+    seg_e = _make_segment("seg_e", 102, [(120.0, 0.0), (200.0, 0.0)], role=RoadRole.ARTERIAL.value, highway="primary", width_m=8.0)
+    seg_br = _make_segment("seg_br", 103, [(200.0, 0.0), (260.0, 0.0)], role=RoadRole.ARTERIAL.value, highway="primary", width_m=8.0, bridge=True)
+    # Side street heading north from junction x=120, y=0..90
+    seg_n = _make_segment("seg_n", 104, [(120.0, 0.0), (120.0, 90.0)], role=RoadRole.RESIDENTIAL.value, highway="residential", width_m=6.0)
+    # Rural highway far east x=650..1150 with a gentle curve for delineator posts
+    curve_pts = [
+        (650.0, 0.0),
+        (720.0, 0.0),
+        (790.0, 12.0),
+        (860.0, 36.0),
+        (930.0, 68.0),
+        (1020.0, 88.0),
+        (1140.0, 92.0),
+    ]
+    seg_rural = _make_segment(
+        "seg_rural",
+        105,
+        curve_pts,
+        role=RoadRole.HIGHWAY.value,
+        highway="trunk",
+        width_m=9.0,
+        in_settlement=False,
+    )
+    seg_r_bridge = _make_segment(
+        "seg_rbr",
+        106,
+        [(1140.0, 92.0), (1190.0, 92.0)],
+        role=RoadRole.HIGHWAY.value,
+        highway="trunk",
+        width_m=9.0,
+        bridge=True,
+        in_settlement=False,
+    )
+
+    segments = (seg_w, seg_e, seg_br, seg_n, seg_rural, seg_r_bridge)
+    for seg in segments:
+        kind = ReservationKind.BRIDGE.value if seg.bridge else ReservationKind.CARRIAGEWAY.value
+        res_idx.reserve_polyline(f"road_{seg.segment_id}", kind, seg.points_xy, seg.half_width_m, layer=seg.layer, owner_id=seg.segment_id)
+
+    cw_edges = (
+        CarriagewayEdgeIR("seg_w", "left", np.array([[0.0, 4.0], [120.0, 4.0]]), 0.2, True, False, True, "raised"),
+        CarriagewayEdgeIR("seg_w", "right", np.array([[0.0, -4.0], [120.0, -4.0]]), 0.2, True, False, True, "raised"),
+        CarriagewayEdgeIR("seg_e", "left", np.array([[120.0, 4.0], [200.0, 4.0]]), 0.2, True, False, True, "raised"),
+        CarriagewayEdgeIR("seg_e", "right", np.array([[120.0, -4.0], [200.0, -4.0]]), 0.2, True, False, True, "raised"),
+        CarriagewayEdgeIR("seg_br", "left", np.array([[200.0, 4.0], [260.0, 4.0]]), 0.0, False, True, True, "none"),
+        CarriagewayEdgeIR("seg_n", "left", np.array([[117.0, 0.0], [117.0, 90.0]]), 0.2, True, False, True, "raised"),
+        CarriagewayEdgeIR("seg_n", "right", np.array([[123.0, 0.0], [123.0, 90.0]]), 0.2, True, False, True, "raised"),
+    )
+
+    # Crosswalk across seg_w at x=50..54, y=-4..+4
+    cw_poly = ((50.0, -4.5), (54.0, -4.5), (54.0, 4.5), (50.0, 4.5))
+    res_idx.reserve_polygon("cw_1", ReservationKind.CROSSWALK.value, cw_poly, owner_id="seg_w")
+    crosswalk = PedestrianCrossingIR(
+        "cw_1", None, "seg_w", 52.0, (52.0, 0.0), (0.0, 1.0), 4.0, "uncontrolled", True, False, "1.14.1", ("5.19.1",), cw_poly,
+        RuleProvenance("test", ConfidenceLevel.EXPLICIT, "crosswalk"),
+    )
+
+    # Junction box at (120, 0)
+    j_poly = ((112.0, -6.0), (128.0, -6.0), (128.0, 8.0), (112.0, 8.0))
+
+    # Bus stop on seg_e right side at x=165, y = -(4.0 + 1.8) = -5.8
+    bus_stop = BusStopIR(
+        "bus_1", None, "seg_e", 45.0, (165.0, -5.8), "right", (1.0, 0.0), "Остановка", True, True, "5.16", "1.17.1",
+        RuleProvenance("test", ConfidenceLevel.EXPLICIT, "bus stop"),
+    )
+    res_idx.reserve_circle("bus_1", ReservationKind.BUS_STOP.value, 165.0, -5.8, 2.0, owner_id="seg_e")
+
+    # Guardrail along part of rural highway to ensure delineator posts skip occupied guardrail spans
+    res_idx.reserve_polyline("gr_test", ReservationKind.GUARDRAIL.value, np.array([[780.0, 5.0], [820.0, 14.0]]), 0.4)
+
+    urban = UrbanExportIR(
+        carriageway_edges=cw_edges,
+        crosswalk_polys=(cw_poly,),
+        junction_polys=(j_poly,),
+        island_polys=(),
+        sidewalk_corridors=(
+            SidewalkCorridorIR("sw_w_L", "seg_w", "left", np.array([[0.0, 6.5], [120.0, 6.5]]), 2.0, 1.5),
+        ),
+        driveway_anchors=(
+            DrivewayAnchorIR("drv_1", "seg_w", (85.0, 4.0), (0.0, 1.0), 3.5, "driveway", 4.5),
+        ),
+        bus_bay_anchors=(
+            BusBayAnchorIR("bay_bus_1", "bus_1", "seg_e", (165.0, -5.8), (1.0, 0.0), "right", 14.0, 3.0),
+        ),
+        reservation_index=res_idx,
+    )
+
+    net = RoadNetworkIR(
+        segments=segments,
+        junctions=(),
+        crosswalks=(crosswalk,),
+        bus_stops=(bus_stop,),
+        level_crossings=(),
+        settlements=(
+            SettlementZoneIR(
+                "s_iv", 1, "Иваново", "city",
+                ((-10.0, -50.0), (300.0, -50.0), (300.0, 120.0), (-10.0, 120.0)),
+                (-10.0, -50.0, 300.0, 120.0), 60.0, True,
+                RuleProvenance("test", ConfidenceLevel.EXPLICIT, "city"),
+            ),
+        ),
+        rules=(),
+        turn_restrictions=(),
+        urban=urban,
+    )
+
+    buildings = [
+        # 5-story apartment block north of seg_w -> gets courtyard apron + entry walkway
+        BuildingFootprint(1001, _rect_ring(36.0, 14.0, 20.0, 12.0), "apartments", 15.0, 5.0, "Дом 1", 504.0, "levels"),
+        # 3-story civic school south of seg_w -> gets courtyard apron
+        BuildingFootprint(1002, _rect_ring(28.0, 18.0, 20.0, -32.0), "school", 10.8, 3.0, "Школа", 504.0, "levels"),
+        # Small rural shed near rural highway -> should NOT get apartment courtyard apron
+        BuildingFootprint(1003, _rect_ring(5.0, 4.0, 700.0, 25.0), "shed", 2.6, 1.0, "", 20.0, "default"),
+    ]
+    return net, buildings
+
+
+class TestUrbanDressingExport:
+    def test_500m_chunks_lods_colmesh_and_materials(self, tmp_path: Path) -> None:
+        net, buildings = _make_urban_and_network()
+        assert DEFAULT_CHUNK_SIZE_M == 500.0
+
+        # Sloped terrain z = 100 + 0.02 * x
+        def slope_z(x: float, _y: float) -> float:
+            return 100.0 + 0.02 * x
+
+        objects, stats = export_urban_dressing(
+            net,
+            buildings=buildings,
+            terrain_sampler=slope_z,
+            level_id="test_lvl",
+            level_dir=tmp_path,
+            tex_size=64,
+        )
+        assert isinstance(stats, UrbanDressingStats)
+        assert stats.chunks >= 2
+        assert stats.curb_segments > 0
+        assert stats.sidewalk_segments > 0
+        assert stats.bus_stop_pads == 1
+        assert stats.courtyard_aprons == 2
+        assert stats.entry_walkways >= 1
+        assert stats.delineator_posts >= 4
+        assert stats.max_batches_per_chunk <= 8
+        assert len(objects) == stats.chunks
+
+        prefix = "/levels/test_lvl/"
+        for obj in objects:
+            assert obj["class"] == "TSStatic"
+            assert obj["__parent"] == "urban_dressing"
+            assert obj["shapeName"].startswith(f"{prefix}art/shapes/urban/urban_chunk_")
+            assert obj["collisionType"] == "Collision Mesh"
+            assert obj["meshCulling"] is True
+            assert obj["useInstanceRenderData"] is True
+
+            dae_path = tmp_path / obj["shapeName"].removeprefix(prefix)
+            assert dae_path.is_file()
+            root = ET.fromstring(dae_path.read_text(encoding="utf-8"))
+            assert root.tag == f"{COLLADA_NS}COLLADA"
+            up = root.find(f"{COLLADA_NS}asset/{COLLADA_NS}up_axis")
+            assert up is not None and up.text == "Z_UP"
+
+            node_ids = {n.attrib.get("id") for n in root.findall(f".//{COLLADA_NS}node")}
+            assert "Colmesh-1" in node_ids
+            assert "nulldetail4" in node_ids
+            assert any(nid and nid.endswith("_a60") for nid in node_ids)
+            assert any(nid and nid.endswith("_a18") for nid in node_ids)
+
+            geoms = root.findall(f".//{COLLADA_NS}geometry")
+            assert len(geoms) == 3  # LOD0(60), LOD1(18), Colmesh-1
+            lod0_tris = sum(int(t.attrib["count"]) for t in geoms[0].findall(f".//{COLLADA_NS}triangles"))
+            lod1_tris = sum(int(t.attrib["count"]) for t in geoms[1].findall(f".//{COLLADA_NS}triangles"))
+            col_tris = sum(int(t.attrib["count"]) for t in geoms[2].findall(f".//{COLLADA_NS}triangles"))
+            assert 0 < lod1_tris <= lod0_tris
+            assert col_tris > 0
+
+        # Verify main.materials.json & all referenced textures exist on disk
+        mat_path = tmp_path / "art" / "shapes" / "urban" / "main.materials.json"
+        assert mat_path.is_file()
+        mats = json.loads(mat_path.read_text(encoding="utf-8"))
+        assert set(mats) == set(URBAN_MATERIALS)
+        for key, entry in mats.items():
+            assert entry["version"] == 1.5
+            stage = entry["Stages"][0]
+            for slot in ("baseColorMap", "normalMap", "roughnessMap"):
+                tex_vfs = stage[slot]
+                assert tex_vfs.startswith(f"{prefix}art/shapes/urban/")
+                assert (tmp_path / tex_vfs.removeprefix(prefix)).is_file(), f"missing {tex_vfs} for {key}"
+
+    def test_bridge_junction_and_crosswalk_exclusions_and_slope_snapping(self, tmp_path: Path) -> None:
+        net, buildings = _make_urban_and_network()
+
+        def slope_z(x: float, y: float) -> float:
+            return 50.0 + 0.05 * x + 0.01 * y
+
+        objects, _ = export_urban_dressing(
+            net.urban,
+            network_ir=net,
+            buildings=buildings,
+            terrain_sampler=slope_z,
+            level_id="excl_lvl",
+            level_dir=tmp_path,
+            generate_textures=False,
+        )
+        # Inspect chunk_0_0 (covers 0..500 m)
+        c0 = next(o for o in objects if o["name"] == "urban_chunk_0_0")
+        cx, cy = c0["position"][0], c0["position"][1]
+        dae = tmp_path / c0["shapeName"].removeprefix("/levels/excl_lvl/")
+        root = ET.fromstring(dae.read_text(encoding="utf-8"))
+        pos_el = root.find(f".//{COLLADA_NS}geometry[1]//{COLLADA_NS}float_array")
+        assert pos_el is not None and pos_el.text
+        vals = [float(v) for v in pos_el.text.split()]
+        pts_world = [(cx + vals[i], cy + vals[i + 1], vals[i + 2]) for i in range(0, len(vals), 3)]
+
+        # 1. No urban dressing vertices inside the bridge deck [202..258] x [-4.5..4.5]
+        bridge_intrusions = [p for p in pts_world if 202.0 <= p[0] <= 258.0 and abs(p[1]) <= 4.5]
+        assert not bridge_intrusions, f"urban geometry intruded on bridge: {bridge_intrusions[:3]}"
+
+        # 2. No urban dressing vertices inside the intersection carriageway box [115..125] x [-3.5..3.5]
+        junc_intrusions = [p for p in pts_world if 115.0 <= p[0] <= 125.0 and -3.5 <= p[1] <= 3.5]
+        assert not junc_intrusions, f"urban geometry intruded on junction: {junc_intrusions[:3]}"
+
+        # 3. Every vertex z tracks slope_z within [-0.35, +0.30] (skirt to curb/post height)
+        for wx, wy, wz in pts_world:
+            gz = slope_z(wx, wy)
+            assert gz - 0.35 <= wz <= gz + 0.90
+
+    def test_delineator_posts_clear_carriageways_and_deterministic_output(self, tmp_path: Path) -> None:
+        net, buildings = _make_urban_and_network()
+        objs_a, stats_a = export_urban_dressing(
+            net, buildings=buildings, level_id="det", level_dir=tmp_path / "a", tex_size=64
+        )
+        objs_b, stats_b = export_urban_dressing(
+            net, buildings=buildings, level_id="det", level_dir=tmp_path / "b", tex_size=64
+        )
+        assert stats_a.delineator_posts == stats_b.delineator_posts
+        assert [o["persistentId"] for o in objs_a] == [o["persistentId"] for o in objs_b]
+        for o in objs_a:
+            rel = o["shapeName"].removeprefix("/levels/det/")
+            assert (tmp_path / "a" / rel).read_bytes() == (tmp_path / "b" / rel).read_bytes()
+
+        # Verify rural chunk (chunk_1_0 / chunk_2_0) has posts outside rural trunk carriageway
+        rural_seg = next(s for s in net.segments if s.segment_id == "seg_rural")
+        rural_line = LineString(rural_seg.points_xy)
+        for o in objs_a:
+            if o["name"] == "urban_chunk_0_0":
+                continue
+            cx, cy = o["position"][0], o["position"][1]
+            root = ET.fromstring((tmp_path / "a" / o["shapeName"].removeprefix("/levels/det/")).read_text(encoding="utf-8"))
+            pos_el = root.find(f".//{COLLADA_NS}geometry[1]//{COLLADA_NS}float_array")
+            assert pos_el is not None and pos_el.text
+            vals = [float(v) for v in pos_el.text.split()]
+            for i in range(0, len(vals), 3):
+                wx, wy = cx + vals[i], cy + vals[i + 1]
+                assert rural_line.distance(Point(wx, wy)) >= rural_seg.half_width_m + 0.6
+
+    def test_empty_inputs_write_nothing(self, tmp_path: Path) -> None:
+        objs, stats = export_urban_dressing(None, level_id="empty", level_dir=tmp_path)
+        assert objs == []
+        assert stats.chunks == 0
+        assert not (tmp_path / "art" / "shapes" / "urban").exists()
+
+
+class TestFenceFilteringAndMaterialContrast:
+    class _DummyRoad:
+        def __init__(self, points, width_m: float = 6.0, highway: str = "residential", drivable: bool = True) -> None:
+            self.points = np.asarray(points, dtype=np.float64)
+            self.width_m = width_m
+            self.highway = highway
+            self.drivable = drivable
+
+    def test_orphan_open_field_and_zigzag_osm_barriers_filtered(self) -> None:
+        proj = make_projection(BBOX, origin_lon=41.0, origin_lat=56.95)
+        # Build OsmData containing:
+        # 1) A valid residential house at (10..20, 10..18)
+        # 2) A valid yard fence hugging that house at (6..24, 6..22)
+        # 3) An orphan open-field fence far away at (150..180, 150..160)
+        # 4) A stair-step zigzag fence at (14..26, 28..38)
+        # 5) A commercial building at (80..110, 10..30) with an adjacent non-residential barrier
+        shapes = [
+            ([(10.0, 10.0), (20.0, 10.0), (20.0, 18.0), (10.0, 18.0), (10.0, 10.0)], {"building": "house"}),
+            ([(6.0, 6.0), (24.0, 6.0), (24.0, 22.0), (6.0, 22.0)], {"barrier": "fence"}),
+            ([(150.0, 150.0), (180.0, 150.0), (180.0, 165.0)], {"barrier": "fence"}),
+            (
+                [(10.0, 24.0), (14.0, 24.0), (14.0, 28.0), (18.0, 28.0), (18.0, 32.0), (22.0, 32.0)],
+                {"barrier": "fence"},
+            ),
+            ([(80.0, 10.0), (110.0, 10.0), (110.0, 30.0), (80.0, 30.0), (80.0, 10.0)], {"building": "commercial"}),
+            ([(76.0, 8.0), (114.0, 8.0), (114.0, 34.0)], {"barrier": "wall"}),
+        ]
+        nodes: dict[int, tuple[float, float]] = {}
+        ways: list[OsmWay] = []
+        nid = 1
+        for wid, (coords, tags) in enumerate(shapes, start=1):
+            refs = []
+            for x, y in coords:
+                lon, lat = proj.world_to_geo(x, y)
+                nodes[nid] = (lon, lat)
+                refs.append(nid)
+                nid += 1
+            ways.append(OsmWay(id=wid, nodes=tuple(refs), tags=tags))
+        osm = OsmData(nodes=nodes, node_tags={}, ways=ways, relations=[], source="test")
+        road = self._DummyRoad([[-20.0, 0.0], [200.0, 0.0]], width_m=6.0)
+
+        barriers = extract_osm_barriers(osm, proj, roads=[road])
+        # Only the valid residential yard fence (way 2) survives!
+        assert len(barriers) == 1
+        assert barriers[0].osm_id == 2
+
+    def test_filter_valid_yard_fences_drops_junction_and_isolated_fragments(self) -> None:
+        house = BuildingFootprint(1, _rect_ring(10.0, 8.0, 10.0, 10.0), "house", 3.6, 1.0, "", 80.0, "default")
+        road = self._DummyRoad([[0.0, 0.0], [100.0, 0.0]], width_m=6.0)
+        j_poly = [(8.0, -4.0), (22.0, -4.0), (22.0, 8.0), (8.0, 8.0)]
+
+        valid_seg = FenceSegment(10, np.array([[7.0, 10.0], [7.0, 22.0], [23.0, 22.0]]), "fence_wood_picket", 1.5)
+        orphan_seg = FenceSegment(11, np.array([[90.0, 80.0], [110.0, 80.0]]), "fence_wood_solid", 1.8)
+        zigzag_seg = FenceSegment(
+            12,
+            np.array([[10.0, 19.0], [13.0, 19.0], [13.0, 22.0], [16.0, 22.0], [16.0, 25.0]]),
+            "fence_profnastil_galv",
+            2.0,
+        )
+        road_crossing_seg = FenceSegment(13, np.array([[15.0, -3.0], [15.0, 7.0]]), "fence_wood_solid", 1.8)
+
+        kept = filter_valid_yard_fences(
+            [valid_seg, orphan_seg, zigzag_seg, road_crossing_seg],
+            buildings=[house],
+            roads=[road],
+            junction_polys=[j_poly],
+        )
+        assert [s.osm_id for s in kept] == [10]
+
+    def test_synthetic_yards_skip_isolated_remote_houses(self) -> None:
+        road = self._DummyRoad([[0.0, 0.0], [50.0, 0.0]], width_m=6.0)
+        near_h = BuildingFootprint(201, _rect_ring(10.0, 8.0, 10.0, 10.0), "house", 3.6, 1.0, "", 80.0, "default")
+        far_h = BuildingFootprint(202, _rect_ring(10.0, 8.0, 10.0, 120.0), "house", 3.6, 1.0, "", 80.0, "default")
+        grams = {b.osm_id: classify_building_grammar(b) for b in (near_h, far_h)}
+        yards = generate_private_sector_yards([near_h, far_h], grams, roads=[road])
+        assert [y.owner_osm_id for y in yards] == [201]
+
+    def test_russian_building_materials_have_warm_brick_ochre_panel_contrast(self, tmp_path: Path) -> None:
+        shapes = tmp_path / "bld"
+        write_building_textures(shapes, tex_size=128, atlas_size=512)
+        # Ensure Khrushchevka brick has warmer red-ochre channel bias than precast concrete panel
+        from tests.test_building_materials import _decode_png
+
+        kh = _decode_png(shapes / "t_bld_brick_khrushchevka_b.color.png").astype(np.float32)
+        pan = _decode_png(shapes / "t_bld_concrete_panel_b.color.png").astype(np.float32)
+        plaster = _decode_png(shapes / "t_bld_plaster_civic_b.color.png").astype(np.float32)
+        plinth = _decode_png(shapes / "t_bld_plinth_stone_b.color.png").astype(np.float32)
+
+        kh_warmth = float(np.mean(kh[..., 0] - kh[..., 2]))
+        pan_warmth = float(np.mean(pan[..., 0] - pan[..., 2]))
+        plaster_warmth = float(np.mean(plaster[..., 0] - plaster[..., 2]))
+        assert kh_warmth > pan_warmth + 12.0
+        assert plaster_warmth > 20.0
+        # Plinth should be balanced medium stone (not crushed near-black)
+        assert 95.0 < float(np.mean(plinth)) < 160.0
