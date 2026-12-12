@@ -54,7 +54,8 @@ level:
     grid_size: 8192
     square_size_m: 4.0
   ground_margin_m: 8.0
-  time_of_day: 0.5
+  # Warm late-afternoon Central Russian golden daylight (~17:45 solar time).
+  time_of_day: 0.24
   axis_tilt: 23.44
 
 # Golden Sector V2 feature parity with calibrated 32.764 km budgets
@@ -74,9 +75,9 @@ buildings:
 
 vegetation:
   enabled: true
-  # 2.67x Golden Sector's 45,000 zero-copy .link stems so Kokhma, Uvod, and
-  # P152 approaches stay densely wooded across 1,073.5 km2, plus 8 GroundCover layers.
-  max_trees: 120000
+  # 240,000 zero-copy .link stems allocated corridor-first (0..250 m road/river/park
+  # belts filled densely before far corners) across 1,073.5 km2, plus 8 GroundCover layers.
+  max_trees: 240000
 
 water:
   enabled: true

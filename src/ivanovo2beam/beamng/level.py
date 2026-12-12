@@ -445,19 +445,21 @@ def build_sun_and_sky(
     latitude: float,
     longitude: float,
     elevation_m: float,
-    time_of_day: float = 0.5,
+    time_of_day: float = 0.24,
     axis_tilt: float = 23.44,
     visible_distance_m: float = 12000.0,
-    fog_density: float = 4.99999987e-05,
+    fog_density: float = 0.00016,
     gravity: float = -9.81,
-    cloud_coverage: float = 0.25,
+    cloud_coverage: float = 0.35,
 ) -> None:
     """Add sun, atmosphere and time-of-day objects to the scene.
 
     The sky gradients are base-game assets referenced by path. ``TimeOfDay`` is
-    configured for the region's real latitude and longitude so the sun tracks
-    the actual sky over Ivanovo rather than an arbitrary default. Defaults model
-    a bright summer midday atmosphere.
+    configured with BeamNG v2 solar geometry for the region's real latitude,
+    longitude, and UTC+3 offset so the sun tracks the actual sky over Ivanovo.
+    Defaults model warm late-afternoon Central Russian golden summer daylight
+    (``time_of_day=0.24``), directional shadows, soft cumulus/cirrus clouds, and
+    gentle valley aerial perspective haze.
 
     Args:
         tree: Scene to populate.
@@ -465,12 +467,13 @@ def build_sun_and_sky(
         latitude: Real latitude of the level centre, degrees north.
         longitude: Real longitude of the level centre, degrees east.
         elevation_m: Representative ground elevation in metres.
-        time_of_day: Initial time as a fraction of a day (0.5 is noon).
+        time_of_day: Initial time as a BeamNG v2 day fraction (0.0 is solar noon,
+            0.24 is warm late-afternoon golden daylight before 0.25 sunset/dusk).
         axis_tilt: Axial tilt in degrees (+23.44 for summer in Northern Hemisphere).
         visible_distance_m: Far clip distance in metres.
         fog_density: Atmospheric fog density.
         gravity: Gravity in m/s^2.
-        cloud_coverage: Cloud coverage fraction (0.25 for clear summer sky).
+        cloud_coverage: Cloud coverage fraction (0.35 for soft summer clouds).
     """
     origin_z = elevation_m
 
@@ -481,20 +484,24 @@ def build_sun_and_sky(
             "class": "ScatterSky",
             "persistentId": stable_uuid(tree.level_id, "ScatterSky", "sunsky"),
             "position": [0, 0, origin_z + 1000.0],
-            "azimuth": 315.0,
-            "elevation": 56.5,
-            "colorize": [0.215686277, 0.349019617, 0.603921592, 1],
+            "azimuth": 274.0,
+            "elevation": 22.0,
+            "colorize": [0.227450982, 0.376470596, 0.65882355, 1],
             "colorizeGradientFile": "art/sky_gradients/default/gradient_colorize.png",
-            "ambientScale": [1, 0.894117653, 0.78039217, 1],
+            "ambientScale": [0.980392158, 0.90196079, 0.80392158, 1],
             "ambientScaleGradientFile": "art/sky_gradients/default/gradient_ambient.png",
-            "fogScale": [0.396078438, 0.666666687, 1, 1],
+            "fogScale": [0.4627451, 0.701960802, 0.980392158, 1],
             "fogScaleGradientFile": "art/sky_gradients/default/gradient_fog.png",
-            "sunScale": [0.996078432, 0.831372559, 0.729411781, 1],
+            "sunScale": [1, 0.815686285, 0.65882355, 1],
             "sunScaleGradientFile": "art/sky_gradients/default/gradient_sunscale.png",
+            "enableFogFallBack": False,
             "flareScale": 5,
             "flareType": "BNG_Sunflare_3",
             "skyBrightness": 40,
-            "mieScattering": 0.00050246407,
+            "mieScattering": 0.00068,
+            "occlusionScale": 0.025,
+            "shadowDarkenColor": [0, 0, 0, 0],
+            "sunSize": 0.25,
             "moonEnabled": False,
             "starVisibility": 1,
         },
@@ -509,6 +516,11 @@ def build_sun_and_sky(
             "position": [0, 0, origin_z],
             "animate": "0",
             "play": False,
+            "version": 2,
+            "enableStartTimeFallBack": False,
+            "day": 20,
+            "utcOffset": "3",
+            "dstRule": "none",
             # Real solar geometry for the mapped area.
             "latitude": round(latitude, 5),
             "longitude": round(longitude, 5),
@@ -527,12 +539,13 @@ def build_sun_and_sky(
             "enabled": "1",
             "gravity": gravity,
             "visibleDistance": visible_distance_m,
-            "canvasClearColor": [1, 1, 1, 255],
-            "fogColor": [0.741176009, 0.815685987, 0.925490022, 1],
+            "canvasClearColor": "black",
+            "fogColor": [0.737254918, 0.831372559, 0.949019611, 1],
             "fogDensity": fog_density,
-            "fogAtmosphereHeight": 1600,
+            "fogAtmosphereHeight": 240.0,
             "globalEnviromentMap": "BNG_Sky_02_cubemap",
             "decalBias": 0.0005,
+            "temperatureCurveC": [0, 22, 0.24, 21, 0.5, 13, 0.78, 15, 1, 22],
         },
     )
 
@@ -548,12 +561,16 @@ def build_sun_and_sky(
                 {"texDirection": [0.8, 0.2], "texScale": 3.0, "texSpeed": 0.015},
                 {"texDirection": [0.2, 0.5], "texScale": 4.0, "texSpeed": 0.025},
             ],
-            "baseColor": [0.95, 0.95, 0.95, 0.9],
+            "altitudeKm": 1.6,
+            "baseColor": [0.992156863, 0.984313725, 0.964705882, 0.88],
             "coverage": cloud_coverage,
-            "exposure": 1.3,
-            "height": 3.0,
+            "exposure": 1.35,
+            "height": 3.2,
+            "cirrusCoverage": 0.25,
+            "cirrusDensity": 0.35,
+            "cirrusAltitudeKm": 6.5,
             "texture": "/levels/east_coast_usa/art/skies/SkyNormals_05.dds",
-            "windSpeed": 0.2,
+            "windSpeed": 0.16,
         },
     )
 

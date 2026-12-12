@@ -419,37 +419,40 @@ def build_groundcover_objects(
     if not grass_layers:
         grass_layers = ["Grass"] if "Grass" in allowed_layers else []
     dry_field_layers = [lyr for lyr in ("DryGrass", "Field", "GrassDry") if lyr in allowed_layers]
+    rural_meadow_layers = [lyr for lyr in ("Meadow", "DryGrass", "Field") if lyr in allowed_layers]
 
     objects: list[dict[str, Any]] = []
 
-    # 1. Close meadow & riverbank grass (dense short blades, 0-36 m, tight clumpRadius so blades never bleed onto roads)
+    # 1. Close turf & riverbank grass: keep Grass tight/short for clean urban yards and road curbs,
+    #    while Meadow and RiverbankSoil stay fuller and richer.
     close_grass_types: list[dict[str, Any]] = []
     for lyr in grass_layers[:2]:
+        is_urban_turf = lyr == "Grass" and bool(rural_meadow_layers)
         close_grass_types.extend(
             [
                 _make_billboard_type(
                     lyr,
                     (0.0, 0.0078125, 1.0, 0.464844),
-                    size_min=0.14,
-                    size_max=0.28,
-                    min_clump=3,
-                    max_clump=6,
-                    clump_radius=0.75,
-                    probability=0.9,
-                    wind_scale=0.12,
-                    max_slope=42.0,
+                    size_min=0.11 if is_urban_turf else 0.16,
+                    size_max=0.22 if is_urban_turf else 0.32,
+                    min_clump=2 if is_urban_turf else 3,
+                    max_clump=5 if is_urban_turf else 6,
+                    clump_radius=0.35 if is_urban_turf else 0.58,
+                    probability=0.72 if is_urban_turf else 0.90,
+                    wind_scale=0.10 if is_urban_turf else 0.14,
+                    max_slope=38.0 if is_urban_turf else 42.0,
                 ),
                 _make_billboard_type(
                     lyr,
                     (0.0, 0.505125, 1.0, 0.472656),
-                    size_min=0.16,
-                    size_max=0.30,
+                    size_min=0.12 if is_urban_turf else 0.18,
+                    size_max=0.24 if is_urban_turf else 0.34,
                     min_clump=2,
-                    max_clump=5,
-                    clump_radius=0.65,
-                    probability=0.65,
-                    wind_scale=0.15,
-                    max_slope=42.0,
+                    max_clump=4 if is_urban_turf else 5,
+                    clump_radius=0.35 if is_urban_turf else 0.55,
+                    probability=0.55 if is_urban_turf else 0.70,
+                    wind_scale=0.12 if is_urban_turf else 0.15,
+                    max_slope=38.0 if is_urban_turf else 42.0,
                 ),
             ]
         )
@@ -459,13 +462,28 @@ def build_groundcover_objects(
                 "RiverbankSoil",
                 (0.0, 0.515625, 0.5, 0.476563),
                 size_min=0.18,
-                size_max=0.36,
+                size_max=0.38,
                 min_clump=2,
-                max_clump=4,
-                clump_radius=0.75,
-                probability=0.45,
+                max_clump=5,
+                clump_radius=0.60,
+                probability=0.60,
                 wind_scale=0.15,
                 max_slope=35.0,
+            )
+        )
+    if "UrbanTurf" in allowed_layers:
+        close_grass_types.append(
+            _make_billboard_type(
+                "UrbanTurf",
+                (0.0, 0.0078125, 1.0, 0.464844),
+                size_min=0.08,
+                size_max=0.16,
+                min_clump=2,
+                max_clump=3,
+                clump_radius=0.28,
+                probability=0.45,
+                wind_scale=0.08,
+                max_slope=32.0,
             )
         )
     close_grass_types = _filter_allowed_types(close_grass_types, allowed_layers)
@@ -487,20 +505,25 @@ def build_groundcover_objects(
             )
         )
 
-    # 2. Medium/distant meadow grass (seamless ground cover out to 78 m)
+    # 2. Medium/distant meadow & riverbank grass (exclude urban Grass when rural layers exist)
+    distant_source_layers = [
+        lyr for lyr in ("Meadow", "DryGrass", "RiverbankSoil") if lyr in allowed_layers
+    ]
+    if not distant_source_layers and not rural_meadow_layers:
+        distant_source_layers = grass_layers[:1]
     distant_grass_types: list[dict[str, Any]] = []
-    for lyr in grass_layers[:2]:
+    for lyr in distant_source_layers[:2]:
         distant_grass_types.extend(
             [
                 _make_billboard_type(
                     lyr,
                     (0.0, 0.0, 1.0, 0.491806),
                     size_min=0.28,
-                    size_max=0.52,
+                    size_max=0.54,
                     min_clump=2,
                     max_clump=4,
-                    clump_radius=0.95,
-                    probability=0.9,
+                    clump_radius=0.78,
+                    probability=0.90,
                     wind_scale=0.18,
                     max_slope=42.0,
                 ),
@@ -508,11 +531,11 @@ def build_groundcover_objects(
                     lyr,
                     (0.0, 0.511718, 1.0, 0.488282),
                     size_min=0.32,
-                    size_max=0.58,
+                    size_max=0.60,
                     min_clump=2,
                     max_clump=4,
-                    clump_radius=0.95,
-                    probability=0.6,
+                    clump_radius=0.78,
+                    probability=0.65,
                     wind_scale=0.20,
                     max_slope=42.0,
                 ),
@@ -537,34 +560,39 @@ def build_groundcover_objects(
             )
         )
 
-    # 3. Tall seeded roadside & field grass (clumped wild meadow plumes)
+    # 3. Tall seeded rural meadow, field, and riverbank plumes (never on urban Grass)
     tall_grass_types: list[dict[str, Any]] = []
-    if grass_layers:
+    tall_meadow_layers = [
+        lyr for lyr in ("Meadow", "RiverbankSoil") if lyr in allowed_layers
+    ]
+    if not tall_meadow_layers and not rural_meadow_layers and grass_layers:
+        tall_meadow_layers = grass_layers[:1]
+    for lyr in tall_meadow_layers[:2]:
         tall_grass_types.extend(
             [
                 _make_billboard_type(
-                    grass_layers[0],
+                    lyr,
                     (0.0, 0.0, 1.0, 0.491806),
-                    size_min=0.45,
+                    size_min=0.44,
                     size_max=0.78,
                     min_clump=2,
                     max_clump=5,
-                    clump_radius=0.95,
-                    probability=0.45,
+                    clump_radius=0.72,
+                    probability=0.52,
                     wind_scale=0.25,
-                    max_slope=40.0,
+                    max_slope=38.0,
                 ),
                 _make_billboard_type(
-                    grass_layers[0],
+                    lyr,
                     (0.0, 0.511718, 1.0, 0.488282),
-                    size_min=0.42,
-                    size_max=0.72,
+                    size_min=0.40,
+                    size_max=0.70,
                     min_clump=2,
                     max_clump=4,
-                    clump_radius=0.85,
-                    probability=0.35,
+                    clump_radius=0.68,
+                    probability=0.40,
                     wind_scale=0.25,
-                    max_slope=40.0,
+                    max_slope=38.0,
                 ),
             ]
         )
@@ -574,13 +602,13 @@ def build_groundcover_objects(
                 field_lyr,
                 (0.0, 0.511718, 1.0, 0.488282),
                 size_min=0.45,
-                size_max=0.82,
+                size_max=0.80,
                 min_clump=2,
                 max_clump=5,
-                clump_radius=1.0,
+                clump_radius=0.75,
                 probability=0.55,
                 wind_scale=0.28,
-                max_slope=40.0,
+                max_slope=38.0,
             )
         )
     tall_grass_types = _filter_allowed_types(tall_grass_types, allowed_layers)
@@ -614,7 +642,7 @@ def build_groundcover_objects(
                     size_max=0.48,
                     min_clump=2,
                     max_clump=5,
-                    clump_radius=0.95,
+                    clump_radius=0.78,
                     probability=0.85,
                     wind_scale=0.20,
                     max_slope=40.0,
@@ -626,7 +654,7 @@ def build_groundcover_objects(
                     size_max=0.52,
                     min_clump=2,
                     max_clump=4,
-                    clump_radius=0.85,
+                    clump_radius=0.72,
                     probability=0.60,
                     wind_scale=0.22,
                     max_slope=40.0,
@@ -638,14 +666,14 @@ def build_groundcover_objects(
             _make_billboard_type(
                 "Dirt",
                 (0.0, 0.523437, 1.0, 0.448785),
-                size_min=0.22,
-                size_max=0.42,
+                size_min=0.18,
+                size_max=0.34,
                 min_clump=1,
                 max_clump=3,
-                clump_radius=0.80,
-                probability=0.25,
-                wind_scale=0.18,
-                max_slope=38.0,
+                clump_radius=0.45,
+                probability=0.20,
+                wind_scale=0.16,
+                max_slope=36.0,
             )
         )
     field_dry_types = _filter_allowed_types(field_dry_types, allowed_layers)
@@ -667,7 +695,7 @@ def build_groundcover_objects(
             )
         )
 
-    # 5. Summer wildflowers in meadows & fields
+    # 5. Summer wildflowers strictly in rural meadows & fields (not urban Grass yards)
     flower_types: list[dict[str, Any]] = []
     flower_uvs = (
         (0.391768, 0.386836, 0.150037, 0.226648),
@@ -675,7 +703,9 @@ def build_groundcover_objects(
         (0.906522, 0.262987, 0.093478, 0.351979),
         (0.635661, 0.330551, 0.272889, 0.279477),
     )
-    flower_source_layers = [lyr for lyr in ("Meadow", "Grass", "DryGrass", "Field") if lyr in allowed_layers]
+    flower_source_layers = [lyr for lyr in ("Meadow", "DryGrass", "Field") if lyr in allowed_layers]
+    if not flower_source_layers and "Grass" in allowed_layers:
+        flower_source_layers = ["Grass"]
     if flower_source_layers:
         primary_flower_lyr = flower_source_layers[0]
         for idx, uvs in enumerate(flower_uvs):
@@ -690,7 +720,7 @@ def build_groundcover_objects(
                     clump_radius=0.35,
                     probability=0.60 if idx < 2 else 0.40,
                     wind_scale=0.15,
-                    max_slope=38.0,
+                    max_slope=36.0,
                 )
             )
         for sec_lyr in flower_source_layers[1:3]:
@@ -702,10 +732,10 @@ def build_groundcover_objects(
                     size_max=0.28,
                     min_clump=2,
                     max_clump=4,
-                    clump_radius=0.45,
+                    clump_radius=0.40,
                     probability=0.35,
                     wind_scale=0.15,
-                    max_slope=38.0,
+                    max_slope=36.0,
                 )
             )
     flower_types = _filter_allowed_types(flower_types, allowed_layers)
@@ -727,7 +757,7 @@ def build_groundcover_objects(
             )
         )
 
-    # 6. Forest ferns & woodland undergrowth (ForestFloor + meadow daisies/buttercups)
+    # 6. Forest ferns & woodland undergrowth (ForestFloor + rural Meadow glades)
     forest_gc_types: list[dict[str, Any]] = []
     if "ForestFloor" in allowed_layers:
         forest_gc_types.extend(
@@ -739,7 +769,7 @@ def build_groundcover_objects(
                     size_max=0.80,
                     min_clump=2,
                     max_clump=5,
-                    clump_radius=1.1,
+                    clump_radius=0.95,
                     probability=0.85,
                     wind_scale=0.18,
                     max_slope=45.0,
@@ -751,7 +781,7 @@ def build_groundcover_objects(
                     size_max=0.85,
                     min_clump=2,
                     max_clump=5,
-                    clump_radius=1.2,
+                    clump_radius=0.98,
                     probability=0.85,
                     wind_scale=0.18,
                     max_slope=45.0,
@@ -763,7 +793,7 @@ def build_groundcover_objects(
                     size_max=0.46,
                     min_clump=2,
                     max_clump=5,
-                    clump_radius=1.2,
+                    clump_radius=0.95,
                     probability=0.90,
                     wind_scale=0.08,
                     max_slope=45.0,
@@ -775,36 +805,41 @@ def build_groundcover_objects(
                     size_max=0.42,
                     min_clump=3,
                     max_clump=6,
-                    clump_radius=1.0,
+                    clump_radius=0.90,
                     probability=0.80,
                     wind_scale=0.08,
                     max_slope=45.0,
                 ),
             ]
         )
-    if grass_layers:
+    forest_edge_grass = (
+        "Meadow"
+        if "Meadow" in allowed_layers
+        else (grass_layers[0] if grass_layers and "ForestFloor" not in allowed_layers else None)
+    )
+    if forest_edge_grass is not None:
         forest_gc_types.extend(
             [
                 _make_billboard_type(
-                    grass_layers[0],
+                    forest_edge_grass,
                     (0.0, 0.359375, 0.199218, 0.222655),
                     size_min=0.28,
-                    size_max=0.48,
+                    size_max=0.46,
                     min_clump=2,
                     max_clump=5,
-                    clump_radius=0.55,
+                    clump_radius=0.50,
                     probability=0.35,
                     wind_scale=0.08,
                     max_slope=38.0,
                 ),
                 _make_billboard_type(
-                    grass_layers[0],
+                    forest_edge_grass,
                     (0.808594, 0.398437, 0.191406, 0.226561),
                     size_min=0.28,
-                    size_max=0.45,
+                    size_max=0.44,
                     min_clump=2,
                     max_clump=4,
-                    clump_radius=0.50,
+                    clump_radius=0.48,
                     probability=0.30,
                     wind_scale=0.10,
                     max_slope=38.0,
@@ -830,7 +865,7 @@ def build_groundcover_objects(
             )
         )
 
-    # 7. Low woody scrub & undergrowth bushes (ForestFloor, Field, Dirt)
+    # 7. Low woody scrub & undergrowth bushes (ForestFloor, Field, DryGrass)
     scrub_types: list[dict[str, Any]] = []
     if "ForestFloor" in allowed_layers:
         scrub_types.extend(
@@ -870,7 +905,7 @@ def build_groundcover_objects(
                 size_max=0.75,
                 min_clump=1,
                 max_clump=2,
-                clump_radius=0.85,
+                clump_radius=0.80,
                 probability=0.20 if field_lyr == "DryGrass" else 0.12,
                 wind_scale=0.18,
                 max_slope=45.0,
@@ -899,59 +934,83 @@ def build_groundcover_objects(
     # 8. Optional close-range 3D grass/clover/fern meshes when linked from east_coast_usa
     if linked_shapes:
         shape_types: list[dict[str, Any]] = []
-        if grass_layers and "s_grass_green_short_01" in linked_shapes:
+        urban_safe_layer = grass_layers[0] if grass_layers else None
+        rural_tall_layer = (
+            "Meadow"
+            if "Meadow" in allowed_layers
+            else ("DryGrass" if "DryGrass" in allowed_layers else urban_safe_layer)
+        )
+        if urban_safe_layer and "s_grass_green_short_01" in linked_shapes:
+            is_urban_turf = urban_safe_layer == "Grass" and bool(rural_meadow_layers)
             shape_types.append(
                 _make_shape_type(
-                    grass_layers[0],
+                    urban_safe_layer,
                     linked_shapes["s_grass_green_short_01"],
-                    size_min=0.35,
-                    size_max=0.60,
+                    size_min=0.22 if is_urban_turf else 0.35,
+                    size_max=0.36 if is_urban_turf else 0.60,
                     min_clump=2,
-                    max_clump=4,
-                    clump_radius=0.75,
-                    probability=0.45,
-                    wind_scale=0.20,
+                    max_clump=3 if is_urban_turf else 4,
+                    clump_radius=0.35 if is_urban_turf else 0.70,
+                    probability=0.35 if is_urban_turf else 0.45,
+                    wind_scale=0.15 if is_urban_turf else 0.20,
+                    max_slope=36.0 if is_urban_turf else 40.0,
                 )
             )
-        if grass_layers and "s_grass_green_long_01" in linked_shapes:
+        if rural_tall_layer and "s_grass_green_long_01" in linked_shapes:
             shape_types.append(
                 _make_shape_type(
-                    grass_layers[0],
+                    rural_tall_layer,
                     linked_shapes["s_grass_green_long_01"],
-                    size_min=0.45,
-                    size_max=0.75,
+                    size_min=0.42,
+                    size_max=0.72,
                     min_clump=2,
                     max_clump=3,
-                    clump_radius=0.85,
-                    probability=0.30,
+                    clump_radius=0.70,
+                    probability=0.35,
                     wind_scale=0.25,
                 )
             )
-        if grass_layers and "clover_closetop" in linked_shapes:
+        if "RiverbankSoil" in allowed_layers and "s_grass_green_long_01" in linked_shapes:
             shape_types.append(
                 _make_shape_type(
-                    grass_layers[0],
-                    linked_shapes["clover_closetop"],
-                    size_min=0.35,
-                    size_max=0.55,
+                    "RiverbankSoil",
+                    linked_shapes["s_grass_green_long_01"],
+                    size_min=0.40,
+                    size_max=0.68,
                     min_clump=2,
-                    max_clump=4,
+                    max_clump=3,
                     clump_radius=0.65,
-                    probability=0.25,
+                    probability=0.40,
+                    wind_scale=0.25,
+                    max_slope=36.0,
+                )
+            )
+        if urban_safe_layer and "clover_closetop" in linked_shapes:
+            is_urban_turf = urban_safe_layer == "Grass" and bool(rural_meadow_layers)
+            shape_types.append(
+                _make_shape_type(
+                    urban_safe_layer,
+                    linked_shapes["clover_closetop"],
+                    size_min=0.20 if is_urban_turf else 0.35,
+                    size_max=0.32 if is_urban_turf else 0.55,
+                    min_clump=2,
+                    max_clump=3 if is_urban_turf else 4,
+                    clump_radius=0.32 if is_urban_turf else 0.65,
+                    probability=0.20 if is_urban_turf else 0.25,
                     wind_scale=0.10,
                 )
             )
-        if grass_layers and "daisies_closetop" in linked_shapes:
+        if rural_tall_layer and "daisies_closetop" in linked_shapes:
             shape_types.append(
                 _make_shape_type(
-                    grass_layers[0],
+                    rural_tall_layer,
                     linked_shapes["daisies_closetop"],
-                    size_min=0.30,
-                    size_max=0.50,
+                    size_min=0.26,
+                    size_max=0.44,
                     min_clump=2,
                     max_clump=3,
-                    clump_radius=0.60,
-                    probability=0.15,
+                    clump_radius=0.45,
+                    probability=0.20,
                     wind_scale=0.12,
                 )
             )
@@ -964,7 +1023,7 @@ def build_groundcover_objects(
                     size_max=0.80,
                     min_clump=2,
                     max_clump=4,
-                    clump_radius=1.0,
+                    clump_radius=0.85,
                     probability=0.45,
                     wind_scale=0.22,
                     max_slope=44.0,

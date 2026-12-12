@@ -1204,3 +1204,131 @@ class TestGroundCoverAndMultiTierForest:
                 col = round((x - build.origin_x) / build.cell_size_m)
                 row = round((y - build.origin_y) / build.cell_size_m)
                 assert int(build.layers[row, col]) == 0
+
+    def test_corridor_first_allocation_prioritizes_visible_belts_and_parks(
+        self, tmp_path: Path
+    ) -> None:
+        @dataclass
+        class _Road:
+            points: list[tuple[float, float]]
+            width_m: float = 10.0
+            highway: str = "primary"
+
+        build = _MockBuild(size=1024)  # 2048m x 2048m at cell_size=2.0
+        highway = _Road(points=[(0.0, 120.0), (2000.0, 120.0)])
+        park_building = BuildingFootprint(
+            osm_id=501,
+            ring=rectangle(30.0, 20.0, 920.0, 640.0),
+            klass="apartments",
+            height_m=15.0,
+            levels=5.0,
+            name="",
+            area_m2=600.0,
+            height_source="default",
+        )
+        areas = [
+            # Giant forest straddling from highway (y=130) deep into backdrop (y=1130)
+            VegetationArea(
+                osm_id=9201,
+                ring=rectangle(500.0, 1000.0, 100.0, 130.0),
+                kind="forest",
+                area_m2=500000.0,
+            ),
+            # Urban park forest right next to apartments (>500m from highway, <=100m from building)
+            VegetationArea(
+                osm_id=9202,
+                ring=rectangle(140.0, 140.0, 960.0, 620.0),
+                kind="forest",
+                area_m2=19600.0,
+            ),
+            # Invisible far-corner forest (>800m from highway and buildings)
+            VegetationArea(
+                osm_id=9203,
+                ring=rectangle(400.0, 400.0, 1500.0, 1500.0),
+                kind="forest",
+                area_m2=160000.0,
+            ),
+            # Roadside scrub belt along highway (0..60m from road)
+            VegetationArea(
+                osm_id=9204,
+                ring=rectangle(300.0, 60.0, 900.0, 130.0),
+                kind="scrub",
+                area_m2=18000.0,
+            ),
+        ]
+        _, stats = export_vegetation(
+            areas,
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[highway],
+            buildings=[park_building],
+            max_trees=6000,
+            beamng_dir=False,
+        )
+        assert stats.total_trees == 6000
+
+        belt0_road = 0
+        park_count = 0
+        scrub_count = 0
+        far_corner_count = 0
+        straddle_far_tail = 0
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                x, y, _ = json.loads(line)["pos"]
+                if 100.0 <= x <= 600.0 and 130.0 <= y <= 370.0:
+                    belt0_road += 1
+                elif 100.0 <= x <= 600.0 and y > 630.0:
+                    straddle_far_tail += 1
+                if 960.0 <= x <= 1100.0 and 620.0 <= y <= 760.0:
+                    park_count += 1
+                if 900.0 <= x <= 1200.0 and 130.0 <= y <= 190.0:
+                    scrub_count += 1
+                if x >= 1500.0 and y >= 1500.0:
+                    far_corner_count += 1
+
+        assert belt0_road > 2500
+        assert park_count > 400
+        assert scrub_count > 50
+        assert far_corner_count == 0
+        assert straddle_far_tail == 0
+
+    def test_groundcover_keeps_urban_grass_and_urbanturf_tidy(self, tmp_path: Path) -> None:
+        from ivanovo2beam.beamng.materials import DEFAULT_MATERIAL_ORDER
+        from ivanovo2beam.vegetation.groundcover import (
+            EXCLUDED_TERRAIN_LAYERS,
+            export_groundcover,
+        )
+
+        mats = list(DEFAULT_MATERIAL_ORDER)
+        if "UrbanTurf" not in mats:
+            mats.append("UrbanTurf")
+        objs, _ = export_groundcover("lvl", tmp_path, terrain_materials=mats, beamng_dir=None)
+        by_name = {o["name"]: o for o in objs}
+
+        close_gc = by_name["gc_meadow_grass_close"]
+        for t in close_gc["Types"]:
+            lyr = t.get("layer")
+            if lyr in {"Grass", "UrbanTurf"}:
+                assert t["sizeMax"] <= 0.25
+                assert t["clumpRadius"] <= 0.40
+
+        # Tall grass, distant long grass, and wildflowers must stay in rural meadows/fields,
+        # never sprouting on urban Grass or UrbanTurf when rural layers exist.
+        for rural_only_name in ("gc_meadow_grass_distant", "gc_tall_roadside_grass", "gc_wildflowers"):
+            layer_obj = by_name[rural_only_name]
+            used = {t["layer"] for t in layer_obj["Types"] if t.get("layer") is not None}
+            assert used
+            assert "Grass" not in used
+            assert "UrbanTurf" not in used
+            assert used.isdisjoint(EXCLUDED_TERRAIN_LAYERS)
+
+    def test_ivanovo_shuya_v2_config_lush_forest_budget(self) -> None:
+        from ivanovo2beam.config import REPO_ROOT, ProjectConfig
+
+        cfg = ProjectConfig.load(REPO_ROOT / "configs" / "ivanovo_shuya_v2.yaml")
+        assert cfg.vegetation_max_trees == 240000
+        assert cfg.level is not None
+        assert cfg.level.time_of_day == pytest.approx(0.24)

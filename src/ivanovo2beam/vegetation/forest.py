@@ -25,7 +25,7 @@ import numpy as np
 from shapely import STRtree, contains_xy, unary_union
 from shapely import distance as shapely_distance
 from shapely import points as shapely_points
-from shapely.geometry import LineString, MultiPolygon, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.validation import make_valid
 
 try:
@@ -77,18 +77,22 @@ _KIND_PRIORITY: dict[str, int] = {
 _CORRIDOR_BUCKET_M = 250.0
 
 #: Spatial density zoning distances and target densities (stems / ha).
-_ROADSIDE_ZONE_M = 60.0
+_ROADSIDE_ZONE_M = 80.0
+_CORRIDOR_VISIBLE_ZONE_M = 250.0
 _FOREST_EDGE_BUFFER_M = 35.0
 _EDGE_TAPER_WIDTH_M = 14.0
-_BACKDROP_DISTANCE_M = 400.0
-_DEFAULT_ROADSIDE_DENSITY_PER_HA = 240.0
-_DEFAULT_CORE_DENSITY_PER_HA = 175.0
-_DEFAULT_BACKDROP_DENSITY_PER_HA = 65.0
-_DEFAULT_SAPLING_ROADSIDE_PER_HA = 95.0
-_DEFAULT_SAPLING_CORE_PER_HA = 65.0
-_DEFAULT_EDGE_UNDERGROWTH_PER_HA = 150.0
-_DEFAULT_CORE_FERN_PER_HA = 18.0
-_DEFAULT_CORE_BUSH_FALLBACK_PER_HA = 75.0
+_BACKDROP_DISTANCE_M = 500.0
+_DEFAULT_ROADSIDE_DENSITY_PER_HA = 275.0
+_DEFAULT_VISIBLE_CORRIDOR_DENSITY_PER_HA = 215.0
+_DEFAULT_CORE_DENSITY_PER_HA = 140.0
+_DEFAULT_BACKDROP_DENSITY_PER_HA = 55.0
+_DEFAULT_SAPLING_ROADSIDE_PER_HA = 110.0
+_DEFAULT_SAPLING_VISIBLE_CORRIDOR_PER_HA = 85.0
+_DEFAULT_SAPLING_CORE_PER_HA = 50.0
+_DEFAULT_EDGE_UNDERGROWTH_PER_HA = 165.0
+_DEFAULT_VISIBLE_UNDERGROWTH_PER_HA = 100.0
+_DEFAULT_CORE_FERN_PER_HA = 22.0
+_DEFAULT_CORE_BUSH_FALLBACK_PER_HA = 55.0
 
 #: Minimum groundcover fern spacing (m) and minimum clearance from woody trunks (m).
 _FERN_SPACING_M = 0.9
@@ -107,6 +111,17 @@ _PRIORITY_HIGHWAY_CLASSES = frozenset(
         "secondary_link",
         "tertiary",
         "tertiary_link",
+    }
+)
+
+#: Low-priority rural paths/tracks ignored as corridor anchors when paved/main roads exist.
+_LOW_PRIORITY_HIGHWAY_CLASSES = frozenset(
+    {
+        "track",
+        "path",
+        "footway",
+        "cycleway",
+        "steps",
     }
 )
 
@@ -1713,13 +1728,67 @@ def _extract_valid_polygons(area: VegetationArea) -> list[Polygon]:
     return _geom_to_polygons(geom)
 
 
+def _sample_building_anchors(
+    buildings: Sequence[Any] | None,
+    *,
+    cell_m: float = 50.0,
+) -> list[tuple[float, float]]:
+    """Return grid-thinned ``(x, y)`` centroids for buildings/settlements."""
+    if not buildings:
+        return []
+    seen_cells: set[tuple[int, int]] = set()
+    anchors: list[tuple[float, float]] = []
+    for bld in buildings:
+        ring = getattr(bld, "ring", None)
+        if ring is None and isinstance(bld, np.ndarray):
+            ring = bld
+        if ring is None or len(ring) < 3:
+            continue
+        arr = np.asarray(ring, dtype=np.float64)
+        cx = float(arr[:, 0].mean())
+        cy = float(arr[:, 1].mean())
+        key = (math.floor(cx / cell_m), math.floor(cy / cell_m))
+        if key not in seen_cells:
+            seen_cells.add(key)
+            anchors.append((cx, cy))
+    return anchors
+
+
+def _iter_water_geoms(water: Sequence[Any] | None) -> list[Any]:
+    """Extract valid river LineStrings and water-body boundary geometries."""
+    geoms: list[Any] = []
+    if not water:
+        return geoms
+    for w in water:
+        ring = getattr(w, "ring", None)
+        if ring is None and isinstance(w, np.ndarray):
+            ring = w
+        if ring is not None and len(ring) >= 3:
+            poly_w: Any = Polygon(ring)
+            if not poly_w.is_valid:
+                poly_w = make_valid(poly_w)
+            if not poly_w.is_empty and poly_w.area > 0:
+                geoms.append(poly_w)
+        pts = getattr(w, "points", None)
+        if pts is not None and len(pts) >= 2:
+            line = LineString([(float(p[0]), float(p[1])) for p in pts])
+            if not line.is_empty and line.length > 0:
+                geoms.append(line)
+    return geoms
+
+
 def _collect_corridor_points(
     roads: Sequence[Any] | None,
     railways: Sequence[Any] | None,
+    *,
+    water: Sequence[Any] | None = None,
+    buildings: Sequence[Any] | None = None,
 ) -> np.ndarray | None:
-    """Collect sample points from priority highways (falling back to all roads/railways)."""
+    """Collect sample points from highways, railways, rivers, and settlements."""
     priority_chunks: list[np.ndarray] = []
+    paved_chunks: list[np.ndarray] = []
     all_chunks: list[np.ndarray] = []
+    has_priority_road = False
 
     if roads:
         for item in roads:
@@ -1734,11 +1803,12 @@ def _collect_corridor_points(
             all_chunks.append(sampled)
             hw = str(getattr(item, "highway", "") or "").strip().lower()
             if hw in _PRIORITY_HIGHWAY_CLASSES:
+                has_priority_road = True
                 priority_chunks.append(sampled)
+            if hw not in _LOW_PRIORITY_HIGHWAY_CLASSES:
+                paved_chunks.append(sampled)
 
-    if priority_chunks:
-        return np.vstack(priority_chunks)
-
+    extra_chunks: list[np.ndarray] = []
     if railways:
         for item in railways:
             pts = getattr(item, "points", None)
@@ -1748,23 +1818,69 @@ def _collect_corridor_points(
                 continue
             arr = np.asarray(pts, dtype=np.float64)[:, :2]
             step = max(1, len(arr) // 16)
-            all_chunks.append(arr[::step])
+            extra_chunks.append(arr[::step])
 
-    if not all_chunks:
+    for geom in _iter_water_geoms(water):
+        coords = (
+            list(geom.exterior.coords)
+            if isinstance(geom, Polygon)
+            else (list(geom.coords) if isinstance(geom, LineString) else [])
+        )
+        if coords:
+            arr = np.asarray(coords, dtype=np.float64)[:, :2]
+            step = max(1, len(arr) // 16)
+            extra_chunks.append(arr[::step])
+
+    bld_anchors = _sample_building_anchors(buildings)
+    if bld_anchors:
+        extra_chunks.append(np.asarray(bld_anchors, dtype=np.float64))
+
+    if has_priority_road or paved_chunks:
+        chosen = priority_chunks if has_priority_road else paved_chunks
+        combined = chosen + extra_chunks
+        if combined:
+            return np.vstack(combined)
+
+    combined_all = all_chunks + extra_chunks
+    if not combined_all:
         return None
-    return np.vstack(all_chunks)
+    return np.vstack(combined_all)
 
 
 def _build_corridor_tree(
     roads: Sequence[Any] | None,
     railways: Sequence[Any] | None,
+    *,
+    water: Sequence[Any] | None = None,
+    buildings: Sequence[Any] | None = None,
 ) -> tuple[STRtree | None, np.ndarray | None]:
-    """Build an ``STRtree`` over all road and railway centre-lines for fast distance queries."""
-    lines: list[LineString] = []
-    for seq in (roads, railways):
-        if not seq:
-            continue
-        for item in seq:
+    """Build an ``STRtree`` over visible corridor roads, railways, water, and settlements."""
+    priority_lines: list[Any] = []
+    other_lines: list[Any] = []
+    has_priority_road = False
+
+    if roads:
+        for item in roads:
+            pts = getattr(item, "points", None)
+            if pts is None and isinstance(item, (list, tuple)):
+                pts = item
+            if pts is None or len(pts) < 2:
+                continue
+            line = LineString([(float(p[0]), float(p[1])) for p in pts])
+            if line.is_empty or line.length <= 0:
+                continue
+            hw = str(getattr(item, "highway", "") or "").strip().lower()
+            if hw in _PRIORITY_HIGHWAY_CLASSES:
+                has_priority_road = True
+            if hw not in _LOW_PRIORITY_HIGHWAY_CLASSES:
+                priority_lines.append(line)
+            else:
+                other_lines.append(line)
+
+    geoms: list[Any] = list(priority_lines) if (has_priority_road or priority_lines) else (priority_lines + other_lines)
+
+    if railways:
+        for item in railways:
             pts = getattr(item, "points", None)
             if pts is None and isinstance(item, (list, tuple)):
                 pts = item
@@ -1772,10 +1888,15 @@ def _build_corridor_tree(
                 continue
             line = LineString([(float(p[0]), float(p[1])) for p in pts])
             if not line.is_empty and line.length > 0:
-                lines.append(line)
-    if not lines:
+                geoms.append(line)
+
+    geoms.extend(_iter_water_geoms(water))
+    for bx, by in _sample_building_anchors(buildings):
+        geoms.append(Point(bx, by))
+
+    if not geoms:
         return None, None
-    return STRtree(lines), np.asarray(lines, dtype=object)
+    return STRtree(geoms), np.asarray(geoms, dtype=object)
 
 
 def _query_corridor_distances(
@@ -1784,29 +1905,42 @@ def _query_corridor_distances(
     corridor_tree: STRtree,
     corridor_arr: np.ndarray,
 ) -> np.ndarray:
-    """Return vectorized distance (m) from ``(xs, ys)`` to the nearest road/railway."""
+    """Return vectorized distance (m) from ``(xs, ys)`` to the nearest corridor anchor."""
     pts = shapely_points(xs, ys)
     nearest_idx = corridor_tree.nearest(pts)
     return np.asarray(shapely_distance(pts, corridor_arr[nearest_idx]), dtype=np.float64)
 
 
-def _estimate_road_zone_fractions(
+def _estimate_corridor_zone_fractions(
     poly: Polygon,
     corridor_tree: STRtree | None,
     corridor_arr: np.ndarray | None,
-) -> tuple[float, float, float]:
-    """Estimate area fractions inside ``poly`` at <=60m, 60..400m, and >400m from roads."""
+) -> tuple[float, float, float, float]:
+    """Estimate area fractions inside ``poly`` at <=80m, 80..250m, 250..500m, and >500m."""
     if corridor_tree is None or corridor_arr is None:
-        return 0.0, 1.0, 0.0
+        return 0.0, 0.0, 1.0, 0.0
     minx, miny, maxx, maxy = poly.bounds
     if maxx <= minx or maxy <= miny:
-        return 0.0, 1.0, 0.0
-    xs_g = np.linspace(minx, maxx, 16)[1:-1]
-    ys_g = np.linspace(miny, maxy, 16)[1:-1]
+        return 0.0, 0.0, 1.0, 0.0
+
+    span = max(maxx - minx, maxy - miny)
+    grid_n = 24 if span > 400.0 else 16
+    xs_g = np.linspace(minx, maxx, grid_n)[1:-1]
+    ys_g = np.linspace(miny, maxy, grid_n)[1:-1]
+
+    def _classify_single(d: float) -> tuple[float, float, float, float]:
+        if d <= _ROADSIDE_ZONE_M:
+            return (1.0, 0.0, 0.0, 0.0)
+        if d <= _CORRIDOR_VISIBLE_ZONE_M:
+            return (0.0, 1.0, 0.0, 0.0)
+        if d <= _BACKDROP_DISTANCE_M:
+            return (0.0, 0.0, 1.0, 0.0)
+        return (0.0, 0.0, 0.0, 1.0)
+
     if xs_g.size == 0 or ys_g.size == 0:
         cx, cy = (minx + maxx) * 0.5, (miny + maxy) * 0.5
         d = float(_query_corridor_distances(np.array([cx]), np.array([cy]), corridor_tree, corridor_arr)[0])
-        return (1.0, 0.0, 0.0) if d <= _ROADSIDE_ZONE_M else ((0.0, 1.0, 0.0) if d <= _BACKDROP_DISTANCE_M else (0.0, 0.0, 1.0))
+        return _classify_single(d)
 
     gx, gy = np.meshgrid(xs_g, ys_g)
     fx = gx.ravel()
@@ -1815,24 +1949,52 @@ def _estimate_road_zone_fractions(
     if not np.any(inside):
         rep = poly.representative_point()
         d = float(_query_corridor_distances(np.array([rep.x]), np.array([rep.y]), corridor_tree, corridor_arr)[0])
-        return (1.0, 0.0, 0.0) if d <= _ROADSIDE_ZONE_M else ((0.0, 1.0, 0.0) if d <= _BACKDROP_DISTANCE_M else (0.0, 0.0, 1.0))
+        return _classify_single(d)
 
     dists = _query_corridor_distances(fx[inside], fy[inside], corridor_tree, corridor_arr)
     n = float(dists.size)
-    near = float(np.sum(dists <= _ROADSIDE_ZONE_M)) / n
-    mid = float(np.sum((dists > _ROADSIDE_ZONE_M) & (dists <= _BACKDROP_DISTANCE_M))) / n
-    far = float(np.sum(dists > _BACKDROP_DISTANCE_M)) / n
-    return near, mid, far
+    f_near = float(np.sum(dists <= _ROADSIDE_ZONE_M)) / n
+    f_vis = float(np.sum((dists > _ROADSIDE_ZONE_M) & (dists <= _CORRIDOR_VISIBLE_ZONE_M))) / n
+    f_mid = float(np.sum((dists > _CORRIDOR_VISIBLE_ZONE_M) & (dists <= _BACKDROP_DISTANCE_M))) / n
+    f_far = float(np.sum(dists > _BACKDROP_DISTANCE_M)) / n
+    return f_near, f_vis, f_mid, f_far
 
 
-def _area_corridor_distance(area: VegetationArea, corridor_pts: np.ndarray | None) -> float:
-    """Return distance (m) from ``area`` bounding box to nearest road/railway point."""
+def _area_corridor_distance(
+    area: VegetationArea,
+    corridor_pts: np.ndarray | None,
+    *,
+    corridor_tree: STRtree | None = None,
+    corridor_arr: np.ndarray | None = None,
+) -> float:
+    """Return distance (m) from ``area`` bounding box to nearest corridor anchor."""
+    if corridor_tree is not None and corridor_arr is not None:
+        bbox_geom = box(*area.bounds)
+        nearest_idx = int(corridor_tree.nearest(bbox_geom))
+        return float(shapely_distance(bbox_geom, corridor_arr[nearest_idx]))
     if corridor_pts is None or corridor_pts.shape[0] == 0:
         return 0.0
     minx, miny, maxx, maxy = area.bounds
     dx = np.maximum(0.0, np.maximum(minx - corridor_pts[:, 0], corridor_pts[:, 0] - maxx))
     dy = np.maximum(0.0, np.maximum(miny - corridor_pts[:, 1], corridor_pts[:, 1] - maxy))
     return float(np.sqrt(np.min(dx * dx + dy * dy)))
+
+
+def _area_corridor_distances_batch(
+    areas: Sequence[VegetationArea],
+    corridor_pts: np.ndarray | None,
+    corridor_tree: STRtree | None,
+    corridor_arr: np.ndarray | None,
+) -> list[float]:
+    """Vectorized corridor distance (m) for a sequence of ``VegetationArea``s."""
+    if not areas:
+        return []
+    if corridor_tree is not None and corridor_arr is not None:
+        bboxes = [box(*a.bounds) for a in areas]
+        nearest_idx = corridor_tree.nearest(bboxes)
+        dists = shapely_distance(bboxes, corridor_arr[nearest_idx])
+        return [float(d) for d in dists]
+    return [_area_corridor_distance(a, corridor_pts) for a in areas]
 
 
 def _normalize_distribution(
@@ -1913,6 +2075,23 @@ def _too_close_in_grid(
     return False
 
 
+def _build_grove_species_picker(
+    species_keys: list[str],
+    species_weights: np.ndarray,
+) -> tuple[bool, np.ndarray, np.ndarray]:
+    """Precompute spatial grove bias masks for birch/oak vs conifer/beech clustering."""
+    birch_oak = np.array(
+        [("aspen" in k or "oak" in k) for k in species_keys],
+        dtype=bool,
+    )
+    conifer_beech = np.array(
+        [("douglasfir" in k or "scots_pine" in k or "beech" in k) for k in species_keys],
+        dtype=bool,
+    )
+    has_clusters = bool(len(species_keys) >= 4 and np.any(birch_oak) and np.any(conifer_beech))
+    return has_clusters, birch_oak, conifer_beech
+
+
 def _populate_polygon(
     poly: Polygon,
     n_target: int,
@@ -1950,12 +2129,31 @@ def _populate_polygon(
     if maxx <= minx or maxy <= miny:
         return 0
 
+    s_minx, s_miny, s_maxx, s_maxy = minx, miny, maxx, maxy
+    if road_dist_range is not None and corridor_tree is not None and corridor_arr is not None:
+        _, d_max = road_dist_range
+        if math.isfinite(d_max):
+            nearby_idx = corridor_tree.query(poly.buffer(d_max))
+            if len(nearby_idx) == 0:
+                return 0
+            b_arr = np.array([corridor_arr[idx].bounds for idx in nearby_idx], dtype=np.float64)
+            s_minx = max(minx, float(b_arr[:, 0].min()) - d_max)
+            s_miny = max(miny, float(b_arr[:, 1].min()) - d_max)
+            s_maxx = min(maxx, float(b_arr[:, 2].max()) + d_max)
+            s_maxy = min(maxy, float(b_arr[:, 3].max()) + d_max)
+            if s_maxx <= s_minx or s_maxy <= s_miny:
+                return 0
+
     n_mask = mask.shape[0]
     min_spacing_sq = min_spacing_m * min_spacing_m
     avoid_sq = avoid_radius_m * avoid_radius_m
     placed = 0
-    max_attempts = max(n_target * 18, n_target + 250)
+    attempt_mult = 40 if road_dist_range is not None else 18
+    max_attempts = max(n_target * attempt_mult, n_target + 300)
     attempts = 0
+    has_clusters, birch_oak_mask, conifer_beech_mask = _build_grove_species_picker(
+        species_keys, species_weights
+    )
 
     while placed < n_target and attempts < max_attempts:
         rem_attempts = max_attempts - attempts
@@ -1963,8 +2161,8 @@ def _populate_polygon(
         batch_size = min(rem_attempts, max(rem_needed * 3, 64))
         attempts += batch_size
 
-        cand_xs = rng.uniform(minx, maxx, size=batch_size)
-        cand_ys = rng.uniform(miny, maxy, size=batch_size)
+        cand_xs = rng.uniform(s_minx, s_maxx, size=batch_size)
+        cand_ys = rng.uniform(s_miny, s_maxy, size=batch_size)
 
         cols = np.rint((cand_xs - ox) / cell).astype(np.int64)
         rows = np.rint((cand_ys - oy) / cell).astype(np.int64)
@@ -2032,7 +2230,25 @@ def _populate_polygon(
             else:
                 gz = 0.0
 
-            sp_key = str(rng.choice(species_keys, p=species_weights))
+            pick_weights = species_weights
+            if has_clusters:
+                grove = math.sin(cx_f * 0.023 + cy_f * 0.017) * math.cos(
+                    cx_f * 0.013 - cy_f * 0.029
+                )
+                if grove > 0.15:
+                    w_mod = np.where(
+                        birch_oak_mask, 1.45, np.where(conifer_beech_mask, 0.68, 1.0)
+                    )
+                    pick_weights = species_weights * w_mod
+                    pick_weights /= pick_weights.sum()
+                elif grove < -0.15:
+                    w_mod = np.where(
+                        conifer_beech_mask, 1.45, np.where(birch_oak_mask, 0.68, 1.0)
+                    )
+                    pick_weights = species_weights * w_mod
+                    pick_weights /= pick_weights.sum()
+
+            sp_key = str(rng.choice(species_keys, p=pick_weights))
             yaw = float(rng.uniform(0.0, 2 * math.pi))
             cos_y = math.cos(yaw)
             sin_y = math.sin(yaw)
@@ -2087,6 +2303,109 @@ class _PlacementJob:
     zone_tier: int = 1
 
 
+def _append_zone_tier_jobs(
+    jobs: list[_PlacementJob],
+    poly: Polygon,
+    area_ha: float,
+    rng: np.random.Generator,
+    *,
+    canopy_keys: list[str],
+    canopy_weights: np.ndarray,
+    sapling_keys: list[str],
+    sapling_weights: np.ndarray,
+    bush_keys: list[str],
+    bush_weights: np.ndarray,
+    fern_keys: list[str],
+    fern_weights: np.ndarray,
+    has_ferns: bool,
+    canopy_density: float,
+    sapling_density: float,
+    bush_density: float,
+    fern_density: float,
+    density_scale: float,
+    road_dist_range: tuple[float, float] | None,
+    zone_tier: int,
+    canopy_scale: tuple[float, float] = (0.90, 1.35),
+    taper_boundary: Any = None,
+    edge_taper_m: float = 0.0,
+    canopy_taper_mode: str = "none",
+    shrub_taper_mode: str = "none",
+    min_canopy: int = 0,
+) -> None:
+    """Append canopy, sapling, bush, and fern jobs for one distance band."""
+    if area_ha <= 0.0:
+        return
+    n_canopy = max(min_canopy, round(area_ha * canopy_density * density_scale))
+    if n_canopy > 0 and canopy_keys:
+        jobs.append(
+            _PlacementJob(
+                poly,
+                n_canopy,
+                rng,
+                canopy_keys,
+                canopy_weights,
+                road_dist_range=road_dist_range,
+                scale_range=canopy_scale,
+                taper_boundary=taper_boundary,
+                edge_taper_m=edge_taper_m,
+                taper_mode=canopy_taper_mode,
+                zone_tier=zone_tier,
+            )
+        )
+    if sapling_density > 0.0 and sapling_keys:
+        n_sap = round(area_ha * sapling_density * density_scale)
+        if n_sap > 0:
+            jobs.append(
+                _PlacementJob(
+                    poly,
+                    n_sap,
+                    rng,
+                    sapling_keys,
+                    sapling_weights,
+                    road_dist_range=road_dist_range,
+                    scale_range=(0.65, 0.96),
+                    taper_boundary=taper_boundary,
+                    edge_taper_m=edge_taper_m,
+                    taper_mode=shrub_taper_mode,
+                    zone_tier=zone_tier,
+                )
+            )
+    if bush_density > 0.0 and bush_keys:
+        n_bush = round(area_ha * bush_density * density_scale)
+        if n_bush > 0:
+            jobs.append(
+                _PlacementJob(
+                    poly,
+                    n_bush,
+                    rng,
+                    bush_keys,
+                    bush_weights,
+                    road_dist_range=road_dist_range,
+                    scale_range=(0.75, 1.22),
+                    taper_boundary=taper_boundary,
+                    edge_taper_m=edge_taper_m,
+                    taper_mode=shrub_taper_mode,
+                    zone_tier=zone_tier,
+                )
+            )
+    if has_ferns and fern_density > 0.0 and fern_keys:
+        n_fern = round(area_ha * fern_density * density_scale)
+        if n_fern > 0:
+            jobs.append(
+                _PlacementJob(
+                    poly,
+                    n_fern,
+                    rng,
+                    fern_keys,
+                    fern_weights,
+                    is_fern=True,
+                    road_dist_range=road_dist_range,
+                    scale_range=(0.85, 1.30),
+                    zone_tier=zone_tier,
+                )
+            )
+
+
 def _build_forest_zone_jobs(
     poly: Polygon,
     area: VegetationArea,
@@ -2119,193 +2438,190 @@ def _build_forest_zone_jobs(
         edge_polys = _geom_to_polygons(edge_geom)
 
     outer_boundary = poly.boundary
+    has_corridor = corridor_tree is not None and corridor_arr is not None
     jobs: list[_PlacementJob] = []
+    common_kw: dict[str, Any] = {
+        "canopy_keys": canopy_keys,
+        "canopy_weights": canopy_weights,
+        "sapling_keys": sapling_keys,
+        "sapling_weights": sapling_weights,
+        "bush_keys": bush_keys,
+        "bush_weights": bush_weights,
+        "fern_keys": fern_keys,
+        "fern_weights": fern_weights,
+        "has_ferns": has_ferns,
+        "density_scale": density_scale,
+    }
 
     # 1. Edge perimeter band (<=35m from forest boundary / clearings):
-    #    organic tapering tall canopy + mid-story saplings + dense woody edge shrubs
+    #    split by corridor distance so visible 0..250m edges populate before far corners
     for ep in edge_polys:
         ep_ha = ep.area / 10000.0
-        n_canopy = max(
-            1 if ep.area >= 200.0 else 0,
-            round(ep_ha * _DEFAULT_ROADSIDE_DENSITY_PER_HA * density_scale),
-        )
-        if n_canopy > 0:
-            jobs.append(
-                _PlacementJob(
-                    ep,
-                    n_canopy,
-                    rng,
-                    canopy_keys,
-                    canopy_weights,
-                    scale_range=(0.88, 1.32),
-                    taper_boundary=outer_boundary,
-                    edge_taper_m=_EDGE_TAPER_WIDTH_M,
-                    taper_mode="canopy",
-                    zone_tier=0,
-                )
+        if has_corridor:
+            f_near, f_vis, f_mid, f_far = _estimate_corridor_zone_fractions(
+                ep, corridor_tree, corridor_arr
             )
-        n_saplings = round(ep_ha * _DEFAULT_SAPLING_ROADSIDE_PER_HA * density_scale)
-        if n_saplings > 0 and sapling_keys:
-            jobs.append(
-                _PlacementJob(
+            f_belt0 = f_near + f_vis
+            if f_belt0 > 0.0:
+                _append_zone_tier_jobs(
+                    jobs,
                     ep,
-                    n_saplings,
+                    ep_ha * f_belt0,
                     rng,
-                    sapling_keys,
-                    sapling_weights,
-                    scale_range=(0.68, 0.98),
+                    **common_kw,
+                    canopy_density=_DEFAULT_ROADSIDE_DENSITY_PER_HA,
+                    sapling_density=_DEFAULT_SAPLING_ROADSIDE_PER_HA,
+                    bush_density=_DEFAULT_EDGE_UNDERGROWTH_PER_HA,
+                    fern_density=0.0,
+                    road_dist_range=(0.0, _CORRIDOR_VISIBLE_ZONE_M),
+                    zone_tier=0,
+                    canopy_scale=(0.88, 1.32),
                     taper_boundary=outer_boundary,
                     edge_taper_m=_EDGE_TAPER_WIDTH_M,
-                    taper_mode="edge_shrub",
-                    zone_tier=0,
+                    canopy_taper_mode="canopy",
+                    shrub_taper_mode="edge_shrub",
+                    min_canopy=(1 if ep.area >= 200.0 else 0),
                 )
-            )
-        n_edge_under = round(ep_ha * _DEFAULT_EDGE_UNDERGROWTH_PER_HA * density_scale)
-        if n_edge_under > 0 and bush_keys:
-            jobs.append(
-                _PlacementJob(
+            if f_mid > 0.0:
+                _append_zone_tier_jobs(
+                    jobs,
                     ep,
-                    n_edge_under,
+                    ep_ha * f_mid,
                     rng,
-                    bush_keys,
-                    bush_weights,
-                    scale_range=(0.75, 1.25),
+                    **common_kw,
+                    canopy_density=_DEFAULT_CORE_DENSITY_PER_HA,
+                    sapling_density=_DEFAULT_SAPLING_CORE_PER_HA,
+                    bush_density=_DEFAULT_CORE_BUSH_FALLBACK_PER_HA,
+                    fern_density=0.0,
+                    road_dist_range=(_CORRIDOR_VISIBLE_ZONE_M, _BACKDROP_DISTANCE_M),
+                    zone_tier=1,
+                    canopy_scale=(0.88, 1.32),
                     taper_boundary=outer_boundary,
                     edge_taper_m=_EDGE_TAPER_WIDTH_M,
-                    taper_mode="edge_shrub",
-                    zone_tier=0,
+                    canopy_taper_mode="canopy",
+                    shrub_taper_mode="edge_shrub",
                 )
+            if f_far > 0.0:
+                _append_zone_tier_jobs(
+                    jobs,
+                    ep,
+                    ep_ha * f_far,
+                    rng,
+                    **common_kw,
+                    canopy_density=_DEFAULT_BACKDROP_DENSITY_PER_HA,
+                    sapling_density=0.0,
+                    bush_density=0.0,
+                    fern_density=0.0,
+                    road_dist_range=(_BACKDROP_DISTANCE_M, math.inf),
+                    zone_tier=2,
+                    canopy_scale=(0.90, 1.32),
+                    taper_boundary=outer_boundary,
+                    edge_taper_m=_EDGE_TAPER_WIDTH_M,
+                    canopy_taper_mode="canopy",
+                )
+        else:
+            _append_zone_tier_jobs(
+                jobs,
+                ep,
+                ep_ha,
+                rng,
+                **common_kw,
+                canopy_density=_DEFAULT_ROADSIDE_DENSITY_PER_HA,
+                sapling_density=_DEFAULT_SAPLING_ROADSIDE_PER_HA,
+                bush_density=_DEFAULT_EDGE_UNDERGROWTH_PER_HA,
+                fern_density=0.0,
+                road_dist_range=None,
+                zone_tier=0,
+                canopy_scale=(0.88, 1.32),
+                taper_boundary=outer_boundary,
+                edge_taper_m=_EDGE_TAPER_WIDTH_M,
+                canopy_taper_mode="canopy",
+                shrub_taper_mode="edge_shrub",
+                min_canopy=(1 if ep.area >= 200.0 else 0),
             )
 
-    # 2. Core interior: multi-tier canopy + mid-story saplings + woody understory + fern accents
+    # 2. Core interior: dense 0..250m visible corridor belts, medium 250..500m core, sparse >500m backdrop
     for cp in core_polys:
         cp_ha = cp.area / 10000.0
-        f_near, f_mid, f_far = _estimate_road_zone_fractions(cp, corridor_tree, corridor_arr)
-        has_roads = corridor_tree is not None
-
-        if f_near > 0 and has_roads:
-            near_ha = cp_ha * f_near
-            n_near = round(near_ha * _DEFAULT_ROADSIDE_DENSITY_PER_HA * density_scale)
-            if n_near > 0:
-                jobs.append(
-                    _PlacementJob(
-                        cp,
-                        n_near,
-                        rng,
-                        canopy_keys,
-                        canopy_weights,
-                        road_dist_range=(0.0, _ROADSIDE_ZONE_M),
-                        scale_range=(0.90, 1.35),
-                        zone_tier=0,
-                    )
+        f_near, f_vis, f_mid, f_far = _estimate_corridor_zone_fractions(
+            cp, corridor_tree, corridor_arr
+        )
+        if has_corridor:
+            if f_near > 0.0:
+                _append_zone_tier_jobs(
+                    jobs,
+                    cp,
+                    cp_ha * f_near,
+                    rng,
+                    **common_kw,
+                    canopy_density=_DEFAULT_ROADSIDE_DENSITY_PER_HA,
+                    sapling_density=_DEFAULT_SAPLING_ROADSIDE_PER_HA,
+                    bush_density=_DEFAULT_EDGE_UNDERGROWTH_PER_HA,
+                    fern_density=_DEFAULT_CORE_FERN_PER_HA,
+                    road_dist_range=(0.0, _ROADSIDE_ZONE_M),
+                    zone_tier=0,
+                    canopy_scale=(0.90, 1.35),
                 )
-            n_near_sap = round(near_ha * _DEFAULT_SAPLING_ROADSIDE_PER_HA * density_scale)
-            if n_near_sap > 0 and sapling_keys:
-                jobs.append(
-                    _PlacementJob(
-                        cp,
-                        n_near_sap,
-                        rng,
-                        sapling_keys,
-                        sapling_weights,
-                        road_dist_range=(0.0, _ROADSIDE_ZONE_M),
-                        scale_range=(0.65, 0.95),
-                        zone_tier=0,
-                    )
+            if f_vis > 0.0:
+                _append_zone_tier_jobs(
+                    jobs,
+                    cp,
+                    cp_ha * f_vis,
+                    rng,
+                    **common_kw,
+                    canopy_density=_DEFAULT_VISIBLE_CORRIDOR_DENSITY_PER_HA,
+                    sapling_density=_DEFAULT_SAPLING_VISIBLE_CORRIDOR_PER_HA,
+                    bush_density=_DEFAULT_VISIBLE_UNDERGROWTH_PER_HA,
+                    fern_density=_DEFAULT_CORE_FERN_PER_HA,
+                    road_dist_range=(_ROADSIDE_ZONE_M, _CORRIDOR_VISIBLE_ZONE_M),
+                    zone_tier=0,
+                    canopy_scale=(0.90, 1.35),
                 )
-            n_near_u = round(near_ha * _DEFAULT_EDGE_UNDERGROWTH_PER_HA * density_scale)
-            if n_near_u > 0 and bush_keys:
-                jobs.append(
-                    _PlacementJob(
-                        cp,
-                        n_near_u,
-                        rng,
-                        bush_keys,
-                        bush_weights,
-                        road_dist_range=(0.0, _ROADSIDE_ZONE_M),
-                        scale_range=(0.75, 1.20),
-                        zone_tier=0,
-                    )
+            if f_mid > 0.0:
+                _append_zone_tier_jobs(
+                    jobs,
+                    cp,
+                    cp_ha * f_mid,
+                    rng,
+                    **common_kw,
+                    canopy_density=_DEFAULT_CORE_DENSITY_PER_HA,
+                    sapling_density=_DEFAULT_SAPLING_CORE_PER_HA,
+                    bush_density=_DEFAULT_CORE_BUSH_FALLBACK_PER_HA,
+                    fern_density=_DEFAULT_CORE_FERN_PER_HA * 0.7,
+                    road_dist_range=(_CORRIDOR_VISIBLE_ZONE_M, _BACKDROP_DISTANCE_M),
+                    zone_tier=1,
+                    canopy_scale=(0.90, 1.35),
                 )
-
-        if f_mid > 0:
-            mid_ha = cp_ha * f_mid
-            mid_range = (_ROADSIDE_ZONE_M, _BACKDROP_DISTANCE_M) if has_roads else None
-            n_mid = round(mid_ha * _DEFAULT_CORE_DENSITY_PER_HA * density_scale)
-            if n_mid > 0:
-                jobs.append(
-                    _PlacementJob(
-                        cp,
-                        n_mid,
-                        rng,
-                        canopy_keys,
-                        canopy_weights,
-                        road_dist_range=mid_range,
-                        scale_range=(0.90, 1.35),
-                        zone_tier=1,
-                    )
+            if f_far > 0.0:
+                _append_zone_tier_jobs(
+                    jobs,
+                    cp,
+                    cp_ha * f_far,
+                    rng,
+                    **common_kw,
+                    canopy_density=_DEFAULT_BACKDROP_DENSITY_PER_HA,
+                    sapling_density=0.0,
+                    bush_density=0.0,
+                    fern_density=0.0,
+                    road_dist_range=(_BACKDROP_DISTANCE_M, math.inf),
+                    zone_tier=2,
+                    canopy_scale=(0.92, 1.32),
                 )
-            n_mid_sap = round(mid_ha * _DEFAULT_SAPLING_CORE_PER_HA * density_scale)
-            if n_mid_sap > 0 and sapling_keys:
-                jobs.append(
-                    _PlacementJob(
-                        cp,
-                        n_mid_sap,
-                        rng,
-                        sapling_keys,
-                        sapling_weights,
-                        road_dist_range=mid_range,
-                        scale_range=(0.65, 0.95),
-                        zone_tier=1,
-                    )
-                )
-            n_mid_bush = round(mid_ha * _DEFAULT_CORE_BUSH_FALLBACK_PER_HA * density_scale)
-            if n_mid_bush > 0 and bush_keys:
-                jobs.append(
-                    _PlacementJob(
-                        cp,
-                        n_mid_bush,
-                        rng,
-                        bush_keys,
-                        bush_weights,
-                        road_dist_range=mid_range,
-                        scale_range=(0.75, 1.15),
-                        zone_tier=1,
-                    )
-                )
-            if has_ferns and fern_keys:
-                n_mid_fern = round(mid_ha * _DEFAULT_CORE_FERN_PER_HA * density_scale)
-                if n_mid_fern > 0:
-                    jobs.append(
-                        _PlacementJob(
-                            cp,
-                            n_mid_fern,
-                            rng,
-                            fern_keys,
-                            fern_weights,
-                            is_fern=True,
-                            road_dist_range=mid_range,
-                            scale_range=(0.85, 1.30),
-                            zone_tier=1,
-                        )
-                    )
-
-        if f_far > 0 and has_roads:
-            far_ha = cp_ha * f_far
-            n_far = round(far_ha * _DEFAULT_BACKDROP_DENSITY_PER_HA * density_scale)
-            if n_far > 0:
-                jobs.append(
-                    _PlacementJob(
-                        cp,
-                        n_far,
-                        rng,
-                        canopy_keys,
-                        canopy_weights,
-                        road_dist_range=(_BACKDROP_DISTANCE_M, math.inf),
-                        scale_range=(0.92, 1.32),
-                        zone_tier=2,
-                    )
-                )
+        else:
+            _append_zone_tier_jobs(
+                jobs,
+                cp,
+                cp_ha,
+                rng,
+                **common_kw,
+                canopy_density=_DEFAULT_CORE_DENSITY_PER_HA,
+                sapling_density=_DEFAULT_SAPLING_CORE_PER_HA,
+                bush_density=_DEFAULT_CORE_BUSH_FALLBACK_PER_HA,
+                fern_density=_DEFAULT_CORE_FERN_PER_HA,
+                road_dist_range=None,
+                zone_tier=1,
+                canopy_scale=(0.90, 1.35),
+            )
 
     return jobs
 
@@ -2368,7 +2684,7 @@ def _build_riparian_woodland_areas(
 
     riparian: list[VegetationArea] = []
     polys = sorted(_geom_to_polygons(merged), key=lambda p: -p.area)
-    for idx, poly in enumerate(polys[:24], start=1):
+    for idx, poly in enumerate(polys[:64], start=1):
         if poly.area < 300.0:
             continue
         sp: Any = poly.simplify(3.0, preserve_topology=True)
@@ -2471,8 +2787,10 @@ def export_vegetation(
     woody_cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
     fern_cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
 
-    corridor_pts = _collect_corridor_points(roads, railways)
-    corridor_tree, corridor_arr = _build_corridor_tree(roads, railways)
+    corridor_pts = _collect_corridor_points(roads, railways, water=water, buildings=buildings)
+    corridor_tree, corridor_arr = _build_corridor_tree(
+        roads, railways, water=water, buildings=buildings
+    )
     density_scale = max(0.0, float(target_density_trees_per_ha) / _DEFAULT_CORE_DENSITY_PER_HA)
 
     terrain_bounds = (
@@ -2554,20 +2872,61 @@ def export_vegetation(
             taper_mode=job.taper_mode,
         )
 
-    for tier in sorted(areas_by_tier):
-        if total_placed >= max_trees:
-            break
+    def _corridor_belt(dist_m: float) -> int:
+        if dist_m <= _CORRIDOR_VISIBLE_ZONE_M:
+            return 0
+        if dist_m <= _BACKDROP_DISTANCE_M:
+            return 1
+        return 2
 
-        tier_areas = sorted(
-            areas_by_tier[tier],
-            key=lambda a: (
-                int(_area_corridor_distance(a, corridor_pts) // _CORRIDOR_BUCKET_M),
-                -a.area_m2,
-            ),
-        )
+    def _run_jobs_two_pass(
+        areas_for_belt: list[VegetationArea],
+        belt_idx: int,
+        deferred_jobs: dict[int, list[_PlacementJob]],
+        extra_jobs: list[_PlacementJob] | None = None,
+    ) -> None:
+        nonlocal total_placed
+        if total_placed >= max_trees:
+            return
+
         pass2_queue: list[_PlacementJob] = []
 
-        for area in tier_areas:
+        def _dispatch_poly_jobs(jobs: list[_PlacementJob], p1_limit: int) -> None:
+            nonlocal total_placed
+            poly_p1_remaining = p1_limit
+            for job in jobs:
+                if total_placed >= max_trees:
+                    break
+                if job.zone_tier > belt_idx and corridor_tree is not None:
+                    deferred_jobs.setdefault(job.zone_tier, []).append(job)
+                    continue
+                p1_cap = min(job.target, poly_p1_remaining, max_trees - total_placed)
+                placed_now = _run_job(job, p1_cap) if p1_cap > 0 else 0
+                total_placed += placed_now
+                poly_p1_remaining -= placed_now
+                leftover = job.target - placed_now
+                if leftover > 0:
+                    pass2_queue.append(
+                        _PlacementJob(
+                            job.poly,
+                            leftover,
+                            job.rng,
+                            job.species_keys,
+                            job.species_weights,
+                            is_fern=job.is_fern,
+                            road_dist_range=job.road_dist_range,
+                            scale_range=job.scale_range,
+                            taper_boundary=job.taper_boundary,
+                            edge_taper_m=job.edge_taper_m,
+                            taper_mode=job.taper_mode,
+                            zone_tier=job.zone_tier,
+                        )
+                    )
+
+        if extra_jobs:
+            _dispatch_poly_jobs(extra_jobs, _PASS1_MAX_TREES_PER_POLY * max(1, len(extra_jobs)))
+
+        for area in areas_for_belt:
             if total_placed >= max_trees:
                 break
 
@@ -2593,7 +2952,7 @@ def export_vegetation(
                     )
                 else:
                     if area.kind == "scrub":
-                        density = target_density_trees_per_ha * 0.4
+                        density = target_density_trees_per_ha * 0.48
                         min_target = 1
                     else:  # meadow / grass: sparse shrubs only if budget remains
                         density = target_density_trees_per_ha * 0.05
@@ -2601,37 +2960,12 @@ def export_vegetation(
                     s_keys, s_weights = _select_undergrowth_mix(active_species, prefer_ferns=False)
                     n_total = max(min_target, round((poly.area / 10000.0) * density))
                     jobs = (
-                        [_PlacementJob(poly, n_total, rng, s_keys, s_weights)]
+                        [_PlacementJob(poly, n_total, rng, s_keys, s_weights, zone_tier=belt_idx)]
                         if n_total > 0 and s_keys
                         else []
                     )
 
-                poly_p1_remaining = _PASS1_MAX_TREES_PER_POLY
-                for job in jobs:
-                    if total_placed >= max_trees:
-                        break
-                    p1_cap = min(job.target, poly_p1_remaining, max_trees - total_placed)
-                    placed_now = _run_job(job, p1_cap) if p1_cap > 0 else 0
-                    total_placed += placed_now
-                    poly_p1_remaining -= placed_now
-                    leftover = job.target - placed_now
-                    if leftover > 0:
-                        pass2_queue.append(
-                            _PlacementJob(
-                                job.poly,
-                                leftover,
-                                job.rng,
-                                job.species_keys,
-                                job.species_weights,
-                                is_fern=job.is_fern,
-                                road_dist_range=job.road_dist_range,
-                                scale_range=job.scale_range,
-                                taper_boundary=job.taper_boundary,
-                                edge_taper_m=job.edge_taper_m,
-                                taper_mode=job.taper_mode,
-                                zone_tier=job.zone_tier,
-                            )
-                        )
+                _dispatch_poly_jobs(jobs, _PASS1_MAX_TREES_PER_POLY)
 
         pass2_queue.sort(key=lambda j: j.zone_tier)
         for job in pass2_queue:
@@ -2639,6 +2973,52 @@ def export_vegetation(
                 break
             p2_cap = min(job.target, max_trees - total_placed)
             total_placed += _run_job(job, p2_cap)
+
+    # Group forest (tier 0) and scrub (tier 1) by corridor belt (0..250m, 250..500m, >500m)
+    # so visible road/river/park belts reach full density before spending budget on far corners.
+    belt_areas: dict[tuple[int, int], list[VegetationArea]] = {}
+    for tier, tier_list in areas_by_tier.items():
+        dists = _area_corridor_distances_batch(
+            tier_list, corridor_pts, corridor_tree, corridor_arr
+        )
+        paired = sorted(
+            zip(tier_list, dists, strict=True),
+            key=lambda item: (
+                int(item[1] // _CORRIDOR_BUCKET_M),
+                -item[0].area_m2,
+            ),
+        )
+        for a, dist_m in paired:
+            b = _corridor_belt(dist_m)
+            belt_areas.setdefault((tier, b), []).append(a)
+
+    deferred_forest_jobs: dict[int, list[_PlacementJob]] = {}
+    for belt_idx in (0, 1, 2):
+        if total_placed >= max_trees:
+            break
+        # 1) Forest in current belt (plus deferred mid/backdrop jobs from straddling areas)
+        _run_jobs_two_pass(
+            belt_areas.get((0, belt_idx), []),
+            belt_idx,
+            deferred_forest_jobs,
+            extra_jobs=deferred_forest_jobs.pop(belt_idx, None),
+        )
+        # 2) Scrub / tree_row in current belt
+        _run_jobs_two_pass(
+            belt_areas.get((1, belt_idx), []),
+            belt_idx,
+            {},
+        )
+
+    # 3) Meadow / grass sparse shrubs only if budget remains after forests and scrub
+    for belt_idx in (0, 1, 2):
+        if total_placed >= max_trees:
+            break
+        _run_jobs_two_pass(
+            belt_areas.get((2, belt_idx), []),
+            belt_idx,
+            {},
+        )
 
     # 5. Write .forest4.json for each species with instances
     for sp_key, items in sorted(trees_by_type.items()):
