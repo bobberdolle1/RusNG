@@ -227,3 +227,41 @@ To unlock realistic Phase 6 AI traffic without rebuilding `RoadNetworkIR`:
 - Every `RoadSegmentIR` already preserves `start_node_id`/`end_node_id`, per-lane `LaneSpec` (`direction`, `turn_allowances`, `speed_limit_kph`, `can_change_left/right`), `OvertakingZone`, and `in_settlement` density profile.
 - Every `JunctionIR` already preserves directed `ManeuverIR` pairs, `TurnRestrictionIR` bans, `ConflictPairIR`, `priority_rank` / `ControlType` (`MAIN`, `YIELD`, `STOP`, `SIGNAL`), and `SignalGroupIR` phases.
 - Phase 6 will read `RoadNetworkIR` directly to emit a detached lane-level `Graphpath` (`map.reset`, cycle-viable, unique directed edge IDs) and a RusNG GE/vehicle Lua controller implementing GOST `2.1`/`2.4` priority yielding, `Т.1.л`/`Т.1.п` arrow obedience, solid-line overtaking bans, and scheduled bus loops stopping at `BusBayAnchorIR` pads.
+
+---
+
+## 8. Real-World Street-Level & Satellite Imagery Visual Audit
+
+To validate Russian Road System V1 and Urban Dressing V1 against real-world ground truth in Ivanovo, Kokhma, and Shuya, two qualitative visual audits were performed against real photographic and orbital reference imagery.
+
+### 8.1 Street-Level Photo Comparison (`commons.wikimedia.org`)
+
+Reference street-level photographs from `commons.wikimedia.org` covering **Ivanovo urban arterials**, **R132 (`Р132`) highway approaches**, and **Shuya historic streets** were compared side-by-side against BeamNG steady-state P9 street-level and sidewalk captures:
+
+- **Verified V1 Strengths (GOST & Urban Proportion Fidelity):**
+  - **Road Markings:** Authentic high-visibility alternating **yellow-white `1.14.1` zebra crosswalks**, **white `1.3` double solid centerlines** on multi-lane Ivanovo/Kokhma arterials (correctly replacing legacy yellow US double lines), and proportional `1.5` dashed lane dividers / `1.12` stop bars.
+  - **Signage & Contrast Frames:** Fluorescent yellow-green framed **`5.19.1` / `5.19.2`** pedestrian crossing signs, blue **`6.10.1`** intercity directional plates (`Иваново`, `Кохма`, `Шуя`), and settlement threshold boards (`5.23.1` / `5.24.1`).
+  - **Urban Dressing & Architectural Proportions:** Beveled concrete urban curbs (`бордюры`), paved/tiled sidewalk ribbons with crosswalk & driveway curb cuts, and realistic massing/facade proportions across both Soviet multi-storey blocks and wooden/brick private-sector streetscapes.
+- **Identified Gaps (`Urban V2` Backlog):**
+  1. **Dense Mature Boulevard & Courtyard Greenery:** Real Ivanovo and Shuya streets feature dense mature deciduous tree canopies along boulevard medians, sidewalk strips, and apartment courtyards that currently read sparse in V1.
+  2. **Urban Overhead Trolleybus & Power Catenary:** Real Ivanovo primary arterials carry prominent overhead trolleybus contact wires, span-wire crossarms, and roadside power distribution lines not yet synthesized in V1 (`Urban V2`).
+
+### 8.2 Aerial 1:1 Satellite Comparison (`Esri World_Imagery` Zoom-16 vs. P9 `aerial_oblique`)
+
+Zoom-16 `Esri World_Imagery` orthophoto tiles were compared 1:1 against BeamNG P9 `aerial_oblique` renders across all six representative P9 verification polygons (`scripts/qa_road_system.py`):
+
+| P9 Polygon | Corridor Context | 1:1 Geometric Fidelity Verified | Concrete Follow-Ups Recorded for V2 |
+| --- | --- | --- | --- |
+| `p9_golden_sector` | Kokhma SE / `Р152` Uvod bridge (`way274102985`) & private sector | Uvod bridge deck/embankment alignment, `Р152` junction geometry, and private-sector street grid match 1:1. | Add urban park, courtyard, and riparian trees/shrubs along the Uvod banks and residential yards. |
+| `p9_r152_highway` | `Р152` (`24К-260`) dual-carriageway splits, twin bridges & cloverleaf loops | Mainline carriageway separation, twin bridge spans, and overall cloverleaf loop topology match 1:1. | (a) **Smooth outer cloverleaf collector curves** (replace `sharp acute corners` with smooth rounded arcs matching real ramp curvature); (b) **Tighten roadside forest canopy edge clearance** along rural `Р152` approaches. |
+| `p9_ivanovo_junction` | Sheremetevsky Pr / 8 Marta / Naberezhnaya 5-lane signalized junction | Asymmetric lane-group widths, Sokovsky bridge alignment, and intersection footprint match 1:1. | Add urban boulevard/park/riparian trees & shrubs; add paved commercial parking lots/market squares (`Urban V2`). |
+| `p9_kokhma_transition` | Kokhma urban-to-rural threshold (`5.23.1` / `5.24.1`) | Corridor taper, bus-bay geometry, and adjacent street layout match 1:1. | Add roadside/courtyard tree clusters and commercial forecourt paving where present in imagery (`Urban V2`). |
+| `p9_shuya_historic` | Shuya Lenin Sq / Gostiny Dvor narrow one-way fabric | Tight historic block grid, one-way street widths, and square layout match 1:1. | Add historic square/park greenery and paved market-square/commercial parking surfaces (`Urban V2`). |
+| `p9_complex_split_roundabout` | `way55544193` / `way1247305283` 1-lane one-way split into `24К-172` | Channelized triangular split geometry, 1-lane ramp width, and gore separation match 1:1. | Tighten adjacent rural forest canopy edge clearance along `24К-172` approaches. |
+
+**Consolidated V2 Visual Fidelity Action Items:**
+1. **Cloverleaf Collector Curvature (`p9_r152_highway`):** Smooth outer cloverleaf collector curves so `sharp acute corners` become continuous rounded arcs matching real-world ramp geometry.
+2. **Urban Park, Courtyard & Riparian Vegetation (`p9_ivanovo_junction`, `p9_golden_sector`, `p9_shuya_historic`):** Populate urban parks, courtyard interiors, and riverbank corridors with appropriately scaled trees and shrubs (gated by `SpatialReservationIndex` so sight cones and carriageways remain unobstructed).
+3. **Commercial Parking Lots & Market Squares (`Urban V2`):** Synthesize paved commercial parking bays and market-square hardscaping around retail/civic footprints.
+4. **Rural `Р152` Forest Canopy Edge Clearance:** Tighten forest edge placement along rural `Р152` and `24К-172` approaches so roadside tree lines sit closer to the real-world cleared shoulder boundary without encroaching on sight triangles or carriageways.
+5. **Overhead Trolleybus & Utility Catenary (`Urban V2`):** Add Ivanovo arterial trolleybus contact-wire spans and roadside distribution poles.

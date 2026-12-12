@@ -1901,7 +1901,8 @@ def main(argv: list[str] | None = None) -> int:
     if not mcp.initialize():
         raise RuntimeError(f"Failed to connect to BeamNG MCP at {mcp_url}")
 
-    time.sleep(2.5)
+    cold_settle_s = 10.0 if args.cold else 2.5
+    time.sleep(cold_settle_s)
     with contextlib.suppress(Exception):
         mcp.call_tool("set_ui_state", {"route": "play"})
         time.sleep(0.5)
@@ -1950,6 +1951,7 @@ def main(argv: list[str] | None = None) -> int:
         "mode": effective_mode,
         "vehicle": args.vehicle,
         "wall_load_to_ready_s": wall_ready_s,
+        "cold_boot_settle_s": cold_settle_s,
         "settings": settings_info,
         "nvidia_smi_baseline": nv_baseline,
         "static_budget": asdict(static_budget),
