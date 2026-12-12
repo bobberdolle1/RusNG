@@ -62,6 +62,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ivanovo2beam.osm.types import OsmData
 
 __all__ = [
+    "DEFAULT_SIGNAGE_CHUNK_SIZE_M",
     "GOST_ATLAS_CELL_PX",
     "GOST_ATLAS_GRID",
     "GOST_ATLAS_GUTTER_PX",
@@ -72,12 +73,14 @@ __all__ = [
     "P5_ATLAS_GUTTER_PX",
     "P5_ATLAS_HEIGHT",
     "P5_ATLAS_WIDTH",
+    "SIGN_NULLDETAIL_PX",
     "CyrillicBoardSpec",
     "GostSignSpec",
     "PackedBoardSlot",
     "PackedCyrillicAtlasResult",
     "PlacedSign",
     "build_gost_p4_atlas_images",
+    "build_sign_chunk_xml",
     "build_sign_mesh_xml",
     "compute_settlement_distances",
     "emit_p4_sign_assets",
@@ -106,6 +109,8 @@ P5_ATLAS_HEIGHT = 2048
 P5_ATLAS_GUTTER_PX = 4
 MAX_P5_ATLAS_PAGES = 4
 P5_MATERIAL_PREFIX = "gost_p5_cyrillic_"
+DEFAULT_SIGNAGE_CHUNK_SIZE_M = 500.0
+SIGN_NULLDETAIL_PX = 2
 
 # Muted realistic daytime GOST colors (RGBA)
 _COL_WHITE = (232, 234, 230, 255)
@@ -730,14 +735,15 @@ def _fmt_floats(vals: Sequence[float], prec: int = 4) -> str:
 
 
 def _shape_outline_xz(shape: str, w: float, h: float) -> list[tuple[float, float]]:
+    """Return CCW outline in ``(ox, oz)`` so front face at ``-Y`` winds toward ``(0, -1, 0)``."""
     hw = w * 0.5
     hh = h * 0.5
     if shape == "triangle":
-        return [(0.0, hh), (hw, -hh), (-hw, -hh)]
+        return [(-hw, -hh), (hw, -hh), (0.0, hh)]
     if shape == "inverted_triangle":
-        return [(-hw, hh), (hw, hh), (0.0, -hh)]
+        return [(0.0, -hh), (hw, hh), (-hw, hh)]
     if shape == "diamond":
-        return [(0.0, hh), (hw, 0.0), (0.0, -hh), (-hw, 0.0)]
+        return [(0.0, -hh), (hw, 0.0), (0.0, hh), (-hw, 0.0)]
     if shape == "octagon":
         return [
             (hw * math.cos(math.radians(22.5 + 45 * k)), hh * math.sin(math.radians(22.5 + 45 * k)))
@@ -829,8 +835,7 @@ def _append_prism_pole(
         )
 
 
-def build_sign_mesh_xml(
-    mesh_id: str,
+def _append_sign_geometry(
     *,
     shape: str,
     width_m: float,
@@ -838,15 +843,23 @@ def build_sign_mesh_xml(
     mount_z_m: float,
     front_uv_rect: tuple[float, float, float, float],
     steel_uv_rect: tuple[float, float, float, float],
-    material_name: str,
-    double_post: bool = False,
-) -> str:
-    """Build a BeamNG COLLADA 1.4.1 sign ``.dae`` XML string.
-
-    Geometry faces local ``-Y`` so :func:`_sign_yaw_for_travel` aims the sign
-    directly at approaching vehicles. Includes ``LOD0`` (detail 40), ``LOD1``
-    (detail 12), ``nulldetail4``, and a 12-triangle ``Colmesh-1`` pole box.
-    """
+    double_post: bool,
+    lod0_pos: list[tuple[float, float, float]],
+    lod0_nrm: list[tuple[float, float, float]],
+    lod0_uv: list[tuple[float, float]],
+    lod0_tris: list[tuple[int, int, int]],
+    lod1_pos: list[tuple[float, float, float]],
+    lod1_nrm: list[tuple[float, float, float]],
+    lod1_uv: list[tuple[float, float]],
+    lod1_tris: list[tuple[int, int, int]],
+    col_pos: list[tuple[float, float, float]],
+    col_nrm: list[tuple[float, float, float]],
+    col_uv: list[tuple[float, float]],
+    col_tris: list[tuple[int, int, int]],
+    offset_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    yaw_rad: float = 0.0,
+) -> None:
+    """Append one sign's LOD0, LOD1, and Colmesh-1 geometry, rotated by ``yaw_rad`` and translated."""
     pole_top_z = mount_z_m + height_m * 0.48
     pole_bot_z = -0.25
     front_y = -0.042
@@ -855,58 +868,140 @@ def build_sign_mesh_xml(
 
     u0, v0, u1, v1 = front_uv_rect
     su0, sv0, su1, sv1 = steel_uv_rect
-
-    # LOD0: 6-sided pole(s) + shaped sign face + galvanized backplate
-    lod0_pos: list[tuple[float, float, float]] = []
-    lod0_nrm: list[tuple[float, float, float]] = []
-    lod0_uv: list[tuple[float, float]] = []
-    lod0_tri: list[tuple[int, int, int]] = []
-
-    post_xs = (-width_m * 0.28, width_m * 0.28) if double_post else (0.0,)
-    for px in post_xs:
-        b = len(lod0_pos)
-        _append_prism_pole(lod0_pos, lod0_nrm, lod0_uv, lod0_tri, pole_bot_z, pole_top_z, 0.032, 6, steel_uv_rect)
-        if px != 0.0:
-            for k in range(b, len(lod0_pos)):
-                x, y, z = lod0_pos[k]
-                lod0_pos[k] = (x + px, y, z)
-
-    outline = _shape_outline_xz(shape, width_m, height_m)
     hw = max(width_m * 0.5, 1e-4)
     hh = max(height_m * 0.5, 1e-4)
+    post_xs = (-width_m * 0.28, width_m * 0.28) if double_post else (0.0,)
 
+    l0_p: list[tuple[float, float, float]] = []
+    l0_n: list[tuple[float, float, float]] = []
+    l0_u: list[tuple[float, float]] = []
+    l0_t: list[tuple[int, int, int]] = []
+    for px in post_xs:
+        b = len(l0_p)
+        _append_prism_pole(l0_p, l0_n, l0_u, l0_t, pole_bot_z, pole_top_z, 0.032, 6, steel_uv_rect)
+        if px != 0.0:
+            for k in range(b, len(l0_p)):
+                x, y, z = l0_p[k]
+                l0_p[k] = (x + px, y, z)
+
+    outline = _shape_outline_xz(shape, width_m, height_m)
     front_pts = [(ox, front_y, center_z + oz) for ox, oz in outline]
-    front_uvs = [(u0 + ((ox / hw) * 0.5 + 0.5) * (u1 - u0), v0 + ((oz / hh) * 0.5 + 0.5) * (v1 - v0)) for ox, oz in outline]
-    _append_poly_fan(lod0_pos, lod0_nrm, lod0_uv, lod0_tri, front_pts, front_uvs, (0.0, -1.0, 0.0))
+    front_uvs = [
+        (u0 + ((ox / hw) * 0.5 + 0.5) * (u1 - u0), v0 + ((oz / hh) * 0.5 + 0.5) * (v1 - v0))
+        for ox, oz in outline
+    ]
+    _append_poly_fan(l0_p, l0_n, l0_u, l0_t, front_pts, front_uvs, (0.0, -1.0, 0.0))
 
-    back_pts = [(ox, back_y, center_z + oz) for ox, oz in reversed(outline)]
-    back_uvs = [(su0, sv0) if k == 0 else ((su1, sv0) if k == 1 else ((su1, sv1) if k == 2 else (su0, sv1))) for k in range(len(back_pts))]
-    _append_poly_fan(lod0_pos, lod0_nrm, lod0_uv, lod0_tri, back_pts, back_uvs, (0.0, 1.0, 0.0))
+    back_outline = list(reversed(outline))
+    back_pts = [(ox, back_y, center_z + oz) for ox, oz in back_outline]
+    back_uvs = [
+        (su0 + ((ox / hw) * 0.5 + 0.5) * (su1 - su0), sv0 + ((oz / hh) * 0.5 + 0.5) * (sv1 - sv0))
+        for ox, oz in back_outline
+    ]
+    _append_poly_fan(l0_p, l0_n, l0_u, l0_t, back_pts, back_uvs, (0.0, 1.0, 0.0))
 
-    # LOD1: 4-sided pole + simple quad sign
-    lod1_pos: list[tuple[float, float, float]] = []
-    lod1_nrm: list[tuple[float, float, float]] = []
-    lod1_uv: list[tuple[float, float]] = []
-    lod1_tri: list[tuple[int, int, int]] = []
-    _append_prism_pole(lod1_pos, lod1_nrm, lod1_uv, lod1_tri, pole_bot_z, pole_top_z, 0.032, 4, steel_uv_rect)
-    q_front = [(-hw, front_y, center_z - hh), (hw, front_y, center_z - hh), (hw, front_y, center_z + hh), (-hw, front_y, center_z + hh)]
+    l1_p: list[tuple[float, float, float]] = []
+    l1_n: list[tuple[float, float, float]] = []
+    l1_u: list[tuple[float, float]] = []
+    l1_t: list[tuple[int, int, int]] = []
+    for px in post_xs:
+        b = len(l1_p)
+        _append_prism_pole(l1_p, l1_n, l1_u, l1_t, pole_bot_z, pole_top_z, 0.032, 4, steel_uv_rect)
+        if px != 0.0:
+            for k in range(b, len(l1_p)):
+                x, y, z = l1_p[k]
+                l1_p[k] = (x + px, y, z)
+    q_front = [
+        (-hw, front_y, center_z - hh),
+        (hw, front_y, center_z - hh),
+        (hw, front_y, center_z + hh),
+        (-hw, front_y, center_z + hh),
+    ]
     q_uv = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-    _append_poly_fan(lod1_pos, lod1_nrm, lod1_uv, lod1_tri, q_front, q_uv, (0.0, -1.0, 0.0))
-    _append_poly_fan(lod1_pos, lod1_nrm, lod1_uv, lod1_tri, list(reversed(q_front)), [(su0, sv0), (su1, sv0), (su1, sv1), (su0, sv1)], (0.0, 1.0, 0.0))
+    _append_poly_fan(l1_p, l1_n, l1_u, l1_t, q_front, q_uv, (0.0, -1.0, 0.0))
+    _append_poly_fan(
+        l1_p,
+        l1_n,
+        l1_u,
+        l1_t,
+        list(reversed(q_front)),
+        [(su0, sv0), (su1, sv0), (su1, sv1), (su0, sv1)],
+        (0.0, 1.0, 0.0),
+    )
 
-    # Colmesh-1: simple pole box (12 tris <= 24 tris)
-    col_pos: list[tuple[float, float, float]] = []
-    col_nrm: list[tuple[float, float, float]] = []
-    col_uv: list[tuple[float, float]] = []
-    col_tri: list[tuple[int, int, int]] = []
-    _append_box(col_pos, col_nrm, col_uv, col_tri, 0.0, 0.0, 0.0, pole_top_z, 0.045, 0.045, steel_uv_rect)
+    c_p: list[tuple[float, float, float]] = []
+    c_n: list[tuple[float, float, float]] = []
+    c_u: list[tuple[float, float]] = []
+    c_t: list[tuple[int, int, int]] = []
+    for px in post_xs:
+        _append_box(c_p, c_n, c_u, c_t, px, 0.0, 0.0, pole_top_z, 0.045, 0.045, steel_uv_rect)
 
-    def _geom_xml(gid: str, pos: list[tuple[float, float, float]], nrm: list[tuple[float, float, float]], uv: list[tuple[float, float]], tri: list[tuple[int, int, int]], with_uv: bool) -> str:
+    cos_y = math.cos(yaw_rad)
+    sin_y = math.sin(yaw_rad)
+    ox_t, oy_t, oz_t = offset_xyz
+
+    def _merge(
+        src_p: list[tuple[float, float, float]],
+        src_n: list[tuple[float, float, float]],
+        src_u: list[tuple[float, float]],
+        src_t: list[tuple[int, int, int]],
+        dst_p: list[tuple[float, float, float]],
+        dst_n: list[tuple[float, float, float]],
+        dst_u: list[tuple[float, float]],
+        dst_t: list[tuple[int, int, int]],
+    ) -> None:
+        base = len(dst_p)
+        if yaw_rad == 0.0 and ox_t == 0.0 and oy_t == 0.0 and oz_t == 0.0:
+            dst_p.extend(src_p)
+            dst_n.extend(src_n)
+        else:
+            for lx, ly, lz in src_p:
+                dst_p.append((ox_t + cos_y * lx - sin_y * ly, oy_t + sin_y * lx + cos_y * ly, oz_t + lz))
+            for nx, ny, nz in src_n:
+                dst_n.append((cos_y * nx - sin_y * ny, sin_y * nx + cos_y * ny, nz))
+        dst_u.extend(src_u)
+        for a, b, c in src_t:
+            dst_t.append((base + a, base + b, base + c))
+
+    _merge(l0_p, l0_n, l0_u, l0_t, lod0_pos, lod0_nrm, lod0_uv, lod0_tris)
+    _merge(l1_p, l1_n, l1_u, l1_t, lod1_pos, lod1_nrm, lod1_uv, lod1_tris)
+    _merge(c_p, c_n, c_u, c_t, col_pos, col_nrm, col_uv, col_tris)
+
+
+def _build_sign_collada_xml(
+    mesh_id: str,
+    *,
+    lod0_pos: list[tuple[float, float, float]],
+    lod0_nrm: list[tuple[float, float, float]],
+    lod0_uv: list[tuple[float, float]],
+    lod0_tris_by_mat: dict[str, list[tuple[int, int, int]]],
+    lod1_pos: list[tuple[float, float, float]],
+    lod1_nrm: list[tuple[float, float, float]],
+    lod1_uv: list[tuple[float, float]],
+    lod1_tris_by_mat: dict[str, list[tuple[int, int, int]]],
+    col_pos: list[tuple[float, float, float]],
+    col_nrm: list[tuple[float, float, float]],
+    col_tri: list[tuple[int, int, int]],
+    nulldetail_px: int = SIGN_NULLDETAIL_PX,
+) -> str:
+    """Serialize multi-material sign LOD0/LOD1/Colmesh-1/nulldetail COLLADA 1.4.1 XML."""
+    mats_ordered = sorted(set(lod0_tris_by_mat.keys()) | set(lod1_tris_by_mat.keys()))
+
+    def _geom_xml(
+        gid: str,
+        pos: list[tuple[float, float, float]],
+        nrm: list[tuple[float, float, float]],
+        uv: list[tuple[float, float]],
+        tris_by_mat: dict[str, list[tuple[int, int, int]]] | None,
+        flat_tris: list[tuple[int, int, int]] | None,
+    ) -> str:
         p_txt = _fmt_floats([c for p in pos for c in p])
         n_txt = _fmt_floats([c for n in nrm for c in n])
+        with_uv = tris_by_mat is not None
         uv_src = ""
         uv_inp = ""
-        if with_uv:
+        tri_blocks: list[str] = []
+        if with_uv and tris_by_mat is not None:
             uv_txt = _fmt_floats([c for t in uv for c in t], prec=6)
             uv_src = f"""
         <source id="{gid}-map1">
@@ -914,11 +1009,29 @@ def build_sign_mesh_xml(
           <technique_common><accessor source="#{gid}-map1-array" count="{len(uv)}" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common>
         </source>"""
             uv_inp = f'\n          <input semantic="TEXCOORD" source="#{gid}-map1" offset="2" set="0"/>'
-            p_str = " ".join(f"{a} {a} {a} {b} {b} {b} {c} {c} {c}" for a, b, c in tri)
-            mat_attr = f' material="{escape(material_name)}"'
-        else:
-            p_str = " ".join(f"{a} {a} {b} {b} {c} {c}" for a, b, c in tri)
-            mat_attr = ""
+            for mname in mats_ordered:
+                mtris = tris_by_mat.get(mname, ())
+                if not mtris:
+                    continue
+                p_str = " ".join(f"{a} {a} {a} {b} {b} {b} {c} {c} {c}" for a, b, c in mtris)
+                smat = escape(mname)
+                tri_blocks.append(
+                    f"""        <triangles material="{smat}" count="{len(mtris)}">
+          <input semantic="VERTEX" source="#{gid}-vtx" offset="0"/>
+          <input semantic="NORMAL" source="#{gid}-nrm" offset="1"/>{uv_inp}
+          <p>{p_str}</p>
+        </triangles>"""
+                )
+        elif flat_tris is not None:
+            p_str = " ".join(f"{a} {a} {b} {b} {c} {c}" for a, b, c in flat_tris)
+            tri_blocks.append(
+                f"""        <triangles count="{len(flat_tris)}">
+          <input semantic="VERTEX" source="#{gid}-vtx" offset="0"/>
+          <input semantic="NORMAL" source="#{gid}-nrm" offset="1"/>
+          <p>{p_str}</p>
+        </triangles>"""
+            )
+        tris_xml = "\n".join(tri_blocks)
         return f"""    <geometry id="{gid}" name="{gid}">
       <mesh>
         <source id="{gid}-pos">
@@ -930,16 +1043,28 @@ def build_sign_mesh_xml(
           <technique_common><accessor source="#{gid}-nrm-array" count="{len(nrm)}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
         </source>{uv_src}
         <vertices id="{gid}-vtx"><input semantic="POSITION" source="#{gid}-pos"/></vertices>
-        <triangles{mat_attr} count="{len(tri)}">
-          <input semantic="VERTEX" source="#{gid}-vtx" offset="0"/>
-          <input semantic="NORMAL" source="#{gid}-nrm" offset="1"/>{uv_inp}
-          <p>{p_str}</p>
-        </triangles>
+{tris_xml}
       </mesh>
     </geometry>"""
 
+    effects_xml = "\n".join(
+        f"""    <effect id="{escape(m)}-effect">
+      <profile_COMMON>
+        <technique sid="common"><lambert><diffuse><color>0.85 0.85 0.85 1</color></diffuse></lambert></technique>
+      </profile_COMMON>
+    </effect>"""
+        for m in mats_ordered
+    )
+    materials_xml = "\n".join(
+        f'    <material id="{escape(m)}" name="{escape(m)}"><instance_effect url="#{escape(m)}-effect"/></material>'
+        for m in mats_ordered
+    )
+    bind_mats_xml = "".join(
+        f'<instance_material symbol="{escape(m)}" target="#{escape(m)}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material>'
+        for m in mats_ordered
+    )
+
     smid = escape(mesh_id)
-    smat = escape(material_name)
     g0_id = f"detail_{smid}_40-mesh"
     g1_id = f"detail_{smid}_12-mesh"
     gc_id = f"{smid}-colmesh"
@@ -954,19 +1079,15 @@ def build_sign_mesh_xml(
     <up_axis>Z_UP</up_axis>
   </asset>
   <library_effects>
-    <effect id="{smat}-effect">
-      <profile_COMMON>
-        <technique sid="common"><lambert><diffuse><color>0.85 0.85 0.85 1</color></diffuse></lambert></technique>
-      </profile_COMMON>
-    </effect>
+{effects_xml}
   </library_effects>
   <library_materials>
-    <material id="{smat}" name="{smat}"><instance_effect url="#{smat}-effect"/></material>
+{materials_xml}
   </library_materials>
   <library_geometries>
-{_geom_xml(g0_id, lod0_pos, lod0_nrm, lod0_uv, lod0_tri, True)}
-{_geom_xml(g1_id, lod1_pos, lod1_nrm, lod1_uv, lod1_tri, True)}
-{_geom_xml(gc_id, col_pos, col_nrm, col_uv, col_tri, False)}
+{_geom_xml(g0_id, lod0_pos, lod0_nrm, lod0_uv, lod0_tris_by_mat, None)}
+{_geom_xml(g1_id, lod1_pos, lod1_nrm, lod1_uv, lod1_tris_by_mat, None)}
+{_geom_xml(gc_id, col_pos, col_nrm, [], None, col_tri)}
   </library_geometries>
   <library_visual_scenes>
     <visual_scene id="Scene" name="Scene">
@@ -977,13 +1098,13 @@ def build_sign_mesh_xml(
           <node id="detail_{smid}_40" name="detail_{smid}_40" type="NODE">
             <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
             <instance_geometry url="#{g0_id}" name="detail_{smid}_40">
-              <bind_material><technique_common><instance_material symbol="{smat}" target="#{smat}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material></technique_common></bind_material>
+              <bind_material><technique_common>{bind_mats_xml}</technique_common></bind_material>
             </instance_geometry>
           </node>
           <node id="detail_{smid}_12" name="detail_{smid}_12" type="NODE">
             <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
             <instance_geometry url="#{g1_id}" name="detail_{smid}_12">
-              <bind_material><technique_common><instance_material symbol="{smat}" target="#{smat}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material></technique_common></bind_material>
+              <bind_material><technique_common>{bind_mats_xml}</technique_common></bind_material>
             </instance_geometry>
           </node>
           <node id="Colmesh-1" name="Colmesh-1" type="NODE">
@@ -994,7 +1115,7 @@ def build_sign_mesh_xml(
         <node id="collision-1" name="collision-1" type="NODE">
           <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
         </node>
-        <node id="nulldetail4" name="nulldetail4" type="NODE">
+        <node id="nulldetail{int(nulldetail_px)}" name="nulldetail{int(nulldetail_px)}" type="NODE">
           <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
         </node>
       </node>
@@ -1003,6 +1124,143 @@ def build_sign_mesh_xml(
   <scene><instance_visual_scene url="#Scene"/></scene>
 </COLLADA>
 """
+
+
+def build_sign_mesh_xml(
+    mesh_id: str,
+    *,
+    shape: str,
+    width_m: float,
+    height_m: float,
+    mount_z_m: float,
+    front_uv_rect: tuple[float, float, float, float],
+    steel_uv_rect: tuple[float, float, float, float],
+    material_name: str,
+    double_post: bool = False,
+    nulldetail_px: int = SIGN_NULLDETAIL_PX,
+) -> str:
+    """Build a BeamNG COLLADA 1.4.1 sign ``.dae`` XML string.
+
+    Geometry faces local ``-Y`` so :func:`_sign_yaw_for_travel` aims the sign
+    directly at approaching vehicles. Includes ``LOD0`` (detail 40), ``LOD1``
+    (detail 12), ``nulldetail2``, and a lightweight ``Colmesh-1`` pole box.
+    """
+    lod0_pos: list[tuple[float, float, float]] = []
+    lod0_nrm: list[tuple[float, float, float]] = []
+    lod0_uv: list[tuple[float, float]] = []
+    lod0_tri: list[tuple[int, int, int]] = []
+    lod1_pos: list[tuple[float, float, float]] = []
+    lod1_nrm: list[tuple[float, float, float]] = []
+    lod1_uv: list[tuple[float, float]] = []
+    lod1_tri: list[tuple[int, int, int]] = []
+    col_pos: list[tuple[float, float, float]] = []
+    col_nrm: list[tuple[float, float, float]] = []
+    col_uv: list[tuple[float, float]] = []
+    col_tri: list[tuple[int, int, int]] = []
+
+    _append_sign_geometry(
+        shape=shape,
+        width_m=width_m,
+        height_m=height_m,
+        mount_z_m=mount_z_m,
+        front_uv_rect=front_uv_rect,
+        steel_uv_rect=steel_uv_rect,
+        double_post=double_post,
+        lod0_pos=lod0_pos,
+        lod0_nrm=lod0_nrm,
+        lod0_uv=lod0_uv,
+        lod0_tris=lod0_tri,
+        lod1_pos=lod1_pos,
+        lod1_nrm=lod1_nrm,
+        lod1_uv=lod1_uv,
+        lod1_tris=lod1_tri,
+        col_pos=col_pos,
+        col_nrm=col_nrm,
+        col_uv=col_uv,
+        col_tris=col_tri,
+    )
+    return _build_sign_collada_xml(
+        mesh_id,
+        lod0_pos=lod0_pos,
+        lod0_nrm=lod0_nrm,
+        lod0_uv=lod0_uv,
+        lod0_tris_by_mat={material_name: lod0_tri},
+        lod1_pos=lod1_pos,
+        lod1_nrm=lod1_nrm,
+        lod1_uv=lod1_uv,
+        lod1_tris_by_mat={material_name: lod1_tri},
+        col_pos=col_pos,
+        col_nrm=col_nrm,
+        col_tri=col_tri,
+        nulldetail_px=nulldetail_px,
+    )
+
+
+def build_sign_chunk_xml(
+    chunk_id: str,
+    items: Sequence[dict[str, Any]],
+    *,
+    chunk_origin: tuple[float, float, float],
+    nulldetail_px: int = SIGN_NULLDETAIL_PX,
+) -> str:
+    """Build a spatially chunked multi-material COLLADA 1.4.1 ``.dae`` for signs."""
+    lod0_pos: list[tuple[float, float, float]] = []
+    lod0_nrm: list[tuple[float, float, float]] = []
+    lod0_uv: list[tuple[float, float]] = []
+    lod0_tris_by_mat: dict[str, list[tuple[int, int, int]]] = {}
+    lod1_pos: list[tuple[float, float, float]] = []
+    lod1_nrm: list[tuple[float, float, float]] = []
+    lod1_uv: list[tuple[float, float]] = []
+    lod1_tris_by_mat: dict[str, list[tuple[int, int, int]]] = {}
+    col_pos: list[tuple[float, float, float]] = []
+    col_nrm: list[tuple[float, float, float]] = []
+    col_uv: list[tuple[float, float]] = []
+    col_tri: list[tuple[int, int, int]] = []
+
+    ox, oy, oz = chunk_origin
+    for item in items:
+        mat_name = str(item["material_name"])
+        l0_t = lod0_tris_by_mat.setdefault(mat_name, [])
+        l1_t = lod1_tris_by_mat.setdefault(mat_name, [])
+        _append_sign_geometry(
+            shape=str(item["shape"]),
+            width_m=float(item["width_m"]),
+            height_m=float(item["height_m"]),
+            mount_z_m=float(item["mount_z_m"]),
+            front_uv_rect=item["front_uv_rect"],
+            steel_uv_rect=item["steel_uv_rect"],
+            double_post=bool(item["double_post"]),
+            lod0_pos=lod0_pos,
+            lod0_nrm=lod0_nrm,
+            lod0_uv=lod0_uv,
+            lod0_tris=l0_t,
+            lod1_pos=lod1_pos,
+            lod1_nrm=lod1_nrm,
+            lod1_uv=lod1_uv,
+            lod1_tris=l1_t,
+            col_pos=col_pos,
+            col_nrm=col_nrm,
+            col_uv=col_uv,
+            col_tris=col_tri,
+            offset_xyz=(float(item["x"]) - ox, float(item["y"]) - oy, float(item["z"]) - oz),
+            yaw_rad=float(item["yaw_rad"]),
+        )
+
+    return _build_sign_collada_xml(
+        chunk_id,
+        lod0_pos=lod0_pos,
+        lod0_nrm=lod0_nrm,
+        lod0_uv=lod0_uv,
+        lod0_tris_by_mat=lod0_tris_by_mat,
+        lod1_pos=lod1_pos,
+        lod1_nrm=lod1_nrm,
+        lod1_uv=lod1_uv,
+        lod1_tris_by_mat=lod1_tris_by_mat,
+        col_pos=col_pos,
+        col_nrm=col_nrm,
+        col_tri=col_tri,
+        nulldetail_px=nulldetail_px,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -1022,8 +1280,21 @@ def _cached_p4_atlas_png_bytes() -> tuple[bytes, bytes, bytes]:
     return (out[0], out[1], out[2])
 
 
-def emit_p4_sign_assets(level_dir: Path, level_id: str) -> tuple[dict[str, Path], Path]:
-    """Emit shared P4 GOST atlas textures, ``main.materials.json``, and ``.dae`` templates."""
+def _p4_mount_z(code: str) -> float:
+    return 2.15 if code.startswith("5.") else (0.95 if code in {"4.2.1", "4.2.2"} else 1.95)
+
+
+def _p5_mount_z(gost_code: str) -> float:
+    return 1.35 if gost_code == "6.13" else (2.35 if gost_code in {"6.10.1", "6.10.2"} else 2.25)
+
+
+def emit_p4_sign_assets(
+    level_dir: Path,
+    level_id: str,
+    *,
+    write_templates: bool = True,
+) -> tuple[dict[str, Path], Path]:
+    """Emit shared P4 GOST atlas textures, ``main.materials.json``, and optional ``.dae`` templates."""
     sign_dir = level_dir / "art" / "shapes" / "signage"
     sign_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1037,23 +1308,24 @@ def emit_p4_sign_assets(level_dir: Path, level_id: str) -> tuple[dict[str, Path]
 
     steel_uv = _cell_uv_rect(*_GALV_CELL)
     templates: dict[str, Path] = {}
-    for code, spec in GOST_SIGN_CATALOG.items():
-        mount_z = 2.15 if code.startswith("5.") else (0.95 if code in {"4.2.1", "4.2.2"} else 1.95)
-        dae_name = f"sign_{spec.slug}.dae"
-        dae_path = sign_dir / dae_name
-        xml = build_sign_mesh_xml(
-            f"gost_{spec.slug}",
-            shape=spec.shape,
-            width_m=spec.width_m,
-            height_m=spec.height_m,
-            mount_z_m=mount_z,
-            front_uv_rect=spec.uv_rect,
-            steel_uv_rect=steel_uv,
-            material_name=GOST_P4_MATERIAL,
-            double_post=spec.width_m >= 1.25,
-        )
-        dae_path.write_text(xml, encoding="utf-8")
-        templates[code] = dae_path
+    if write_templates:
+        for code, spec in GOST_SIGN_CATALOG.items():
+            mount_z = _p4_mount_z(code)
+            dae_name = f"sign_{spec.slug}.dae"
+            dae_path = sign_dir / dae_name
+            xml = build_sign_mesh_xml(
+                f"gost_{spec.slug}",
+                shape=spec.shape,
+                width_m=spec.width_m,
+                height_m=spec.height_m,
+                mount_z_m=mount_z,
+                front_uv_rect=spec.uv_rect,
+                steel_uv_rect=steel_uv,
+                material_name=GOST_P4_MATERIAL,
+                double_post=spec.width_m >= 1.25,
+            )
+            dae_path.write_text(xml, encoding="utf-8")
+            templates[code] = dae_path
 
     mat_path = _write_signage_materials(
         sign_dir,
@@ -1168,7 +1440,7 @@ def _render_cyrillic_board_image(board: CyrillicBoardSpec, px_w: int, px_h: int)
     draw = ImageDraw.Draw(img)
 
     # Outer border
-    draw.rectangle((0, 0, px_w - 1, px_h - 1), outline=fg, width=max(2, px_h // 28))
+    draw.rectangle((0, 0, px_w - 1, px_h - 1), outline=fg, width=max(3, px_h // 24))
 
     if board.gost_code == "6.13":
         # Kilometer marker: bold integer number
@@ -1220,8 +1492,8 @@ def _render_cyrillic_board_image(board: CyrillicBoardSpec, px_w: int, px_h: int)
 
     if arrow_cx is not None:
         acy = px_h * 0.5
-        alen = min(px_h * 0.28, 30.0)
-        aw = max(4.0, px_h * 0.06)
+        alen = min(px_h * 0.30, 64.0)
+        aw = max(4.0, px_h * 0.065)
         if board.arrow == "left":
             _draw_arrow(draw, (arrow_cx + alen * 0.6, acy), (arrow_cx - alen * 0.6, acy), width=aw, head_len=alen * 0.55, head_w=aw * 2.5, fill=fg)
         elif board.arrow == "right":
@@ -1237,7 +1509,7 @@ def _render_cyrillic_board_image(board: CyrillicBoardSpec, px_w: int, px_h: int)
     n_lines = max(1, len(lines))
     avail_w = max(24, text_x1 - text_x0)
     row_h = (px_h - 12) / n_lines
-    fsize = max(12, int(row_h * 0.58))
+    fsize = max(14, int(row_h * 0.62))
     font = _load_cyrillic_font(fsize, bold=True)
 
     for idx, line in enumerate(lines):
@@ -1411,8 +1683,10 @@ def emit_p5_cyrillic_atlases(
     boards: Sequence[CyrillicBoardSpec],
     level_dir: Path,
     level_id: str,
+    *,
+    write_daes: bool = True,
 ) -> tuple[PackedCyrillicAtlasResult, dict[str, Path]]:
-    """Bake P5 Cyrillic atlases, update ``main.materials.json``, and write plate ``.dae`` files."""
+    """Bake P5 Cyrillic atlases, update ``main.materials.json``, and optionally write plate ``.dae`` files."""
     packed = pack_cyrillic_boards(boards)
     if not packed.pages:
         return packed, {}
@@ -1444,24 +1718,25 @@ def emit_p5_cyrillic_atlases(
     _write_signage_materials(sign_dir, level_id, mat_entries)
 
     dae_paths: dict[str, Path] = {}
-    for ckey, slot in packed.slots_by_key.items():
-        b = slot.board
-        dae_name = f"p5_{b.gost_code.replace('.', '_')}_{ckey}.dae"
-        dae_path = sign_dir / dae_name
-        mount_z = 1.35 if b.gost_code == "6.13" else 2.25
-        xml = build_sign_mesh_xml(
-            f"p5_{ckey}",
-            shape="rect_wide",
-            width_m=b.width_m,
-            height_m=b.height_m,
-            mount_z_m=mount_z,
-            front_uv_rect=slot.uv_rect,
-            steel_uv_rect=slot.steel_uv_rect,
-            material_name=slot.material_name,
-            double_post=b.width_m >= 1.35,
-        )
-        dae_path.write_text(xml, encoding="utf-8")
-        dae_paths[ckey] = dae_path
+    if write_daes:
+        for ckey, slot in packed.slots_by_key.items():
+            b = slot.board
+            dae_name = f"p5_{b.gost_code.replace('.', '_')}_{ckey}.dae"
+            dae_path = sign_dir / dae_name
+            mount_z = _p5_mount_z(b.gost_code)
+            xml = build_sign_mesh_xml(
+                f"p5_{ckey}",
+                shape="rect_wide",
+                width_m=b.width_m,
+                height_m=b.height_m,
+                mount_z_m=mount_z,
+                front_uv_rect=slot.uv_rect,
+                steel_uv_rect=slot.steel_uv_rect,
+                material_name=slot.material_name,
+                double_post=b.width_m >= 1.35,
+            )
+            dae_path.write_text(xml, encoding="utf-8")
+            dae_paths[ckey] = dae_path
 
     return packed, dae_paths
 
@@ -2115,16 +2390,16 @@ def _plan_junction_signs(
                     # Entering settlement -> 5.23.1/5.23.2; leaving -> 5.24.1/5.24.2
                     travel_enter = app_in.dir_xy
                     code_enter = "5.23.1" if is_white else "5.23.2"
-                    px, py = _side_offset_xy(junc.xy[0], junc.xy[1], travel_enter[0], travel_enter[1], in_seg.half_width_m, 0.70, extra_clearance_m=0.8)
+                    px, py = _side_offset_xy(junc.xy[0], junc.xy[1], travel_enter[0], travel_enter[1], in_seg.half_width_m, 0.90, extra_clearance_m=0.8)
                     b_enter = CyrillicBoardSpec(
                         board_id=f"set_in_{sname}_{junc.node_id}",
                         gost_code=code_enter,
                         lines=(sname,),
-                        width_m=1.40,
-                        height_m=0.60,
+                        width_m=1.80,
+                        height_m=0.72,
                         is_blue=not is_white,
-                        px_width=280,
-                        px_height=116,
+                        px_width=360,
+                        px_height=144,
                     )
                     planned.append(
                         PlannedSign(
@@ -2135,7 +2410,7 @@ def _plan_junction_signs(
                             xy=(px, py),
                             travel_xy=travel_enter,
                             side="right",
-                            plate_half_width_m=0.70,
+                            plate_half_width_m=0.90,
                             board=b_enter,
                             label_text=sname,
                             confidence=ConfidenceLevel.EXPLICIT.value,
@@ -2144,17 +2419,17 @@ def _plan_junction_signs(
                     if not out_seg.oneway:
                         travel_exit = app_out.dir_xy
                         code_exit = "5.24.1" if is_white else "5.24.2"
-                        px2, py2 = _side_offset_xy(junc.xy[0], junc.xy[1], travel_exit[0], travel_exit[1], out_seg.half_width_m, 0.70, extra_clearance_m=0.8)
+                        px2, py2 = _side_offset_xy(junc.xy[0], junc.xy[1], travel_exit[0], travel_exit[1], out_seg.half_width_m, 0.90, extra_clearance_m=0.8)
                         b_exit = CyrillicBoardSpec(
                             board_id=f"set_out_{sname}_{junc.node_id}",
                             gost_code=code_exit,
                             lines=(sname,),
-                            width_m=1.40,
-                            height_m=0.60,
+                            width_m=1.80,
+                            height_m=0.72,
                             is_blue=not is_white,
                             has_end_slash=True,
-                            px_width=280,
-                            px_height=116,
+                            px_width=360,
+                            px_height=144,
                         )
                         planned.append(
                             PlannedSign(
@@ -2165,7 +2440,7 @@ def _plan_junction_signs(
                                 xy=(px2, py2),
                                 travel_xy=travel_exit,
                                 side="right",
-                                plate_half_width_m=0.70,
+                                plate_half_width_m=0.90,
                                 board=b_exit,
                                 label_text=f"Конец {sname}",
                                 confidence=ConfidenceLevel.EXPLICIT.value,
@@ -2412,10 +2687,18 @@ def _build_junction_directional_board(
     kms = tuple(c[1] for c in chosen)
     arrow = chosen[0][2]
     max_chars = max(len(l) + (4 if k is not None else 0) for l, k, _ in chosen)
-    w_m = min(2.40, max(1.35, 0.55 + max_chars * 0.095))
-    h_m = 0.55 if len(chosen) == 1 else 0.90
-    px_w = min(512, max(240, int(round(w_m * 180))))
-    px_h = 104 if len(chosen) == 1 else 172
+    if is_blue:
+        # Highway 6.10.1 boards: realistic 2.4-3.4 m span for 80-150 m legibility
+        w_m = min(3.40, max(2.40, 0.95 + max_chars * 0.135))
+        h_m = 0.85 if len(chosen) == 1 else 1.35
+        px_w = min(640, max(360, int(round(w_m * 180))))
+        px_h = 148 if len(chosen) == 1 else 232
+    else:
+        # Urban 6.10.2 boards: 2.1-3.2 m span with crisp Cyrillic street names
+        w_m = min(3.20, max(2.10, 0.80 + max_chars * 0.120))
+        h_m = 0.72 if len(chosen) == 1 else 1.15
+        px_w = min(600, max(320, int(round(w_m * 180))))
+        px_h = 132 if len(chosen) == 1 else 204
 
     return CyrillicBoardSpec(
         board_id=f"dir_{junc.node_id}_{app_in.segment_id}",
@@ -2485,25 +2768,37 @@ def place_gost_signage_for_network(
     group_path: Sequence[str] = ("level_objects", "road_props"),
     carriageway_index: CarriagewayIndex | None = None,
     reservation_index: SpatialReservationIndex | None = None,
+    chunk_size_m: float = DEFAULT_SIGNAGE_CHUNK_SIZE_M,
+    batch_chunks: bool | None = None,
 ) -> tuple[list[PlacedSign], dict[str, Any]]:
-    """Plan, bake atlases/DAEs, reserve footprints, and emit ``TSStatic`` signs."""
+    """Plan, bake atlases/DAEs, reserve footprints, and emit ``TSStatic`` signs.
+
+    When ``level_dir`` is provided and ``batch_chunks`` is enabled (default),
+    signs are batched into ``chunk_size_m`` (500 m) multi-material ``.dae``
+    chunks under ``/levels/<id>/art/shapes/signage/`` sharing the P4 & P5
+    atlas materials. Pass ``batch_chunks=False`` to emit one ``TSStatic`` per sign.
+    """
     res_idx = reservation_index if reservation_index is not None else network_ir.urban.reservation_index
     parent_name = group_path[-1] if group_path else "road_props"
     level_id = getattr(tree, "level_id", "level")
+    use_chunking = bool(
+        level_dir is not None
+        and chunk_size_m > 0.0
+        and (True if batch_chunks is None else bool(batch_chunks))
+    )
 
     plans = plan_gost_signage(network_ir, osm_data=osm_data, projection=projection)
 
     p4_templates: dict[str, Path] = {}
     p5_daes: dict[str, Path] = {}
+    p5_boards = [p.board for p in plans if p.board is not None]
     if level_dir is not None:
-        p4_templates, _ = emit_p4_sign_assets(level_dir, level_id)
-        p5_boards = [p.board for p in plans if p.board is not None]
+        p4_templates, _ = emit_p4_sign_assets(level_dir, level_id, write_templates=not use_chunking)
         if p5_boards:
-            packed, p5_daes = emit_p5_cyrillic_atlases(p5_boards, level_dir, level_id)
+            packed, p5_daes = emit_p5_cyrillic_atlases(p5_boards, level_dir, level_id, write_daes=not use_chunking)
         else:
             packed = PackedCyrillicAtlasResult()
     else:
-        p5_boards = [p.board for p in plans if p.board is not None]
         packed = pack_cyrillic_boards(p5_boards) if p5_boards else PackedCyrillicAtlasResult()
 
     placed: list[PlacedSign] = []
@@ -2523,6 +2818,8 @@ def place_gost_signage_for_network(
         "mandatory": 12.0,
     }
     placed_by_cat_code: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    chunk_items: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    p4_steel_uv = _cell_uv_rect(*_GALV_CELL)
 
     for p in plans:
         tx, ty = p.travel_xy
@@ -2568,35 +2865,79 @@ def place_gost_signage_for_network(
         gz = _sample_z(cx, cy, build) - 0.04
         yaw = _sign_yaw_for_travel(tx, ty)
 
-        if p.board is not None:
-            ckey = p.board.content_key
-            if ckey in p5_daes:
-                shape_name = f"/levels/{level_id}/art/shapes/signage/{p5_daes[ckey].name}"
+        if use_chunking:
+            cell_key = (math.floor(cx / chunk_size_m), math.floor(cy / chunk_size_m))
+            chunk_name = f"sign_chunk_{cell_key[0]}_{cell_key[1]}"
+            shape_name = f"/levels/{level_id}/art/shapes/signage/{chunk_name}.dae"
+            if p.board is not None:
+                slot = packed.slots_by_key.get(p.board.content_key)
+                if slot is not None:
+                    b = slot.board
+                    chunk_items.setdefault(cell_key, []).append(
+                        {
+                            "shape": "rect_wide",
+                            "width_m": b.width_m,
+                            "height_m": b.height_m,
+                            "mount_z_m": _p5_mount_z(b.gost_code),
+                            "front_uv_rect": slot.uv_rect,
+                            "steel_uv_rect": slot.steel_uv_rect,
+                            "material_name": slot.material_name,
+                            "double_post": b.width_m >= 1.35,
+                            "x": cx,
+                            "y": cy,
+                            "z": gz,
+                            "yaw_rad": yaw,
+                        }
+                    )
             else:
-                shape_name = f"/levels/{level_id}/art/shapes/signage/p5_{p.board.gost_code.replace('.', '_')}_{ckey}.dae"
+                spec = GOST_SIGN_CATALOG.get(p.gost_code)
+                if spec is not None:
+                    chunk_items.setdefault(cell_key, []).append(
+                        {
+                            "shape": spec.shape,
+                            "width_m": spec.width_m,
+                            "height_m": spec.height_m,
+                            "mount_z_m": _p4_mount_z(spec.code),
+                            "front_uv_rect": spec.uv_rect,
+                            "steel_uv_rect": p4_steel_uv,
+                            "material_name": GOST_P4_MATERIAL,
+                            "double_post": spec.width_m >= 1.25,
+                            "x": cx,
+                            "y": cy,
+                            "z": gz,
+                            "yaw_rad": yaw,
+                        }
+                    )
         else:
-            spec = GOST_SIGN_CATALOG.get(p.gost_code)
-            slug = spec.slug if spec is not None else p.gost_code.replace(".", "_")
-            if p.gost_code in p4_templates:
-                shape_name = f"/levels/{level_id}/art/shapes/signage/{p4_templates[p.gost_code].name}"
+            if p.board is not None:
+                ckey = p.board.content_key
+                if ckey in p5_daes:
+                    shape_name = f"/levels/{level_id}/art/shapes/signage/{p5_daes[ckey].name}"
+                else:
+                    shape_name = f"/levels/{level_id}/art/shapes/signage/p5_{p.board.gost_code.replace('.', '_')}_{ckey}.dae"
             else:
-                shape_name = f"/levels/{level_id}/art/shapes/signage/sign_{slug}.dae"
+                spec = GOST_SIGN_CATALOG.get(p.gost_code)
+                slug = spec.slug if spec is not None else p.gost_code.replace(".", "_")
+                if p.gost_code in p4_templates:
+                    shape_name = f"/levels/{level_id}/art/shapes/signage/{p4_templates[p.gost_code].name}"
+                else:
+                    shape_name = f"/levels/{level_id}/art/shapes/signage/sign_{slug}.dae"
 
-        obj = {
-            "name": f"gost_{p.sign_id}",
-            "class": "TSStatic",
-            "persistentId": stable_uuid(level_id, "TSStatic", f"gost_{p.sign_id}"),
-            "__parent": parent_name,
-            "position": [round(cx, 4), round(cy, 4), round(gz, 4)],
-            "rotationMatrix": _yaw_to_rot_matrix(yaw),
-            "shapeName": shape_name,
-            "scale": [1.0, 1.0, 1.0],
-            "collisionType": "Collision Mesh",
-            "decalType": "None",
-            "meshCulling": True,
-            "useInstanceRenderData": True,
-        }
-        tree.add_object(group_path, obj)
+            obj = {
+                "name": f"gost_{p.sign_id}",
+                "class": "TSStatic",
+                "persistentId": stable_uuid(level_id, "TSStatic", f"gost_{p.sign_id}"),
+                "__parent": parent_name,
+                "position": [round(cx, 4), round(cy, 4), round(gz, 4)],
+                "rotationMatrix": _yaw_to_rot_matrix(yaw),
+                "shapeName": shape_name,
+                "scale": [1.0, 1.0, 1.0],
+                "collisionType": "Collision Mesh",
+                "decalType": "None",
+                "meshCulling": True,
+                "useInstanceRenderData": True,
+            }
+            tree.add_object(group_path, obj)
 
         placed_by_cat_code.setdefault((p.category, p.gost_code), []).append((cx, cy))
         placed.append(
@@ -2616,6 +2957,37 @@ def place_gost_signage_for_network(
             )
         )
 
+    sign_chunks = 0
+    if use_chunking and level_dir is not None and chunk_items:
+        sign_dir = level_dir / "art" / "shapes" / "signage"
+        sign_dir.mkdir(parents=True, exist_ok=True)
+        for (ix, iy), items in sorted(chunk_items.items()):
+            chunk_name = f"sign_chunk_{ix}_{iy}"
+            chunk_cx = (ix + 0.5) * chunk_size_m
+            chunk_cy = (iy + 0.5) * chunk_size_m
+            chunk_cz = round(min(float(it["z"]) for it in items), 3)
+            xml = build_sign_chunk_xml(
+                chunk_name,
+                items,
+                chunk_origin=(chunk_cx, chunk_cy, chunk_cz),
+            )
+            (sign_dir / f"{chunk_name}.dae").write_text(xml, encoding="utf-8")
+            obj = {
+                "name": f"gost_{chunk_name}",
+                "class": "TSStatic",
+                "persistentId": stable_uuid(level_id, "TSStatic", f"gost_{chunk_name}"),
+                "__parent": parent_name,
+                "position": [round(chunk_cx, 4), round(chunk_cy, 4), round(chunk_cz, 4)],
+                "rotationMatrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                "shapeName": f"/levels/{level_id}/art/shapes/signage/{chunk_name}.dae",
+                "scale": [1.0, 1.0, 1.0],
+                "collisionType": "Collision Mesh",
+                "decalType": "None",
+                "meshCulling": True,
+            }
+            tree.add_object(group_path, obj)
+            sign_chunks += 1
+
     poi_meta = extract_signage_poi_metadata(network_ir, placed)
     if level_dir is not None:
         meta_path = level_dir / "art" / "shapes" / "signage" / "signage_poi_metadata.json"
@@ -2624,6 +2996,8 @@ def place_gost_signage_for_network(
 
     return placed, {
         "signs": len(placed),
+        "sign_chunks": sign_chunks,
+        "chunked": use_chunking,
         "p5_atlas_pages": len(packed.pages),
         "p5_materials": list(packed.material_names),
         "poi_metadata": poi_meta,

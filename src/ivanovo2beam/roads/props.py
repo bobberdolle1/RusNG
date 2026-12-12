@@ -13,10 +13,12 @@ Generates and places:
 
 from __future__ import annotations
 
+import io
 import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape
@@ -24,6 +26,7 @@ from xml.sax.saxutils import escape
 import numpy as np
 
 from ivanovo2beam.beamng.level import stable_uuid
+from ivanovo2beam.roads._raster import Image, ImageDraw
 from ivanovo2beam.roads.build import CarriagewayIndex, build_carriageway_index, sample_points_z
 from ivanovo2beam.roads.semantics import (
     JunctionKind,
@@ -77,6 +80,10 @@ POLE_LIGHT_SINGLE = "/art/shapes/objects/pole_light_single.dae"
 POLE_WOOD_OLD = "/art/shapes/common/power_lines_procedural/electric_pole_wood_old_01.dae"
 BUS_STOP_SHELTER = "/art/shapes/objects/s_busstop_it.dae"
 BUS_STOP_SIGN = "/art/shapes/objects/s_sign_busstop.dae"
+
+DEFAULT_PROP_CHUNK_SIZE_M = 500.0
+RUSNG_POLE_MATERIAL = "rusng_pole_atlas"
+POLE_ATLAS_SIZE = 512
 
 _LIT_HIGHWAYS = frozenset({"motorway", "trunk", "primary", "primary_link", "secondary"})
 _UTILITY_POLE_HIGHWAYS = frozenset({"tertiary", "residential"})
@@ -701,6 +708,447 @@ def emit_road_props_materials(level_dir: Path, level_id: str) -> Path:
     return mat_path
 
 
+# --------------------------------------------------------------------------- #
+# Procedural Russian Streetlight & Utility Pole Chunks (rusng_pole_*)
+# --------------------------------------------------------------------------- #
+
+
+def _pole_atlas_uv(x0: int, y0: int, x1: int, y1: int) -> tuple[float, float, float, float]:
+    s = float(POLE_ATLAS_SIZE)
+    return (x0 / s, 1.0 - y1 / s, x1 / s, 1.0 - y0 / s)
+
+
+_POLE_UV_GALV = _pole_atlas_uv(8, 8, 248, 248)
+_POLE_UV_HOUSING = _pole_atlas_uv(264, 8, 504, 248)
+_POLE_UV_WOOD = _pole_atlas_uv(8, 264, 248, 504)
+_POLE_UV_LAMP = _pole_atlas_uv(264, 264, 376, 504)
+_POLE_UV_INSULATOR = _pole_atlas_uv(392, 264, 504, 504)
+
+
+@lru_cache(maxsize=1)
+def _cached_rusng_pole_atlas_png_bytes() -> tuple[bytes, bytes, bytes]:
+    """Synthesize and cache deterministic ``512x512`` PBR maps for ``rusng_pole_atlas``."""
+    from ivanovo2beam.roads._raster import CompatImage, _encode_png
+
+    sz = POLE_ATLAS_SIZE
+    base = Image.new("RGBA", (sz, sz), (160, 166, 172, 255))
+    rough = Image.new("L", (sz, sz), 125)
+    metal = Image.new("L", (sz, sz), 200)
+
+    bd = ImageDraw.Draw(base)
+    rd = ImageDraw.Draw(rough)
+    md = ImageDraw.Draw(metal)
+
+    # Quadrant (0,0): Galvanized steel mast
+    bd.rectangle((0, 0, 255, 255), fill=(164, 170, 176, 255))
+    for px in range(0, 256, 4):
+        shade = 156 + ((px * 11) % 14)
+        bd.line([(px, 0), (px, 255)], fill=(shade, shade + 5, shade + 9, 255), width=2)
+    rd.rectangle((0, 0, 255, 255), fill=118)
+    md.rectangle((0, 0, 255, 255), fill=212)
+
+    # Quadrant (1,0): Dark slate luminaire housing
+    bd.rectangle((256, 0, 511, 255), fill=(68, 74, 82, 255))
+    rd.rectangle((256, 0, 511, 255), fill=108)
+    md.rectangle((256, 0, 511, 255), fill=178)
+
+    # Quadrant (0,1): Weathered creosote utility timber
+    bd.rectangle((0, 256, 255, 511), fill=(96, 74, 54, 255))
+    for px in range(0, 256, 5):
+        delta = ((px * 17) % 18) - 9
+        bd.line([(px, 256), (px, 511)], fill=(96 + delta, 74 + delta, 54 + delta, 255), width=2)
+    rd.rectangle((0, 256, 255, 511), fill=218)
+    md.rectangle((0, 256, 255, 511), fill=0)
+
+    # Quadrant (1,1) left: Warm luminaire diffuser; right: ceramic insulator
+    bd.rectangle((256, 256, 383, 511), fill=(244, 236, 206, 255))
+    rd.rectangle((256, 256, 383, 511), fill=46)
+    md.rectangle((256, 256, 383, 511), fill=10)
+
+    bd.rectangle((384, 256, 511, 511), fill=(208, 218, 222, 255))
+    rd.rectangle((384, 256, 511, 511), fill=52)
+    md.rectangle((384, 256, 511, 511), fill=0)
+
+    out: list[bytes] = []
+    for img in (base, rough, metal):
+        if isinstance(img, CompatImage):
+            out.append(_encode_png(img._data, img.mode))
+        else:
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            out.append(buf.getvalue())
+    return (out[0], out[1], out[2])
+
+
+def emit_rusng_pole_assets(level_dir: Path, level_id: str) -> Path:
+    """Emit ``levels/<id>/art/shapes/props/main.materials.json`` and pole PBR atlas PNGs."""
+    props_dir = level_dir / "art" / "shapes" / "props"
+    props_dir.mkdir(parents=True, exist_ok=True)
+    b_bytes, r_bytes, m_bytes = _cached_rusng_pole_atlas_png_bytes()
+    b_name = "rusng_pole_atlas_b.color.png"
+    r_name = "rusng_pole_atlas_r.data.png"
+    m_name = "rusng_pole_atlas_m.data.png"
+    (props_dir / b_name).write_bytes(b_bytes)
+    (props_dir / r_name).write_bytes(r_bytes)
+    (props_dir / m_name).write_bytes(m_bytes)
+
+    mat_path = props_dir / "main.materials.json"
+    doc: dict[str, Any] = {}
+    if mat_path.is_file():
+        try:
+            existing = json.loads(mat_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                doc.update(existing)
+        except (OSError, ValueError):
+            pass
+    doc[RUSNG_POLE_MATERIAL] = {
+        "name": RUSNG_POLE_MATERIAL,
+        "mapTo": RUSNG_POLE_MATERIAL,
+        "class": "Material",
+        "persistentId": stable_uuid(level_id, "Material", RUSNG_POLE_MATERIAL),
+        "Stages": [
+            {
+                "baseColorMap": f"/levels/{level_id}/art/shapes/props/{b_name}",
+                "roughnessMap": f"/levels/{level_id}/art/shapes/props/{r_name}",
+                "metallicMap": f"/levels/{level_id}/art/shapes/props/{m_name}",
+                "roughnessFactor": 1.0,
+                "metallicFactor": 1.0,
+            },
+            {},
+            {},
+            {},
+        ],
+        "version": 1.5,
+    }
+    mat_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    return mat_path
+
+
+def _append_pole_quad(
+    pos: list[tuple[float, float, float]],
+    nrm: list[tuple[float, float, float]],
+    uv: list[tuple[float, float]],
+    tri: list[tuple[int, int, int]],
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+    p3: tuple[float, float, float],
+    uv_rect: tuple[float, float, float, float],
+) -> None:
+    ax, ay, az = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    bx, by, bz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    nx = ay * bz - az * by
+    ny = az * bx - ax * bz
+    nz = ax * by - ay * bx
+    nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+    n = (nx / nlen, ny / nlen, nz / nlen) if nlen > 1e-9 else (0.0, 0.0, 1.0)
+    u0, v0, u1, v1 = uv_rect
+    base = len(pos)
+    pos.extend([p0, p1, p2, p3])
+    nrm.extend([n, n, n, n])
+    uv.extend([(u0, v0), (u1, v0), (u1, v1), (u0, v1)])
+    tri.append((base, base + 1, base + 2))
+    tri.append((base, base + 2, base + 3))
+
+
+def _append_tapered_prism(
+    pos: list[tuple[float, float, float]],
+    nrm: list[tuple[float, float, float]],
+    uv: list[tuple[float, float]],
+    tri: list[tuple[int, int, int]],
+    *,
+    z0: float,
+    z1: float,
+    r_bot: float,
+    r_top: float,
+    sides: int,
+    uv_rect: tuple[float, float, float, float],
+) -> None:
+    for i in range(sides):
+        a0 = 2.0 * math.pi * i / sides
+        a1 = 2.0 * math.pi * (i + 1) / sides
+        c0, s0 = math.cos(a0), math.sin(a0)
+        c1, s1 = math.cos(a1), math.sin(a1)
+        _append_pole_quad(
+            pos,
+            nrm,
+            uv,
+            tri,
+            (r_bot * c0, r_bot * s0, z0),
+            (r_bot * c1, r_bot * s1, z0),
+            (r_top * c1, r_top * s1, z1),
+            (r_top * c0, r_top * s0, z1),
+            uv_rect,
+        )
+
+
+def _append_pole_box(
+    pos: list[tuple[float, float, float]],
+    nrm: list[tuple[float, float, float]],
+    uv: list[tuple[float, float]],
+    tri: list[tuple[int, int, int]],
+    x0: float,
+    x1: float,
+    y0: float,
+    y1: float,
+    z0: float,
+    z1: float,
+    uv_rect: tuple[float, float, float, float],
+    bottom_uv_rect: tuple[float, float, float, float] | None = None,
+) -> None:
+    _append_pole_quad(pos, nrm, uv, tri, (x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1), uv_rect)
+    _append_pole_quad(pos, nrm, uv, tri, (x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1), uv_rect)
+    _append_pole_quad(pos, nrm, uv, tri, (x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1), uv_rect)
+    _append_pole_quad(pos, nrm, uv, tri, (x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1), uv_rect)
+    _append_pole_quad(pos, nrm, uv, tri, (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1), uv_rect)
+    _append_pole_quad(
+        pos,
+        nrm,
+        uv,
+        tri,
+        (x0, y1, z0),
+        (x1, y1, z0),
+        (x1, y0, z0),
+        (x0, y0, z0),
+        bottom_uv_rect or uv_rect,
+    )
+
+
+def _append_pole_instance(
+    *,
+    kind: str,
+    offset_xyz: tuple[float, float, float],
+    yaw_rad: float,
+    lod0_pos: list[tuple[float, float, float]],
+    lod0_nrm: list[tuple[float, float, float]],
+    lod0_uv: list[tuple[float, float]],
+    lod0_tri: list[tuple[int, int, int]],
+    lod1_pos: list[tuple[float, float, float]],
+    lod1_nrm: list[tuple[float, float, float]],
+    lod1_uv: list[tuple[float, float]],
+    lod1_tri: list[tuple[int, int, int]],
+    col_pos: list[tuple[float, float, float]],
+    col_nrm: list[tuple[float, float, float]],
+    col_uv: list[tuple[float, float]],
+    col_tri: list[tuple[int, int, int]],
+) -> None:
+    l0_p: list[tuple[float, float, float]] = []
+    l0_n: list[tuple[float, float, float]] = []
+    l0_u: list[tuple[float, float]] = []
+    l0_t: list[tuple[int, int, int]] = []
+    l1_p: list[tuple[float, float, float]] = []
+    l1_n: list[tuple[float, float, float]] = []
+    l1_u: list[tuple[float, float]] = []
+    l1_t: list[tuple[int, int, int]] = []
+    c_p: list[tuple[float, float, float]] = []
+    c_n: list[tuple[float, float, float]] = []
+    c_u: list[tuple[float, float]] = []
+    c_t: list[tuple[int, int, int]] = []
+
+    if kind == "pole_lit":
+        _append_tapered_prism(l0_p, l0_n, l0_u, l0_t, z0=-0.25, z1=7.80, r_bot=0.095, r_top=0.060, sides=6, uv_rect=_POLE_UV_GALV)
+        # Angled cantilever arm along local +X toward roadway
+        hw_a, hh_a = 0.036, 0.036
+        z_a0, z_a1, rx = 7.25, 7.95, 1.55
+        _append_pole_quad(l0_p, l0_n, l0_u, l0_t, (0.0, hw_a, z_a0 - hh_a), (0.0, hw_a, z_a0 + hh_a), (rx, hw_a, z_a1 + hh_a), (rx, hw_a, z_a1 - hh_a), _POLE_UV_GALV)
+        _append_pole_quad(l0_p, l0_n, l0_u, l0_t, (0.0, -hw_a, z_a0 - hh_a), (rx, -hw_a, z_a1 - hh_a), (rx, -hw_a, z_a1 + hh_a), (0.0, -hw_a, z_a0 + hh_a), _POLE_UV_GALV)
+        _append_pole_quad(l0_p, l0_n, l0_u, l0_t, (0.0, -hw_a, z_a0 + hh_a), (rx, -hw_a, z_a1 + hh_a), (rx, hw_a, z_a1 + hh_a), (0.0, hw_a, z_a0 + hh_a), _POLE_UV_GALV)
+        _append_pole_quad(l0_p, l0_n, l0_u, l0_t, (0.0, hw_a, z_a0 - hh_a), (rx, hw_a, z_a1 - hh_a), (rx, -hw_a, z_a1 - hh_a), (0.0, -hw_a, z_a0 - hh_a), _POLE_UV_GALV)
+        _append_pole_box(l0_p, l0_n, l0_u, l0_t, 1.50, 2.06, -0.13, 0.13, 7.91, 8.04, _POLE_UV_HOUSING, bottom_uv_rect=_POLE_UV_LAMP)
+
+        _append_tapered_prism(l1_p, l1_n, l1_u, l1_t, z0=-0.25, z1=7.80, r_bot=0.085, r_top=0.065, sides=4, uv_rect=_POLE_UV_GALV)
+        _append_pole_box(l1_p, l1_n, l1_u, l1_t, 0.0, 1.95, -0.04, 0.04, 7.55, 7.64, _POLE_UV_GALV)
+        _append_pole_box(l1_p, l1_n, l1_u, l1_t, 1.50, 2.05, -0.13, 0.13, 7.60, 7.75, _POLE_UV_HOUSING, bottom_uv_rect=_POLE_UV_LAMP)
+
+        _append_pole_box(c_p, c_n, c_u, c_t, -0.11, 0.11, -0.11, 0.11, 0.0, 7.60, _POLE_UV_GALV)
+    else:
+        # Russian creosote wooden utility pole with steel crossarm and 3 ceramic insulators
+        _append_tapered_prism(l0_p, l0_n, l0_u, l0_t, z0=-0.25, z1=7.40, r_bot=0.125, r_top=0.095, sides=6, uv_rect=_POLE_UV_WOOD)
+        _append_pole_box(l0_p, l0_n, l0_u, l0_t, -0.04, 0.04, -0.65, 0.65, 7.01, 7.09, _POLE_UV_GALV)
+        for iy in (-0.50, 0.0, 0.50):
+            _append_pole_box(l0_p, l0_n, l0_u, l0_t, -0.03, 0.03, iy - 0.03, iy + 0.03, 7.09, 7.19, _POLE_UV_INSULATOR)
+
+        _append_tapered_prism(l1_p, l1_n, l1_u, l1_t, z0=-0.25, z1=7.40, r_bot=0.12, r_top=0.10, sides=4, uv_rect=_POLE_UV_WOOD)
+        _append_pole_box(l1_p, l1_n, l1_u, l1_t, -0.04, 0.04, -0.65, 0.65, 7.01, 7.09, _POLE_UV_GALV)
+
+        _append_pole_box(c_p, c_n, c_u, c_t, -0.13, 0.13, -0.13, 0.13, 0.0, 7.20, _POLE_UV_WOOD)
+
+    cos_y = math.cos(yaw_rad)
+    sin_y = math.sin(yaw_rad)
+    ox_t, oy_t, oz_t = offset_xyz
+
+    def _merge(
+        src_p: list[tuple[float, float, float]],
+        src_n: list[tuple[float, float, float]],
+        src_u: list[tuple[float, float]],
+        src_t: list[tuple[int, int, int]],
+        dst_p: list[tuple[float, float, float]],
+        dst_n: list[tuple[float, float, float]],
+        dst_u: list[tuple[float, float]],
+        dst_t: list[tuple[int, int, int]],
+    ) -> None:
+        base = len(dst_p)
+        for lx, ly, lz in src_p:
+            dst_p.append((ox_t + cos_y * lx - sin_y * ly, oy_t + sin_y * lx + cos_y * ly, oz_t + lz))
+        for nx, ny, nz in src_n:
+            dst_n.append((cos_y * nx - sin_y * ny, sin_y * nx + cos_y * ny, nz))
+        dst_u.extend(src_u)
+        for a, b, c in src_t:
+            dst_t.append((base + a, base + b, base + c))
+
+    _merge(l0_p, l0_n, l0_u, l0_t, lod0_pos, lod0_nrm, lod0_uv, lod0_tri)
+    _merge(l1_p, l1_n, l1_u, l1_t, lod1_pos, lod1_nrm, lod1_uv, lod1_tri)
+    _merge(c_p, c_n, c_u, c_t, col_pos, col_nrm, col_uv, col_tri)
+
+
+def build_pole_chunk_xml(
+    chunk_id: str,
+    poles: Sequence[tuple[str, float, float, float, float]],
+    *,
+    chunk_origin: tuple[float, float, float],
+    nulldetail_px: int = 4,
+) -> str:
+    """Build a COLLADA 1.4.1 ``.dae`` chunk mesh for ``poles`` ``(kind, x, y, z, yaw)``."""
+    lod0_pos: list[tuple[float, float, float]] = []
+    lod0_nrm: list[tuple[float, float, float]] = []
+    lod0_uv: list[tuple[float, float]] = []
+    lod0_tri: list[tuple[int, int, int]] = []
+    lod1_pos: list[tuple[float, float, float]] = []
+    lod1_nrm: list[tuple[float, float, float]] = []
+    lod1_uv: list[tuple[float, float]] = []
+    lod1_tri: list[tuple[int, int, int]] = []
+    col_pos: list[tuple[float, float, float]] = []
+    col_nrm: list[tuple[float, float, float]] = []
+    col_uv: list[tuple[float, float]] = []
+    col_tri: list[tuple[int, int, int]] = []
+
+    ox, oy, oz = chunk_origin
+    for kind, x, y, z, yaw in poles:
+        _append_pole_instance(
+            kind=kind,
+            offset_xyz=(x - ox, y - oy, z - oz),
+            yaw_rad=yaw,
+            lod0_pos=lod0_pos,
+            lod0_nrm=lod0_nrm,
+            lod0_uv=lod0_uv,
+            lod0_tri=lod0_tri,
+            lod1_pos=lod1_pos,
+            lod1_nrm=lod1_nrm,
+            lod1_uv=lod1_uv,
+            lod1_tri=lod1_tri,
+            col_pos=col_pos,
+            col_nrm=col_nrm,
+            col_uv=col_uv,
+            col_tri=col_tri,
+        )
+
+    def _fmt(vals: Sequence[float], prec: int = 4) -> str:
+        return " ".join(f"{v:.{prec}f}".rstrip("0").rstrip(".") or "0" for v in vals)
+
+    mat_name = RUSNG_POLE_MATERIAL
+
+    def _geom(gid: str, pos: list[tuple[float, float, float]], nrm: list[tuple[float, float, float]], uv: list[tuple[float, float]], tri: list[tuple[int, int, int]], with_uv: bool) -> str:
+        p_txt = _fmt([c for p in pos for c in p])
+        n_txt = _fmt([c for n in nrm for c in n])
+        uv_src = ""
+        uv_inp = ""
+        if with_uv:
+            uv_txt = _fmt([c for t in uv for c in t], prec=6)
+            uv_src = f"""
+        <source id="{gid}-map1">
+          <float_array id="{gid}-map1-array" count="{len(uv) * 2}">{uv_txt}</float_array>
+          <technique_common><accessor source="#{gid}-map1-array" count="{len(uv)}" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common>
+        </source>"""
+            uv_inp = f'\n          <input semantic="TEXCOORD" source="#{gid}-map1" offset="2" set="0"/>'
+            p_str = " ".join(f"{a} {a} {a} {b} {b} {b} {c} {c} {c}" for a, b, c in tri)
+            mat_attr = f' material="{mat_name}"'
+        else:
+            p_str = " ".join(f"{a} {a} {b} {b} {c} {c}" for a, b, c in tri)
+            mat_attr = ""
+        return f"""    <geometry id="{gid}" name="{gid}">
+      <mesh>
+        <source id="{gid}-pos">
+          <float_array id="{gid}-pos-array" count="{len(pos) * 3}">{p_txt}</float_array>
+          <technique_common><accessor source="#{gid}-pos-array" count="{len(pos)}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+        </source>
+        <source id="{gid}-nrm">
+          <float_array id="{gid}-nrm-array" count="{len(nrm) * 3}">{n_txt}</float_array>
+          <technique_common><accessor source="#{gid}-nrm-array" count="{len(nrm)}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common>
+        </source>{uv_src}
+        <vertices id="{gid}-vtx"><input semantic="POSITION" source="#{gid}-pos"/></vertices>
+        <triangles{mat_attr} count="{len(tri)}">
+          <input semantic="VERTEX" source="#{gid}-vtx" offset="0"/>
+          <input semantic="NORMAL" source="#{gid}-nrm" offset="1"/>{uv_inp}
+          <p>{p_str}</p>
+        </triangles>
+      </mesh>
+    </geometry>"""
+
+    smid = escape(chunk_id)
+    g0_id = f"detail_{smid}_40-mesh"
+    g1_id = f"detail_{smid}_12-mesh"
+    gc_id = f"{smid}-colmesh"
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor><author>ivanovo2beam</author></contributor>
+    <created>{_FIXED_TIMESTAMP}</created>
+    <modified>{_FIXED_TIMESTAMP}</modified>
+    <unit name="meter" meter="1"/>
+    <up_axis>Z_UP</up_axis>
+  </asset>
+  <library_effects>
+    <effect id="{mat_name}-effect">
+      <profile_COMMON>
+        <technique sid="common"><lambert><diffuse><color>0.8 0.8 0.8 1</color></diffuse></lambert></technique>
+      </profile_COMMON>
+    </effect>
+  </library_effects>
+  <library_materials>
+    <material id="{mat_name}" name="{mat_name}"><instance_effect url="#{mat_name}-effect"/></material>
+  </library_materials>
+  <library_geometries>
+{_geom(g0_id, lod0_pos, lod0_nrm, lod0_uv, lod0_tri, True)}
+{_geom(g1_id, lod1_pos, lod1_nrm, lod1_uv, lod1_tri, True)}
+{_geom(gc_id, col_pos, col_nrm, col_uv, col_tri, False)}
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="base00" name="base00" type="NODE">
+        <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        <node id="start01" name="start01" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+          <node id="detail_{smid}_40" name="detail_{smid}_40" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#{g0_id}" name="detail_{smid}_40">
+              <bind_material><technique_common><instance_material symbol="{mat_name}" target="#{mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material></technique_common></bind_material>
+            </instance_geometry>
+          </node>
+          <node id="detail_{smid}_12" name="detail_{smid}_12" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#{g1_id}" name="detail_{smid}_12">
+              <bind_material><technique_common><instance_material symbol="{mat_name}" target="#{mat_name}"><bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/></instance_material></technique_common></bind_material>
+            </instance_geometry>
+          </node>
+          <node id="Colmesh-1" name="Colmesh-1" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#{gc_id}" name="Colmesh-1"/>
+          </node>
+        </node>
+        <node id="collision-1" name="collision-1" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        </node>
+        <node id="nulldetail{int(nulldetail_px)}" name="nulldetail{int(nulldetail_px)}" type="NODE">
+          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+        </node>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>
+"""
+
+
 # ---------------------------------------------------------------------------
 # Placement orchestrator
 # ---------------------------------------------------------------------------
@@ -718,13 +1166,18 @@ def add_roadside_props_to_scene(
     carriageway_index: CarriagewayIndex | None = None,
     network_ir: RoadNetworkIR | None = None,
     reservation_index: SpatialReservationIndex | None = None,
+    chunk_size_m: float = DEFAULT_PROP_CHUNK_SIZE_M,
+    batch_chunks: bool | None = None,
 ) -> dict[str, int]:
     """Place Russian road signs, poles, bus stops, and W-beam guardrails.
 
     When ``network_ir`` is provided, uses the Phase P4/P5 GOST R 52290 &
     dynamic Cyrillic signage system (:mod:`ivanovo2beam.roads.signage`) and
-    registers all props against ``SpatialReservationIndex``. Legacy calls
-    without ``network_ir`` preserve stock ``SIGN_SHAPES`` placement.
+    registers all props against ``SpatialReservationIndex``. When
+    ``level_dir`` is also provided (and ``batch_chunks`` is not disabled),
+    signs and static poles are spatially batched into ``500 m`` ``.dae`` chunks.
+    Legacy calls without ``network_ir`` preserve stock ``SIGN_SHAPES`` and
+    stock pole placement.
     """
     parent_name = group_path[-1] if group_path else "road_props"
     idx = carriageway_index if carriageway_index is not None else build_carriageway_index(roads)
@@ -734,8 +1187,13 @@ def add_roadside_props_to_scene(
         else (network_ir.urban.reservation_index if network_ir is not None else None)
     )
     dedupe = _SpatialDedupe()
-    counts = {"signs": 0, "poles": 0, "bus_stops": 0, "guardrails": 0}
+    counts = {"signs": 0, "poles": 0, "bus_stops": 0, "guardrails": 0, "sign_chunks": 0, "pole_chunks": 0}
     prop_seq = 0
+    use_chunking = bool(
+        level_dir is not None
+        and chunk_size_m > 0.0
+        and ((network_ir is not None) if batch_chunks is None else bool(batch_chunks))
+    )
 
     _blocked_prop_kinds = (
         ReservationKind.CARRIAGEWAY.value,
@@ -752,14 +1210,11 @@ def add_roadside_props_to_scene(
         ReservationKind.POLE.value,
     )
 
-    def _emit_stock(
+    def _reserve_prop(
         category: str,
         key_tag: str,
-        shape: str,
         x: float,
         y: float,
-        z: float,
-        yaw: float,
         min_sep: float,
         any_sep: float = 2.2,
         *,
@@ -787,6 +1242,37 @@ def add_roadside_props_to_scene(
             ):
                 return False
         prop_seq += 1
+        return True
+
+    def _emit_stock(
+        category: str,
+        key_tag: str,
+        shape: str,
+        x: float,
+        y: float,
+        z: float,
+        yaw: float,
+        min_sep: float,
+        any_sep: float = 2.2,
+        *,
+        res_kind: str = ReservationKind.POLE.value,
+        res_radius: float = 0.40,
+        res_clearance: float = 0.35,
+        blocked_kinds: tuple[str, ...] = _blocked_prop_kinds,
+    ) -> bool:
+        if not _reserve_prop(
+            category,
+            key_tag,
+            x,
+            y,
+            min_sep,
+            any_sep,
+            res_kind=res_kind,
+            res_radius=res_radius,
+            res_clearance=res_clearance,
+            blocked_kinds=blocked_kinds,
+        ):
+            return False
         obj = _make_tsstatic(
             tree.level_id,
             key=f"prop_{key_tag}_{prop_seq}",
@@ -1302,10 +1788,14 @@ def add_roadside_props_to_scene(
             group_path=group_path,
             carriageway_index=idx,
             reservation_index=res_idx,
+            chunk_size_m=chunk_size_m,
+            batch_chunks=use_chunking,
         )
         counts["signs"] += int(sig_stats.get("signs", 0))
+        counts["sign_chunks"] += int(sig_stats.get("sign_chunks", 0))
 
     # 3. Streetlights & Utility Poles (step clear of signs, guardrails & bus stops via any_sep=5.0)
+    pole_chunks: dict[tuple[int, int], list[tuple[str, float, float, float, float]]] = {}
     for road in drivable_roads:
         if road.bridge:
             continue
@@ -1355,9 +1845,39 @@ def add_roadside_props_to_scene(
             if _is_prop_clear_of_all_roads(sx, sy, idx, margin_m=1.2):
                 gz = _sample_z(sx, sy, build) - z_embed
                 yaw = _inward_x_pos_yaw(-ty, tx)
-                if _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
+                if use_chunking:
+                    if _reserve_prop(pole_cat, f"pole_{road.osm_id}", sx, sy, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
+                        ck = (math.floor(sx / chunk_size_m), math.floor(sy / chunk_size_m))
+                        pole_chunks.setdefault(ck, []).append((pole_cat, sx, sy, gz, yaw))
+                        counts["poles"] += 1
+                elif _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
                     counts["poles"] += 1
             d += spacing
+
+    if use_chunking and level_dir is not None and pole_chunks:
+        emit_rusng_pole_assets(level_dir, tree.level_id)
+        props_out_dir = level_dir / "art" / "shapes" / "props"
+        for (ix, iy), p_list in sorted(pole_chunks.items()):
+            chunk_name = f"rusng_pole_chunk_{ix}_{iy}"
+            chunk_cx = (ix + 0.5) * chunk_size_m
+            chunk_cy = (iy + 0.5) * chunk_size_m
+            chunk_cz = round(min(p[3] for p in p_list), 3)
+            xml = build_pole_chunk_xml(chunk_name, p_list, chunk_origin=(chunk_cx, chunk_cy, chunk_cz))
+            (props_out_dir / f"{chunk_name}.dae").write_text(xml, encoding="utf-8")
+            obj = _make_tsstatic(
+                tree.level_id,
+                key=chunk_name,
+                shape_name=f"/levels/{tree.level_id}/art/shapes/props/{chunk_name}.dae",
+                x=chunk_cx,
+                y=chunk_cy,
+                z=chunk_cz,
+                yaw_rad=0.0,
+                parent=parent_name,
+                collision_type="Collision Mesh",
+                use_instance_render_data=False,
+            )
+            tree.add_object(group_path, obj)
+            counts["pole_chunks"] += 1
 
     if network_ir is None:
         _emit_all_guardrails()

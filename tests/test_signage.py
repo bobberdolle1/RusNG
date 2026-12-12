@@ -17,7 +17,13 @@ from ivanovo2beam.gis.projection import BBox, make_projection
 from ivanovo2beam.osm.types import OsmData, OsmWay
 from ivanovo2beam.roads.build import build_carriageway_index
 from ivanovo2beam.roads.network import Road
-from ivanovo2beam.roads.props import ROAD_PROPS_GROUP, add_roadside_props_to_scene
+from ivanovo2beam.roads.props import (
+    POLE_LIGHT_SINGLE,
+    POLE_WOOD_OLD,
+    ROAD_PROPS_GROUP,
+    RUSNG_POLE_MATERIAL,
+    add_roadside_props_to_scene,
+)
 from ivanovo2beam.roads.semantics import (
     ConfidenceLevel,
     JunctionApproachIR,
@@ -36,6 +42,7 @@ from ivanovo2beam.roads.semantics import (
     build_road_network_ir,
 )
 from ivanovo2beam.roads.signage import (
+    DEFAULT_SIGNAGE_CHUNK_SIZE_M,
     GOST_ATLAS_GUTTER_PX,
     GOST_ATLAS_SIZE,
     GOST_P4_MATERIAL,
@@ -43,8 +50,11 @@ from ivanovo2beam.roads.signage import (
     P5_ATLAS_GUTTER_PX,
     P5_ATLAS_HEIGHT,
     P5_ATLAS_WIDTH,
+    SIGN_NULLDETAIL_PX,
     CyrillicBoardSpec,
     build_gost_p4_atlas_images,
+    build_sign_chunk_xml,
+    build_sign_mesh_xml,
     compute_settlement_distances,
     emit_p4_sign_assets,
     emit_p5_cyrillic_atlases,
@@ -58,12 +68,12 @@ from ivanovo2beam.roads.signage import (
 _COLLADA_NS = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
 
 
-def _count_colmesh_tris(dae_path: Path) -> int:
+def _count_colmesh_tris(dae_path: Path, *, expected_nulldetail: str = f"nulldetail{SIGN_NULLDETAIL_PX}") -> int:
     root = ET.parse(dae_path).getroot()
     node_ids = {n.attrib.get("id") for n in root.findall(".//c:node", _COLLADA_NS)}
     assert "Colmesh-1" in node_ids
     assert "collision-1" in node_ids
-    assert "nulldetail4" in node_ids
+    assert expected_nulldetail in node_ids
     assert any(nid and nid.endswith("_40") for nid in node_ids)
     assert any(nid and nid.endswith("_12") for nid in node_ids)
     col_geom = next(
@@ -518,32 +528,62 @@ class TestPropsIntegrationAndClearance:
             network_ir=ir,
         )
         assert counts["signs"] >= 4
+        assert counts["sign_chunks"] >= 1
         assert counts["guardrails"] >= 1
 
         objs = tree.objects[ROAD_PROPS_GROUP]
-        gost_signs = [o for o in objs if o["name"].startswith("gost_")]
-        assert gost_signs
+        gost_signs = [o for o in objs if o["name"].startswith("gost_sign_chunk_")]
+        assert len(gost_signs) == counts["sign_chunks"]
+        sign_mat_doc = json.loads((tmp_path / "art" / "shapes" / "signage" / "main.materials.json").read_text(encoding="utf-8"))
+        for o in gost_signs:
+            rel = o["shapeName"].split("/ivanovo_test/", 1)[1]
+            dae_p = tmp_path / rel
+            assert dae_p.is_file()
+            assert _count_colmesh_tris(dae_p, expected_nulldetail="nulldetail2") >= 12
+            root = ET.parse(dae_p).getroot()
+            for tri in root.findall(".//c:triangles", _COLLADA_NS):
+                mat = tri.attrib.get("material")
+                if mat:
+                    assert mat in sign_mat_doc
 
         # 1. Verify every placed sign clears all carriageways by >= 0.5 m and avoids reserved building
         idx = build_carriageway_index(roads)
-        for o in gost_signs:
-            px, py, _ = o["position"]
+        unchunked_tree = SceneTree(level_id="ivanovo_unchunked")
+        placed_unchunked, unchunked_stats = place_gost_signage_for_network(
+            unchunked_tree,
+            ir,
+            build,
+            level_dir=tmp_path / "unchunked",
+            osm_data=osm,
+            projection=proj,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=False,
+        )
+        assert len(placed_unchunked) >= 4
+        assert unchunked_stats["chunked"] is False
+        for ps in placed_unchunked:
+            px, py = ps.x, ps.y
             for seg in idx.segments:
                 dx, dy = seg.bx - seg.ax, seg.by - seg.ay
                 l2 = dx * dx + dy * dy
                 t = max(0.0, min(1.0, ((px - seg.ax) * dx + (py - seg.ay) * dy) / l2))
                 d = math.hypot(seg.ax + t * dx - px, seg.ay + t * dy - py)
-                assert d >= seg.half_width + 0.49, f"{o['name']} too close to road: d={d:.2f} hw={seg.half_width}"
-            # Must not sit inside building [-125..-115, -12..-4]
-            assert not (-125.5 <= px <= -114.5 and -12.5 <= py <= -3.5)
+                assert d >= seg.half_width + 0.49, f"{ps.sign_id} too close to road: d={d:.2f} hw={seg.half_width}"
 
-        # 2. Verify signalized junction suppresses 2.1 priority sign
-        assert not any("gost_main_" in o["name"] and abs(o["position"][0]) < 40.0 for o in gost_signs)
-
-        # 3. Verify named river plate ("р. Уводь") & POI metadata JSON exported
+        # Also verify building obstacle [-125..-115, -12..-4] was avoided in the main chunked build
         poi_path = tmp_path / "art" / "shapes" / "signage" / "signage_poi_metadata.json"
         assert poi_path.is_file()
         poi = json.loads(poi_path.read_text(encoding="utf-8"))
+        for sp in poi["sign_pois"]:
+            px, py = sp["xy"]
+            assert not (-125.5 <= px <= -114.5 and -12.5 <= py <= -3.5)
+
+        # 2. Verify signalized junction suppresses 2.1 priority sign near x=0
+        assert not any(
+            ps.gost_code == "2.1" and abs(ps.x) < 40.0 for ps in placed_unchunked
+        )
+
+        # 3. Verify named river plate ("р. Уводь") & POI metadata JSON exported
         assert any(s["name"] == "Кохма" for s in poi["settlements"])
         assert any(st["street_name"] == "ул. Лежневская" for st in poi["streets"])
         assert any("Уводь" in sp["label_text"] for sp in poi["sign_pois"])
@@ -655,3 +695,265 @@ class TestPropsIntegrationAndClearance:
         meta = extract_signage_poi_metadata(ir, placed_list)
         assert meta["schema_version"] == 1
         assert stats["p5_atlas_pages"] <= 4
+
+
+def _parse_lod0_triangle_normals(xml_text: str) -> list[tuple[tuple[float, float, float], tuple[float, float, float]]]:
+    """Return ``(declared_normal, geometric_cross_normal)`` for every triangle in LOD0."""
+    root = ET.fromstring(xml_text)
+    geom = next(
+        g for g in root.findall(".//c:geometry", _COLLADA_NS) if g.attrib.get("id", "").endswith("_40-mesh")
+    )
+    pos_fa = next(s.find("c:float_array", _COLLADA_NS) for s in geom.findall(".//c:source", _COLLADA_NS) if s.attrib["id"].endswith("-pos"))
+    nrm_fa = next(s.find("c:float_array", _COLLADA_NS) for s in geom.findall(".//c:source", _COLLADA_NS) if s.attrib["id"].endswith("-nrm"))
+    assert pos_fa is not None and pos_fa.text
+    assert nrm_fa is not None and nrm_fa.text
+    pvals = [float(v) for v in pos_fa.text.split()]
+    nvals = [float(v) for v in nrm_fa.text.split()]
+    positions = [(pvals[i], pvals[i + 1], pvals[i + 2]) for i in range(0, len(pvals), 3)]
+    normals = [(nvals[i], nvals[i + 1], nvals[i + 2]) for i in range(0, len(nvals), 3)]
+
+    out: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = []
+    for tri_el in geom.findall(".//c:triangles", _COLLADA_NS):
+        p_el = tri_el.find("c:p", _COLLADA_NS)
+        assert p_el is not None and p_el.text
+        idxs = [int(v) for v in p_el.text.split()]
+        stride = 3 if tri_el.find("c:input[@semantic='TEXCOORD']", _COLLADA_NS) is not None else 2
+        for k in range(0, len(idxs), 3 * stride):
+            ia, na = idxs[k], idxs[k + 1]
+            ib, _ = idxs[k + stride], idxs[k + stride + 1]
+            ic, _ = idxs[k + 2 * stride], idxs[k + 2 * stride + 1]
+            pa, pb, pc = positions[ia], positions[ib], positions[ic]
+            ab = (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2])
+            ac = (pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2])
+            gx = ab[1] * ac[2] - ab[2] * ac[1]
+            gy = ab[2] * ac[0] - ab[0] * ac[2]
+            gz = ab[0] * ac[1] - ab[1] * ac[0]
+            glen = math.sqrt(gx * gx + gy * gy + gz * gz)
+            assert glen > 1e-9
+            out.append((normals[na], (gx / glen, gy / glen, gz / glen)))
+    return out
+
+
+class TestSignageBatchingWindingAndReadability:
+    def test_front_face_winding_and_oncoming_normals_all_shapes(self) -> None:
+        # All GOST shapes must wind CCW toward -Y in local space (zero backface culling)
+        for code in ("2.1", "2.3.1", "2.4", "2.5", "3.24_60", "5.19.1", "6.16", "1.11.1"):
+            spec = GOST_SIGN_CATALOG[code]
+            xml = build_sign_mesh_xml(
+                f"chk_{spec.slug}",
+                shape=spec.shape,
+                width_m=spec.width_m,
+                height_m=spec.height_m,
+                mount_z_m=1.95,
+                front_uv_rect=spec.uv_rect,
+                steel_uv_rect=(0.88, 0.0, 0.99, 0.11),
+                material_name=GOST_P4_MATERIAL,
+            )
+            tri_norms = _parse_lod0_triangle_normals(xml)
+            front_tris = [(dn, gn) for dn, gn in tri_norms if abs(dn[1] + 1.0) < 1e-4 and abs(dn[0]) < 1e-4]
+            back_tris = [(dn, gn) for dn, gn in tri_norms if abs(dn[1] - 1.0) < 1e-4 and abs(dn[0]) < 1e-4]
+            assert front_tris, f"{code} ({spec.shape}) missing front face"
+            assert back_tris, f"{code} ({spec.shape}) missing back face"
+            for dn, gn in front_tris + back_tris:
+                dot = dn[0] * gn[0] + dn[1] * gn[1] + dn[2] * gn[2]
+                assert dot > 0.99, f"{code} ({spec.shape}) inverted winding: declared={dn} geom={gn}"
+
+        # Chunked sign oriented for Northbound (+Y) travel must face South (-Y) toward approaching driver
+        yaw_north = math.atan2(0.0, 1.0)
+        spec_tri = GOST_SIGN_CATALOG["2.4"]
+        chunk_xml = build_sign_chunk_xml(
+            "sign_chunk_0_0",
+            [
+                {
+                    "shape": spec_tri.shape,
+                    "width_m": spec_tri.width_m,
+                    "height_m": spec_tri.height_m,
+                    "mount_z_m": 1.95,
+                    "front_uv_rect": spec_tri.uv_rect,
+                    "steel_uv_rect": (0.88, 0.0, 0.99, 0.11),
+                    "material_name": GOST_P4_MATERIAL,
+                    "double_post": False,
+                    "x": 10.0,
+                    "y": 20.0,
+                    "z": 0.0,
+                    "yaw_rad": yaw_north,
+                },
+                {
+                    "shape": "triangle",
+                    "width_m": 0.90,
+                    "height_m": 0.78,
+                    "mount_z_m": 1.95,
+                    "front_uv_rect": GOST_SIGN_CATALOG["1.11.1"].uv_rect,
+                    "steel_uv_rect": (0.88, 0.0, 0.99, 0.11),
+                    "material_name": GOST_P4_MATERIAL,
+                    "double_post": False,
+                    "x": 15.0,
+                    "y": 40.0,
+                    "z": 0.0,
+                    # Eastbound (+X) travel -> face must point West (-X)
+                    "yaw_rad": math.atan2(-1.0, 0.0),
+                },
+            ],
+            chunk_origin=(250.0, 250.0, 0.0),
+        )
+        tri_norms = _parse_lod0_triangle_normals(chunk_xml)
+        # Filter horizontal-normal plate triangles (excluding vertical pole sides with uv/normal mix)
+        plate_faces = [(dn, gn) for dn, gn in tri_norms if abs(dn[2]) < 1e-4 and (abs(dn[0]) > 0.99 or abs(dn[1]) > 0.99)]
+        assert any(gn[1] < -0.99 and dn[1] < -0.99 for dn, gn in plate_faces)
+        assert any(gn[0] < -0.99 and dn[0] < -0.99 for dn, gn in plate_faces)
+        for dn, gn in plate_faces:
+            assert dn[0] * gn[0] + dn[1] * gn[1] + dn[2] * gn[2] > 0.99
+
+    def test_500m_spatial_chunking_for_signs_and_poles_and_backward_compat(self, tmp_path: Path) -> None:
+        prov = RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test")
+        # 1,800 m highway + 900 m tertiary road spanning >= 4 x 500 m cells
+        seg_h1 = _make_seg("sh1", 10, 1, 2, np.array([[0.0, 0.0], [900.0, 0.0]]), highway="primary", speed_kph=90.0, road_ref="Р-152")
+        seg_h2 = _make_seg("sh2", 11, 2, 3, np.array([[900.0, 0.0], [1800.0, 0.0]]), highway="primary", speed_kph=70.0, road_ref="Р-152")
+        seg_t1 = _make_seg("st1", 12, 2, 4, np.array([[900.0, 0.0], [900.0, 900.0]]), role=RoadRole.COLLECTOR.value, highway="tertiary", speed_kph=60.0, street_name="ул. Центральная")
+        shuya = SettlementZoneIR(
+            "set_sh", 201, "Шуя", "town",
+            ((1750.0, -50.0), (1850.0, -50.0), (1850.0, 50.0), (1750.0, 50.0)),
+            (1750.0, -50.0, 1850.0, 50.0), 60.0, True, prov,
+        )
+        junc = JunctionIR(
+            junction_id="j_2",
+            node_id=2,
+            xy=(900.0, 0.0),
+            z=0.0,
+            kind=JunctionKind.T_JUNCTION.value,
+            approaches=(
+                JunctionApproachIR("sh1", 10, True, 270.0, (-1.0, 0.0), RoadRole.HIGHWAY.value, "primary", 1, 1, 7.5, 80, "main"),
+                JunctionApproachIR("sh2", 11, False, 90.0, (1.0, 0.0), RoadRole.HIGHWAY.value, "primary", 1, 1, 7.5, 80, "main"),
+                JunctionApproachIR("st1", 12, False, 0.0, (0.0, 1.0), RoadRole.COLLECTOR.value, "tertiary", 1, 1, 7.5, 50, "yield"),
+            ),
+            maneuvers=(), turn_restrictions=(), conflict_pairs=(), stop_lines=(), crosswalks=(), islands=(), signalized=False, signal_groups=(),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_h1, seg_h2, seg_t1),
+            junctions=(junc,),
+            crosswalks=(), bus_stops=(), level_crossings=(), settlements=(shuya,), rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        roads = [
+            Road(
+                osm_id=s.osm_way_id, highway=s.highway, points=s.points_xy, width_m=s.width_m,
+                lanes=s.total_lanes, surface=s.surface, oneway=s.oneway, bridge=False, tunnel=False,
+                layer=0, name=s.street_name, maxspeed_kph=s.speed_limit_kph, priority=s.priority_rank,
+                drivable=True, material_key="Asphalt", decal_material="road_asphalt_2lane",
+            )
+            for s in ir.segments
+        ]
+        elev = np.full((64, 64), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-200.0, origin_y=-200.0, cell_size_m=50.0)
+
+        # Chunked build (default 500 m grid)
+        chunk_dir = tmp_path / "chunked"
+        tree_c = SceneTree(level_id="chunk_lvl")
+        counts_c = add_roadside_props_to_scene(tree_c, roads, build, level_dir=chunk_dir, network_ir=ir)
+        assert counts_c["signs"] >= 6
+        assert counts_c["poles"] >= 10
+        assert 2 <= counts_c["sign_chunks"] < counts_c["signs"]
+        assert 2 <= counts_c["pole_chunks"] < counts_c["poles"]
+
+        objs_c = tree_c.objects[ROAD_PROPS_GROUP]
+        sign_chunks = [o for o in objs_c if "/art/shapes/signage/sign_chunk_" in o["shapeName"]]
+        pole_chunks = [o for o in objs_c if "/art/shapes/props/rusng_pole_chunk_" in o["shapeName"]]
+        assert len(sign_chunks) == counts_c["sign_chunks"]
+        assert len(pole_chunks) == counts_c["pole_chunks"]
+        assert len(objs_c) == counts_c["sign_chunks"] + counts_c["pole_chunks"]
+
+        # Verify props materials + pole textures + Colmesh-1 + LODs
+        props_mat_path = chunk_dir / "art" / "shapes" / "props" / "main.materials.json"
+        assert props_mat_path.is_file()
+        props_mats = json.loads(props_mat_path.read_text(encoding="utf-8"))
+        assert RUSNG_POLE_MATERIAL in props_mats
+        for suffix in ("b.color.png", "r.data.png", "m.data.png"):
+            assert (chunk_dir / "art" / "shapes" / "props" / f"rusng_pole_atlas_{suffix}").is_file()
+        for pc in pole_chunks:
+            rel = pc["shapeName"].split("/chunk_lvl/", 1)[1]
+            assert _count_colmesh_tris(chunk_dir / rel, expected_nulldetail="nulldetail4") >= 12
+
+        # Unchunked backward compatibility (batch_chunks=False) with fresh reservation index
+        flat_dir = tmp_path / "flat"
+        tree_f = SceneTree(level_id="flat_lvl")
+        counts_f = add_roadside_props_to_scene(
+            tree_f,
+            roads,
+            build,
+            level_dir=flat_dir,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=False,
+        )
+        assert counts_f["sign_chunks"] == 0
+        assert counts_f["pole_chunks"] == 0
+        assert counts_f["signs"] == counts_c["signs"]
+        assert counts_f["poles"] == counts_c["poles"]
+        objs_f = tree_f.objects[ROAD_PROPS_GROUP]
+        assert len(objs_f) == counts_f["signs"] + counts_f["poles"]
+        assert any(o["shapeName"] == POLE_LIGHT_SINGLE for o in objs_f)
+        assert any(o["shapeName"] == POLE_WOOD_OLD for o in objs_f)
+
+    def test_p5_highway_board_scale_lod_and_overflow_integrity(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import ivanovo2beam.roads.signage as signage_mod
+
+        prov = RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test")
+        seg_in = _make_seg("sin", 1, 10, 1, np.array([[-300.0, 0.0], [0.0, 0.0]]), road_ref="Р-152")
+        seg_out = _make_seg("sout", 2, 1, 2, np.array([[0.0, 0.0], [2000.0, 0.0]]), road_ref="Р-152")
+        seg_side = _make_seg("sside", 3, 1, 3, np.array([[0.0, 0.0], [0.0, 1500.0]]), road_ref="24К-172")
+        set_a = SettlementZoneIR("sa", 101, "Кинешма", "town", ((1950.0, -50.0), (2050.0, -50.0), (2050.0, 50.0), (1950.0, 50.0)), (1950.0, -50.0, 2050.0, 50.0), 60.0, True, prov)
+        set_b = SettlementZoneIR("sb", 102, "Палех", "town", ((-50.0, 1450.0), (50.0, 1450.0), (50.0, 1550.0), (-50.0, 1550.0)), (-50.0, 1450.0, 50.0, 1550.0), 60.0, True, prov)
+        junc = JunctionIR(
+            junction_id="j_1", node_id=1, xy=(0.0, 0.0), z=0.0, kind=JunctionKind.T_JUNCTION.value,
+            approaches=(
+                JunctionApproachIR("sin", 1, True, 270.0, (-1.0, 0.0), RoadRole.HIGHWAY.value, "primary", 1, 1, 7.5, 80, "main"),
+                JunctionApproachIR("sout", 2, False, 90.0, (1.0, 0.0), RoadRole.HIGHWAY.value, "primary", 1, 1, 7.5, 80, "main"),
+                JunctionApproachIR("sside", 3, False, 0.0, (0.0, 1.0), RoadRole.HIGHWAY.value, "primary", 1, 1, 7.5, 80, "main"),
+            ),
+            maneuvers=(), turn_restrictions=(), conflict_pairs=(), stop_lines=(), crosswalks=(), islands=(), signalized=False, signal_groups=(),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_in, seg_out, seg_side), junctions=(junc,),
+            crosswalks=(), bus_stops=(), level_crossings=(), settlements=(set_a, set_b), rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        plans = plan_gost_signage(ir)
+        b6101 = [p.board for p in plans if p.gost_code == "6.10.1" and p.board is not None]
+        assert len(b6101) >= 1
+        for b in b6101:
+            assert 2.40 <= b.width_m <= 3.40
+            assert b.height_m >= 0.85
+            assert b.px_width >= 360
+
+        # Force multi-page P5 atlas overflow (> 1 page) and verify chunked DAE + material integrity
+        orig_pack = signage_mod.pack_cyrillic_boards
+        monkeypatch.setattr(
+            signage_mod,
+            "pack_cyrillic_boards",
+            lambda boards: orig_pack(boards, atlas_width=360, atlas_height=220, max_pages=1),
+        )
+        tree = SceneTree(level_id="p5_lvl")
+        placed, stats = place_gost_signage_for_network(
+            tree, ir, level_dir=tmp_path, chunk_size_m=DEFAULT_SIGNAGE_CHUNK_SIZE_M
+        )
+        assert stats["sign_chunks"] >= 1
+        assert len(placed) >= 1
+        assert stats["p5_atlas_pages"] >= 2
+        mat_doc = json.loads((tmp_path / "art" / "shapes" / "signage" / "main.materials.json").read_text(encoding="utf-8"))
+        assert GOST_P4_MATERIAL in mat_doc
+        for mname in stats["p5_materials"]:
+            assert mname in mat_doc
+        referenced_mats: set[str] = set()
+        for obj in tree.objects[ROAD_PROPS_GROUP]:
+            rel = obj["shapeName"].split("/p5_lvl/", 1)[1]
+            dae_p = tmp_path / rel
+            assert dae_p.is_file()
+            _count_colmesh_tris(dae_p, expected_nulldetail="nulldetail2")
+            root = ET.parse(dae_p).getroot()
+            for tri in root.findall(".//c:triangles", _COLLADA_NS):
+                mat = tri.attrib.get("material")
+                if mat:
+                    assert mat in mat_doc
+                    referenced_mats.add(mat)
+        assert any(m.startswith("gost_p5_cyrillic_") for m in referenced_mats)
+
