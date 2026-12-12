@@ -568,7 +568,7 @@ def run_p9_zone_visual_and_perf(
     phase: str,
     t0: float,
     spin_stress: bool = True,
-    warmup_s: float = 1.5,
+    warmup_s: float = 2.5,
     pose_settle_s: float = 0.85,
     level_items: list[tuple[str, dict[str, Any]]] | None = None,
     include_multi_heading: bool = False,
@@ -576,7 +576,7 @@ def run_p9_zone_visual_and_perf(
     """Capture targeted P9 screenshots and post-warmup ``dtReal`` stats per polygon.
 
     After each multi-kilometre camera teleport into a P9 polygon, runs a
-    ``warmup_s`` (~1.5 s) settling window and flushes initial post-teleport
+    ``warmup_s`` (~2.5 s) settling window and flushes initial post-teleport
     streaming frames before starting the post-warmup ``frame_dt_stats`` recorder.
     """
     active_polys = [p for p in polygons if level_id in p.level_ids]
@@ -1758,7 +1758,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--roundtrip", action="store_true")
     parser.add_argument("--no-spin", action="store_true")
     parser.add_argument("--no-stabilization", action="store_true", help="Skip 3-regime stabilization drives in live/all modes")
-    parser.add_argument("--warmup-s", type=float, default=1.5, help="Post-teleport camera settling warmup seconds per P9 zone")
+    parser.add_argument("--warmup-s", type=float, default=2.5, help="Post-teleport camera settling warmup seconds per P9 zone")
     parser.add_argument("--multi-heading", action="store_true", help="Include 4 cardinal heading poses per P9 polygon")
     parser.add_argument("--load-timeout", type=float, default=240.0)
     parser.add_argument("--screenshot-dir", type=Path, default=REPO_ROOT / "docs" / "benchmarks" / "screenshots")
