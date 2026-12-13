@@ -2221,8 +2221,22 @@ def _emit_azs_station(
 
     # Forecourt perimeter concrete curbing along non-driveway edges
     curb_excl_list: list[Any] = [p.buffer(0.65) for p in drv_polys]
-    curb_excl_list.extend(p.buffer(0.45) for p in building_geoms if p.distance(Point(cx, cy)) <= 28.0)
-    curb_excl_list.extend(p.buffer(0.45) for p in blockers if p.distance(Point(cx, cy)) <= 28.0)
+    azs_pt = Point(cx, cy)
+    azs_search_box = azs_pt.buffer(28.0)
+    if building_tree is not None:
+        for bi in building_tree.query(azs_search_box):
+            bp = building_geoms[int(bi)]
+            if bp.distance(azs_pt) <= 28.0:
+                curb_excl_list.append(bp.buffer(0.45))
+    elif building_geoms:
+        curb_excl_list.extend(p.buffer(0.45) for p in building_geoms if p.distance(azs_pt) <= 28.0)
+    if blocker_tree is not None and blockers:
+        for ki in blocker_tree.query(azs_search_box):
+            kp = blockers[int(ki)]
+            if kp.distance(azs_pt) <= 28.0:
+                curb_excl_list.append(kp.buffer(0.45))
+    elif blockers:
+        curb_excl_list.extend(p.buffer(0.45) for p in blockers if p.distance(azs_pt) <= 28.0)
     curb_excl = unary_union(curb_excl_list) if curb_excl_list else None
     for f_part in forecourt_parts:
         bnd: Any = f_part.exterior
@@ -3100,6 +3114,7 @@ def export_urban_dressing(
             yard_owner_ids.add(int(oid_y))
 
     placed_parking_polys: list[Polygon] = []
+    placed_parking_grid: dict[tuple[int, int], list[Polygon]] = {}
     courtyard_drive_polys: list[Polygon] = []
     cw_bridge_blockers = all_cw_geoms + bridge_geoms
     cw_bridge_tree = STRtree(cw_bridge_blockers) if cw_bridge_blockers else None
@@ -3307,7 +3322,15 @@ def export_urban_dressing(
                             continue
                         if sw_poly_tree is not None and any(sw_poly_list[int(si)].buffer(0.2).intersects(p_bay) for si in sw_poly_tree.query(p_bay.buffer(0.3))):
                             continue
-                        if any(pp.buffer(0.5).intersects(p_bay) for pp in placed_parking_polys):
+                        gx_bay = int(math.floor(pcx / 16.0))
+                        gy_bay = int(math.floor(pcy / 16.0))
+                        nearby_bays = [
+                            pp
+                            for ddx in (-1, 0, 1)
+                            for ddy in (-1, 0, 1)
+                            for pp in placed_parking_grid.get((gx_bay + ddx, gy_bay + ddy), ())
+                        ]
+                        if any(pp.distance(p_bay) <= 0.5 for pp in nearby_bays):
                             continue
                         if _emit_polygon_apron(
                             builders,
@@ -3321,6 +3344,7 @@ def export_urban_dressing(
                             stats=stats,
                         ):
                             placed_parking_polys.append(p_bay)
+                            placed_parking_grid.setdefault((gx_bay, gy_bay), []).append(p_bay)
                             local_courtyard_pts.append((pcx, pcy))
                             stats.parking_bays += 1
                             # Low concrete curb edge around the 3 inner/end edges of the parking pocket
@@ -3344,7 +3368,15 @@ def export_urban_dressing(
                 bl = max(1e-6, math.hypot(b_dir_x, b_dir_y))
                 # Bench tangent orthogonal to building normal so backrest faces building
                 ftx, fty = -b_dir_y / bl, b_dir_x / bl
-                if _furniture_clear(fx_c, fy_c, min_sep_m=2.0) and not any(pp.contains(Point(fx_c, fy_c)) for pp in placed_parking_polys):
+                gx_fc, gy_fc = int(math.floor(fx_c / 16.0)), int(math.floor(fy_c / 16.0))
+                pt_fc = Point(fx_c, fy_c)
+                in_parking = any(
+                    pp.contains(pt_fc)
+                    for ddx in (-1, 0, 1)
+                    for ddy in (-1, 0, 1)
+                    for pp in placed_parking_grid.get((gx_fc + ddx, gy_fc + ddy), ())
+                )
+                if _furniture_clear(fx_c, fy_c, min_sep_m=2.0) and not in_parking:
                     _emit_urban_bench(builders, x=fx_c, y=fy_c, tx=ftx, ty=fty, ground_z=ground_z)
                     furniture_pts.append((fx_c, fy_c))
                     stats.benches += 1
@@ -3385,16 +3417,22 @@ def export_urban_dressing(
                     if (bx_p - anchors[0][0]) ** 2 + (by_p - anchors[0][1]) ** 2 >= 16.0:
                         anchors.append((bx_p, by_p))
 
-        combined_targets = list(walkway_targets) + local_courtyard_pts
-        if not combined_targets:
+        if edge_kd_tree is None and not local_courtyard_pts:
             continue
-        tgt_arr = np.asarray(combined_targets, dtype=np.float64)
-        tgt_tree = cKDTree(tgt_arr)
 
         for ex, ey in anchors[:3]:
-            dist, nearest_i = tgt_tree.query([ex, ey])
-            sx, sy = float(tgt_arr[int(nearest_i), 0]), float(tgt_arr[int(nearest_i), 1])
-            dist = float(dist)
+            dist = float("inf")
+            sx, sy = 0.0, 0.0
+            if edge_kd_tree is not None and edge_pt_arr is not None:
+                d_edge_w, nearest_i = edge_kd_tree.query([ex, ey])
+                dist = float(d_edge_w)
+                sx = float(edge_pt_arr[int(nearest_i), 0])
+                sy = float(edge_pt_arr[int(nearest_i), 1])
+            for cpx_w, cpy_w in local_courtyard_pts:
+                d_cw = math.hypot(cpx_w - ex, cpy_w - ey)
+                if d_cw < dist:
+                    dist = d_cw
+                    sx, sy = cpx_w, cpy_w
             if not (1.8 <= dist <= 35.0):
                 continue
             w_line = LineString([(ex, ey), (sx, sy)])
