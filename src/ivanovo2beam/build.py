@@ -1338,16 +1338,24 @@ def build_level(
 
     # -- roadside props (signs, poles, bus stops, guardrails) --------------
     report(0.75, "placing roadside props and guardrails")
+    will_run_urban_dressing = bool(network_ir is not None or (config.buildings_enabled and buildings))
+    prop_kwargs = _filter_optional_kwargs(
+        add_roadside_props_to_scene,
+        {
+            "level_dir": level_dir,
+            "osm_data": osm_data,
+            "projection": config.projection,
+            "carriageway_index": build_carriageway_index(roads),
+            "network_ir": network_ir,
+            "reservation_index": (network_ir.urban.reservation_index if network_ir is not None else None),
+            "emit_bus_shelters": not will_run_urban_dressing,
+        },
+    )
     road_prop_stats = add_roadside_props_to_scene(
         tree,
         roads,
         build,
-        level_dir=level_dir,
-        osm_data=osm_data,
-        projection=config.projection,
-        carriageway_index=build_carriageway_index(roads),
-        network_ir=network_ir,
-        reservation_index=(network_ir.urban.reservation_index if network_ir is not None else None),
+        **prop_kwargs,
     )
     export_stats.update(road_prop_stats)
 

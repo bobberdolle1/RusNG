@@ -33,8 +33,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from shapely import STRtree
-from shapely.geometry import LineString, MultiPolygon, Point, Polygon
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box as shp_box
 from shapely.ops import nearest_points, unary_union
+from shapely.prepared import prep as shp_prep
 
 from ivanovo2beam.beamng.level import stable_uuid
 from ivanovo2beam.buildings.materials import (
@@ -1589,16 +1590,60 @@ def _emit_polygon_apron(
     if local_poly.is_empty or local_poly.area < 1.2:
         return False
 
+    eff_lift = max(float(lift_m), 0.065)
+
     def _lift_top(lx: float, ly: float) -> float:
-        return ground_z(lx + ox, ly + oy) + lift_m
+        return ground_z(lx + ox, ly + oy) + eff_lift
+
+    def _emit_grid_cell_quad(x0: float, y0: float, x1: float, y1: float, target: MeshBuilder) -> None:
+        q0 = (x0, y0, _lift_top(x0, y0))
+        q1 = (x1, y0, _lift_top(x1, y0))
+        q2 = (x1, y1, _lift_top(x1, y1))
+        q3 = (x0, y1, _lift_top(x0, y1))
+        uvs = (
+            (x0 / tile_size_m, y0 / tile_size_m),
+            (x1 / tile_size_m, y0 / tile_size_m),
+            (x1 / tile_size_m, y1 / tile_size_m),
+            (x0 / tile_size_m, y1 / tile_size_m),
+        )
+        target.add_quad(q0, q1, q2, q3, uvs=uvs, material=material)
 
     emitted_any = False
+    grid_step_m = 2.5
     for sub in getattr(local_poly, "geoms", [local_poly]):
         if not isinstance(sub, Polygon) or sub.is_empty or sub.area < 1.0:
             continue
-        lod0.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
-        if include_lod1:
-            lod1.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
+        minx, miny, maxx, maxy = sub.bounds
+        if (maxx - minx) > 3.2 or (maxy - miny) > 3.2:
+            prep_sub = shp_prep(sub)
+            nx_cells = max(1, min(64, math.ceil((maxx - minx) / grid_step_m)))
+            ny_cells = max(1, min(64, math.ceil((maxy - miny) / grid_step_m)))
+            dx_c = (maxx - minx) / nx_cells
+            dy_c = (maxy - miny) / ny_cells
+            for ix_c in range(nx_cells):
+                cx0 = minx + ix_c * dx_c
+                cx1 = minx + (ix_c + 1) * dx_c
+                for iy_c in range(ny_cells):
+                    cy0 = miny + iy_c * dy_c
+                    cy1 = miny + (iy_c + 1) * dy_c
+                    cell = shp_box(cx0, cy0, cx1, cy1)
+                    if not prep_sub.intersects(cell):
+                        continue
+                    if prep_sub.contains_properly(cell):
+                        _emit_grid_cell_quad(cx0, cy0, cx1, cy1, lod0)
+                        if include_lod1:
+                            _emit_grid_cell_quad(cx0, cy0, cx1, cy1, lod1)
+                    else:
+                        clipped = cell.intersection(sub)
+                        for cpart in getattr(clipped, "geoms", [clipped]):
+                            if isinstance(cpart, Polygon) and not cpart.is_empty and cpart.area >= 0.02:
+                                lod0.add_roof_triangles(cpart, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
+                                if include_lod1:
+                                    lod1.add_roof_triangles(cpart, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
+        else:
+            lod0.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
+            if include_lod1:
+                lod1.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
 
         ring = np.asarray(sub.exterior.coords, dtype=np.float64)
         sa = float(0.5 * np.sum(ring[:-1, 0] * ring[1:, 1] - ring[1:, 0] * ring[:-1, 1]))
@@ -1606,7 +1651,7 @@ def _emit_polygon_apron(
             ring = ring[::-1].copy()
         n = ring.shape[0]
         base_zs = [ground_z(float(ring[i, 0] + ox), float(ring[i, 1] + oy)) - skirt_m for i in range(n)]
-        top_zs = [ground_z(float(ring[i, 0] + ox), float(ring[i, 1] + oy)) + lift_m for i in range(n)]
+        top_zs = [ground_z(float(ring[i, 0] + ox), float(ring[i, 1] + oy)) + eff_lift for i in range(n)]
         lod0.add_wall_strip(ring, base_zs, top_zs, material=material, is_inner=False, tile_width_m=tile_size_m, tile_height_m=1.0)
         emitted_any = True
     if emitted_any:
@@ -2104,13 +2149,13 @@ def _emit_low_curb_line(
         r_b0, r_b1 = _p(i, -half_width_m, -skirt_m), _p(i + 1, -half_width_m, -skirt_m)
         uv_top = ((u0, 0.2), (u1, 0.2), (u1, 0.5), (u0, 0.5))
         uv_side = ((u0, 0.0), (u1, 0.0), (u1, 0.5), (u0, 0.5))
-        lod0.add_quad(l_t0, l_t1, r_t1, r_t0, uvs=uv_top, material="urb_curb_concrete")
+        lod0.add_quad(l_t0, r_t0, r_t1, l_t1, uvs=uv_top, material="urb_curb_concrete")
         lod0.add_quad(l_b0, l_b1, l_t1, l_t0, uvs=uv_side, material="urb_curb_concrete")
         lod0.add_quad(r_t0, r_t1, r_b1, r_b0, uvs=uv_side, material="urb_curb_concrete")
         if include_lod1:
-            lod1.add_quad(l_t0, l_t1, r_t1, r_t0, uvs=uv_top, material="urb_curb_concrete")
+            lod1.add_quad(l_t0, r_t0, r_t1, l_t1, uvs=uv_top, material="urb_curb_concrete")
         if include_colmesh:
-            col.add_quad(l_t0, l_t1, r_t1, r_t0, material="colmesh")
+            col.add_quad(l_t0, r_t0, r_t1, l_t1, material="colmesh")
     return True
 
 
@@ -2268,8 +2313,8 @@ def _emit_azs_station(
         material="urb_ped_guardrail", uv_rect=steel_uv,
     )
     _append_oriented_box(
-        lod1, cx=lx, cy=ly, z0=gz + 4.55, z1=gz + 5.10, hl=5.4, hw=3.0, tx=tx, ty=ty,
-        material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.4, 3.0), include_bottom=True,
+        lod1, cx=lx, cy=ly, z0=gz + 4.60, z1=gz + 5.02, hl=5.30, hw=2.92, tx=tx, ty=ty,
+        material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.3, 2.9), include_bottom=True,
     )
 
     # 4 structural columns supporting canopy
@@ -2281,10 +2326,6 @@ def _emit_azs_station(
             _append_oriented_box(
                 lod0, cx=px_w - ox, cy=py_w - oy, z0=p_gz - 0.25, z1=gz + 4.55,
                 hl=0.18, hw=0.18, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=steel_uv,
-            )
-            _append_oriented_box(
-                lod1, cx=px_w - ox, cy=py_w - oy, z0=p_gz - 0.25, z1=gz + 4.55,
-                hl=0.18, hw=0.18, tx=tx, ty=ty, material="urb_curb_concrete",
             )
             _append_oriented_box(
                 col, cx=px_w - ox, cy=py_w - oy, z0=p_gz - 0.25, z1=gz + 4.55,
@@ -2356,7 +2397,7 @@ def _emit_azs_station(
         klx, kly = kiosk_cx - ox, kiosk_cy - oy
         _append_oriented_box(
             lod0, cx=klx, cy=kly, z0=k_gz - 0.25, z1=k_gz + 3.20, hl=3.25, hw=2.25, tx=tx, ty=ty,
-            material="urb_curb_concrete", uv_rect=(0.0, 0.0, 3.2, 1.6),
+            material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0),
         )
         _append_oriented_box(
             lod0, cx=klx, cy=kly, z0=k_gz + 2.95, z1=k_gz + 3.24, hl=3.32, hw=2.32, tx=tx, ty=ty,
@@ -2367,8 +2408,8 @@ def _emit_azs_station(
             hl=2.50, hw=0.04, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=display_uv,
         )
         _append_oriented_box(
-            lod1, cx=klx, cy=kly, z0=k_gz - 0.25, z1=k_gz + 3.20, hl=3.25, hw=2.25, tx=tx, ty=ty,
-            material="urb_curb_concrete", uv_rect=(0.0, 0.0, 3.2, 1.6),
+            lod1, cx=klx, cy=kly, z0=k_gz - 0.25, z1=k_gz + 3.16, hl=3.20, hw=2.20, tx=tx, ty=ty,
+            material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0),
         )
         _append_oriented_box(
             col, cx=klx, cy=kly, z0=k_gz - 0.25, z1=k_gz + 3.20, hl=3.25, hw=2.25, tx=tx, ty=ty,

@@ -1365,6 +1365,7 @@ def add_roadside_props_to_scene(
     reservation_index: SpatialReservationIndex | None = None,
     chunk_size_m: float = DEFAULT_PROP_CHUNK_SIZE_M,
     batch_chunks: bool | None = None,
+    emit_bus_shelters: bool = True,
 ) -> dict[str, int]:
     """Place Russian road signs, poles, bus stops, and W-beam guardrails.
 
@@ -1630,7 +1631,7 @@ def add_roadside_props_to_scene(
             ReservationKind.POLE.value,
         )
         for bs in network_ir.bus_stops:
-            if not bs.has_shelter:
+            if not emit_bus_shelters or not bs.has_shelter:
                 continue
             seg = network_ir.get_segment(bs.segment_id)
             if seg is None or seg.bridge:
@@ -1711,16 +1712,17 @@ def add_roadside_props_to_scene(
             travel_tx, travel_ty = (-tx, -ty) if cross_side >= 0 else (tx, ty)
 
             if is_bus:
-                bx = cx + out_dir[0] * (road.half_width_m + 2.4)
-                by = cy + out_dir[1] * (road.half_width_m + 2.4)
-                if _is_shoulder_clear(bx, by, road.osm_id, road.layer, idx, margin_m=1.2):
-                    gz = _sample_z(bx, by, build) - 0.02
-                    if _emit_stock("bus_stop", f"bus_{nid}", BUS_STOP_SHELTER, bx, by, gz, _inward_x_neg_yaw(in_dir[0], in_dir[1]), 60.0):
-                        counts["bus_stops"] += 1
-                        sx = bx - travel_tx * 3.0 + in_dir[0] * 0.9
-                        sy = by - travel_ty * 3.0 + in_dir[1] * 0.9
-                        if _is_shoulder_clear(sx, sy, road.osm_id, road.layer, idx, margin_m=0.8):
-                            _emit_stock("bus_sign", f"bussign_{nid}", BUS_STOP_SIGN, sx, sy, _sample_z(sx, sy, build) - 0.05, _sign_yaw_for_travel(travel_tx, travel_ty), 15.0)
+                if emit_bus_shelters:
+                    bx = cx + out_dir[0] * (road.half_width_m + 2.4)
+                    by = cy + out_dir[1] * (road.half_width_m + 2.4)
+                    if _is_shoulder_clear(bx, by, road.osm_id, road.layer, idx, margin_m=1.2):
+                        gz = _sample_z(bx, by, build) - 0.02
+                        if _emit_stock("bus_stop", f"bus_{nid}", BUS_STOP_SHELTER, bx, by, gz, _inward_x_neg_yaw(in_dir[0], in_dir[1]), 60.0):
+                            counts["bus_stops"] += 1
+                            sx = bx - travel_tx * 3.0 + in_dir[0] * 0.9
+                            sy = by - travel_ty * 3.0 + in_dir[1] * 0.9
+                            if _is_shoulder_clear(sx, sy, road.osm_id, road.layer, idx, margin_m=0.8):
+                                _emit_stock("bus_sign", f"bussign_{nid}", BUS_STOP_SIGN, sx, sy, _sample_z(sx, sy, build) - 0.05, _sign_yaw_for_travel(travel_tx, travel_ty), 15.0)
             elif is_cross:
                 zx = cx + out_dir[0] * (road.half_width_m + 1.2)
                 zy = cy + out_dir[1] * (road.half_width_m + 1.2)
