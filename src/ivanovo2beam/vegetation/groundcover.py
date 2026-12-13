@@ -437,8 +437,8 @@ def build_groundcover_objects(
                 _make_billboard_type(
                     lyr,
                     (0.0, 0.0078125, 1.0, 0.464844),
-                    size_min=0.18 if is_urban_turf else 0.24,
-                    size_max=0.30 if is_urban_turf else 0.44,
+                    size_min=0.09 if is_urban_turf else 0.24,
+                    size_max=0.14 if is_urban_turf else 0.44,
                     min_clump=3 if is_urban_turf else 3,
                     max_clump=6 if is_urban_turf else 7,
                     clump_radius=0.38 if is_urban_turf else 0.62,
@@ -449,8 +449,8 @@ def build_groundcover_objects(
                 _make_billboard_type(
                     lyr,
                     (0.0, 0.505125, 1.0, 0.472656),
-                    size_min=0.19 if is_urban_turf else 0.25,
-                    size_max=0.32 if is_urban_turf else 0.46,
+                    size_min=0.09 if is_urban_turf else 0.25,
+                    size_max=0.14 if is_urban_turf else 0.46,
                     min_clump=2 if is_urban_turf else 3,
                     max_clump=5 if is_urban_turf else 6,
                     clump_radius=0.38 if is_urban_turf else 0.60,
@@ -950,8 +950,8 @@ def build_groundcover_objects(
                 _make_shape_type(
                     urban_safe_layer,
                     linked_shapes["s_grass_green_short_01"],
-                    size_min=0.20 if is_urban_turf else 0.35,
-                    size_max=0.32 if is_urban_turf else 0.60,
+                    size_min=0.08 if is_urban_turf else 0.35,
+                    size_max=0.13 if is_urban_turf else 0.60,
                     min_clump=2,
                     max_clump=4 if is_urban_turf else 5,
                     clump_radius=0.36 if is_urban_turf else 0.70,

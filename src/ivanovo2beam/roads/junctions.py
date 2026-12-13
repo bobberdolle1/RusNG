@@ -2088,8 +2088,9 @@ def _make_signal_tsstatic(
         "scale": [1.0, 1.0, 1.0],
         "collisionType": "Collision Mesh",
         "decalType": "None",
-        "meshCulling": True,
-        "useInstanceRenderData": True,
+        "dynamic": True,
+        "meshCulling": False,
+        "useInstanceRenderData": False,
         "instanceColor": "1 1 1 1",
         "instanceColor1": "0 0 0 1",
         "instanceColor2": "0 0 0 1",
@@ -2506,173 +2507,121 @@ def export_beamng_traffic_signals(
     }
     traffic_signals_path.write_text(json.dumps(traffic_signals_doc, indent=2), encoding="utf-8")
 
-    # Native BeamNG 0.40 core_trafficSignals file at level_dir / "signals.json"
+    # Native BeamNG 0.40 core_trafficSignals file at level_dir / "signals.json".
+    # Share a compact pool of non-flashing sequences (matching stock west_coast_usa)
+    # so 846 signals run smoothly without 4 Hz Lua flashing scans or 200 duplicate timers.
     native_controllers: list[dict[str, Any]] = []
     native_sequences: list[dict[str, Any]] = []
     veh_native_instances: list[dict[str, Any]] = []
     ped_native_instances: list[dict[str, Any]] = []
     next_uid = 1
+    pool_defs: dict[str, tuple[str, int, tuple[tuple[float, float, float, float, float, float], ...]]] = {
+        "2ph_a": ("seq_rusng_2ph_a", 0, ((1.5, 11.5, 2.5, 1.5, 12.0, 5.0), (1.5, 11.5, 2.5, 1.5, 12.0, 5.0))),
+        "2ph_b": ("seq_rusng_2ph_b", 8, ((1.5, 11.5, 2.5, 1.5, 12.0, 5.0), (1.5, 11.5, 2.5, 1.5, 12.0, 5.0))),
+        "3ph": (
+            "seq_rusng_3ph",
+            0,
+            (
+                (1.5, 9.5, 2.5, 1.5, 10.0, 5.0),
+                (1.5, 9.5, 2.5, 1.5, 10.0, 5.0),
+                (1.5, 9.5, 2.5, 1.5, 10.0, 5.0),
+            ),
+        ),
+    }
+    pool_built: dict[str, tuple[int, list[int], list[int]]] = {}
 
+    def _ensure_pool(pool_key: str) -> tuple[int, list[int], list[int]]:
+        nonlocal next_uid
+        if pool_key in pool_built:
+            return pool_built[pool_key]
+        seq_name, start_time, phase_specs = pool_defs[pool_key]
+        seq_id = next_uid
+        next_uid += 1
+        veh_cids: list[int] = []
+        ped_cids: list[int] = []
+        seq_phases: list[dict[str, Any]] = []
+        for p_idx, (ry_s, g_s, y_s, r_s, pg_s, pr_s) in enumerate(phase_specs):
+            vcid = next_uid
+            next_uid += 1
+            pcid = next_uid
+            next_uid += 1
+            v_states = [
+                {"name": "State", "state": "redYellowTrafficLight", "duration": ry_s},
+                {"name": "State", "state": "greenTrafficLight", "duration": g_s},
+                {"name": "State", "state": "yellowTrafficLight", "duration": y_s},
+                {"name": "State", "state": "redTrafficLight", "duration": r_s},
+            ]
+            p_states = [
+                {"name": "State", "state": "greenTrafficLight", "duration": pg_s},
+                {"name": "State", "state": "redTrafficLight", "duration": pr_s},
+            ]
+            native_controllers.append(
+                {
+                    "id": vcid,
+                    "name": f"ctrl_{pool_key}_veh_ph{p_idx}",
+                    "type": "lightsBasicEU",
+                    "defaultIndex": len(v_states),
+                    "isSimple": False,
+                    "states": v_states,
+                }
+            )
+            native_controllers.append(
+                {
+                    "id": pcid,
+                    "name": f"ctrl_{pool_key}_ped_ph{p_idx}",
+                    "type": "lightsBasicEU",
+                    "defaultIndex": len(p_states),
+                    "isSimple": False,
+                    "states": p_states,
+                }
+            )
+            veh_cids.append(vcid)
+            ped_cids.append(pcid)
+            seq_phases.append(
+                {
+                    "autoReset": True,
+                    "controllerIds": [vcid, pcid],
+                    "totalDuration": round(ry_s + g_s + y_s + r_s, 3),
+                }
+            )
+        native_sequences.append(
+            {
+                "id": seq_id,
+                "name": seq_name,
+                "ignoreTimer": False,
+                "startDisabled": False,
+                "startTime": start_time,
+                "phases": seq_phases,
+            }
+        )
+        pool_built[pool_key] = (seq_id, veh_cids, ped_cids)
+        return pool_built[pool_key]
+
+    two_ph_toggle = 0
     for plan in controllers:
         ctrl_sigs = by_ctrl.get(plan.controller_id, ())
         if not ctrl_sigs:
             continue
-        seq_id = next_uid
-        next_uid += 1
-        veh_ctrl_by_phase: dict[int, int] = {}
-        ped_ctrl_by_phase: dict[int, int] = {}
-        seq_phases: list[dict[str, Any]] = []
 
-        used_phase_indices = {sig.phase_indices[0] if sig.phase_indices else 0 for sig in ctrl_sigs}
-        active_phases = [ph for ph in plan.phases if ph.phase_index in used_phase_indices] or list(plan.phases)
-
-        for ph in active_phases:
-            phase_ctrl_ids: list[int] = []
-            # Keep procedural cycle durations compact (like stock west_coast_usa 15.5 s
-            # phases) so intersections visibly cycle Red->RedYellow->Green->Yellow->Red
-            # within a normal 30 s stop rather than blocking 120 s on empty side phases.
-            is_long_proc = float(ph.green_s) > 12.0
-            eff_ry = 1.5 if is_long_proc else round(float(ph.red_yellow_s), 3)
-            eff_veh_green = 10.0 if is_long_proc else round(float(ph.green_s), 3)
-            eff_gb = 2.0 if is_long_proc else round(float(ph.green_blink_s), 3)
-            eff_yel = 2.5 if is_long_proc else round(float(ph.yellow_s), 3)
-            eff_red = 1.0 if is_long_proc else round(float(ph.all_red_s), 3)
-            eff_ped_green = 8.0 if float(ph.green_s) > 10.0 else round(float(ph.green_s), 3)
-
-            if ph.is_pedestrian_only:
-                ped_cid = next_uid
-                next_uid += 1
-                ped_states = [
-                    {"name": "State", "state": "greenTrafficLight", "duration": eff_ped_green},
-                    {"name": "State", "state": "greenFlashingTrafficLight", "duration": eff_gb},
-                    {"name": "State", "state": "redTrafficLight", "duration": eff_red},
-                ]
-                native_controllers.append(
-                    {
-                        "id": ped_cid,
-                        "name": f"{plan.controller_id}_ped_ph{ph.phase_index}",
-                        "type": "lightsBasicEU",
-                        "defaultIndex": len(ped_states),
-                        "isSimple": False,
-                        "states": ped_states,
-                    }
-                )
-                ped_ctrl_by_phase[ph.phase_index] = ped_cid
-                phase_ctrl_ids.append(ped_cid)
-                phase_dur = round(sum(float(s["duration"]) for s in ped_states), 3)
-            else:
-                veh_cid = next_uid
-                next_uid += 1
-                veh_states = [
-                    {"name": "State", "state": "redYellowTrafficLight", "duration": eff_ry},
-                    {"name": "State", "state": "greenTrafficLight", "duration": eff_veh_green},
-                    {"name": "State", "state": "greenFlashingTrafficLight", "duration": eff_gb},
-                    {"name": "State", "state": "yellowTrafficLight", "duration": eff_yel},
-                    {"name": "State", "state": "redTrafficLight", "duration": eff_red},
-                ]
-                native_controllers.append(
-                    {
-                        "id": veh_cid,
-                        "name": f"{plan.controller_id}_ph{ph.phase_index}",
-                        "type": "lightsBasicEU",
-                        "defaultIndex": len(veh_states),
-                        "isSimple": False,
-                        "states": veh_states,
-                    }
-                )
-                veh_ctrl_by_phase[ph.phase_index] = veh_cid
-                phase_ctrl_ids.append(veh_cid)
-                phase_dur = round(sum(float(s["duration"]) for s in veh_states), 3)
-                if ph.pedestrian_crossing_ids:
-                    ped_cid = next_uid
-                    next_uid += 1
-                    ped_states = [
-                        {
-                            "name": "State",
-                            "state": "greenTrafficLight",
-                            "duration": round(eff_ry + eff_veh_green, 3),
-                        },
-                        {
-                            "name": "State",
-                            "state": "greenFlashingTrafficLight",
-                            "duration": eff_gb,
-                        },
-                        {
-                            "name": "State",
-                            "state": "redTrafficLight",
-                            "duration": round(eff_yel + eff_red, 3),
-                        },
-                    ]
-                    native_controllers.append(
-                        {
-                            "id": ped_cid,
-                            "name": f"{plan.controller_id}_ped_ph{ph.phase_index}",
-                            "type": "lightsBasicEU",
-                            "defaultIndex": len(ped_states),
-                            "isSimple": False,
-                            "states": ped_states,
-                        }
-                    )
-                    ped_ctrl_by_phase[ph.phase_index] = ped_cid
-                    phase_ctrl_ids.append(ped_cid)
-
-            seq_phases.append(
-                {
-                    "autoReset": True,
-                    "controllerIds": phase_ctrl_ids,
-                    "totalDuration": phase_dur,
-                }
-            )
-
-        # BeamNG SignalSequence skips single-phase rotation if only 1 phase exists; add a
-        # cross-traffic / pedestrian red-clearance window so single-arm signals cycle.
-        if len(seq_phases) == 1:
-            clear_cid = next_uid
-            next_uid += 1
-            clear_dur = 10.0
-            native_controllers.append(
-                {
-                    "id": clear_cid,
-                    "name": f"{plan.controller_id}_clear",
-                    "type": "lightsBasicEU",
-                    "defaultIndex": 1,
-                    "isSimple": False,
-                    "states": [
-                        {"name": "State", "state": "redTrafficLight", "duration": clear_dur},
-                    ],
-                }
-            )
-            seq_phases.append(
-                {
-                    "autoReset": True,
-                    "controllerIds": [clear_cid],
-                    "totalDuration": clear_dur,
-                }
-            )
-
-        native_sequences.append(
-            {
-                "id": seq_id,
-                "name": f"seq_{plan.controller_id}",
-                "ignoreTimer": False,
-                "startDisabled": False,
-                "startTime": 0,
-                "phases": seq_phases,
-            }
-        )
+        used_phases = sorted({sig.phase_indices[0] if sig.phase_indices else 0 for sig in ctrl_sigs})
+        if len(used_phases) >= 3:
+            pool_key = "3ph"
+        else:
+            pool_key = "2ph_a" if (two_ph_toggle % 2 == 0) else "2ph_b"
+            two_ph_toggle += 1
+        seq_id, veh_cids, ped_cids = _ensure_pool(pool_key)
+        n_pool_phases = len(veh_cids)
+        phase_slot_map = {orig_ph: min(slot_idx, n_pool_phases - 1) for slot_idx, orig_ph in enumerate(used_phases)}
 
         ref_veh_sig = next((vs for vs in ctrl_sigs if vs.signal_type != "P.1"), None)
-        fallback_veh_cid = next(iter(veh_ctrl_by_phase.values()), None)
-        fallback_ped_cid = next(iter(ped_ctrl_by_phase.values()), fallback_veh_cid)
 
         for sig in ctrl_sigs:
-            ph_idx = sig.phase_indices[0] if sig.phase_indices else 0
+            orig_ph = sig.phase_indices[0] if sig.phase_indices else 0
+            slot = phase_slot_map.get(orig_ph, 0)
             inst_id = next_uid
             next_uid += 1
             if sig.signal_type == "P.1":
-                cid = ped_ctrl_by_phase.get(ph_idx, fallback_ped_cid)
-                if cid is None:
-                    continue
+                cid = ped_cids[slot]
                 # Anchor mapNodeSignals lookup behind an incoming vehicle signal so AI cars never stop for P.1 red
                 if ref_veh_sig is not None:
                     inst_pos = [round(ref_veh_sig.x, 4), round(ref_veh_sig.y, 4), round(ref_veh_sig.z, 4)]
@@ -2693,9 +2642,7 @@ def export_beamng_traffic_signals(
                     }
                 )
             else:
-                cid = veh_ctrl_by_phase.get(ph_idx, fallback_veh_cid)
-                if cid is None:
-                    continue
+                cid = veh_cids[slot]
                 veh_native_instances.append(
                     {
                         "id": inst_id,

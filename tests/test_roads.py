@@ -1300,8 +1300,8 @@ class TestGoldenSectorRoadOverhaul:
             is_start_junction=False,
             is_end_junction=False,
         )
-        # 60 m bridge splits each of the 3 marking lines under the 45 m bridge-marking cap
-        assert len(marks) == 6
+        # 60 m bridge splits centerline under the 45 m bridge-marking cap (outer edge lines omitted on bridges)
+        assert len(marks) == 2
         for m in marks:
             assert m["overObjects"] is True
             assert m["improvedSpline"] is False

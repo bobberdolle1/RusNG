@@ -276,15 +276,12 @@ def _marking_zone_offset_and_key(seg: RoadSegmentIR, zone: MarkingZone) -> tuple
         return offset, f"mark_{b_idx + 1}"
 
     if zone.placement in {"left_edge", "right_edge"}:
+        if seg.bridge:
+            return None
         min_w = 4.0 if seg.oneway else 5.5
         if seg.width_m < min_w:
             return None
-        if seg.bridge:
-            inset = max(_EDGE_LINE_INSET_M, 0.55, min(0.75, seg.width_m * 0.08))
-        elif seg.width_m < 5.0:
-            inset = max(0.20, min(0.28, seg.width_m * 0.06))
-        else:
-            inset = _EDGE_LINE_INSET_M
+        inset = max(0.20, min(0.28, seg.width_m * 0.06)) if seg.width_m < 5.0 else _EDGE_LINE_INSET_M
         edge_offset = max(0.5, seg.half_width_m - inset)
         if zone.placement == "left_edge":
             return -edge_offset, "line_left"

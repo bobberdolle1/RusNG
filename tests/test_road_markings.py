@@ -463,7 +463,7 @@ class TestSuppressionSplitsAndBridges:
             ),
         )
         objs = generate_segment_gost_markings(seg_ir, "test_level", pts_3d)
-        assert len(objs) >= 9  # 3 lines * 3 chunks (<=120 m each)
+        assert len(objs) >= 3  # centerline chunks (<=120 m each; outer edges omitted on bridges)
         for obj in objs:
             assert obj["overObjects"] is True
             assert obj["improvedSpline"] is False

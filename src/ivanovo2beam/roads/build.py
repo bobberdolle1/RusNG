@@ -1628,7 +1628,11 @@ def generate_lane_markings(
         material = "m_line_white_double" if is_center else "m_line_white_discontinue"
         line_specs.append((f"{base_key}_mark_{k}", offset, material, CENTER_LINE_RENDER_PRIORITY))
 
-    emit_edges = (road.highway in _MAJOR_MARKING_HIGHWAYS) if include_edge_lines is None else include_edge_lines
+    emit_edges = (
+        False
+        if road.bridge
+        else ((road.highway in _MAJOR_MARKING_HIGHWAYS) if include_edge_lines is None else include_edge_lines)
+    )
     if emit_edges and road.width_m >= (4.5 if road.oneway else 6.0):
         edge_inset = max(_EDGE_LINE_INSET_M, 0.45) if road.bridge else _EDGE_LINE_INSET_M
         edge_offset = max(0.5, road.half_width_m - edge_inset)
