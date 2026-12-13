@@ -1739,7 +1739,7 @@ def generate_lane_markings(
                     texture_length=_MARKING_TEXTURE_LENGTH,
                     render_priority=priority,
                     break_angle=0.5 if road.bridge else 1.0,
-                    distance_fade=(150.0, 50.0),
+                    distance_fade=(115.0, 35.0),
                     start_end_fade=(0.0, 0.0),
                 )
                 line_obj["name"] = line_key
@@ -1750,8 +1750,7 @@ def generate_lane_markings(
                 line_obj["autoJunction"] = False
                 line_obj["autoLanes"] = False
                 line_obj["oneWay"] = bool(road.oneway)
-                if road.bridge:
-                    line_obj["improvedSpline"] = False
+                line_obj["improvedSpline"] = False
                 markings.append(line_obj)
 
     return markings

@@ -280,7 +280,7 @@ def _marking_zone_offset_and_key(seg: RoadSegmentIR, zone: MarkingZone) -> tuple
         if seg.width_m < min_w:
             return None
         if seg.bridge:
-            inset = max(_EDGE_LINE_INSET_M, 0.45)
+            inset = max(_EDGE_LINE_INSET_M, 0.55, min(0.75, seg.width_m * 0.08))
         elif seg.width_m < 5.0:
             inset = max(0.20, min(0.28, seg.width_m * 0.06))
         else:
@@ -316,7 +316,7 @@ def _make_marking_decal(
     bridge: bool,
     oneway: bool = False,
     improved_spline: bool | None = None,
-    distance_fade: tuple[float, float] = (150.0, 50.0),
+    distance_fade: tuple[float, float] = (115.0, 35.0),
 ) -> dict[str, Any]:
     """Build a standard BeamNG ``DecalRoad`` dictionary for any GOST marking."""
     if isinstance(width_m, (int, float)):
@@ -351,10 +351,7 @@ def _make_marking_decal(
     obj["autoJunction"] = False
     obj["autoLanes"] = False
     obj["oneWay"] = bool(oneway)
-    if improved_spline is not None:
-        obj["improvedSpline"] = bool(improved_spline)
-    elif bridge:
-        obj["improvedSpline"] = False
+    obj["improvedSpline"] = False if improved_spline is None else bool(improved_spline)
     return obj
 
 
@@ -667,7 +664,7 @@ def generate_segment_gost_markings(
                             parent=parent,
                             bridge=segment_ir.bridge,
                             oneway=segment_ir.oneway,
-                            distance_fade=(150.0, 50.0),
+                            distance_fade=(115.0, 35.0),
                         )
                     )
 

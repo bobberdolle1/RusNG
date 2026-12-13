@@ -900,7 +900,7 @@ def build_groundcover_objects(
                 ),
             ]
         )
-    for field_lyr in dry_field_layers[:2]:
+    for field_lyr in (lyr for lyr in dry_field_layers if lyr != "DryGrass"):
         scrub_types.append(
             _make_billboard_type(
                 field_lyr,
@@ -910,7 +910,7 @@ def build_groundcover_objects(
                 min_clump=1,
                 max_clump=3,
                 clump_radius=0.80,
-                probability=0.28 if field_lyr == "DryGrass" else 0.18,
+                probability=0.18,
                 wind_scale=0.18,
                 max_slope=45.0,
             )

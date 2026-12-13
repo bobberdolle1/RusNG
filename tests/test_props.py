@@ -383,7 +383,7 @@ class TestRoadsideProps:
             batch_chunks=True,
         )
         assert counts["poles"] >= 6
-        assert counts["spot_lights"] >= 6
+        assert counts["spot_lights"] >= 4
 
         objs = tree.objects[ROAD_PROPS_GROUP]
         pole_chunks = [o for o in objs if "rusng_pole_chunk_" in o.get("shapeName", "")]
@@ -432,10 +432,10 @@ class TestRoadsideProps:
             assert sp["isEnabled"] is False
             assert sp["castShadows"] is False
             assert sp["color"] == [1.0, 0.78, 0.46, 1.0]
-            assert sp["innerAngle"] == 65
-            assert sp["outerAngle"] == 140
-            assert sp["range"] == 24
-            assert sp["brightness"] == pytest.approx(2.2)
+            assert sp["innerAngle"] == 68
+            assert sp["outerAngle"] == 148
+            assert sp["range"] == 30
+            assert sp["brightness"] == pytest.approx(2.4)
             assert sp["intensity"] == 2500
             assert sp["priority"] == 3
             assert sp["rotationMatrix"] == [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0]

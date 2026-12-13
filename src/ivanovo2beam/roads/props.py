@@ -85,7 +85,7 @@ DEFAULT_PROP_CHUNK_SIZE_M = 750.0
 RUSNG_POLE_MATERIAL = "rusng_pole_atlas"
 RUSNG_POLE_LAMP_MATERIAL = "rusng_pole_lamp"
 POLE_ATLAS_SIZE = 512
-STREETLIGHT_SPOT_SPACING_M = 38.0
+STREETLIGHT_SPOT_SPACING_M = 64.0
 
 _LIT_HIGHWAYS = frozenset({"motorway", "trunk", "primary", "primary_link", "secondary"})
 _UTILITY_POLE_HIGHWAYS = frozenset({"tertiary", "residential"})
@@ -323,10 +323,10 @@ def _make_streetlight_spotlight(
         "isEnabled": False,
         "castShadows": False,
         "color": [1.0, 0.78, 0.46, 1.0],
-        "innerAngle": 65,
-        "outerAngle": 140,
-        "range": 24,
-        "brightness": 2.2,
+        "innerAngle": 68,
+        "outerAngle": 148,
+        "range": 30,
+        "brightness": 2.4,
         "intensity": 2500,
         "priority": 3,
     }
@@ -1091,10 +1091,10 @@ def _append_wire_span(
     lod1_nrm: list[tuple[float, float, float]],
     lod1_uv: list[tuple[float, float]],
     lod1_tri: list[tuple[int, int, int]],
-    segments: int = 6,
-    half_width_m: float = 0.022,
+    segments: int = 3,
+    half_width_m: float = 0.025,
 ) -> None:
-    """Append a lightweight parabolic sagging overhead wire ribbon (no Colmesh)."""
+    """Append a lightweight parabolic sagging overhead wire ribbon (lod0 only, no Colmesh)."""
     ox, oy, oz = chunk_origin
     sx, sy, sz = p_start[0] - ox, p_start[1] - oy, p_start[2] - oz
     ex, ey, ez = p_end[0] - ox, p_end[1] - oy, p_end[2] - oz
@@ -1124,23 +1124,15 @@ def _append_wire_span(
         for i in range(n_seg):
             a0 = pts[i]
             a1 = pts[i + 1]
-            # Horizontal ribbon (top & bottom faces for visibility from below and above)
+            # Horizontal ribbon (top & bottom faces for visibility without doubling into lod1)
             p0 = (a0[0] - lx, a0[1] - ly, a0[2])
             p1 = (a0[0] + lx, a0[1] + ly, a0[2])
             p2 = (a1[0] + lx, a1[1] + ly, a1[2])
             p3 = (a1[0] - lx, a1[1] - ly, a1[2])
             _append_pole_quad(dst_p, dst_n, dst_u, dst_t, p0, p1, p2, p3, _POLE_UV_HOUSING)
             _append_pole_quad(dst_p, dst_n, dst_u, dst_t, p3, p2, p1, p0, _POLE_UV_HOUSING)
-            # Vertical cross-section fin for side-angle visibility
-            q0 = (a0[0], a0[1], a0[2] - half_width_m)
-            q1 = (a0[0], a0[1], a0[2] + half_width_m)
-            q2 = (a1[0], a1[1], a1[2] + half_width_m)
-            q3 = (a1[0], a1[1], a1[2] - half_width_m)
-            _append_pole_quad(dst_p, dst_n, dst_u, dst_t, q0, q1, q2, q3, _POLE_UV_HOUSING)
-            _append_pole_quad(dst_p, dst_n, dst_u, dst_t, q3, q2, q1, q0, _POLE_UV_HOUSING)
 
     _emit_ribbon(lod0_pos, lod0_nrm, lod0_uv, lod0_tri, max(2, segments))
-    _emit_ribbon(lod1_pos, lod1_nrm, lod1_uv, lod1_tri, 2)
 
 
 def build_pole_chunk_xml(

@@ -2523,15 +2523,29 @@ def export_beamng_traffic_signals(
         ped_ctrl_by_phase: dict[int, int] = {}
         seq_phases: list[dict[str, Any]] = []
 
-        for ph in plan.phases:
+        used_phase_indices = {sig.phase_indices[0] if sig.phase_indices else 0 for sig in ctrl_sigs}
+        active_phases = [ph for ph in plan.phases if ph.phase_index in used_phase_indices] or list(plan.phases)
+
+        for ph in active_phases:
             phase_ctrl_ids: list[int] = []
+            # Keep procedural cycle durations compact (like stock west_coast_usa 15.5 s
+            # phases) so intersections visibly cycle Red->RedYellow->Green->Yellow->Red
+            # within a normal 30 s stop rather than blocking 120 s on empty side phases.
+            is_long_proc = float(ph.green_s) > 12.0
+            eff_ry = 1.5 if is_long_proc else round(float(ph.red_yellow_s), 3)
+            eff_veh_green = 10.0 if is_long_proc else round(float(ph.green_s), 3)
+            eff_gb = 2.0 if is_long_proc else round(float(ph.green_blink_s), 3)
+            eff_yel = 2.5 if is_long_proc else round(float(ph.yellow_s), 3)
+            eff_red = 1.0 if is_long_proc else round(float(ph.all_red_s), 3)
+            eff_ped_green = 8.0 if float(ph.green_s) > 10.0 else round(float(ph.green_s), 3)
+
             if ph.is_pedestrian_only:
                 ped_cid = next_uid
                 next_uid += 1
                 ped_states = [
-                    {"name": "State", "state": "greenTrafficLight", "duration": round(float(ph.green_s), 3)},
-                    {"name": "State", "state": "greenFlashingTrafficLight", "duration": round(float(ph.green_blink_s), 3)},
-                    {"name": "State", "state": "redTrafficLight", "duration": round(float(ph.all_red_s), 3)},
+                    {"name": "State", "state": "greenTrafficLight", "duration": eff_ped_green},
+                    {"name": "State", "state": "greenFlashingTrafficLight", "duration": eff_gb},
+                    {"name": "State", "state": "redTrafficLight", "duration": eff_red},
                 ]
                 native_controllers.append(
                     {
@@ -2550,11 +2564,11 @@ def export_beamng_traffic_signals(
                 veh_cid = next_uid
                 next_uid += 1
                 veh_states = [
-                    {"name": "State", "state": "redYellowTrafficLight", "duration": round(float(ph.red_yellow_s), 3)},
-                    {"name": "State", "state": "greenTrafficLight", "duration": round(float(ph.green_s), 3)},
-                    {"name": "State", "state": "greenFlashingTrafficLight", "duration": round(float(ph.green_blink_s), 3)},
-                    {"name": "State", "state": "yellowTrafficLight", "duration": round(float(ph.yellow_s), 3)},
-                    {"name": "State", "state": "redTrafficLight", "duration": round(float(ph.all_red_s), 3)},
+                    {"name": "State", "state": "redYellowTrafficLight", "duration": eff_ry},
+                    {"name": "State", "state": "greenTrafficLight", "duration": eff_veh_green},
+                    {"name": "State", "state": "greenFlashingTrafficLight", "duration": eff_gb},
+                    {"name": "State", "state": "yellowTrafficLight", "duration": eff_yel},
+                    {"name": "State", "state": "redTrafficLight", "duration": eff_red},
                 ]
                 native_controllers.append(
                     {
@@ -2576,17 +2590,17 @@ def export_beamng_traffic_signals(
                         {
                             "name": "State",
                             "state": "greenTrafficLight",
-                            "duration": round(float(ph.red_yellow_s + ph.green_s), 3),
+                            "duration": round(eff_ry + eff_veh_green, 3),
                         },
                         {
                             "name": "State",
                             "state": "greenFlashingTrafficLight",
-                            "duration": round(float(ph.green_blink_s), 3),
+                            "duration": eff_gb,
                         },
                         {
                             "name": "State",
                             "state": "redTrafficLight",
-                            "duration": round(float(ph.yellow_s + ph.all_red_s), 3),
+                            "duration": round(eff_yel + eff_red, 3),
                         },
                     ]
                     native_controllers.append(
@@ -2607,6 +2621,32 @@ def export_beamng_traffic_signals(
                     "autoReset": True,
                     "controllerIds": phase_ctrl_ids,
                     "totalDuration": phase_dur,
+                }
+            )
+
+        # BeamNG SignalSequence skips single-phase rotation if only 1 phase exists; add a
+        # cross-traffic / pedestrian red-clearance window so single-arm signals cycle.
+        if len(seq_phases) == 1:
+            clear_cid = next_uid
+            next_uid += 1
+            clear_dur = 10.0
+            native_controllers.append(
+                {
+                    "id": clear_cid,
+                    "name": f"{plan.controller_id}_clear",
+                    "type": "lightsBasicEU",
+                    "defaultIndex": 1,
+                    "isSimple": False,
+                    "states": [
+                        {"name": "State", "state": "redTrafficLight", "duration": clear_dur},
+                    ],
+                }
+            )
+            seq_phases.append(
+                {
+                    "autoReset": True,
+                    "controllerIds": [clear_cid],
+                    "totalDuration": clear_dur,
                 }
             )
 

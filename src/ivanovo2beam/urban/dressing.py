@@ -836,9 +836,10 @@ def _emit_sidewalk_run(
     building_geoms: Sequence[Polygon] = (),
     default_width_m: float = 1.90,
     curb_outer_offset_m: float = 0.20,
+    max_step_m: float = 10.0,
 ) -> int:
     """Emit a terrain-hugging concrete sidewalk strip with downward skirt."""
-    dense = _resample_polyline(pts, max_step_m=5.0)
+    dense = _resample_polyline(pts, max_step_m=max_step_m)
     if dense.shape[0] < 2:
         return 0
     norms = _vertex_normals_for_side(dense, side)
@@ -1242,6 +1243,26 @@ def _append_strut_beam(
     target.add_quad(a1, b1, b0, a0, uvs=uv, material=material)
 
 
+def _append_bar_quad(
+    target: _MeshBuilder,
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    nx: float,
+    ny: float,
+    *,
+    half_h_z: float = 0.020,
+    material: str,
+) -> None:
+    """Emit a lightweight double-sided quad bar (~4 tris instead of a 12-tri 3D box)."""
+    a_dn = (p0[0] + nx * 0.005, p0[1] + ny * 0.005, p0[2] - half_h_z)
+    a_up = (p0[0] + nx * 0.005, p0[1] + ny * 0.005, p0[2] + half_h_z)
+    b_dn = (p1[0] + nx * 0.005, p1[1] + ny * 0.005, p1[2] - half_h_z)
+    b_up = (p1[0] + nx * 0.005, p1[1] + ny * 0.005, p1[2] + half_h_z)
+    uv = ((0.0, 0.0), (1.0, 0.0), (1.0, 0.25), (0.0, 0.25))
+    target.add_quad(a_dn, b_dn, b_up, a_up, uvs=uv, material=material)
+    target.add_quad(b_dn, a_dn, a_up, b_up, uvs=uv, material=material)
+
+
 def _emit_ped_guardrail_run(
     builders: _ChunkBuilders,
     pts_xy: NDArray[np.float64],
@@ -1249,7 +1270,7 @@ def _emit_ped_guardrail_run(
     ground_z: Callable[[float, float], float],
     *,
     curb_offset_m: float = 0.28,
-    bay_pitch_m: float = 2.0,
+    bay_pitch_m: float = 3.0,
     height_m: float = 0.95,
 ) -> int:
     """Emit Russian metallic cross-framed pedestrian guardrail (пешеходное ограждение, no Colmesh)."""
@@ -1318,10 +1339,10 @@ def _emit_ped_guardrail_run(
         b_xy = (px - bx_o, py - by_o)
         z_bot_a, z_top_a = p_gz + 0.16, p_gz + height_m - 0.05
         z_bot_b, z_top_b = gz + 0.16, gz + height_m - 0.05
-        _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_top_a), (b_xy[0], b_xy[1], z_top_b), bnx, bny, material="urb_ped_guardrail")
-        _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_bot_a), (b_xy[0], b_xy[1], z_bot_b), bnx, bny, material="urb_ped_guardrail")
-        _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_bot_a), (b_xy[0], b_xy[1], z_top_b), bnx, bny, half_thick_xy=0.013, half_h_z=0.014, material="urb_ped_guardrail")
-        _append_strut_beam(b_lod0, (a_xy[0], a_xy[1], z_top_a), (b_xy[0], b_xy[1], z_bot_b), bnx, bny, half_thick_xy=0.013, half_h_z=0.014, material="urb_ped_guardrail")
+        _append_bar_quad(b_lod0, (a_xy[0], a_xy[1], z_top_a), (b_xy[0], b_xy[1], z_top_b), bnx, bny, material="urb_ped_guardrail")
+        _append_bar_quad(b_lod0, (a_xy[0], a_xy[1], z_bot_a), (b_xy[0], b_xy[1], z_bot_b), bnx, bny, material="urb_ped_guardrail")
+        _append_bar_quad(b_lod0, (a_xy[0], a_xy[1], z_bot_a), (b_xy[0], b_xy[1], z_top_b), bnx, bny, half_h_z=0.014, material="urb_ped_guardrail")
+        _append_bar_quad(b_lod0, (a_xy[0], a_xy[1], z_top_a), (b_xy[0], b_xy[1], z_bot_b), bnx, bny, half_h_z=0.014, material="urb_ped_guardrail")
     return n_bays
 
 
@@ -1743,6 +1764,8 @@ def export_urban_dressing(
     }
 
     ground_z = _make_ground_sampler(terrain_sampler, terrain_build)
+    cell_size_m = float(getattr(terrain_build, "cell_size_m", 4.0) or 4.0)
+    sw_step_m = 5.0 if cell_size_m <= 1.5 else 12.0
     builders = _ChunkBuilders(chunk_size_m=chunk_size_m)
 
     # 1. Build spatial keepout/intersection indices
@@ -1990,16 +2013,20 @@ def export_urban_dressing(
                     building_tree=building_tree,
                     building_geoms=building_geoms,
                     curb_outer_offset_m=eff_curb_off,
+                    max_step_m=sw_step_m,
                 )
 
-    # 2b. Cross-Framed Pedestrian Guardrails (пешеходные ограждения) flanking marked urban crosswalks
+    # 2b. Cross-Framed Pedestrian Guardrails (пешеходные ограждения) flanking marked arterial crosswalks
     ped_rail_centers: list[tuple[float, float]] = []
     if urban is not None and crosswalk_geoms:
         for edge in urban.carriageway_edges:
             if not edge.has_curb or edge.bridge or edge.points_xy.shape[0] < 2:
                 continue
             seg_info = seg_by_id.get(edge.segment_id)
-            if seg_info is not None and (not seg_info.paved or (seg_info.role == RoadRole.RESIDENTIAL.value and seg_info.half_width_m < 2.8)):
+            if seg_info is not None and (
+                not seg_info.paved
+                or seg_info.role not in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value}
+            ):
                 continue
             line = LineString(edge.points_xy)
             if line.length < 6.0:
@@ -2026,9 +2053,9 @@ def export_urban_dressing(
                     d_cw = r_line.distance(cw_poly)
                     if d_cw > 6.0:
                         continue
-                    # Trim run to 8-14 m flanking the crosswalk opening, preserving the dropped-curb gap
+                    # Trim run to 8-12 m flanking the crosswalk opening, preserving the dropped-curb gap
                     r_len = r_line.length
-                    target_len = min(14.0, r_len)
+                    target_len = min(12.0, r_len)
                     if target_len < 4.0:
                         continue
                     p_start = r_line.interpolate(0.0)

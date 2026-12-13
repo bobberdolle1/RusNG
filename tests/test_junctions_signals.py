@@ -492,6 +492,8 @@ class TestSignalMeshesCantileverAndPlacement:
         native_doc = json.loads(native_path.read_text(encoding="utf-8"))
         assert len(native_doc["controllers"]) >= 1
         assert len(native_doc["sequences"]) == 1
+        assert len(native_doc["sequences"][0]["phases"]) >= 2
+        assert all(p["totalDuration"] <= 20.0 for p in native_doc["sequences"][0]["phases"])
         assert len(native_doc["instances"]) == len(report.placed_signals)
 
         # Globally unique IDs across controllers + sequences + instances (elementsById)
