@@ -50,6 +50,25 @@ Hardware: **AMD Ryzen 5 7500F / NVIDIA GeForce RTX 3080 10 GB / 31.6 GB RAM**,
 > **`2560×1440`** output is **`NOT_TESTED`** (`resolution_warning` recorded in
 > benchmark JSONs).
 
+### 33 km Corridor (`ivanovo_shuya_v2`) Road System V1 & Coherent City (`9d9a681`) vs Arch V1 (`93f4635`)
+
+Evaluated via [`scripts/qa_road_system.py`](../scripts/qa_road_system.py) (`--all --signal-cycle --night-test --two-way-drive --lod-check`) across 6 P9 zones, 3 stabilization regimes, night lighting, live signal cycling, and two-way driveability ([`ivanovo_shuya_v2_road_system_live_final_comparison.json`](benchmarks/ivanovo_shuya_v2_road_system_live_final_comparison.json)):
+
+| Metric | Arch V1 (`93f4635`) | Road System V1 (`9d9a681`) | Comparison / Gate |
+|---|---|---|---|
+| `DecalRoad` / `TSStatic` | `40,607` / `12,593` | **`79,674`** / **`4,350`** (`634` signage + `696` pole + `758` urban chunks) | GOST markings + batched city props |
+| Engine errors (`beamng.log` / `DecalRoad` / bridge) | `16` / `16` / `16` | **`0`** / **`0`** / **`0`** | **PASS (`== 0`)** |
+| **Urban Ivanovo** (stabilization avg / 1% low) | `135.98 / 99.73 FPS` | **`100.20 / 74.65 FPS`** (`cpu 10.15 ms`, `perf_lua 10.98 ms`) | **`73.69%`** — **FAIL (`>= 85%`)** |
+| **Urban Shuya** (stabilization avg / 1% low) | `138.82 / 104.79 FPS` | **`126.90 / 97.32 FPS`** (`perf_lua 9.41 ms`) | **`91.41%`** — **PASS (`>= 85%`)** |
+| **Rural Р152** (stabilization avg / 1% low) | `125.81 / 103.14 FPS` | **`107.84 / 87.27 FPS`** (`perf_lua 6.75 ms`) | **`85.72%`** — **PASS (`>= 85%`)** |
+| **6 P9 Zones (`p9_*`)** (exact / 1% low) | — | **`116.44–196.96 FPS`** (`109.57–189.05` 1% low), **`0` post-warmup hitches** | **PASS (`0` hitches)** |
+| **720° Spin & Night Lighting (`--night-test`)** | `160.8` / `151.0 FPS` (`0` hitches), no lights | Spin `150.49` / `147.82 FPS` (`0` hitches); Night (`2,654` `SpotLight`s): **`209.84 / 175.92 FPS`** (`0` hitches) | **Verified live** |
+| **VRAM (`nvidia-smi` / DXGI) & Collision** | — / `4,270.0 MiB` (`192.06 MB`) | **`7,981.0 MiB`** / **`5,260.4 MiB`** (`308.59 MB` collision, `256.57 MB` physics) | **PASS (`<= 8,192 MiB`)**; DXGI < stock `west_coast_usa` (`5,787 MiB`) |
+| **Stock Reference (`east_coast_usa` / `west_coast_usa`)** | — | Stock: **`113.53 FPS`** (`5,192 MiB`) / **`136.86 FPS`** (`5,787 MiB`) | Matched `1080p Ultra` ref |
+
+> [!NOTE]
+> The single unpassed comparison gate is `urban_ivanovo_fps_retention` (**`73.69%`** vs `>= 85%` target). Although sustained performance remains **`100.20 FPS`** (`74.65` 1% low, `p9_ivanovo_junction` static `116.44 FPS` = `85.6%`), adding `846` `dynamic: True` signal `TSStatic`s updating through only `3` shared Lua sequences lifts `perf_lua_ms_avg` to `10.98 ms` in dense downtown Ivanovo. Next optimization pass staggers controller updates across `12` sequences with distance gating.
+
 ### 33 km Corridor (`ivanovo_shuya_v2`) Russian Architecture V1 (`93f4635`) vs Stabilization (`b8025a2`)
 
 | Metric | Stabilization Checkpoint (`b8025a2`, `12k` boxes) | Russian Architecture V1 (`93f4635`, `32k` + PBR + fences) | Change |

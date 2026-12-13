@@ -1,11 +1,11 @@
 # RusNG Project Status — Regional Profile #1: Ivanovo Oblast (`ivanovo_shuya_v2` & `ivanovo_golden_sector`)
 
 **Project:** **RusNG — Russian World Generator** (`ivanovo2beam` compatibility package; rollback checkpoint `pre-rusng-458e4e7`)  
-**Date:** 2026-12-02  
+**Date:** 2026-12-13  
 **Baseline:** `ivanovo_golden_sector` (`configs/golden_sector.yaml` — Kokhma SE / Р152 `24К-260` Uvod River Crossing, `4096×4096 @ 1.0 m`)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Russian Architecture V1 + Asset Pipeline Verified on `1920×1080 Borderless, Overall: Ultra` (D3D12 + DLSS, `93f4635`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **RusNG Road System V1 & Coherent City Pipeline Live-Verified on `1920×1080 Borderless, Overall: Ultra` (D3D12 + DLSS, `9d9a681` / `7/8` gates PASS)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
 
 ---
 
@@ -15,7 +15,10 @@
 |---|---|---|
 | Offline test suite (`pytest tests/ -m "not network"`) | **All passed (exit 0)** | Covers projection, `.ter`, roads, bridge markings, props (`Colmesh-1`), building grammar/materials/fences, `ExternalAssetIR`/UUBI+CC0 fixtures, water, terrain, and `qa_arch_benchmark` |
 | **Golden Sector V2 Arch V1 (`ivanovo_golden_sector`, `93f4635`)** | **Verified (`9/9` validate, `0` errors)** | **`136.55 FPS`** avg (`95.57%` of `b8025a2` `142.88`) / **`118.96 FPS`** 1% low (up from `105.77`), `158.89 FPS` Zone 1 (`0` spin hitches), `2,237.6 MiB` DXGI VRAM, `50.84 MB` static collision, `1.992 km` @ `95.56 km/h` **`damageSum = 0`** |
-| **Russian Architecture V1 33 km Corridor (`ivanovo_shuya_v2`, `93f4635`)** | **Verified (`76.94%` coverage, `118–136%` FPS)** | **`31,985 / 41,591`** buildings (`28.85% -> 76.94%`), `586` `750 m` chunks (`7.86M` visual tris, `max_batches/chunk = 19`), **`125.81–138.82 FPS`** (`118–136%` vs `b8025a2`), **`151.0–160.8 FPS`** spins (`0` hitches), **`4,270 MiB`** DXGI VRAM, `way493492348` **`damage_sum = 0`**, `road_asphalt_2lane` `DecalRoad` errors **`19 -> 0`** |
+| **Road System V1 + Coherent City (`ivanovo_golden_sector`, `17c5ace`)** | **Verified (`10/10` validate, ALL gates PASS)** | `36.57 s` `world_ready_s`, **`0`** level/DecalRoad/Bounds errors, `123.54 FPS` (`p9_golden_sector`), `145.37 FPS` night (`damage_sum=0`), `two_way_drive` (`fwd` + `rev`) **`damage_sum=0`** ([`golden_sector_visual_v2_live_comparison.json`](benchmarks/golden_sector_visual_v2_live_comparison.json)) |
+| **Road System V1 + Coherent City (`ivanovo_shuya_v2`, `9d9a681`)** | **Verified (`10/10` validate, `7/8` gates PASS)** | **`79,674`** `DecalRoad`s, **`31,986`** buildings, **`846`** cycling traffic lights (`4` transitions, RED→GREEN→RED visually confirmed), **`2,654`** night `SpotLight`s (`209.84 FPS` night), **`0`** level / `SceneStaticDecalRoadManager` / bridge errors (`16 -> 0`), **`0`** post-warmup hitches across all 6 P9 zones (`116.44–196.96 FPS`), Shuya **`91.41%`** (`126.90 FPS`) PASS, Р152 **`85.72%`** (`107.84 FPS`) PASS, DXGI VRAM **`5,260.4 MiB`** (`nvidia-smi` `7,981 MiB` <= `8192`), Ivanovo **`73.69%`** (`100.20 FPS` — documented delta below `85%`), `two_way_drive` **`damage_sum=0`** ([`ivanovo_shuya_v2_road_system_live_final_comparison.json`](benchmarks/ivanovo_shuya_v2_road_system_live_final_comparison.json), [`rusng_ivanovo_inventory.md`](audit/rusng_ivanovo_inventory.md)) |
+| **Stock Reference Baseline (`east_coast_usa` & `west_coast_usa`)** | **Captured (`stock_reference.json`)** | Matched `1.5 m / FOV 62 / tod 0.24`: `east_coast_usa` **`113.53 FPS`** (`5,192 MiB` VRAM), `west_coast_usa` **`136.86 FPS`** (`5,787 MiB` VRAM) ([`stock_reference.json`](benchmarks/stock_reference.json)) |
+| **Russian Architecture V1 33 km Corridor (`ivanovo_shuya_v2`, `93f4635`)** | **Superseded Baseline (`76.94%` coverage)** | Retained as read-only Arch V1 baseline ([`arch_v1_after.json`](benchmarks/arch_v1_after.json), `125.81–138.82 FPS`, `16` bridge-marking errors fixed in `3fb0cd2`) |
 | Corridor Stabilization Checkpoint (`b8025a2`, `7985014`) | **Preserved Read-Only** | [`stabilization_after.json`](benchmarks/stabilization_after.json) & [`golden_sector_v2_regression.json`](benchmarks/golden_sector_v2_regression.json) retained intact (`99.72–111.16 FPS`, `59.646 km` `5/5` round-trip) |
 | P0 Single Terrain (`ivanovo_single_8192_2m`, `8192@2m`) | **9/9 passed, live verified** | `105.50 FPS` avg / `89.64 FPS` 1% low (`4,930 MiB` VRAM), `6.37 km` `etk800` drive with `damageSum = 0` |
 | P1 Hybrid (`ivanovo_hybrid_corridor`, `4096@4m + 1m DAE`) | **14/14 passed, live verified** | `97.82 FPS` avg / `78.66 FPS` 1% low (`5,021–5,162 MiB` VRAM); loses `GroundCover` and shows baked seams |
@@ -43,7 +46,29 @@ Measured on **AMD Ryzen 5 7500F / NVIDIA GeForce RTX 3080 10 GB / 31.6 GB RAM**,
 | **`road_asphalt_2lane` (`way488516208`) errors** | `19` `SceneStaticDecalRoadManager` errors | **`0`** `road_asphalt_2lane` errors (`16` residual on bridge markings `m_line_white*`) | `-19 -> 0` base road errors |
 
 > [!NOTE]
-> Follow-up bridge-marking fix applied after `93f4635` in `src/ivanovo2beam/roads/build.py` sets `improvedSpline = False` and `breakAngle = 0.5` on `road.bridge` child markings (`_mark_*`/`_line_*`) to address the remaining `16` bridge-marking packing warnings (verified via offline unit tests; live corridor rebuild/re-test deferred due to session quota limit). Also note: during `93f4635` round-trip (`60.976 km` total, `rt_1..rt_4` reached, `rt_5` stopped 30 m short of target radius), opt-in `ai.driveInLane('on')` caused an `84.47 km/h` right-edge scrape (`2,334,111`) at `(18170.75, -14331.42)` on `oneWay=True` split `way55544193` (subsequently kept opt-in until Phase 6 lane topology).
+> Follow-up Road System V1 & Coherent City closeout (`17c5ace`..`9d9a681`) eliminated all remaining bridge-marking `SceneStaticDecalRoadManager` warnings (**`16 -> 0`**), pinned mid-way T-junctions to remove the `(8033.0, -8332.9)` cliff (`damage_sum = 0`), restored live dynamic RED→GREEN→RED traffic signal cycling (`846` instances / `3` shared sequences / `4` observed transitions), added warm night `SpotLight` illumination (`2,654` fixtures), and cut sidewalk grass poke-through. Honest remaining deltas: (1) `urban_ivanovo_fps_retention` measured **`73.69%`** (`100.20 / 135.98 FPS`, `perf_lua = 10.98 ms`) vs the `85%` target (static `p9_ivanovo_junction = 116.44 FPS`); next phase splits the 3 signal sequences into 12 staggered sequences + distance visibility; (2) BeamNG 0.40 AI signal obedience remains `controller_cycling_observed_ai_obedience_unverified_without_traffic_drive` until Phase 6 AI Traffic; (3) `2560×1440` remains `NOT_TESTED`.
+
+---
+
+## Road System V1 (`9d9a681`) vs Russian Architecture V1 (`93f4635`)
+
+Measured on the same **Ryzen 5 7500F / RTX 3080 10 GB / 31.6 GB RAM** D3D12 `1920×1080 Ultra (DLSS)` profile ([`ivanovo_shuya_v2_road_system_live_final_comparison.json`](benchmarks/ivanovo_shuya_v2_road_system_live_final_comparison.json)):
+
+| Metric | Arch V1 Baseline (`arch_v1_after.json`, `93f4635`) | Road System V1 Final (`ivanovo_shuya_v2_road_system_live_final.json`, `9d9a681`) | Gate / Verdict |
+|---|---|---|---|
+| `DecalRoad` count / errors | `40,607` / **`16` errors** | `79,674` (`+96%` GOST markings) / **`0` level & batch errors** | **PASS (`== 0`)** |
+| Bridge marking `SceneStaticDecalRoadManager` | `16` errors | **`0`** errors | **PASS (`== 0`)** |
+| `TSStatic` / Chunked props & urban | `12,593` total | `4,350` total (`634` signage, `696` pole, `758` urban chunks) | Compact spatial chunking |
+| **Urban Ivanovo** (avg / 1% low) | `135.98 / 99.73 FPS` | **`100.20 / 74.65 FPS`** (`p9_ivanovo_junction` static: **`116.44 FPS`**) | **`73.69%`** — **FAIL (`>= 85%`)** |
+| **Urban Shuya** (avg / 1% low) | `138.82 / 104.79 FPS` | **`126.90 / 97.32 FPS`** | **`91.41%`** — **PASS (`>= 85%`)** |
+| **Rural Р152** (avg / 1% low) | `125.81 / 103.14 FPS` | **`107.84 / 87.27 FPS`** | **`85.72%`** — **PASS (`>= 85%`)** |
+| **6 P9 Zones (`p9_*`)** (exact FPS) | — | **`116.44–196.96 FPS`** across all 6 zones, **`0` post-warmup hitches** | **PASS (`0` hitches)** |
+| **Night Lighting (`--night-test`)** | None (`0` lights) | `2,654` `SpotLight`s: **`209.84 FPS`** avg / `175.92` 1% low (`damage_sum=0`) | **Verified live** |
+| **Traffic Signals (`--signal-cycle`)** | Static red/multi-lit | `14` ctrls / `3` seqs / `846` props: **`4` transitions** (RED→GREEN→RED visual) | **Controller cycle verified** |
+| **VRAM Peak (`nvidia-smi` / DXGI)** | — / `4,270.0 MiB` | **`7,981.0 MiB`** / **`5,260.4 MiB`** (below `west_coast_usa` `5,787 MiB`) | **PASS (`<= 8,192 MiB`)** |
+| **Two-Way Drive (`p9_golden_sector`)** | `way55544193` AI edge scrape | `fwd` & `rev` **`damage_sum = 0`** (`min_vz = -0.449`, `max_vz = 0.566`) | **PASS (`damage = 0`)** |
+
+See the curated gallery in [`docs/benchmarks/gallery/road_system_v1/`](benchmarks/gallery/road_system_v1/) and the complete 13-subsystem inventory in [`docs/audit/rusng_ivanovo_inventory.md`](audit/rusng_ivanovo_inventory.md).
 
 ---
 
@@ -90,4 +115,4 @@ C:\Users\kiril\AppData\Local\Programs\Python\Python313\python.exe scripts/qa_sca
 
 - **Long-Term 8-Phase Roadmap & Urban Environment Spec:** [`docs/ROADMAP.md`](ROADMAP.md) — covers Phase 2 Russian procedural architecture (`наличники`, `хрущёвки`/`брежневки`, red-brick factories), Phase 3 full Russian PDD/GOST roads, Phase 4 infrastructure + dedicated **Procedural Urban Environment Subsystem**, Phase 5 street/settlement/POI markers, Phase 6 realistic AI traffic, Phase 7 seamless `220 × 145 km` Oblast scaling, and Phase 8 Assetto Corsa export & generalized Russian World Generator.
 - **External Asset Reuse & Geo-Pinned Replacement Spec:** [`docs/research/asset_reuse.md`](research/asset_reuse.md) — license-isolated `assets_external/` + `asset_manifest.yaml` design covering local-only `ccd2beam` and `UUBI_Ivanovo` (`UUBI` airport) asset catalogs and multi-sim `ExternalAssetIR`.
-- **Remaining Follow-Up Items:** (1) Re-run live `ivanovo_shuya_v2` D3D12 verification to confirm `improvedSpline=False` on bridge markings eliminates the remaining `16` `SceneStaticDecalRoadManager` warnings; (2) Investigate `way55544193` right-edge geometry (`(18170.75, -14331.42)`) for future Phase 6 lane-keeping AI; (3) Re-test on native `2560×1440` hardware to resolve `NOT_TESTED`.
+- **Next Engineering Follow-Ups:** (1) Split `roads/junctions.py` traffic signal sequences into a staggered 12-sequence pool with distance culling so `urban_ivanovo_fps_retention` clears `>= 85%`; (2) Investigate `way55544193` right-edge geometry (`(18170.75, -14331.42)`) and signal compliance inside Phase 6 AI Traffic (`useCurrentLane` alternative); (3) Re-test on native `2560×1440` hardware to resolve `NOT_TESTED`.

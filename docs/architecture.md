@@ -66,7 +66,8 @@ Each stage is a separate module, cacheable on disk, and callable from the CLI.
 | `gis/` (`projection.py`, `_wgs84.py`) | WGS84 ↔ metric Transverse Mercator (`k0 = 1 − W²/4`), geodesic scale error | `pyproj` |
 | `osm/` (`pbf.py`, `fetch.py`, `parse.py`, `merge.py`, `types.py`) | Streaming pure-Python `.osm.pbf` (plus optional `osmium` fast path) & tiled Overpass fetch/merge | stdlib (optional `osmium`) |
 | `terrain/` (`dem.py`, `_geotiff.py`, `builder.py`) | DEM acquisition, row-by-row sampling, road grading, coupled water carving, landcover + natural variation painting | `numpy`, `shapely`, optional `rasterio`/`scipy` |
-| `roads/` (`network.py`, `build.py`, `materials.py`, `bridges.py`, `railways.py`, `props.py`) | Road extraction, Z-aware DecalRoad export, bend taming, crossing cuts, `renderPriority`, split bridges with welded DAEs & snapped portals, 1520 mm rail, `Colmesh-1` GOST props & guardrails | `numpy`, `shapely` |
+| `roads/` (`network.py`, `semantics.py`, `build.py`, `markings.py`, `signage.py`, `junctions.py`, `materials.py`, `bridges.py`, `railways.py`, `props.py`) | Engine-neutral `RoadNetworkIR`/`TrafficRuleIR`, GOST markings (`1.1..1.23.1`), Cyrillic P4/P5 signage atlases, `settings/trafficSignals.json` live dynamic controllers (`dynamic=True`), split bridges, 1520 mm rail, night `SpotLight`s & catenary wires | `numpy`, `shapely`, `Pillow` |
+| `urban/` (`dressing.py`) | Coherent urban hardscape (`750 m` chunks): sidewalks with `-0.20 m` curb gutters, dropped curbs at crosswalks, bus-stop pads, courtyard aprons & walkways, driveway aprons, procedural `amenity=fuel` АЗС, and quad pedestrian guardrails | `numpy`, `shapely` |
 | `water/` (`extract.py`, `export.py`) | Waterways & waterbodies → elevation-clamped `River` splines & bounds-clipped scanline-coalesced `WaterBlock` tiling | `numpy`, `shapely` |
 | `vegetation/` (`worldcover.py`, `extract.py`, `forest.py`, `groundcover.py`) | ESA WorldCover 2021 + OSM woods → keepout masks, organic tapered `.link`/`.forest4.json` trees, native 8-layer `GroundCover` | `numpy`, `shapely`, `Pillow` |
 | `buildings/` (`footprints.py`, `grammar.py`, `materials.py`, `mesh.py`, `fences.py`, `export.py`) | OSM footprints + `landuse`/`entrance` enrichment, `corridor_aware` priority, 12 Russian typologies (`izba_wood`, `khrushchevka`, `brezhnevka`, red-brick mills, etc.), 20 PBR materials + `bld_atlas_{facade,strips,fence}`, private-sector fences/gates, `750 m` LOD0/LOD1/LOD2 chunks & `Colmesh-1` proxies | `numpy`, `shapely`, `Pillow` |
@@ -160,12 +161,12 @@ detected; no game asset bytes are duplicated into the repository or mod `.zip`.
   baseline and live D3D12 benchmark.
 - `configs/ivanovo_shuya_v2.yaml` (`ivanovo_shuya_v2`): `8192 × 8192` @ `4.0 m`
   (`32.764 km` per side, `1,073.5 km²`) covering the continuous ~33 km
-  Ivanovo–Kokhma–Shuya corridor with Golden Sector V2 fidelity (`120,000` `.link`
-  trees, `8` `GroundCover` layers, `12,000`-building selective cap across `456`
-  `750 m` chunks, `82` welded 3D bridges with snapped portals, `12,464`
-  `TSStatic`s using `Colmesh-1` / `"Collision Mesh"`, `1,859` coalesced
-  `WaterBlock`s, and `40,601` `DecalRoad`s) selected from the P0/P1/P2 scaling
-  study ([`docs/p3_scaling_study.md`](p3_scaling_study.md)).
+  Ivanovo–Kokhma–Shuya corridor with Road System V1 & Coherent Urban Infrastructure
+  (`240,000` `.link` trees across `32` species including urban `natural=tree` &
+  `tree_row`, `8` `GroundCover` layers, `31,986` buildings, `82` welded 3D bridges,
+  `79,674` `DecalRoad`s with `0` batch errors, `846` live cycling traffic lights,
+  `2,654` night `SpotLight`s, and `758` `urban_dressing` chunks) selected from the
+  P0/P1/P2 scaling study ([`docs/p3_scaling_study.md`](p3_scaling_study.md)).
 - `configs/ivanovo_shuya.yaml` (`ivanovo_shuya`): legacy `4096 × 4096` @ `8.0 m`
   (`32.760 km` per side) lightweight corridor configuration.
 - `configs/experiment_single_8192_2m.yaml` & `configs/experiment_hybrid_corridor.yaml`:
