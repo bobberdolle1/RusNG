@@ -75,9 +75,10 @@ buildings:
 
 vegetation:
   enabled: true
-  # 240,000 zero-copy .link stems allocated corridor-first (0..250 m road/river/park
-  # belts filled densely before far corners) across 1,073.5 km2, plus 8 GroundCover layers.
-  max_trees: 240000
+  # 320,000 zero-copy .link stems: 35% (~112k) reserved for dense broad-canopy urban
+  # avenues, courtyards, sightline infill (Ivanovo/Kokhma/Shuya core-first) & R152
+  # highway shelterbelts, plus corridor-first rural forests and 8 GroundCover layers.
+  max_trees: 320000
 
 water:
   enabled: true

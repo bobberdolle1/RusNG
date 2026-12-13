@@ -263,4 +263,68 @@ def test_forest_validator_blocks_trees_and_bushes_on_urban_hardscape(tmp_path: P
             px, py = float(item["pos"][0]), float(item["pos"][1])
             pt = Point(px, py)
             for geom in hardscape_geoms:
-                assert pt.distance(geom) >= 0.8 - 1e-6
+                assert pt.distance(geom) >= 0.9 - 1e-6
+
+
+def test_urban_exact_mode_avoids_4m_terrain_false_rejects_but_keeps_hardscape_clear() -> None:
+    """On a 4.0 m grid, urban_exact_mode=True ignores coarse Concrete cells while enforcing >=0.9m hardscape & Water."""
+    mat_idx = _mat_index()
+    n = 64  # 256 m x 256 m at 4.0 m cell_size
+    layers = np.full((n, n), mat_idx["Concrete"], dtype=np.uint8)
+    materials = list(DEFAULT_MATERIAL_ORDER) + ["Water"]
+    water_idx = len(materials) - 1
+    layers[30:35, 30:35] = water_idx  # Water patch around (120..140, 120..140)
+
+    build_4m = SimpleNamespace(
+        elevations=np.full((n, n), 100.0, dtype=np.float64),
+        layers=layers,
+        materials=materials,
+        origin_x=0.0,
+        origin_y=0.0,
+        cell_size_m=4.0,
+        grid_size=n,
+    )
+    sidewalk = box(40.0, 60.0, 120.0, 62.0)
+    road = SimpleNamespace(points=[(20.0, 56.0), (140.0, 56.0)], width_m=8.0, highway="residential")
+    crosswalk = (80.0, 56.0)
+
+    mask, ox, oy, cell = build_keepout_mask(build_4m, roads=[road], urban_hardscape_geoms=[sidewalk])
+    ctx = _KeepoutContext(
+        build_4m,
+        mask,
+        ox,
+        oy,
+        cell,
+        roads=[road],
+        crosswalks=[crosswalk],
+        urban_hardscape_geoms=[sidewalk],
+        stats=VegetationExportStats(),
+    )
+
+    # Point at (60, 63.0): 1.0 m north of sidewalk (>= 0.9 m) and 3.0 m north of curb (>= 2.6 m),
+    # sitting on a coarse 4.0 m Concrete cell -> rejected in rural mode, ALLOWED in urban_exact_mode!
+    assert not ctx.check_point(60.0, 63.0, road_margin_m=2.6, urban_exact_mode=False)
+    assert ctx.check_point(60.0, 63.0, road_margin_m=2.6, urban_exact_mode=True)
+
+    # 0.85 m from sidewalk (< 0.9 m) -> STILL REJECTED even in urban_exact_mode!
+    assert not ctx.check_point(60.0, 62.85, road_margin_m=2.6, urban_exact_mode=True)
+    # Inside carriageway -> STILL REJECTED!
+    assert not ctx.check_point(60.0, 56.0, road_margin_m=2.6, urban_exact_mode=True)
+    # Inside crosswalk sightline -> STILL REJECTED!
+    assert not ctx.check_point(80.0, 61.5, road_margin_m=1.8, urban_exact_mode=True)
+    # On Water terrain layer -> STILL REJECTED even in urban_exact_mode!
+    assert not ctx.check_point(128.0, 128.0, road_margin_m=2.6, urban_exact_mode=True)
+
+    # Fine 1.0 m terrain grid keeps Concrete terrain-layer check active even in urban_exact_mode
+    build_1m = SimpleNamespace(
+        elevations=np.full((n, n), 100.0, dtype=np.float64),
+        layers=np.full((n, n), mat_idx["Concrete"], dtype=np.uint8),
+        materials=DEFAULT_MATERIAL_ORDER,
+        origin_x=0.0,
+        origin_y=0.0,
+        cell_size_m=1.0,
+        grid_size=n,
+    )
+    m1, ox1, oy1, c1 = build_keepout_mask(build_1m)
+    ctx_1m = _KeepoutContext(build_1m, m1, ox1, oy1, c1, stats=VegetationExportStats())
+    assert not ctx_1m.check_point(30.0, 30.0, road_margin_m=2.6, urban_exact_mode=True)
