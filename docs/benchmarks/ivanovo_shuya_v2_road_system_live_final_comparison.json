@@ -1,0 +1,165 @@
+{
+  "timestamp_utc": "2026-12-13T08:56:20.857973+00:00",
+  "baseline_metrics": {
+    "level_id": "ivanovo_shuya_v2",
+    "wall_load_to_ready_s": 0.0,
+    "world_ready_s": 95.03228,
+    "urban_ivanovo_fps": 135.98,
+    "urban_ivanovo_1pct": 99.73,
+    "urban_shuya_fps": 138.82,
+    "urban_shuya_1pct": 104.79,
+    "rural_p152_fps": 125.81,
+    "rural_p152_1pct": 103.14,
+    "roundtrip_fps": null,
+    "roundtrip_1pct": null,
+    "perf_summary_fps": null,
+    "perf_summary_1pct": null,
+    "vram_peak_mib": null,
+    "dxgi_vram_peak_mib": 4270.0,
+    "spin_hitches_gt_33ms": 0,
+    "zone_hitches_gt_33ms": 0,
+    "level_error_lines": 16,
+    "decal_road_batch_errors": 16,
+    "bounds_errors": 0,
+    "roundtrip_legs_total": 5,
+    "roundtrip_legs_reached": 4,
+    "roundtrip_max_damage": 2334111
+  },
+  "candidate_metrics": {
+    "level_id": "ivanovo_shuya_v2",
+    "wall_load_to_ready_s": 199.72,
+    "world_ready_s": 199.65497,
+    "urban_ivanovo_fps": 100.2,
+    "urban_ivanovo_1pct": 74.65,
+    "urban_shuya_fps": 126.9,
+    "urban_shuya_1pct": 97.32,
+    "rural_p152_fps": 107.84,
+    "rural_p152_1pct": 87.27,
+    "roundtrip_fps": null,
+    "roundtrip_1pct": null,
+    "perf_summary_fps": null,
+    "perf_summary_1pct": null,
+    "vram_peak_mib": 7981.0,
+    "dxgi_vram_peak_mib": 5260.4,
+    "spin_hitches_gt_33ms": 0,
+    "zone_hitches_gt_33ms": 0,
+    "level_error_lines": 0,
+    "decal_road_batch_errors": 0,
+    "bounds_errors": 0,
+    "roundtrip_legs_total": 0,
+    "roundtrip_legs_reached": 0,
+    "roundtrip_max_damage": 0,
+    "p9_zone_hitches_post_warmup": 0,
+    "p9_spin_hitches_gt_33ms": 0,
+    "p9_hitches_post_warmup": 0,
+    "p9_warmup_hitches_gt_33ms": 40
+  },
+  "telemetry_deltas": {
+    "decal_roads": {
+      "baseline": 40607,
+      "candidate": 79674
+    },
+    "ts_statics": {
+      "baseline": 12593,
+      "candidate": 4350
+    },
+    "chunked_ts_statics": {
+      "baseline": null,
+      "candidate": {
+        "signage_chunks": 634,
+        "pole_chunks": 696,
+        "urban_chunks": 758
+      }
+    },
+    "defined_materials": {
+      "baseline": null,
+      "candidate": 59
+    },
+    "static_collision_mb": {
+      "baseline": 192.06,
+      "candidate": 308.59
+    },
+    "physics_memory_mb": {
+      "baseline": 160.73,
+      "candidate": 256.57
+    },
+    "free_ram_at_spawn_gb": {
+      "baseline": 13.76,
+      "candidate": 7.928
+    },
+    "world_ready_s": {
+      "baseline": 95.03228,
+      "candidate": 199.65497
+    }
+  },
+  "checks": [
+    {
+      "gate": "urban_ivanovo_fps_retention",
+      "baseline": 135.98,
+      "candidate": 100.2,
+      "ratio_pct": 73.69,
+      "target": ">= 85%",
+      "passed": false
+    },
+    {
+      "gate": "urban_shuya_fps_retention",
+      "baseline": 138.82,
+      "candidate": 126.9,
+      "ratio_pct": 91.41,
+      "target": ">= 85%",
+      "passed": true
+    },
+    {
+      "gate": "rural_p152_fps_retention",
+      "baseline": 125.81,
+      "candidate": 107.84,
+      "ratio_pct": 85.72,
+      "target": ">= 85%",
+      "passed": true
+    },
+    {
+      "gate": "vram_peak_le_8gib",
+      "baseline": 4270.0,
+      "candidate": 7981.0,
+      "target": "<= 8192 MiB",
+      "passed": true
+    },
+    {
+      "gate": "zero_spin_hitches_gt_33ms",
+      "baseline": 0,
+      "candidate": 0,
+      "breakdown": {
+        "spin_hitches_gt_33ms": 0,
+        "zone_hitches_gt_33ms": 0,
+        "p9_hitches_post_warmup": 0,
+        "p9_zone_hitches_post_warmup": 0,
+        "p9_spin_hitches_gt_33ms": 0,
+        "p9_warmup_hitches_gt_33ms": 40
+      },
+      "target": "== 0",
+      "passed": true
+    },
+    {
+      "gate": "zero_level_errors",
+      "baseline": 16,
+      "candidate": 0,
+      "target": "== 0",
+      "passed": true
+    },
+    {
+      "gate": "zero_decal_road_batch_errors",
+      "baseline": 16,
+      "candidate": 0,
+      "target": "== 0",
+      "passed": true
+    },
+    {
+      "gate": "zero_static_bridge_marking_issues",
+      "baseline": null,
+      "candidate": 0,
+      "target": "== 0",
+      "passed": true
+    }
+  ],
+  "all_gates_passed": false
+}

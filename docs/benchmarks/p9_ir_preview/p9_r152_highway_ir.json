@@ -48,4135 +48,349 @@
     "directional_signs"
   ],
   "counts": {
-    "segments": 48,
-    "junctions": 24,
-    "crosswalks": 4,
+    "segments": 0,
+    "junctions": 0,
+    "crosswalks": 0,
     "bus_stops": 0,
-    "signs_and_signals": 1,
-    "built_road_props": 31,
-    "built_decal_markings": 38
+    "signs_and_signals": 0,
+    "built_road_props": 20,
+    "built_decal_markings": 99
   },
-  "segments": [
-    {
-      "segment_id": "way98706825",
-      "osm_way_id": 98706825,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 70.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11910.78,
-          -10529.1
-        ],
-        [
-          11868.04,
-          -10486.7
-        ],
-        [
-          11841.29,
-          -10460.02
-        ],
-        [
-          11814.54,
-          -10433.36
-        ],
-        [
-          11769.43,
-          -10387.37
-        ],
-        [
-          11743.78,
-          -10361.32
-        ],
-        [
-          11717.94,
-          -10335.87
-        ],
-        [
-          11695.15,
-          -10315.68
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 303.4439649775959,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 303.4439649775959,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 303.4439649775959,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 303.4439649775959,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way113693997#0",
-      "osm_way_id": 113693997,
-      "highway": "unclassified",
-      "role": "urban_street",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12251.44,
-          -10522.71
-        ],
-        [
-          12279.78,
-          -10497.2
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 38.138,
-          "center_marking": "1.5",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 38.138,
-          "gost_code": "1.5",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way113693997#1",
-      "osm_way_id": 113693997,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12279.78,
-          -10497.2
-        ],
-        [
-          12323.38,
-          -10457.93
-        ],
-        [
-          12338.26,
-          -10443.75
-        ],
-        [
-          12386.73,
-          -10382.17
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 29.549,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 29.549,
-          "s1_m": 128.045,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 128.045,
-          "s1_m": 157.594,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 29.549,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 29.549,
-          "s1_m": 128.045,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 128.045,
-          "s1_m": 157.594,
-          "gost_code": "1.1",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way113693997#2",
-      "osm_way_id": 113693997,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12386.73,
-          -10382.17
-        ],
-        [
-          12431.42,
-          -10327.38
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 28.282,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 28.282,
-          "s1_m": 42.424,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 42.424,
-          "s1_m": 70.706,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 28.282,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 28.282,
-          "s1_m": 42.424,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 42.424,
-          "s1_m": 70.706,
-          "gost_code": "1.1",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way113693997#3",
-      "osm_way_id": 113693997,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12431.42,
-          -10327.38
-        ],
-        [
-          12448.34,
-          -10306.64
-        ],
-        [
-          12556.43,
-          -10170.78
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 29.323,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 29.323,
-          "s1_m": 171.052,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 171.052,
-          "s1_m": 200.376,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 29.323,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 29.323,
-          "s1_m": 171.052,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 171.052,
-          "s1_m": 200.376,
-          "gost_code": "1.1",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way185398885#0",
-      "osm_way_id": 185398885,
-      "highway": "unclassified",
-      "role": "urban_street",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12251.44,
-          -10522.71
-        ],
-        [
-          12211.89,
-          -10555.42
-        ],
-        [
-          12205.03,
-          -10560.14
-        ],
-        [
-          12200.94,
-          -10562.51
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 44.568,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 44.568,
-          "s1_m": 64.376,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 44.568,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 44.568,
-          "s1_m": 64.376,
-          "gost_code": "1.1",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way185398885#1",
-      "osm_way_id": 185398885,
-      "highway": "unclassified",
-      "role": "urban_street",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12200.94,
-          -10562.51
-        ],
-        [
-          12196.54,
-          -10565.05
-        ],
-        [
-          12186.74,
-          -10568.97
-        ],
-        [
-          12178.24,
-          -10570.77
-        ],
-        [
-          12171.21,
-          -10571.43
-        ],
-        [
-          12162.88,
-          -10568.84
-        ],
-        [
-          12149.96,
-          -10561.5
-        ],
-        [
-          12113.01,
-          -10539.04
-        ],
-        [
-          11991.87,
-          -10461.7
-        ],
-        [
-          11882.5,
-          -10397.16
-        ],
-        [
-          11685.43,
-          -10273.82
-        ],
-        [
-          11631.83,
-          -10238.74
-        ],
-        [
-          11610.09,
-          -10222.88
-        ],
-        [
-          11589.92,
-          -10207.02
-        ],
-        [
-          11580.66,
-          -10197.14
-        ],
-        [
-          11571.27,
-          -10185.18
-        ],
-        [
-          11563.5,
-          -10172.5
-        ],
-        [
-          11557.87,
-          -10165.32
-        ],
-        [
-          11549.55,
-          -10159.11
-        ],
-        [
-          11542.79,
-          -10157.13
-        ],
-        [
-          11535.42,
-          -10158.49
-        ],
-        [
-          11528.79,
-          -10161.52
-        ],
-        [
-          11516.12,
-          -10176.79
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 19.948,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 19.948,
-          "s1_m": 64.83,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 64.83,
-          "s1_m": 114.699,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 114.699,
-          "s1_m": 688.195,
-          "center_marking": "1.5",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 688.195,
-          "s1_m": 738.065,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 738.065,
-          "s1_m": 802.895,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 802.895,
-          "s1_m": 822.842,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 19.948,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 19.948,
-          "s1_m": 64.83,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 64.83,
-          "s1_m": 114.699,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 114.699,
-          "s1_m": 688.195,
-          "gost_code": "1.5",
-          "placement": "center"
-        },
-        {
-          "s0_m": 688.195,
-          "s1_m": 738.065,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 738.065,
-          "s1_m": 802.895,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 802.895,
-          "s1_m": 822.842,
-          "gost_code": "1.1",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way185398885#2",
-      "osm_way_id": 185398885,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11516.12,
-          -10176.79
-        ],
-        [
-          11513.36,
-          -10180.6
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 4.703,
-          "center_marking": "1.5",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 4.703,
-          "gost_code": "1.5",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480266",
-      "osm_way_id": 206480266,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 4.25,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12200.7,
-          -10757.5
-        ],
-        [
-          12178.59,
-          -10735.15
-        ],
-        [
-          12168.61,
-          -10722.61
-        ],
-        [
-          12162.22,
-          -10712.18
-        ],
-        [
-          12157.43,
-          -10699.57
-        ],
-        [
-          12155.33,
-          -10687.4
-        ],
-        [
-          12156.33,
-          -10675.27
-        ],
-        [
-          12159.55,
-          -10662.77
-        ],
-        [
-          12164.28,
-          -10652.82
-        ],
-        [
-          12171.59,
-          -10642.51
-        ],
-        [
-          12182.56,
-          -10633.88
-        ],
-        [
-          12194.16,
-          -10627.67
-        ],
-        [
-          12206.03,
-          -10624.84
-        ],
-        [
-          12218.83,
-          -10624.29
-        ],
-        [
-          12232.23,
-          -10626.17
-        ],
-        [
-          12242.08,
-          -10630.06
-        ],
-        [
-          12252.17,
-          -10636.41
-        ],
-        [
-          12259.51,
-          -10642.76
-        ],
-        [
-          12265.26,
-          -10649.77
-        ],
-        [
-          12270.66,
-          -10659.06
-        ],
-        [
-          12275.9,
-          -10673.48
-        ],
-        [
-          12277.64,
-          -10684.15
-        ],
-        [
-          12278.22,
-          -10696.56
-        ],
-        [
-          12277.22,
-          -10707.03
-        ],
-        [
-          12271.52,
-          -10742.88
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 337.3629365197771,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way206480267#0",
-      "osm_way_id": 206480267,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11920.98,
-          -10550.99
-        ],
-        [
-          12010.6,
-          -10631.51
-        ],
-        [
-          12057.43,
-          -10670.21
-        ],
-        [
-          12100.94,
-          -10704.58
-        ],
-        [
-          12140.51,
-          -10734.22
-        ],
-        [
-          12190.56,
-          -10768.97
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 347.04571208286217,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 347.04571208286217,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 347.04571208286217,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 35.0,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 35.0,
-          "s1_m": 312.04571208286217,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 312.04571208286217,
-          "s1_m": 347.04571208286217,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480267#1",
-      "osm_way_id": 206480267,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12190.56,
-          -10768.97
-        ],
-        [
-          12201.34,
-          -10776.37
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 13.082213201004611,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 13.082213201004611,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 13.082213201004611,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 13.082213201004611,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480268",
-      "osm_way_id": 206480268,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 4.25,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12418.38,
-          -10465.83
-        ],
-        [
-          12369.72,
-          -10526.88
-        ],
-        [
-          12354.14,
-          -10543.31
-        ],
-        [
-          12341.79,
-          -10553.15
-        ],
-        [
-          12324.14,
-          -10564.33
-        ],
-        [
-          12304.83,
-          -10573.12
-        ],
-        [
-          12286.02,
-          -10578.96
-        ],
-        [
-          12171.47,
-          -10605.76
-        ],
-        [
-          12136.18,
-          -10614.01
-        ],
-        [
-          12114.24,
-          -10617.64
-        ],
-        [
-          12090.87,
-          -10620.09
-        ],
-        [
-          12064.57,
-          -10619.65
-        ],
-        [
-          12046.71,
-          -10617.28
-        ],
-        [
-          12026.17,
-          -10612.79
-        ],
-        [
-          12007.53,
-          -10605.85
-        ],
-        [
-          11975.77,
-          -10587.06
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 500.06659257547227,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way206480270",
-      "osm_way_id": 206480270,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": true,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12284.53,
-          -10811.6
-        ],
-        [
-          12209.69,
-          -10763.58
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 88.91803921692289,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 88.91803921692289,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 88.91803921692289,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 88.91803921692289,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480271",
-      "osm_way_id": 206480271,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 4.25,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12040.24,
-          -11082.15
-        ],
-        [
-          12087.08,
-          -11047.89
-        ],
-        [
-          12111.25,
-          -11034.17
-        ],
-        [
-          12128.93,
-          -11026.26
-        ],
-        [
-          12153.4,
-          -11018.4
-        ],
-        [
-          12295.74,
-          -10993.25
-        ],
-        [
-          12380.6,
-          -10976.79
-        ],
-        [
-          12440.14,
-          -10965.95
-        ],
-        [
-          12465.19,
-          -10963.09
-        ],
-        [
-          12486.71,
-          -10962.16
-        ],
-        [
-          12503.54,
-          -10962.82
-        ],
-        [
-          12551.57,
-          -10969.13
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 534.4354120764709,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way206480272#2",
-      "osm_way_id": 206480272,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12624.84,
-          -10981.54
-        ],
-        [
-          12523.48,
-          -10938.31
-        ],
-        [
-          12488.43,
-          -10923.14
-        ],
-        [
-          12441.44,
-          -10901.8
-        ],
-        [
-          12402.95,
-          -10880.87
-        ],
-        [
-          12361.42,
-          -10857.43
-        ],
-        [
-          12305.58,
-          -10824.6
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 356.2682110648649,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 356.2682110648649,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 356.2682110648649,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 35.0,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 35.0,
-          "s1_m": 321.2682110648649,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 321.2682110648649,
-          "s1_m": 356.2682110648649,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480272#3",
-      "osm_way_id": 206480272,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12305.58,
-          -10824.6
-        ],
-        [
-          12284.53,
-          -10811.6
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.749441274466236,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.749441274466236,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.749441274466236,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.749441274466236,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480273",
-      "osm_way_id": 206480273,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 4.25,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12271.52,
-          -10742.88
-        ],
-        [
-          12306.94,
-          -10713.2
-        ],
-        [
-          12321.27,
-          -10702.04
-        ],
-        [
-          12330.68,
-          -10696.83
-        ],
-        [
-          12342.11,
-          -10692.9
-        ],
-        [
-          12353.0,
-          -10690.8
-        ],
-        [
-          12362.38,
-          -10689.98
-        ],
-        [
-          12373.64,
-          -10690.75
-        ],
-        [
-          12386.73,
-          -10693.71
-        ],
-        [
-          12399.8,
-          -10699.69
-        ],
-        [
-          12409.67,
-          -10706.94
-        ],
-        [
-          12420.08,
-          -10717.11
-        ],
-        [
-          12428.16,
-          -10727.62
-        ],
-        [
-          12434.16,
-          -10739.11
-        ],
-        [
-          12437.93,
-          -10752.06
-        ],
-        [
-          12439.42,
-          -10765.68
-        ],
-        [
-          12439.1,
-          -10776.45
-        ],
-        [
-          12436.3,
-          -10788.07
-        ],
-        [
-          12430.15,
-          -10801.25
-        ],
-        [
-          12425.25,
-          -10809.42
-        ],
-        [
-          12419.22,
-          -10817.73
-        ],
-        [
-          12409.92,
-          -10826.55
-        ],
-        [
-          12396.85,
-          -10834.07
-        ],
-        [
-          12384.76,
-          -10838.98
-        ],
-        [
-          12371.32,
-          -10841.62
-        ],
-        [
-          12356.16,
-          -10841.94
-        ],
-        [
-          12341.95,
-          -10839.03
-        ],
-        [
-          12305.58,
-          -10824.6
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 407.5073581667365,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way206480274",
-      "osm_way_id": 206480274,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 4.25,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12295.88,
-          -10838.29
-        ],
-        [
-          12310.1,
-          -10857.0
-        ],
-        [
-          12316.97,
-          -10866.77
-        ],
-        [
-          12322.88,
-          -10878.41
-        ],
-        [
-          12327.13,
-          -10890.58
-        ],
-        [
-          12328.3,
-          -10897.89
-        ],
-        [
-          12328.62,
-          -10905.57
-        ],
-        [
-          12328.14,
-          -10913.89
-        ],
-        [
-          12326.22,
-          -10922.87
-        ],
-        [
-          12321.62,
-          -10933.47
-        ],
-        [
-          12315.26,
-          -10943.42
-        ],
-        [
-          12306.57,
-          -10952.87
-        ],
-        [
-          12296.49,
-          -10960.08
-        ],
-        [
-          12285.87,
-          -10965.16
-        ],
-        [
-          12273.63,
-          -10968.99
-        ],
-        [
-          12262.18,
-          -10970.24
-        ],
-        [
-          12251.62,
-          -10969.99
-        ],
-        [
-          12241.92,
-          -10967.98
-        ],
-        [
-          12232.27,
-          -10963.75
-        ],
-        [
-          12223.88,
-          -10958.34
-        ],
-        [
-          12215.26,
-          -10950.88
-        ],
-        [
-          12209.37,
-          -10942.57
-        ],
-        [
-          12204.93,
-          -10933.95
-        ],
-        [
-          12201.5,
-          -10923.66
-        ],
-        [
-          12200.51,
-          -10910.12
-        ],
-        [
-          12201.35,
-          -10897.22
-        ],
-        [
-          12203.82,
-          -10883.88
-        ],
-        [
-          12216.65,
-          -10833.57
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 353.82718073837987,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way206480275#0",
-      "osm_way_id": 206480275,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12275.92,
-          -10824.79
-        ],
-        [
-          12295.88,
-          -10838.29
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.09042298383463,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.09042298383463,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.09042298383463,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.09042298383463,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480275#1",
-      "osm_way_id": 206480275,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12295.88,
-          -10838.29
-        ],
-        [
-          12345.39,
-          -10867.34
-        ],
-        [
-          12392.5,
-          -10893.6
-        ],
-        [
-          12433.68,
-          -10915.75
-        ],
-        [
-          12486.52,
-          -10940.79
-        ],
-        [
-          12551.57,
-          -10969.13
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 287.5305412173627,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 287.5305412173627,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 287.5305412173627,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 35.0,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 35.0,
-          "s1_m": 252.53054121736272,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 252.53054121736272,
-          "s1_m": 287.5305412173627,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480276",
-      "osm_way_id": 206480276,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 4.25,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12624.84,
-          -10981.54
-        ],
-        [
-          12588.02,
-          -10955.02
-        ],
-        [
-          12571.34,
-          -10941.06
-        ],
-        [
-          12557.59,
-          -10924.72
-        ],
-        [
-          12546.17,
-          -10908.35
-        ],
-        [
-          12535.65,
-          -10890.17
-        ],
-        [
-          12527.01,
-          -10871.11
-        ],
-        [
-          12482.12,
-          -10776.71
-        ],
-        [
-          12436.16,
-          -10676.94
-        ],
-        [
-          12419.43,
-          -10639.28
-        ],
-        [
-          12410.82,
-          -10616.33
-        ],
-        [
-          12405.92,
-          -10598.09
-        ],
-        [
-          12401.94,
-          -10572.98
-        ],
-        [
-          12401.6,
-          -10557.64
-        ],
-        [
-          12403.25,
-          -10538.31
-        ],
-        [
-          12418.38,
-          -10465.83
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 583.5684779798439,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way206480277",
-      "osm_way_id": 206480277,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 4.25,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11920.98,
-          -10550.99
-        ],
-        [
-          11951.13,
-          -10587.33
-        ],
-        [
-          11959.15,
-          -10598.89
-        ],
-        [
-          11969.63,
-          -10617.15
-        ],
-        [
-          11977.56,
-          -10633.0
-        ],
-        [
-          11986.0,
-          -10651.37
-        ],
-        [
-          11993.64,
-          -10672.11
-        ],
-        [
-          12014.29,
-          -10738.25
-        ],
-        [
-          12040.43,
-          -10821.74
-        ],
-        [
-          12062.8,
-          -10897.59
-        ],
-        [
-          12069.61,
-          -10928.84
-        ],
-        [
-          12071.77,
-          -10950.31
-        ],
-        [
-          12070.98,
-          -10970.6
-        ],
-        [
-          12067.84,
-          -10997.22
-        ],
-        [
-          12060.58,
-          -11027.38
-        ],
-        [
-          12040.24,
-          -11082.15
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 568.3524051932736,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way206480278",
-      "osm_way_id": 206480278,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": true,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12201.34,
-          -10776.37
-        ],
-        [
-          12275.92,
-          -10824.79
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 88.9160375146173,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 88.9160375146173,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 88.9160375146173,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 88.9160375146173,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way206480280",
-      "osm_way_id": 206480280,
-      "highway": "unclassified",
-      "role": "collector",
-      "width_m": 4.25,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12216.65,
-          -10833.57
-        ],
-        [
-          12176.05,
-          -10868.27
-        ],
-        [
-          12164.58,
-          -10876.35
-        ],
-        [
-          12153.09,
-          -10881.64
-        ],
-        [
-          12141.49,
-          -10885.26
-        ],
-        [
-          12130.38,
-          -10885.89
-        ],
-        [
-          12120.04,
-          -10885.15
-        ],
-        [
-          12110.93,
-          -10883.47
-        ],
-        [
-          12102.92,
-          -10879.73
-        ],
-        [
-          12093.73,
-          -10872.57
-        ],
-        [
-          12085.09,
-          -10864.09
-        ],
-        [
-          12078.98,
-          -10856.05
-        ],
-        [
-          12073.29,
-          -10843.18
-        ],
-        [
-          12070.4,
-          -10832.43
-        ],
-        [
-          12069.52,
-          -10821.54
-        ],
-        [
-          12071.35,
-          -10806.77
-        ],
-        [
-          12075.87,
-          -10794.13
-        ],
-        [
-          12082.21,
-          -10782.6
-        ],
-        [
-          12090.22,
-          -10773.74
-        ],
-        [
-          12100.24,
-          -10766.83
-        ],
-        [
-          12113.41,
-          -10760.67
-        ],
-        [
-          12127.96,
-          -10757.69
-        ],
-        [
-          12146.09,
-          -10758.03
-        ],
-        [
-          12162.46,
-          -10761.34
-        ],
-        [
-          12190.56,
-          -10768.97
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 360.74419257478417,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way277111727#0",
-      "osm_way_id": 277111727,
-      "highway": "residential",
-      "role": "residential",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12386.73,
-          -10382.17
-        ],
-        [
-          12376.33,
-          -10379.18
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 10.816,
-          "center_marking": "1.5",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 10.816,
-          "gost_code": "1.5",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way277111727#1",
-      "osm_way_id": 277111727,
-      "highway": "residential",
-      "role": "residential",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12376.33,
-          -10379.18
-        ],
-        [
-          12371.0,
-          -10377.65
-        ],
-        [
-          12330.77,
-          -10385.31
-        ],
-        [
-          12213.66,
-          -10391.6
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 19.852,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 19.852,
-          "s1_m": 29.778,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 29.778,
-          "s1_m": 79.409,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 79.409,
-          "s1_m": 94.298,
-          "center_marking": "1.5",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 94.298,
-          "s1_m": 143.929,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 143.929,
-          "s1_m": 163.781,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 19.852,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 19.852,
-          "s1_m": 29.778,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 29.778,
-          "s1_m": 79.409,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 79.409,
-          "s1_m": 94.298,
-          "gost_code": "1.5",
-          "placement": "center"
-        },
-        {
-          "s0_m": 94.298,
-          "s1_m": 143.929,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 143.929,
-          "s1_m": 163.781,
-          "gost_code": "1.1",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way277111727#2",
-      "osm_way_id": 277111727,
-      "highway": "residential",
-      "role": "residential",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12213.66,
-          -10391.6
-        ],
-        [
-          12151.11,
-          -10394.96
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 19.273,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 19.273,
-          "s1_m": 43.364,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 43.364,
-          "s1_m": 62.637,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 19.273,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 19.273,
-          "s1_m": 43.364,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 43.364,
-          "s1_m": 62.637,
-          "gost_code": "1.1",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way277111727#3",
-      "osm_way_id": 277111727,
-      "highway": "residential",
-      "role": "residential",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12151.11,
-          -10394.96
-        ],
-        [
-          12122.02,
-          -10396.52
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 29.128,
-          "center_marking": "1.5",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 29.128,
-          "gost_code": "1.5",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1247305286#0",
-      "osm_way_id": 1247305286,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12209.69,
-          -10763.58
-        ],
-        [
-          12200.7,
-          -10757.5
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 10.850736950654298,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 10.850736950654298,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 10.850736950654298,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 10.850736950654298,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1247305286#1",
-      "osm_way_id": 1247305286,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          12200.7,
-          -10757.5
-        ],
-        [
-          12151.61,
-          -10724.09
-        ],
-        [
-          12109.96,
-          -10694.21
-        ],
-        [
-          12066.57,
-          -10660.75
-        ],
-        [
-          12020.5,
-          -10624.1
-        ],
-        [
-          11975.77,
-          -10587.06
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 282.3803406310425,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 282.3803406310425,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 282.3803406310425,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 35.0,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 35.0,
-          "s1_m": 247.3803406310425,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 247.3803406310425,
-          "s1_m": 282.3803406310425,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1247305286#2",
-      "osm_way_id": 1247305286,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11975.77,
-          -10587.06
-        ],
-        [
-          11910.78,
-          -10529.1
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 87.08158014411977,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 87.08158014411977,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 87.08158014411977,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 35.0,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 35.0,
-          "s1_m": 87.08158014411977,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1247305287",
-      "osm_way_id": 1247305287,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 4.5,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 70.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11625.39,
-          -10265.72
-        ],
-        [
-          11665.35,
-          -10298.17
-        ],
-        [
-          11691.56,
-          -10320.16
-        ],
-        [
-          11716.66,
-          -10342.88
-        ],
-        [
-          11740.86,
-          -10367.14
-        ],
-        [
-          11767.44,
-          -10395.03
-        ],
-        [
-          11835.52,
-          -10466.06
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 290.72756590862986,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 290.72756590862986,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 290.72756590862986,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1247305288",
-      "osm_way_id": 1247305288,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 70.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11835.52,
-          -10466.06
-        ],
-        [
-          11863.94,
-          -10494.3
-        ],
-        [
-          11908.39,
-          -10539.06
-        ],
-        [
-          11920.98,
-          -10550.99
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 120.48751629782596,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 120.48751629782596,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 120.48751629782596,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 85.48751629782596,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        },
-        {
-          "s0_m": 85.48751629782596,
-          "s1_m": 120.48751629782596,
-          "gost_code": "1.1",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1247305289#2",
-      "osm_way_id": 1247305289,
-      "highway": "primary",
-      "role": "ramp",
-      "width_m": 4.5,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11461.1,
-          -10143.25
-        ],
-        [
-          11485.89,
-          -10160.98
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 30.48055279452435,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 30.48055279452435,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 30.48055279452435,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1410585706#0",
-      "osm_way_id": 1410585706,
-      "highway": "unclassified",
-      "role": "urban_street",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12151.11,
-          -10394.96
-        ],
-        [
-          12148.53,
-          -10432.71
-        ],
-        [
-          12150.86,
-          -10471.19
-        ],
-        [
-          12166.26,
-          -10504.45
-        ],
-        [
-          12187.87,
-          -10538.34
-        ],
-        [
-          12196.67,
-          -10554.63
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 19.628,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        },
-        {
-          "s0_m": 19.628,
-          "s1_m": 68.698,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 68.698,
-          "s1_m": 103.048,
-          "center_marking": "1.5",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 103.048,
-          "s1_m": 152.118,
-          "center_marking": "1.6",
-          "allow_forward": true,
-          "allow_backward": true
-        },
-        {
-          "s0_m": 152.118,
-          "s1_m": 171.746,
-          "center_marking": "1.1",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 19.628,
-          "gost_code": "1.1",
-          "placement": "center"
-        },
-        {
-          "s0_m": 19.628,
-          "s1_m": 68.698,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 68.698,
-          "s1_m": 103.048,
-          "gost_code": "1.5",
-          "placement": "center"
-        },
-        {
-          "s0_m": 103.048,
-          "s1_m": 152.118,
-          "gost_code": "1.6",
-          "placement": "center"
-        },
-        {
-          "s0_m": 152.118,
-          "s1_m": 171.746,
-          "gost_code": "1.1",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1410585706#1",
-      "osm_way_id": 1410585706,
-      "highway": "unclassified",
-      "role": "urban_street",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12196.67,
-          -10554.63
-        ],
-        [
-          12200.94,
-          -10562.51
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 8.96,
-          "center_marking": "1.5",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 8.96,
-          "gost_code": "1.5",
-          "placement": "center"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1410585707",
-      "osm_way_id": 1410585707,
-      "highway": "service",
-      "role": "service_driveway",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12213.66,
-          -10391.6
-        ],
-        [
-          12215.89,
-          -10442.56
-        ],
-        [
-          12215.92,
-          -10465.81
-        ],
-        [
-          12215.12,
-          -10511.91
-        ],
-        [
-          12214.49,
-          -10527.06
-        ],
-        [
-          12196.67,
-          -10554.63
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 168.35687306700294,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way1410585709",
-      "osm_way_id": 1410585709,
-      "highway": "service",
-      "role": "service_driveway",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 20.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12265.09,
-          -10454.24
-        ],
-        [
-          12268.95,
-          -10471.31
-        ],
-        [
-          12274.53,
-          -10485.39
-        ],
-        [
-          12279.78,
-          -10497.2
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 45.56563864080519,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way1410585711",
-      "osm_way_id": 1410585711,
-      "highway": "service",
-      "role": "service_driveway",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 20.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12407.13,
-          -10306.96
-        ],
-        [
-          12431.42,
-          -10327.38
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 31.732086536102248,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way1410585712",
-      "osm_way_id": 1410585712,
-      "highway": "service",
-      "role": "service_driveway",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12376.33,
-          -10379.18
-        ],
-        [
-          12376.98,
-          -10363.82
-        ],
-        [
-          12376.25,
-          -10338.69
-        ],
-        [
-          12371.45,
-          -10300.15
-        ],
-        [
-          12355.21,
-          -10294.73
-        ],
-        [
-          12333.53,
-          -10296.99
-        ],
-        [
-          12314.93,
-          -10301.34
-        ],
-        [
-          12291.15,
-          -10299.28
-        ],
-        [
-          12264.98,
-          -10296.51
-        ],
-        [
-          12239.8,
-          -10295.0
-        ],
-        [
-          12218.68,
-          -10297.12
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 234.00401101845839,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way1410585715",
-      "osm_way_id": 1410585715,
-      "highway": "service",
-      "role": "service_driveway",
-      "width_m": 7.0,
-      "lanes_forward": 1,
-      "lanes_backward": 1,
-      "oneway": false,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 60.0,
-      "in_settlement": true,
-      "points_xy": [
-        [
-          12108.06,
-          -10404.52
-        ],
-        [
-          12122.02,
-          -10396.52
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 16.089032705884886,
-          "center_marking": "none",
-          "allow_forward": true,
-          "allow_backward": true
-        }
-      ],
-      "marking_zones": []
-    },
-    {
-      "segment_id": "way1433152680#0",
-      "osm_way_id": 1433152680,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11485.89,
-          -10160.98
-        ],
-        [
-          11513.36,
-          -10180.6
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 33.758427984720626,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 33.758427984720626,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 33.758427984720626,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 33.758427984720626,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1433152680#1",
-      "osm_way_id": 1433152680,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11513.36,
-          -10180.6
-        ],
-        [
-          11532.95,
-          -10195.55
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.637653851128736,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.637653851128736,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.637653851128736,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.637653851128736,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1433152681",
-      "osm_way_id": 1433152681,
-      "highway": "primary",
-      "role": "ramp",
-      "width_m": 4.5,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 90.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11532.95,
-          -10195.55
-        ],
-        [
-          11625.39,
-          -10265.72
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 116.06132764347359,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 116.06132764347359,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 116.06132764347359,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1433152682",
-      "osm_way_id": 1433152682,
-      "highway": "primary",
-      "role": "ramp",
-      "width_m": 4.5,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 70.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11695.15,
-          -10315.68
-        ],
-        [
-          11668.46,
-          -10293.44
-        ],
-        [
-          11536.13,
-          -10191.06
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 202.0532425747821,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 202.0532425747821,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 202.0532425747821,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1433152683#0",
-      "osm_way_id": 1433152683,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 70.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11536.13,
-          -10191.06
-        ],
-        [
-          11516.12,
-          -10176.79
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.57679162685725,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.57679162685725,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.57679162685725,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 24.57679162685725,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1433152683#1",
-      "osm_way_id": 1433152683,
-      "highway": "primary",
-      "role": "arterial",
-      "width_m": 7.5,
-      "lanes_forward": 2,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 70.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11516.12,
-          -10176.79
-        ],
-        [
-          11480.56,
-          -10151.29
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 43.758366309543106,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 43.758366309543106,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 43.758366309543106,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 43.758366309543106,
-          "gost_code": "1.5",
-          "placement": "lane_divider"
-        }
-      ]
-    },
-    {
-      "segment_id": "way1433152684#0",
-      "osm_way_id": 1433152684,
-      "highway": "primary",
-      "role": "ramp",
-      "width_m": 4.5,
-      "lanes_forward": 1,
-      "lanes_backward": 0,
-      "oneway": true,
-      "bridge": false,
-      "paved": true,
-      "speed_limit_kph": 70.0,
-      "in_settlement": false,
-      "points_xy": [
-        [
-          11480.56,
-          -10151.29
-        ],
-        [
-          11472.91,
-          -10145.81
-        ]
-      ],
-      "overtaking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 9.40652467167859,
-          "center_marking": "none",
-          "allow_forward": false,
-          "allow_backward": false
-        }
-      ],
-      "marking_zones": [
-        {
-          "s0_m": 0.0,
-          "s1_m": 9.40652467167859,
-          "gost_code": "1.2",
-          "placement": "left_edge"
-        },
-        {
-          "s0_m": 0.0,
-          "s1_m": 9.40652467167859,
-          "gost_code": "1.2",
-          "placement": "right_edge"
-        }
-      ]
-    }
-  ],
-  "junctions": [
-    {
-      "junction_id": "junc_8058451618",
-      "node_id": 8058451618,
-      "xy": [
-        11910.78,
-        -10529.1
-      ],
-      "kind": "simple",
-      "signalized": false,
-      "approaches": 2,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_4220191637",
-      "node_id": 4220191637,
-      "xy": [
-        11695.15,
-        -10315.68
-      ],
-      "kind": "simple",
-      "signalized": false,
-      "approaches": 2,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_12961419573",
-      "node_id": 12961419573,
-      "xy": [
-        12279.78,
-        -10497.2
-      ],
-      "kind": "t_junction",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_2816518203",
-      "node_id": 2816518203,
-      "xy": [
-        12386.73,
-        -10382.17
-      ],
-      "kind": "t_junction",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_12961419579",
-      "node_id": 12961419579,
-      "xy": [
-        12431.42,
-        -10327.38
-      ],
-      "kind": "t_junction",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_12961419559",
-      "node_id": 12961419559,
-      "xy": [
-        12200.94,
-        -10562.51
-      ],
-      "kind": "t_junction",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_4220191643",
-      "node_id": 4220191643,
-      "xy": [
-        11516.12,
-        -10176.79
-      ],
-      "kind": "four_way",
-      "signalized": false,
-      "approaches": 4,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_2164879668",
-      "node_id": 2164879668,
-      "xy": [
-        11513.36,
-        -10180.6
-      ],
-      "kind": "oneway_split_merge",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_7204193305",
-      "node_id": 7204193305,
-      "xy": [
-        12200.7,
-        -10757.5
-      ],
-      "kind": "oneway_split_merge",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_4857360496",
-      "node_id": 4857360496,
-      "xy": [
-        11920.98,
-        -10550.99
-      ],
-      "kind": "oneway_split_merge",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_7204193306",
-      "node_id": 7204193306,
-      "xy": [
-        12190.56,
-        -10768.97
-      ],
-      "kind": "oneway_split_merge",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_2164879748",
-      "node_id": 2164879748,
-      "xy": [
-        11975.77,
-        -10587.06
-      ],
-      "kind": "oneway_split_merge",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_2164879712",
-      "node_id": 2164879712,
-      "xy": [
-        12305.58,
-        -10824.6
-      ],
-      "kind": "oneway_split_merge",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_2164879705",
-      "node_id": 2164879705,
-      "xy": [
-        12295.88,
-        -10838.29
-      ],
-      "kind": "oneway_split_merge",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_12961419580",
-      "node_id": 12961419580,
-      "xy": [
-        12376.33,
-        -10379.18
-      ],
-      "kind": "t_junction",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_12961419560",
-      "node_id": 12961419560,
-      "xy": [
-        12213.66,
-        -10391.6
-      ],
-      "kind": "t_junction",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_12961419554",
-      "node_id": 12961419554,
-      "xy": [
-        12151.11,
-        -10394.96
-      ],
-      "kind": "t_junction",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_2816518202",
-      "node_id": 2816518202,
-      "xy": [
-        12122.02,
-        -10396.52
-      ],
-      "kind": "simple",
-      "signalized": false,
-      "approaches": 2,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_11595172268",
-      "node_id": 11595172268,
-      "xy": [
-        11625.39,
-        -10265.72
-      ],
-      "kind": "simple",
-      "signalized": false,
-      "approaches": 2,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_13172114487",
-      "node_id": 13172114487,
-      "xy": [
-        11485.89,
-        -10160.98
-      ],
-      "kind": "simple",
-      "signalized": false,
-      "approaches": 2,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_12961419565",
-      "node_id": 12961419565,
-      "xy": [
-        12196.67,
-        -10554.63
-      ],
-      "kind": "t_junction",
-      "signalized": false,
-      "approaches": 3,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_8058451611",
-      "node_id": 8058451611,
-      "xy": [
-        11532.95,
-        -10195.55
-      ],
-      "kind": "simple",
-      "signalized": false,
-      "approaches": 2,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_8058451610",
-      "node_id": 8058451610,
-      "xy": [
-        11536.13,
-        -10191.06
-      ],
-      "kind": "simple",
-      "signalized": false,
-      "approaches": 2,
-      "turn_restrictions": 0
-    },
-    {
-      "junction_id": "junc_1141954450",
-      "node_id": 1141954450,
-      "xy": [
-        11480.56,
-        -10151.29
-      ],
-      "kind": "simple",
-      "signalized": false,
-      "approaches": 2,
-      "turn_restrictions": 0
-    }
-  ],
-  "crosswalks": [
-    {
-      "xy": [
-        11835.52,
-        -10466.06
-      ],
-      "signalized": false
-    },
-    {
-      "xy": [
-        11841.29,
-        -10460.02
-      ],
-      "signalized": false
-    },
-    {
-      "node_id": 2164879707,
-      "xy": [
-        11835.52,
-        -10466.06
-      ],
-      "signalized": false
-    },
-    {
-      "node_id": 11595172267,
-      "xy": [
-        11841.29,
-        -10460.02
-      ],
-      "signalized": false
-    }
-  ],
+  "segments": [],
+  "junctions": [],
+  "crosswalks": [],
   "bus_stops": [],
-  "signs_and_signals": [
-    {
-      "node_id": 12757724629,
-      "xy": [
-        11916.72,
-        -10522.54
-      ],
-      "kind": "maxspeed",
-      "label": "70"
-    }
-  ],
+  "signs_and_signals": [],
   "built_road_props": [
     {
-      "name": "prop_spd_98706825_184",
-      "kind": "sign",
+      "name": "",
+      "kind": "other",
       "xy": [
-        11902.4,
-        -10511.98
+        12375.0,
+        -10125.0
       ]
     },
     {
-      "name": "prop_spd_206480275_205",
-      "kind": "sign",
-      "xy": [
-        12287.26,
-        -10840.07
-      ]
-    },
-    {
-      "name": "prop_spd_1247305286_426",
-      "kind": "sign",
-      "xy": [
-        12198.31,
-        -10748.31
-      ]
-    },
-    {
-      "name": "prop_spd_1247305287_427",
-      "kind": "sign",
-      "xy": [
-        11635.43,
-        -10281.92
-      ]
-    },
-    {
-      "name": "prop_spd_1247305288_428",
-      "kind": "sign",
-      "xy": [
-        11843.89,
-        -10483.18
-      ]
-    },
-    {
-      "name": "prop_spd_1433152681_441",
-      "kind": "sign",
-      "xy": [
-        11543.51,
-        -10211.41
-      ]
-    },
-    {
-      "name": "prop_pr_1247305288_1296",
-      "kind": "sign",
-      "xy": [
-        11908.77,
-        -10547.89
-      ]
-    },
-    {
-      "name": "prop_brs_206480272_1297",
-      "kind": "sign",
-      "xy": [
-        12315.06,
-        -10823.05
-      ]
-    },
-    {
-      "name": "prop_brs_1247305286_1298",
-      "kind": "sign",
-      "xy": [
-        12179.77,
-        -10750.7
-      ]
-    },
-    {
-      "name": "prop_gw_185398885_2098",
-      "kind": "sign",
-      "xy": [
-        11516.37,
-        -10169.22
-      ]
-    },
-    {
-      "name": "prop_gw_206480268_2100",
-      "kind": "sign",
-      "xy": [
-        11987.61,
-        -10588.66
-      ]
-    },
-    {
-      "name": "prop_gw_206480273_2102",
-      "kind": "sign",
-      "xy": [
-        12317.52,
-        -10824.34
-      ]
-    },
-    {
-      "name": "prop_gw_206480280_2103",
-      "kind": "sign",
-      "xy": [
-        12178.72,
-        -10770.57
-      ]
-    },
-    {
-      "name": "prop_zeb_2164879707_3409",
-      "kind": "sign",
-      "xy": [
-        11831.11,
-        -10470.38
-      ]
-    },
-    {
-      "name": "prop_pole_98706825_4630",
-      "kind": "pole",
-      "xy": [
-        11850.22,
-        -10459.54
-      ]
-    },
-    {
-      "name": "prop_pole_98706825_4631",
-      "kind": "pole",
-      "xy": [
-        11800.9,
-        -10409.96
-      ]
-    },
-    {
-      "name": "prop_pole_98706825_4632",
-      "kind": "pole",
-      "xy": [
-        11751.83,
-        -10360.02
-      ]
-    },
-    {
-      "name": "prop_pole_206480267_4904",
-      "kind": "pole",
-      "xy": [
-        11984.97,
-        -10617.43
-      ]
-    },
-    {
-      "name": "prop_pole_206480267_4905",
-      "kind": "pole",
-      "xy": [
-        12038.37,
-        -10663.09
-      ]
-    },
-    {
-      "name": "prop_pole_206480267_4906",
-      "kind": "pole",
-      "xy": [
-        12093.16,
-        -10706.91
-      ]
-    },
-    {
-      "name": "prop_pole_206480267_4907",
-      "kind": "pole",
-      "xy": [
-        12149.77,
-        -10748.74
-      ]
-    },
-    {
-      "name": "prop_pole_206480272_4920",
-      "kind": "pole",
-      "xy": [
-        12392.45,
-        -10867.31
-      ]
-    },
-    {
-      "name": "prop_pole_1247305287_5401",
-      "kind": "pole",
-      "xy": [
-        11691.8,
-        -10329.35
-      ]
-    },
-    {
-      "name": "guardrail_br206480270_33",
+      "name": "guardrail_br206480270_23",
       "kind": "guardrail",
       "xy": [
-        12300.03,
-        -10814.48
+        12297.63,
+        -10812.92
       ]
     },
     {
-      "name": "guardrail_br206480270_34",
+      "name": "guardrail_br206480270_24",
       "kind": "guardrail",
       "xy": [
-        12294.15,
-        -10824.17
+        12291.51,
+        -10822.69
       ]
     },
     {
-      "name": "guardrail_br206480270_35",
+      "name": "guardrail_br206480270_25",
       "kind": "guardrail",
       "xy": [
-        12194.28,
-        -10759.98
+        12189.34,
+        -10756.75
       ]
     },
     {
-      "name": "guardrail_br206480270_36",
+      "name": "guardrail_br206480270_26",
       "kind": "guardrail",
       "xy": [
-        12204.34,
-        -10753.1
+        12209.11,
+        -10756.51
       ]
     },
     {
-      "name": "guardrail_br206480278_37",
+      "name": "guardrail_br206480278_27",
       "kind": "guardrail",
       "xy": [
-        12190.8,
-        -10776.01
+        12193.18,
+        -10777.77
       ]
     },
     {
-      "name": "guardrail_br206480278_38",
+      "name": "guardrail_br206480278_28",
       "kind": "guardrail",
       "xy": [
-        12192.45,
-        -10763.34
+        12186.46,
+        -10759.09
       ]
     },
     {
-      "name": "guardrail_br206480278_39",
+      "name": "guardrail_br206480278_29",
       "kind": "guardrail",
       "xy": [
-        12291.24,
-        -10828.21
+        12287.72,
+        -10825.84
       ]
     },
     {
-      "name": "guardrail_br206480278_40",
+      "name": "guardrail_br206480278_30",
       "kind": "guardrail",
       "xy": [
-        12283.82,
-        -10836.96
+        12281.21,
+        -10835.37
+      ]
+    },
+    {
+      "name": "gost_sign_chunk_15_-15",
+      "kind": "signage_chunk",
+      "xy": [
+        11625.0,
+        -10875.0
+      ]
+    },
+    {
+      "name": "gost_sign_chunk_15_-14",
+      "kind": "signage_chunk",
+      "xy": [
+        11625.0,
+        -10125.0
+      ]
+    },
+    {
+      "name": "gost_sign_chunk_16_-15",
+      "kind": "signage_chunk",
+      "xy": [
+        12375.0,
+        -10875.0
+      ]
+    },
+    {
+      "name": "gost_sign_chunk_16_-14",
+      "kind": "signage_chunk",
+      "xy": [
+        12375.0,
+        -10125.0
+      ]
+    },
+    {
+      "name": "rusng_pole_chunk_15_-15",
+      "kind": "pole_chunk",
+      "xy": [
+        11625.0,
+        -10875.0
+      ]
+    },
+    {
+      "name": "rusng_pole_chunk_15_-14",
+      "kind": "pole_chunk",
+      "xy": [
+        11625.0,
+        -10125.0
+      ]
+    },
+    {
+      "name": "rusng_pole_chunk_16_-15",
+      "kind": "pole_chunk",
+      "xy": [
+        12375.0,
+        -10875.0
+      ]
+    },
+    {
+      "name": "urban_chunk_15_-15",
+      "kind": "urban",
+      "xy": [
+        11625.0,
+        -10875.0
+      ]
+    },
+    {
+      "name": "urban_chunk_15_-14",
+      "kind": "urban",
+      "xy": [
+        11625.0,
+        -10125.0
+      ]
+    },
+    {
+      "name": "urban_chunk_16_-15",
+      "kind": "urban",
+      "xy": [
+        12375.0,
+        -10875.0
+      ]
+    },
+    {
+      "name": "urban_chunk_16_-14",
+      "kind": "urban",
+      "xy": [
+        12375.0,
+        -10125.0
       ]
     }
   ],
   "built_decal_markings": [
     {
-      "name": "way98706825_mark_1",
-      "material": "m_line_white_discontinue",
-      "pts": [
-        [
-          11910.88,
-          -10529.0
-        ],
-        [
-          11904.6,
-          -10522.96
-        ],
-        [
-          11885.63,
-          -10504.15
-        ],
-        [
-          11868.04,
-          -10486.7
-        ],
-        [
-          11841.29,
-          -10460.02
-        ],
-        [
-          11814.54,
-          -10433.36
-        ],
-        [
-          11791.98,
-          -10410.37
-        ],
-        [
-          11769.43,
-          -10387.38
-        ],
-        [
-          11743.78,
-          -10361.32
-        ],
-        [
-          11724.13,
-          -10341.98
-        ],
-        [
-          11717.14,
-          -10335.32
-        ],
-        [
-          11709.99,
-          -10328.83
-        ],
-        [
-          11699.62,
-          -10319.65
-        ],
-        [
-          11695.12,
-          -10315.72
-        ]
-      ]
-    },
-    {
-      "name": "way98706825_line_left",
+      "name": "way98706825_line_right_p1",
       "material": "m_line_white",
       "pts": [
         [
-          11914.13,
-          -10525.61
+          11838.49,
+          -10462.12
         ],
         [
-          11907.88,
-          -10519.6
+          11812.09,
+          -10435.79
         ],
         [
-          11888.94,
-          -10500.81
+          11789.52,
+          -10412.78
         ],
         [
-          11871.35,
-          -10483.37
+          11766.97,
+          -10389.79
         ],
         [
-          11844.61,
-          -10456.7
+          11741.34,
+          -10363.76
         ],
         [
-          11817.88,
-          -10430.05
+          11721.73,
+          -10344.45
         ],
         [
-          11795.34,
-          -10407.08
+          11715.49,
+          -10338.5
         ],
         [
-          11772.78,
-          -10384.08
+          11708.4,
+          -10332.03
         ],
         [
-          11747.1,
-          -10358.0
+          11697.34,
+          -10322.24
         ],
         [
-          11727.4,
-          -10338.6
-        ],
-        [
-          11720.34,
-          -10331.87
-        ],
-        [
-          11713.12,
-          -10325.33
-        ],
-        [
-          11702.73,
-          -10316.12
-        ],
-        [
-          11698.21,
-          -10312.18
+          11692.85,
+          -10318.32
         ]
       ]
     },
     {
-      "name": "way206480267_mark_1",
-      "material": "m_line_white_discontinue",
+      "name": "way206480267_s0_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11953.17,
+          -10584.54
+        ],
+        [
+          12006.55,
+          -10632.45
+        ],
+        [
+          12014.77,
+          -10639.44
+        ],
+        [
+          12033.32,
+          -10654.76
+        ],
+        [
+          12056.43,
+          -10673.8
+        ],
+        [
+          12098.49,
+          -10707.01
+        ],
+        [
+          12133.49,
+          -10733.27
+        ],
+        [
+          12144.41,
+          -10741.13
+        ],
+        [
+          12166.52,
+          -10756.47
+        ],
+        [
+          12172.21,
+          -10760.42
+        ]
+      ]
+    },
+    {
+      "name": "way206480267_s0_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11924.4,
+          -10549.43
+        ],
+        [
+          11951.1,
+          -10573.42
+        ],
+        [
+          12011.08,
+          -10627.25
+        ],
+        [
+          12019.2,
+          -10634.15
+        ],
+        [
+          12037.71,
+          -10649.44
+        ],
+        [
+          12060.76,
+          -10668.43
+        ],
+        [
+          12102.7,
+          -10701.54
+        ],
+        [
+          12137.57,
+          -10727.71
+        ],
+        [
+          12148.4,
+          -10735.49
+        ],
+        [
+          12170.45,
+          -10750.8
+        ],
+        [
+          12189.57,
+          -10764.03
+        ]
+      ]
+    },
+    {
+      "name": "way206480267_s0_mark_1_z0",
+      "material": "m_line_white",
       "pts": [
         [
           11922.1,
           -10551.99
         ],
         [
-          11948.8,
-          -10575.99
+          11947.02,
+          -10574.38
+        ]
+      ]
+    },
+    {
+      "name": "way206480267_s0_mark_1_z1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          11947.02,
+          -10574.38
         ],
         [
-          11976.62,
-          -10600.98
+          11948.8,
+          -10575.99
         ],
         [
           12008.81,
@@ -4195,16 +409,8 @@
           -10671.11
         ],
         [
-          12078.89,
-          -10687.17
-        ],
-        [
           12100.59,
           -10704.27
-        ],
-        [
-          12105.07,
-          -10707.67
         ],
         [
           12135.53,
@@ -4215,8 +421,64 @@
           -10738.31
         ],
         [
+          12161.81,
+          -10749.01
+        ]
+      ]
+    },
+    {
+      "name": "way206480267_s0_mark_1_z2",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12161.81,
+          -10749.01
+        ],
+        [
           12168.48,
           -10753.64
+        ],
+        [
+          12187.6,
+          -10766.87
+        ]
+      ]
+    },
+    {
+      "name": "way206480267_s1_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12191.6,
+          -10773.83
+        ],
+        [
+          12199.38,
+          -10779.21
+        ]
+      ]
+    },
+    {
+      "name": "way206480267_s1_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12195.53,
+          -10768.16
+        ],
+        [
+          12203.31,
+          -10773.54
+        ]
+      ]
+    },
+    {
+      "name": "way206480267_s1_mark_1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          12193.57,
+          -10770.99
         ],
         [
           12201.34,
@@ -4225,155 +487,111 @@
       ]
     },
     {
-      "name": "way206480267_line_left_p0",
+      "name": "way206480272_1_s0_line_left",
       "material": "m_line_white",
       "pts": [
         [
-          11918.95,
-          -10555.49
+          12582.51,
+          -10959.73
         ],
         [
-          11924.15,
-          -10560.16
+          12553.67,
+          -10947.43
+        ],
+        [
+          12524.85,
+          -10935.14
+        ],
+        [
+          12491.46,
+          -10920.69
+        ],
+        [
+          12454.2,
+          -10903.8
+        ],
+        [
+          12442.65,
+          -10898.26
+        ],
+        [
+          12432.15,
+          -10892.82
+        ],
+        [
+          12404.62,
+          -10877.85
+        ],
+        [
+          12385.43,
+          -10867.02
+        ],
+        [
+          12361.6,
+          -10853.54
+        ],
+        [
+          12342.83,
+          -10842.5
         ]
       ]
     },
     {
-      "name": "way206480267_line_left_p1",
+      "name": "way206480272_1_s0_line_right",
       "material": "m_line_white",
       "pts": [
         [
-          11956.79,
-          -10589.48
+          12579.8,
+          -10966.08
         ],
         [
-          11973.48,
-          -10604.48
+          12550.96,
+          -10953.78
         ],
         [
-          12005.72,
-          -10633.39
+          12522.12,
+          -10941.48
         ],
         [
-          12013.97,
-          -10640.39
+          12488.67,
+          -10927.0
         ],
         [
-          12032.52,
-          -10655.73
+          12451.29,
+          -10910.06
         ],
         [
-          12055.64,
-          -10674.77
+          12439.57,
+          -10904.44
         ],
         [
-          12075.98,
-          -10690.85
+          12428.91,
+          -10898.91
         ],
         [
-          12097.72,
-          -10707.99
+          12401.28,
+          -10883.89
         ],
         [
-          12102.24,
-          -10711.42
+          12382.04,
+          -10873.03
         ],
         [
-          12132.75,
-          -10734.27
+          12358.16,
+          -10859.51
         ],
         [
-          12143.69,
-          -10742.15
+          12332.08,
+          -10844.19
         ],
         [
-          12165.8,
-          -10757.5
-        ],
-        [
-          12168.68,
-          -10759.49
+          12306.96,
+          -10829.42
         ]
       ]
     },
     {
-      "name": "way206480267_line_left_p2",
-      "material": "m_line_white",
-      "pts": [
-        [
-          12185.52,
-          -10771.14
-        ],
-        [
-          12198.67,
-          -10780.24
-        ]
-      ]
-    },
-    {
-      "name": "way206480267_line_right",
-      "material": "m_line_white",
-      "pts": [
-        [
-          11934.14,
-          -10556.5
-        ],
-        [
-          11951.94,
-          -10572.49
-        ],
-        [
-          11979.76,
-          -10597.48
-        ],
-        [
-          12011.9,
-          -10626.31
-        ],
-        [
-          12020.0,
-          -10633.19
-        ],
-        [
-          12038.51,
-          -10648.48
-        ],
-        [
-          12061.54,
-          -10667.46
-        ],
-        [
-          12081.81,
-          -10683.48
-        ],
-        [
-          12103.47,
-          -10700.56
-        ],
-        [
-          12107.9,
-          -10703.92
-        ],
-        [
-          12138.31,
-          -10726.7
-        ],
-        [
-          12149.12,
-          -10734.47
-        ],
-        [
-          12171.16,
-          -10749.78
-        ],
-        [
-          12204.02,
-          -10772.51
-        ]
-      ]
-    },
-    {
-      "name": "way206480272_1_mark_1",
+      "name": "way206480272_1_s0_mark_1_z1",
       "material": "m_line_white_discontinue",
       "pts": [
         [
@@ -4417,12 +635,64 @@
           -10856.53
         ],
         [
+          12335.74,
+          -10842.34
+        ]
+      ]
+    },
+    {
+      "name": "way206480272_1_s0_mark_1_z2",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12335.74,
+          -10842.34
+        ],
+        [
           12333.83,
           -10841.21
         ],
         [
-          12306.33,
-          -10825.05
+          12308.71,
+          -10826.45
+        ]
+      ]
+    },
+    {
+      "name": "way206480272_1_s1_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12304.31,
+          -10819.76
+        ],
+        [
+          12286.34,
+          -10808.66
+        ]
+      ]
+    },
+    {
+      "name": "way206480272_1_s1_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12300.69,
+          -10825.64
+        ],
+        [
+          12282.71,
+          -10814.54
+        ]
+      ]
+    },
+    {
+      "name": "way206480272_1_s1_mark_1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          12302.5,
+          -10822.7
         ],
         [
           12284.53,
@@ -4431,133 +701,43 @@
       ]
     },
     {
-      "name": "way206480272_1_line_left_p0",
+      "name": "way206480275_0_s0_line_left",
       "material": "m_line_white",
       "pts": [
         [
-          12583.0,
-          -10958.58
+          12273.98,
+          -10827.65
         ],
         [
-          12554.16,
-          -10946.28
+          12287.39,
+          -10836.76
         ],
         [
-          12525.34,
-          -10933.99
-        ],
-        [
-          12491.97,
-          -10919.55
-        ],
-        [
-          12454.73,
-          -10902.67
-        ],
-        [
-          12443.21,
-          -10897.14
-        ],
-        [
-          12432.74,
-          -10891.72
-        ],
-        [
-          12405.23,
-          -10876.76
-        ],
-        [
-          12386.05,
-          -10865.94
-        ],
-        [
-          12362.23,
-          -10852.45
-        ],
-        [
-          12347.3,
-          -10843.68
+          12292.69,
+          -10840.33
         ]
       ]
     },
     {
-      "name": "way206480272_1_line_left_p1",
+      "name": "way206480275_0_s0_line_right",
       "material": "m_line_white",
       "pts": [
         [
-          12314.76,
-          -10824.55
+          12277.86,
+          -10821.94
         ],
         [
-          12308.75,
-          -10821.02
+          12291.26,
+          -10831.05
         ],
         [
-          12286.99,
-          -10807.6
+          12296.55,
+          -10834.61
         ]
       ]
     },
     {
-      "name": "way206480272_1_line_right",
-      "material": "m_line_white",
-      "pts": [
-        [
-          12579.31,
-          -10967.23
-        ],
-        [
-          12550.47,
-          -10954.93
-        ],
-        [
-          12521.63,
-          -10942.63
-        ],
-        [
-          12488.16,
-          -10928.14
-        ],
-        [
-          12450.76,
-          -10911.19
-        ],
-        [
-          12439.01,
-          -10905.56
-        ],
-        [
-          12428.33,
-          -10900.02
-        ],
-        [
-          12400.67,
-          -10884.98
-        ],
-        [
-          12381.42,
-          -10874.12
-        ],
-        [
-          12357.53,
-          -10860.6
-        ],
-        [
-          12331.45,
-          -10845.27
-        ],
-        [
-          12303.9,
-          -10829.08
-        ],
-        [
-          12282.06,
-          -10815.6
-        ]
-      ]
-    },
-    {
-      "name": "way206480275_0_mark_1",
+      "name": "way206480275_0_s0_mark_1",
       "material": "m_line_white_discontinue",
       "pts": [
         [
@@ -4569,8 +749,122 @@
           -10833.9
         ],
         [
-          12295.04,
-          -10837.76
+          12294.62,
+          -10837.47
+        ]
+      ]
+    },
+    {
+      "name": "way206480275_0_s1_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12309.13,
+          -10850.1
+        ],
+        [
+          12322.51,
+          -10857.91
+        ],
+        [
+          12339.86,
+          -10868.09
+        ],
+        [
+          12369.19,
+          -10884.56
+        ],
+        [
+          12390.85,
+          -10896.62
+        ],
+        [
+          12423.91,
+          -10914.41
+        ],
+        [
+          12433.51,
+          -10919.38
+        ],
+        [
+          12479.36,
+          -10941.21
+        ],
+        [
+          12488.24,
+          -10945.29
+        ],
+        [
+          12516.84,
+          -10957.76
+        ],
+        [
+          12527.76,
+          -10962.51
+        ]
+      ]
+    },
+    {
+      "name": "way206480275_0_s1_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12298.97,
+          -10836.12
+        ],
+        [
+          12301.02,
+          -10837.37
+        ],
+        [
+          12325.99,
+          -10851.96
+        ],
+        [
+          12343.29,
+          -10862.11
+        ],
+        [
+          12372.56,
+          -10878.53
+        ],
+        [
+          12394.16,
+          -10890.57
+        ],
+        [
+          12427.13,
+          -10908.31
+        ],
+        [
+          12436.58,
+          -10913.2
+        ],
+        [
+          12482.28,
+          -10934.96
+        ],
+        [
+          12491.05,
+          -10938.99
+        ],
+        [
+          12519.59,
+          -10951.43
+        ],
+        [
+          12549.63,
+          -10964.5
+        ]
+      ]
+    },
+    {
+      "name": "way206480275_0_s1_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12297.16,
+          -10839.06
         ],
         [
           12299.24,
@@ -4579,6 +873,20 @@
         [
           12324.25,
           -10854.94
+        ],
+        [
+          12326.06,
+          -10856.0
+        ]
+      ]
+    },
+    {
+      "name": "way206480275_0_s1_mark_1_z1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          12326.06,
+          -10856.0
         ],
         [
           12341.58,
@@ -4613,251 +921,41 @@
           -10954.6
         ],
         [
-          12552.41,
-          -10969.47
-        ],
-        [
-          12587.11,
-          -10982.92
-        ],
-        [
-          12617.72,
-          -10994.79
-        ],
-        [
-          12659.81,
-          -11010.14
-        ],
-        [
-          12676.41,
-          -11015.68
-        ],
-        [
-          12727.75,
-          -11031.18
-        ],
-        [
-          12757.51,
-          -11040.48
-        ],
-        [
-          12817.05,
-          -11059.07
-        ],
-        [
-          12870.74,
-          -11076.82
-        ],
-        [
-          12898.52,
-          -11086.01
-        ],
-        [
-          12903.19,
-          -11087.6
-        ],
-        [
-          12916.16,
-          -11092.35
-        ],
-        [
-          12942.62,
-          -11102.72
-        ],
-        [
-          12974.48,
-          -11115.3
+          12519.49,
+          -10955.15
         ]
       ]
     },
     {
-      "name": "way206480275_0_line_left_p0",
+      "name": "way1247305286_s0_line_left",
       "material": "m_line_white",
       "pts": [
         [
-          12273.28,
-          -10828.68
+          12211.63,
+          -10760.73
         ],
         [
-          12286.69,
-          -10837.8
-        ],
-        [
-          12292.5,
-          -10841.71
-        ],
-        [
-          12295.65,
-          -10843.64
+          12203.89,
+          -10755.47
         ]
       ]
     },
     {
-      "name": "way206480275_0_line_left_p1",
+      "name": "way1247305286_s0_line_right",
       "material": "m_line_white",
       "pts": [
         [
-          12311.26,
-          -10852.8
+          12207.75,
+          -10766.43
         ],
         [
-          12321.88,
-          -10858.99
-        ],
-        [
-          12339.24,
-          -10869.18
-        ],
-        [
-          12368.58,
-          -10885.65
-        ],
-        [
-          12390.25,
-          -10897.72
-        ],
-        [
-          12423.32,
-          -10915.52
-        ],
-        [
-          12432.95,
-          -10920.5
-        ],
-        [
-          12478.83,
-          -10942.34
-        ],
-        [
-          12487.72,
-          -10946.43
-        ],
-        [
-          12516.34,
-          -10958.91
-        ],
-        [
-          12523.19,
-          -10961.89
+          12200.02,
+          -10761.18
         ]
       ]
     },
     {
-      "name": "way206480275_0_line_right",
-      "material": "m_line_white",
-      "pts": [
-        [
-          12278.56,
-          -10820.91
-        ],
-        [
-          12291.96,
-          -10830.01
-        ],
-        [
-          12297.59,
-          -10833.81
-        ],
-        [
-          12301.66,
-          -10836.3
-        ],
-        [
-          12326.62,
-          -10850.88
-        ],
-        [
-          12343.91,
-          -10861.02
-        ],
-        [
-          12373.17,
-          -10877.44
-        ],
-        [
-          12394.76,
-          -10889.47
-        ],
-        [
-          12427.71,
-          -10907.2
-        ],
-        [
-          12437.14,
-          -10912.08
-        ],
-        [
-          12482.81,
-          -10933.83
-        ],
-        [
-          12491.56,
-          -10937.85
-        ],
-        [
-          12520.09,
-          -10950.29
-        ],
-        [
-          12554.19,
-          -10965.12
-        ],
-        [
-          12588.81,
-          -10978.54
-        ],
-        [
-          12619.38,
-          -10990.39
-        ],
-        [
-          12661.36,
-          -11005.71
-        ],
-        [
-          12677.83,
-          -11011.2
-        ],
-        [
-          12729.13,
-          -11026.69
-        ],
-        [
-          12758.92,
-          -11035.99
-        ],
-        [
-          12818.49,
-          -11054.59
-        ],
-        [
-          12872.21,
-          -11072.36
-        ],
-        [
-          12900.01,
-          -11081.55
-        ],
-        [
-          12904.76,
-          -11083.17
-        ],
-        [
-          12917.83,
-          -11087.96
-        ],
-        [
-          12944.34,
-          -11098.35
-        ],
-        [
-          12976.21,
-          -11110.92
-        ]
-      ]
-    },
-    {
-      "name": "way1247305286_mark_1",
+      "name": "way1247305286_s0_mark_1",
       "material": "m_line_white_discontinue",
       "pts": [
         [
@@ -4865,8 +963,120 @@
           -10763.58
         ],
         [
+          12201.95,
+          -10758.33
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s1_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12174.84,
+          -10735.73
+        ],
+        [
+          12157.68,
+          -10724.05
+        ],
+        [
+          12149.57,
+          -10718.38
+        ],
+        [
+          12117.61,
+          -10695.45
+        ],
+        [
+          12111.27,
+          -10690.81
+        ],
+        [
+          12068.7,
+          -10658.03
+        ],
+        [
+          12025.77,
+          -10623.88
+        ],
+        [
+          12008.45,
+          -10609.59
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s1_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12197.53,
+          -10759.49
+        ],
+        [
+          12176.27,
+          -10745.05
+        ],
+        [
+          12153.76,
+          -10729.73
+        ],
+        [
+          12145.58,
+          -10724.01
+        ],
+        [
+          12113.56,
+          -10701.04
+        ],
+        [
+          12107.13,
+          -10696.33
+        ],
+        [
+          12064.45,
+          -10663.47
+        ],
+        [
+          12021.42,
+          -10629.24
+        ],
+        [
+          11976.36,
+          -10592.04
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s1_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12199.47,
+          -10756.64
+        ],
+        [
           12178.21,
           -10742.19
+        ],
+        [
+          12171.77,
+          -10737.81
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s1_mark_1_z1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          12171.77,
+          -10737.81
+        ],
+        [
+          12155.72,
+          -10726.89
         ],
         [
           12147.58,
@@ -4885,16 +1095,154 @@
           -10660.75
         ],
         [
-          12021.28,
-          -10624.71
+          12023.59,
+          -10626.56
         ],
         [
-          11976.47,
-          -10587.65
+          12002.75,
+          -10609.35
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s1_mark_1_z2",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12002.75,
+          -10609.35
         ],
         [
-          11944.52,
-          -10559.19
+          11978.56,
+          -10589.37
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s2_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11975.37,
+          -10582.05
+        ],
+        [
+          11946.82,
+          -10556.62
+        ],
+        [
+          11920.31,
+          -10532.98
+        ],
+        [
+          11913.21,
+          -10526.46
+        ],
+        [
+          11907.01,
+          -10520.5
+        ],
+        [
+          11888.06,
+          -10501.7
+        ],
+        [
+          11870.47,
+          -10484.25
+        ],
+        [
+          11816.99,
+          -10430.93
+        ],
+        [
+          11794.45,
+          -10407.95
+        ],
+        [
+          11771.89,
+          -10384.96
+        ],
+        [
+          11746.22,
+          -10358.88
+        ],
+        [
+          11726.54,
+          -10339.5
+        ],
+        [
+          11720.2,
+          -10333.45
+        ],
+        [
+          11713.01,
+          -10326.9
+        ],
+        [
+          11701.9,
+          -10317.06
+        ],
+        [
+          11697.38,
+          -10313.12
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s2_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11970.78,
+          -10587.21
+        ],
+        [
+          11942.23,
+          -10561.77
+        ],
+        [
+          11915.69,
+          -10538.1
+        ],
+        [
+          11908.54,
+          -10531.54
+        ],
+        [
+          11902.19,
+          -10525.43
+        ],
+        [
+          11883.2,
+          -10506.6
+        ],
+        [
+          11874.4,
+          -10497.87
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s2_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11973.08,
+          -10584.63
+        ],
+        [
+          11949.65,
+          -10563.76
+        ]
+      ]
+    },
+    {
+      "name": "way1247305286_s2_mark_1_z1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          11949.65,
+          -10563.76
         ],
         [
           11918.0,
@@ -4903,185 +1251,129 @@
         [
           11910.88,
           -10529.0
+        ],
+        [
+          11904.6,
+          -10522.96
+        ],
+        [
+          11885.63,
+          -10504.15
+        ],
+        [
+          11868.04,
+          -10486.7
+        ],
+        [
+          11814.54,
+          -10433.36
+        ],
+        [
+          11791.98,
+          -10410.37
+        ],
+        [
+          11769.43,
+          -10387.38
+        ],
+        [
+          11743.78,
+          -10361.32
+        ],
+        [
+          11724.13,
+          -10341.98
+        ],
+        [
+          11717.85,
+          -10335.98
+        ],
+        [
+          11710.71,
+          -10329.47
+        ],
+        [
+          11699.62,
+          -10319.65
+        ],
+        [
+          11695.12,
+          -10315.72
         ]
       ]
     },
     {
-      "name": "way1247305286_line_left_p0",
+      "name": "way1247305287_line_right_p1",
       "material": "m_line_white",
       "pts": [
         [
-          12212.33,
-          -10759.69
+          11775.03,
+          -10400.08
         ],
         [
-          12198.43,
-          -10750.25
+          11790.43,
+          -10416.15
+        ],
+        [
+          11811.99,
+          -10438.65
+        ],
+        [
+          11836.97,
+          -10464.67
         ]
       ]
     },
     {
-      "name": "way1247305286_line_left_p1",
+      "name": "way1247305288_line_left",
       "material": "m_line_white",
       "pts": [
         [
-          12171.48,
-          -10731.88
+          11833.11,
+          -10468.49
         ],
         [
-          12150.27,
-          -10717.35
+          11861.5,
+          -10496.73
         ],
         [
-          12118.34,
-          -10694.44
+          11881.6,
+          -10516.98
         ],
         [
-          12112.02,
-          -10689.81
+          11904.36,
+          -10539.87
         ],
         [
-          12069.47,
-          -10657.05
-        ],
-        [
-          12024.24,
-          -10621.06
-        ],
-        [
-          12012.39,
-          -10611.26
+          11917.51,
+          -10552.45
         ]
       ]
     },
     {
-      "name": "way1247305286_line_left_p2",
+      "name": "way1247305288_line_right",
       "material": "m_line_white",
       "pts": [
         [
-          11984.5,
-          -10588.19
+          11873.67,
+          -10499.19
         ],
         [
-          11979.53,
-          -10584.08
+          11886.5,
+          -10512.11
         ],
         [
-          11947.65,
-          -10555.68
+          11909.19,
+          -10534.94
         ],
         [
-          11921.15,
-          -10532.05
-        ],
-        [
-          11914.05,
-          -10525.53
+          11922.28,
+          -10547.46
         ]
       ]
     },
     {
-      "name": "way1247305286_line_right",
-      "material": "m_line_white",
-      "pts": [
-        [
-          12207.05,
-          -10767.47
-        ],
-        [
-          12175.56,
-          -10746.08
-        ],
-        [
-          12144.88,
-          -10725.05
-        ],
-        [
-          12112.82,
-          -10702.05
-        ],
-        [
-          12106.38,
-          -10697.33
-        ],
-        [
-          12063.68,
-          -10664.45
-        ],
-        [
-          12018.32,
-          -10628.36
-        ],
-        [
-          11973.41,
-          -10591.21
-        ],
-        [
-          11941.4,
-          -10562.7
-        ],
-        [
-          11934.39,
-          -10556.45
-        ]
-      ]
-    },
-    {
-      "name": "way1247305287_line_left",
-      "material": "m_line_white",
-      "pts": [
-        [
-          11622.4,
-          -10269.42
-        ],
-        [
-          11662.36,
-          -10301.79
-        ],
-        [
-          11682.8,
-          -10318.95
-        ],
-        [
-          11691.03,
-          -10326.05
-        ],
-        [
-          11693.95,
-          -10328.66
-        ],
-        [
-          11709.46,
-          -10342.74
-        ],
-        [
-          11720.57,
-          -10353.45
-        ],
-        [
-          11738.11,
-          -10371.09
-        ],
-        [
-          11764.04,
-          -10398.27
-        ],
-        [
-          11785.6,
-          -10420.77
-        ],
-        [
-          11807.16,
-          -10443.27
-        ],
-        [
-          11832.15,
-          -10469.3
-        ]
-      ]
-    },
-    {
-      "name": "way1247305288_mark_1",
+      "name": "way1247305288_mark_1_z0",
       "material": "m_line_white_discontinue",
       "pts": [
         [
@@ -5097,6 +1389,20 @@
           -10514.54
         ],
         [
+          11895.96,
+          -10526.52
+        ]
+      ]
+    },
+    {
+      "name": "way1247305288_mark_1_z1",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11895.96,
+          -10526.52
+        ],
+        [
           11906.78,
           -10537.4
         ],
@@ -5107,33 +1413,21 @@
       ]
     },
     {
-      "name": "way1247305288_line_left",
+      "name": "way1433152680_s0_line_left",
       "material": "m_line_white",
       "pts": [
         [
-          11832.23,
-          -10469.38
+          11483.89,
+          -10163.78
         ],
         [
-          11860.62,
-          -10497.62
-        ],
-        [
-          11880.72,
-          -10517.86
-        ],
-        [
-          11903.49,
-          -10540.76
-        ],
-        [
-          11916.65,
-          -10553.35
+          11507.29,
+          -10180.5
         ]
       ]
     },
     {
-      "name": "way1433152680_mark_1_p0",
+      "name": "way1433152680_s0_mark_1",
       "material": "m_line_white_discontinue",
       "pts": [
         [
@@ -5141,18 +1435,32 @@
           -10160.98
         ],
         [
-          11508.92,
-          -10177.43
+          11509.29,
+          -10177.7
         ]
       ]
     },
     {
-      "name": "way1433152680_mark_1_p1",
+      "name": "way1433152680_s1_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11515.24,
+          -10186.38
+        ],
+        [
+          11530.85,
+          -10198.29
+        ]
+      ]
+    },
+    {
+      "name": "way1433152680_s1_mark_1",
       "material": "m_line_white_discontinue",
       "pts": [
         [
-          11517.67,
-          -10183.89
+          11517.73,
+          -10183.94
         ],
         [
           11532.95,
@@ -5161,38 +1469,90 @@
       ]
     },
     {
-      "name": "way1433152680_line_left",
-      "material": "m_line_white",
-      "pts": [
-        [
-          11483.16,
-          -10164.8
-        ],
-        [
-          11510.57,
-          -10184.38
-        ],
-        [
-          11530.1,
-          -10199.29
-        ]
-      ]
-    },
-    {
       "name": "way1433152681_line_left",
       "material": "m_line_white",
       "pts": [
         [
-          11530.11,
-          -10199.29
+          11531.75,
+          -10197.13
         ],
         [
-          11588.27,
-          -10243.44
+          11589.91,
+          -10241.28
         ],
         [
-          11622.51,
-          -10269.51
+          11624.16,
+          -10267.34
+        ],
+        [
+          11664.09,
+          -10299.69
+        ],
+        [
+          11684.56,
+          -10316.87
+        ],
+        [
+          11693.56,
+          -10324.66
+        ],
+        [
+          11711.32,
+          -10340.76
+        ],
+        [
+          11722.48,
+          -10351.51
+        ],
+        [
+          11740.06,
+          -10369.19
+        ],
+        [
+          11766.0,
+          -10396.39
+        ],
+        [
+          11787.57,
+          -10418.89
+        ],
+        [
+          11809.13,
+          -10441.39
+        ],
+        [
+          11834.11,
+          -10467.41
+        ]
+      ]
+    },
+    {
+      "name": "way1433152681_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11535.33,
+          -10194.87
+        ],
+        [
+          11592.31,
+          -10238.13
+        ],
+        [
+          11626.56,
+          -10264.19
+        ],
+        [
+          11666.61,
+          -10296.64
+        ],
+        [
+          11687.13,
+          -10313.86
+        ],
+        [
+          11691.28,
+          -10317.45
         ]
       ]
     },
@@ -5201,37 +1561,85 @@
       "material": "m_line_white",
       "pts": [
         [
-          11698.15,
-          -10312.13
+          11696.4,
+          -10314.21
         ],
         [
-          11693.58,
-          -10308.26
+          11691.83,
+          -10310.34
         ],
         [
-          11675.54,
-          -10293.23
+          11673.82,
+          -10295.33
         ],
         [
-          11667.91,
-          -10287.09
+          11666.23,
+          -10289.22
         ],
         [
-          11635.48,
-          -10261.98
+          11633.82,
+          -10264.13
         ],
         [
-          11605.38,
-          -10238.7
+          11603.72,
+          -10240.85
         ],
         [
-          11538.96,
-          -10187.4
+          11537.29,
+          -10189.55
         ]
       ]
     },
     {
-      "name": "way1433152683_mark_1_p0",
+      "name": "way1433152682_line_right",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11693.84,
+          -10317.23
+        ],
+        [
+          11689.28,
+          -10313.37
+        ],
+        [
+          11671.31,
+          -10298.4
+        ],
+        [
+          11663.77,
+          -10292.33
+        ],
+        [
+          11631.39,
+          -10267.27
+        ],
+        [
+          11601.3,
+          -10243.98
+        ],
+        [
+          11536.45,
+          -10193.91
+        ]
+      ]
+    },
+    {
+      "name": "way1433152683_s0_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11538.09,
+          -10188.32
+        ],
+        [
+          11522.59,
+          -10177.19
+        ]
+      ]
+    },
+    {
+      "name": "way1433152683_s0_mark_1",
       "material": "m_line_white_discontinue",
       "pts": [
         [
@@ -5239,18 +1647,32 @@
           -10191.12
         ],
         [
-          11520.51,
-          -10179.95
+          11520.58,
+          -10179.99
         ]
       ]
     },
     {
-      "name": "way1433152683_mark_1_p1",
+      "name": "way1433152683_s1_line_left",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11514.06,
+          -10171.08
+        ],
+        [
+          11482.57,
+          -10148.49
+        ]
+      ]
+    },
+    {
+      "name": "way1433152683_s1_mark_1",
       "material": "m_line_white_discontinue",
       "pts": [
         [
-          11512.08,
-          -10173.9
+          11511.65,
+          -10173.59
         ],
         [
           11480.56,
@@ -5259,35 +1681,853 @@
       ]
     },
     {
-      "name": "way1433152683_line_left_p0",
-      "material": "m_line_white",
+      "name": "way113693997_s0_mark_1",
+      "material": "m_line_white_discontinue",
       "pts": [
         [
-          11538.82,
-          -10187.3
+          12251.42,
+          -10522.69
         ],
         [
-          11523.25,
-          -10176.13
+          12276.07,
+          -10500.54
         ]
       ]
     },
     {
-      "name": "way1433152683_line_left_p1",
+      "name": "way113693997_s1_mark_1_z0",
       "material": "m_line_white",
       "pts": [
         [
-          11514.82,
-          -10170.08
+          12283.5,
+          -10493.85
         ],
         [
-          11483.29,
-          -10147.47
+          12300.95,
+          -10478.13
+        ],
+        [
+          12301.74,
+          -10477.42
         ]
       ]
     },
     {
-      "name": "way206480270_mark_1",
+      "name": "way113693997_s1_mark_1_z1",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12301.74,
+          -10477.42
+        ],
+        [
+          12316.37,
+          -10464.23
+        ]
+      ]
+    },
+    {
+      "name": "way113693997_s1_mark_1_z2",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12316.37,
+          -10464.23
+        ],
+        [
+          12324.0,
+          -10457.34
+        ],
+        [
+          12334.1,
+          -10447.67
+        ],
+        [
+          12339.92,
+          -10441.42
+        ],
+        [
+          12343.55,
+          -10437.02
+        ],
+        [
+          12356.29,
+          -10420.84
+        ]
+      ]
+    },
+    {
+      "name": "way113693997_s1_mark_1_z3",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12356.29,
+          -10420.84
+        ],
+        [
+          12364.81,
+          -10410.01
+        ],
+        [
+          12368.47,
+          -10405.36
+        ]
+      ]
+    },
+    {
+      "name": "way113693997_s1_mark_1_z4",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12368.47,
+          -10405.36
+        ],
+        [
+          12383.33,
+          -10386.48
+        ]
+      ]
+    },
+    {
+      "name": "way113693997_s2_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12389.9,
+          -10378.3
+        ],
+        [
+          12404.61,
+          -10360.25
+        ]
+      ]
+    },
+    {
+      "name": "way113693997_s2_mark_1_z1",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12404.61,
+          -10360.25
+        ],
+        [
+          12409.4,
+          -10354.37
+        ],
+        [
+          12413.54,
+          -10349.29
+        ]
+      ]
+    },
+    {
+      "name": "way113693997_s2_mark_1_z2",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12413.54,
+          -10349.29
+        ],
+        [
+          12428.26,
+          -10331.25
+        ]
+      ]
+    },
+    {
+      "name": "way113693997_s3_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12434.58,
+          -10323.5
+        ],
+        [
+          12448.34,
+          -10306.64
+        ],
+        [
+          12449.93,
+          -10304.63
+        ]
+      ]
+    },
+    {
+      "name": "way113693997_s3_mark_1_z1",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12449.93,
+          -10304.63
+        ],
+        [
+          12469.47,
+          -10280.08
+        ],
+        [
+          12511.73,
+          -10226.96
+        ],
+        [
+          12538.17,
+          -10193.73
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s0_mark_1_z0",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12251.42,
+          -10522.69
+        ],
+        [
+          12217.07,
+          -10551.08
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s0_mark_1_z1",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12217.07,
+          -10551.08
+        ],
+        [
+          12212.94,
+          -10554.5
+        ],
+        [
+          12209.22,
+          -10557.25
+        ],
+        [
+          12205.62,
+          -10559.66
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s1_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12196.1,
+          -10565.04
+        ],
+        [
+          12192.29,
+          -10566.75
+        ],
+        [
+          12186.23,
+          -10568.93
+        ],
+        [
+          12179.97,
+          -10570.38
+        ],
+        [
+          12174.73,
+          -10571.1
+        ],
+        [
+          12171.75,
+          -10571.13
+        ],
+        [
+          12168.8,
+          -10570.65
+        ],
+        [
+          12165.22,
+          -10569.52
+        ],
+        [
+          12161.65,
+          -10568.03
+        ],
+        [
+          12149.22,
+          -10561.04
+        ],
+        [
+          12141.37,
+          -10556.27
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s1_mark_1_z1",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12141.37,
+          -10556.27
+        ],
+        [
+          12131.31,
+          -10550.16
+        ],
+        [
+          12114.15,
+          -10539.73
+        ],
+        [
+          12098.96,
+          -10530.05
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s1_mark_1_z2",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          12098.96,
+          -10530.05
+        ],
+        [
+          12082.33,
+          -10519.45
+        ],
+        [
+          12052.77,
+          -10500.58
+        ],
+        [
+          12023.2,
+          -10481.7
+        ],
+        [
+          11991.5,
+          -10461.49
+        ],
+        [
+          11963.5,
+          -10444.96
+        ],
+        [
+          11936.95,
+          -10429.29
+        ],
+        [
+          11910.4,
+          -10413.62
+        ],
+        [
+          11883.18,
+          -10397.56
+        ],
+        [
+          11848.72,
+          -10376.02
+        ],
+        [
+          11816.27,
+          -10355.71
+        ],
+        [
+          11783.82,
+          -10335.4
+        ],
+        [
+          11751.36,
+          -10315.09
+        ],
+        [
+          11718.91,
+          -10294.77
+        ],
+        [
+          11700.48,
+          -10283.23
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s1_mark_1_z3",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          11700.48,
+          -10283.23
+        ],
+        [
+          11685.09,
+          -10273.59
+        ],
+        [
+          11658.56,
+          -10256.22
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s1_mark_1_z4",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11658.56,
+          -10256.22
+        ],
+        [
+          11633.65,
+          -10239.92
+        ],
+        [
+          11629.38,
+          -10236.95
+        ],
+        [
+          11609.31,
+          -10222.25
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s1_mark_1_z5",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          11609.31,
+          -10222.25
+        ],
+        [
+          11594.49,
+          -10210.61
+        ],
+        [
+          11588.68,
+          -10205.51
+        ],
+        [
+          11581.69,
+          -10198.15
+        ],
+        [
+          11576.54,
+          -10191.83
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_0_s1_mark_1_z6",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11576.54,
+          -10191.83
+        ],
+        [
+          11574.96,
+          -10189.88
+        ],
+        [
+          11570.32,
+          -10183.42
+        ],
+        [
+          11563.91,
+          -10173.32
+        ],
+        [
+          11560.12,
+          -10168.2
+        ],
+        [
+          11558.3,
+          -10166.18
+        ],
+        [
+          11556.33,
+          -10164.3
+        ],
+        [
+          11554.21,
+          -10162.59
+        ],
+        [
+          11550.72,
+          -10160.11
+        ],
+        [
+          11548.97,
+          -10159.18
+        ],
+        [
+          11545.51,
+          -10157.97
+        ]
+      ]
+    },
+    {
+      "name": "way185398885_1_s0_mark_1_z6",
+      "material": "m_line_white",
+      "pts": [
+        [
+          11535.45,
+          -10158.78
+        ],
+        [
+          11533.77,
+          -10159.3
+        ],
+        [
+          11531.3,
+          -10160.4
+        ],
+        [
+          11529.04,
+          -10161.84
+        ],
+        [
+          11527.05,
+          -10163.65
+        ],
+        [
+          11520.41,
+          -10171.61
+        ]
+      ]
+    },
+    {
+      "name": "way1410585706_s0_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12150.74,
+          -10400.44
+        ],
+        [
+          12149.78,
+          -10414.55
+        ]
+      ]
+    },
+    {
+      "name": "way1410585706_s0_mark_1_z1",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12149.78,
+          -10414.55
+        ],
+        [
+          12148.94,
+          -10426.92
+        ],
+        [
+          12148.83,
+          -10436.58
+        ],
+        [
+          12149.82,
+          -10453.88
+        ],
+        [
+          12150.29,
+          -10458.75
+        ],
+        [
+          12151.06,
+          -10463.48
+        ]
+      ]
+    },
+    {
+      "name": "way1410585706_s0_mark_1_z2",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          12151.06,
+          -10463.48
+        ],
+        [
+          12151.54,
+          -10466.48
+        ],
+        [
+          12153.7,
+          -10475.02
+        ],
+        [
+          12155.56,
+          -10480.59
+        ],
+        [
+          12157.76,
+          -10486.03
+        ],
+        [
+          12162.26,
+          -10495.8
+        ]
+      ]
+    },
+    {
+      "name": "way1410585706_s0_mark_1_z3",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12162.26,
+          -10495.8
+        ],
+        [
+          12163.27,
+          -10497.99
+        ],
+        [
+          12166.27,
+          -10503.9
+        ],
+        [
+          12170.08,
+          -10510.44
+        ],
+        [
+          12187.48,
+          -10537.85
+        ]
+      ]
+    },
+    {
+      "name": "way1410585706_s0_mark_1_z4",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12187.48,
+          -10537.85
+        ],
+        [
+          12194.26,
+          -10550.25
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s1_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12371.42,
+          -10378.29
+        ],
+        [
+          12369.02,
+          -10378.24
+        ],
+        [
+          12366.11,
+          -10378.59
+        ],
+        [
+          12347.01,
+          -10382.22
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s1_mark_1_z1",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12347.01,
+          -10382.22
+        ],
+        [
+          12335.1,
+          -10384.48
+        ],
+        [
+          12328.32,
+          -10385.39
+        ],
+        [
+          12297.7,
+          -10387.08
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s1_mark_1_z2",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          12297.7,
+          -10387.08
+        ],
+        [
+          12288.14,
+          -10387.6
+        ],
+        [
+          12282.83,
+          -10387.89
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s1_mark_1_z3",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12282.83,
+          -10387.89
+        ],
+        [
+          12250.9,
+          -10389.6
+        ],
+        [
+          12233.27,
+          -10390.55
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s1_mark_1_z4",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12233.27,
+          -10390.55
+        ],
+        [
+          12218.65,
+          -10391.33
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s2_mark_1_z0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12208.66,
+          -10391.87
+        ],
+        [
+          12194.41,
+          -10392.64
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s2_mark_1_z1",
+      "material": "m_line_white_approach",
+      "pts": [
+        [
+          12194.41,
+          -10392.64
+        ],
+        [
+          12182.38,
+          -10393.28
+        ],
+        [
+          12170.36,
+          -10393.93
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s2_mark_1_z2",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12170.36,
+          -10393.93
+        ],
+        [
+          12156.1,
+          -10394.7
+        ]
+      ]
+    },
+    {
+      "name": "way277111727_s3_mark_1",
+      "material": "m_line_white_discontinue",
+      "pts": [
+        [
+          12145.62,
+          -10395.26
+        ],
+        [
+          12129.15,
+          -10396.14
+        ],
+        [
+          12125.44,
+          -10396.57
+        ],
+        [
+          12122.29,
+          -10397.34
+        ]
+      ]
+    },
+    {
+      "name": "way206480270_line_left_0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12285.26,
+          -10808.15
+        ],
+        [
+          12248.89,
+          -10784.81
+        ]
+      ]
+    },
+    {
+      "name": "way206480270_line_left_1",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12248.89,
+          -10784.81
+        ],
+        [
+          12212.52,
+          -10761.48
+        ]
+      ]
+    },
+    {
+      "name": "way206480270_line_right_0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12281.69,
+          -10813.7
+        ],
+        [
+          12245.33,
+          -10790.37
+        ]
+      ]
+    },
+    {
+      "name": "way206480270_line_right_1",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12245.33,
+          -10790.37
+        ],
+        [
+          12208.96,
+          -10767.03
+        ]
+      ]
+    },
+    {
+      "name": "way206480270_mark_1_0",
       "material": "m_line_white_discontinue",
       "pts": [
         [
@@ -5295,176 +2535,18 @@
           -10810.93
         ],
         [
-          12281.82,
-          -10809.86
-        ],
-        [
-          12280.17,
-          -10808.8
-        ],
-        [
-          12278.51,
-          -10807.74
-        ],
-        [
-          12276.86,
-          -10806.68
-        ],
-        [
-          12275.21,
-          -10805.62
-        ],
-        [
-          12273.56,
-          -10804.56
-        ],
-        [
-          12271.9,
-          -10803.5
-        ],
-        [
-          12270.25,
-          -10802.44
-        ],
-        [
-          12268.6,
-          -10801.38
-        ],
-        [
-          12266.94,
-          -10800.32
-        ],
-        [
-          12265.29,
-          -10799.26
-        ],
-        [
-          12263.64,
-          -10798.2
-        ],
-        [
-          12261.98,
-          -10797.14
-        ],
-        [
-          12260.33,
-          -10796.08
-        ],
-        [
-          12258.68,
-          -10795.02
-        ],
-        [
-          12257.03,
-          -10793.95
-        ],
-        [
-          12255.37,
-          -10792.89
-        ],
-        [
-          12253.72,
-          -10791.83
-        ],
-        [
-          12252.07,
-          -10790.77
-        ],
-        [
-          12250.41,
-          -10789.71
-        ],
-        [
-          12248.76,
-          -10788.65
-        ],
+          12247.11,
+          -10787.59
+        ]
+      ]
+    },
+    {
+      "name": "way206480270_mark_1_1",
+      "material": "m_line_white_discontinue",
+      "pts": [
         [
           12247.11,
           -10787.59
-        ],
-        [
-          12245.45,
-          -10786.53
-        ],
-        [
-          12243.8,
-          -10785.47
-        ],
-        [
-          12242.15,
-          -10784.41
-        ],
-        [
-          12240.5,
-          -10783.35
-        ],
-        [
-          12238.84,
-          -10782.29
-        ],
-        [
-          12237.19,
-          -10781.23
-        ],
-        [
-          12235.54,
-          -10780.17
-        ],
-        [
-          12233.88,
-          -10779.11
-        ],
-        [
-          12232.23,
-          -10778.04
-        ],
-        [
-          12230.58,
-          -10776.98
-        ],
-        [
-          12228.92,
-          -10775.92
-        ],
-        [
-          12227.27,
-          -10774.86
-        ],
-        [
-          12225.62,
-          -10773.8
-        ],
-        [
-          12223.97,
-          -10772.74
-        ],
-        [
-          12222.31,
-          -10771.68
-        ],
-        [
-          12220.66,
-          -10770.62
-        ],
-        [
-          12219.01,
-          -10769.56
-        ],
-        [
-          12217.35,
-          -10768.5
-        ],
-        [
-          12215.7,
-          -10767.44
-        ],
-        [
-          12214.05,
-          -10766.38
-        ],
-        [
-          12212.39,
-          -10765.32
         ],
         [
           12210.74,
@@ -5473,379 +2555,63 @@
       ]
     },
     {
-      "name": "way206480270_line_left",
+      "name": "way206480278_line_left_0",
       "material": "m_line_white",
       "pts": [
         [
-          12285.93,
-          -10807.1
+          12200.6,
+          -10779.82
         ],
         [
-          12284.28,
-          -10806.04
-        ],
-        [
-          12282.62,
-          -10804.97
-        ],
-        [
-          12280.97,
-          -10803.91
-        ],
-        [
-          12279.32,
-          -10802.85
-        ],
-        [
-          12277.67,
-          -10801.79
-        ],
-        [
-          12276.01,
-          -10800.73
-        ],
-        [
-          12274.36,
-          -10799.67
-        ],
-        [
-          12272.71,
-          -10798.61
-        ],
-        [
-          12271.05,
-          -10797.55
-        ],
-        [
-          12269.4,
-          -10796.49
-        ],
-        [
-          12267.75,
-          -10795.43
-        ],
-        [
-          12266.09,
-          -10794.37
-        ],
-        [
-          12264.44,
-          -10793.31
-        ],
-        [
-          12262.79,
-          -10792.25
-        ],
-        [
-          12261.14,
-          -10791.19
-        ],
-        [
-          12259.48,
-          -10790.13
-        ],
-        [
-          12257.83,
-          -10789.06
-        ],
-        [
-          12256.18,
-          -10788.0
-        ],
-        [
-          12254.52,
-          -10786.94
-        ],
-        [
-          12252.87,
-          -10785.88
-        ],
-        [
-          12251.22,
-          -10784.82
-        ],
-        [
-          12249.56,
-          -10783.76
-        ],
-        [
-          12247.91,
-          -10782.7
-        ],
-        [
-          12246.26,
-          -10781.64
-        ],
-        [
-          12244.61,
-          -10780.58
-        ],
-        [
-          12242.95,
-          -10779.52
-        ],
-        [
-          12241.3,
-          -10778.46
-        ],
-        [
-          12239.65,
-          -10777.4
-        ],
-        [
-          12237.99,
-          -10776.34
-        ],
-        [
-          12236.34,
-          -10775.28
-        ],
-        [
-          12234.69,
-          -10774.22
-        ],
-        [
-          12233.03,
-          -10773.15
-        ],
-        [
-          12231.38,
-          -10772.09
-        ],
-        [
-          12229.73,
-          -10771.03
-        ],
-        [
-          12228.08,
-          -10769.97
-        ],
-        [
-          12226.42,
-          -10768.91
-        ],
-        [
-          12224.77,
-          -10767.85
-        ],
-        [
-          12223.12,
-          -10766.79
-        ],
-        [
-          12221.46,
-          -10765.73
-        ],
-        [
-          12219.81,
-          -10764.67
-        ],
-        [
-          12218.16,
-          -10763.61
-        ],
-        [
-          12216.5,
-          -10762.55
-        ],
-        [
-          12214.85,
-          -10761.49
-        ],
-        [
-          12213.2,
-          -10760.43
+          12236.83,
+          -10803.35
         ]
       ]
     },
     {
-      "name": "way206480270_line_right",
+      "name": "way206480278_line_left_1",
       "material": "m_line_white",
       "pts": [
         [
-          12281.02,
-          -10814.75
+          12236.83,
+          -10803.35
         ],
         [
-          12279.36,
-          -10813.69
-        ],
-        [
-          12277.71,
-          -10812.63
-        ],
-        [
-          12276.06,
-          -10811.57
-        ],
-        [
-          12274.4,
-          -10810.51
-        ],
-        [
-          12272.75,
-          -10809.45
-        ],
-        [
-          12271.1,
-          -10808.39
-        ],
-        [
-          12269.45,
-          -10807.33
-        ],
-        [
-          12267.79,
-          -10806.27
-        ],
-        [
-          12266.14,
-          -10805.21
-        ],
-        [
-          12264.49,
-          -10804.15
-        ],
-        [
-          12262.83,
-          -10803.09
-        ],
-        [
-          12261.18,
-          -10802.03
-        ],
-        [
-          12259.53,
-          -10800.97
-        ],
-        [
-          12257.87,
-          -10799.91
-        ],
-        [
-          12256.22,
-          -10798.84
-        ],
-        [
-          12254.57,
-          -10797.78
-        ],
-        [
-          12252.92,
-          -10796.72
-        ],
-        [
-          12251.26,
-          -10795.66
-        ],
-        [
-          12249.61,
-          -10794.6
-        ],
-        [
-          12247.96,
-          -10793.54
-        ],
-        [
-          12246.3,
-          -10792.48
-        ],
-        [
-          12244.65,
-          -10791.42
-        ],
-        [
-          12243.0,
-          -10790.36
-        ],
-        [
-          12241.34,
-          -10789.3
-        ],
-        [
-          12239.69,
-          -10788.24
-        ],
-        [
-          12238.04,
-          -10787.18
-        ],
-        [
-          12236.39,
-          -10786.12
-        ],
-        [
-          12234.73,
-          -10785.06
-        ],
-        [
-          12233.08,
-          -10784.0
-        ],
-        [
-          12231.43,
-          -10782.93
-        ],
-        [
-          12229.77,
-          -10781.87
-        ],
-        [
-          12228.12,
-          -10780.81
-        ],
-        [
-          12226.47,
-          -10779.75
-        ],
-        [
-          12224.81,
-          -10778.69
-        ],
-        [
-          12223.16,
-          -10777.63
-        ],
-        [
-          12221.51,
-          -10776.57
-        ],
-        [
-          12219.85,
-          -10775.51
-        ],
-        [
-          12218.2,
-          -10774.45
-        ],
-        [
-          12216.55,
-          -10773.39
-        ],
-        [
-          12214.9,
-          -10772.33
-        ],
-        [
-          12213.24,
-          -10771.27
-        ],
-        [
-          12211.59,
-          -10770.21
-        ],
-        [
-          12209.94,
-          -10769.15
-        ],
-        [
-          12208.28,
-          -10768.09
+          12273.07,
+          -10826.88
         ]
       ]
     },
     {
-      "name": "way206480278_mark_1",
+      "name": "way206480278_line_right_0",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12204.19,
+          -10774.29
+        ],
+        [
+          12240.43,
+          -10797.82
+        ]
+      ]
+    },
+    {
+      "name": "way206480278_line_right_1",
+      "material": "m_line_white",
+      "pts": [
+        [
+          12240.43,
+          -10797.82
+        ],
+        [
+          12276.67,
+          -10821.34
+        ]
+      ]
+    },
+    {
+      "name": "way206480278_mark_1_0",
       "material": "m_line_white_discontinue",
       "pts": [
         [
@@ -5853,552 +2619,22 @@
           -10777.05
         ],
         [
-          12204.04,
-          -10778.12
-        ],
-        [
-          12205.69,
-          -10779.19
-        ],
-        [
-          12207.33,
-          -10780.26
-        ],
-        [
-          12208.98,
-          -10781.33
-        ],
-        [
-          12210.63,
-          -10782.4
-        ],
-        [
-          12212.28,
-          -10783.47
-        ],
-        [
-          12213.92,
-          -10784.54
-        ],
-        [
-          12215.57,
-          -10785.61
-        ],
-        [
-          12217.22,
-          -10786.68
-        ],
-        [
-          12218.86,
-          -10787.75
-        ],
-        [
-          12220.51,
-          -10788.82
-        ],
-        [
-          12222.16,
-          -10789.89
-        ],
-        [
-          12223.81,
-          -10790.96
-        ],
-        [
-          12225.45,
-          -10792.03
-        ],
-        [
-          12227.1,
-          -10793.1
-        ],
-        [
-          12228.75,
-          -10794.17
-        ],
-        [
-          12230.4,
-          -10795.24
-        ],
-        [
-          12232.04,
-          -10796.3
-        ],
-        [
-          12233.69,
-          -10797.37
-        ],
-        [
-          12235.34,
-          -10798.44
-        ],
-        [
-          12236.98,
-          -10799.51
-        ],
+          12238.63,
+          -10800.58
+        ]
+      ]
+    },
+    {
+      "name": "way206480278_mark_1_1",
+      "material": "m_line_white_discontinue",
+      "pts": [
         [
           12238.63,
           -10800.58
         ],
         [
-          12240.28,
-          -10801.65
-        ],
-        [
-          12241.93,
-          -10802.72
-        ],
-        [
-          12243.57,
-          -10803.79
-        ],
-        [
-          12245.22,
-          -10804.86
-        ],
-        [
-          12246.87,
-          -10805.93
-        ],
-        [
-          12248.52,
-          -10807.0
-        ],
-        [
-          12250.16,
-          -10808.07
-        ],
-        [
-          12251.81,
-          -10809.14
-        ],
-        [
-          12253.46,
-          -10810.21
-        ],
-        [
-          12255.1,
-          -10811.28
-        ],
-        [
-          12256.75,
-          -10812.35
-        ],
-        [
-          12258.4,
-          -10813.42
-        ],
-        [
-          12260.05,
-          -10814.49
-        ],
-        [
-          12261.69,
-          -10815.56
-        ],
-        [
-          12263.34,
-          -10816.63
-        ],
-        [
-          12264.99,
-          -10817.7
-        ],
-        [
-          12266.63,
-          -10818.76
-        ],
-        [
-          12268.28,
-          -10819.83
-        ],
-        [
-          12269.93,
-          -10820.9
-        ],
-        [
-          12271.58,
-          -10821.97
-        ],
-        [
-          12273.22,
-          -10823.04
-        ],
-        [
           12274.87,
           -10824.11
-        ]
-      ]
-    },
-    {
-      "name": "way206480278_line_left",
-      "material": "m_line_white",
-      "pts": [
-        [
-          12199.91,
-          -10780.87
-        ],
-        [
-          12201.56,
-          -10781.94
-        ],
-        [
-          12203.21,
-          -10783.01
-        ],
-        [
-          12204.86,
-          -10784.08
-        ],
-        [
-          12206.5,
-          -10785.15
-        ],
-        [
-          12208.15,
-          -10786.22
-        ],
-        [
-          12209.8,
-          -10787.29
-        ],
-        [
-          12211.45,
-          -10788.36
-        ],
-        [
-          12213.09,
-          -10789.43
-        ],
-        [
-          12214.74,
-          -10790.5
-        ],
-        [
-          12216.39,
-          -10791.56
-        ],
-        [
-          12218.03,
-          -10792.63
-        ],
-        [
-          12219.68,
-          -10793.7
-        ],
-        [
-          12221.33,
-          -10794.77
-        ],
-        [
-          12222.98,
-          -10795.84
-        ],
-        [
-          12224.62,
-          -10796.91
-        ],
-        [
-          12226.27,
-          -10797.98
-        ],
-        [
-          12227.92,
-          -10799.05
-        ],
-        [
-          12229.57,
-          -10800.12
-        ],
-        [
-          12231.21,
-          -10801.19
-        ],
-        [
-          12232.86,
-          -10802.26
-        ],
-        [
-          12234.51,
-          -10803.33
-        ],
-        [
-          12236.15,
-          -10804.4
-        ],
-        [
-          12237.8,
-          -10805.47
-        ],
-        [
-          12239.45,
-          -10806.54
-        ],
-        [
-          12241.1,
-          -10807.61
-        ],
-        [
-          12242.74,
-          -10808.68
-        ],
-        [
-          12244.39,
-          -10809.75
-        ],
-        [
-          12246.04,
-          -10810.82
-        ],
-        [
-          12247.68,
-          -10811.89
-        ],
-        [
-          12249.33,
-          -10812.96
-        ],
-        [
-          12250.98,
-          -10814.02
-        ],
-        [
-          12252.63,
-          -10815.09
-        ],
-        [
-          12254.27,
-          -10816.16
-        ],
-        [
-          12255.92,
-          -10817.23
-        ],
-        [
-          12257.57,
-          -10818.3
-        ],
-        [
-          12259.22,
-          -10819.37
-        ],
-        [
-          12260.86,
-          -10820.44
-        ],
-        [
-          12262.51,
-          -10821.51
-        ],
-        [
-          12264.16,
-          -10822.58
-        ],
-        [
-          12265.8,
-          -10823.65
-        ],
-        [
-          12267.45,
-          -10824.72
-        ],
-        [
-          12269.1,
-          -10825.79
-        ],
-        [
-          12270.75,
-          -10826.86
-        ],
-        [
-          12272.39,
-          -10827.93
-        ]
-      ]
-    },
-    {
-      "name": "way206480278_line_right",
-      "material": "m_line_white",
-      "pts": [
-        [
-          12204.87,
-          -10773.24
-        ],
-        [
-          12206.52,
-          -10774.31
-        ],
-        [
-          12208.16,
-          -10775.38
-        ],
-        [
-          12209.81,
-          -10776.45
-        ],
-        [
-          12211.46,
-          -10777.52
-        ],
-        [
-          12213.11,
-          -10778.58
-        ],
-        [
-          12214.75,
-          -10779.65
-        ],
-        [
-          12216.4,
-          -10780.72
-        ],
-        [
-          12218.05,
-          -10781.79
-        ],
-        [
-          12219.7,
-          -10782.86
-        ],
-        [
-          12221.34,
-          -10783.93
-        ],
-        [
-          12222.99,
-          -10785.0
-        ],
-        [
-          12224.64,
-          -10786.07
-        ],
-        [
-          12226.28,
-          -10787.14
-        ],
-        [
-          12227.93,
-          -10788.21
-        ],
-        [
-          12229.58,
-          -10789.28
-        ],
-        [
-          12231.23,
-          -10790.35
-        ],
-        [
-          12232.87,
-          -10791.42
-        ],
-        [
-          12234.52,
-          -10792.49
-        ],
-        [
-          12236.17,
-          -10793.56
-        ],
-        [
-          12237.82,
-          -10794.63
-        ],
-        [
-          12239.46,
-          -10795.7
-        ],
-        [
-          12241.11,
-          -10796.77
-        ],
-        [
-          12242.76,
-          -10797.84
-        ],
-        [
-          12244.4,
-          -10798.91
-        ],
-        [
-          12246.05,
-          -10799.98
-        ],
-        [
-          12247.7,
-          -10801.04
-        ],
-        [
-          12249.35,
-          -10802.11
-        ],
-        [
-          12250.99,
-          -10803.18
-        ],
-        [
-          12252.64,
-          -10804.25
-        ],
-        [
-          12254.29,
-          -10805.32
-        ],
-        [
-          12255.93,
-          -10806.39
-        ],
-        [
-          12257.58,
-          -10807.46
-        ],
-        [
-          12259.23,
-          -10808.53
-        ],
-        [
-          12260.88,
-          -10809.6
-        ],
-        [
-          12262.52,
-          -10810.67
-        ],
-        [
-          12264.17,
-          -10811.74
-        ],
-        [
-          12265.82,
-          -10812.81
-        ],
-        [
-          12267.47,
-          -10813.88
-        ],
-        [
-          12269.11,
-          -10814.95
-        ],
-        [
-          12270.76,
-          -10816.02
-        ],
-        [
-          12272.41,
-          -10817.09
-        ],
-        [
-          12274.05,
-          -10818.16
-        ],
-        [
-          12275.7,
-          -10819.23
-        ],
-        [
-          12277.35,
-          -10820.3
         ]
       ]
     }

@@ -1,0 +1,258 @@
+{
+  "timestamp_utc": "2026-12-12T23:39:56.090392+00:00",
+  "height_m": 1.5,
+  "fov": 62.0,
+  "time_of_day": 0.24,
+  "levels": {
+    "east_coast_usa": {
+      "wall_load_to_ready_s": 37.02,
+      "time_of_day_result": {
+        "ok": true,
+        "requested": 0.24,
+        "actual": 0.23999999463558
+      },
+      "screenshot_dir": "docs\\benchmarks\\screenshots\\stock_reference\\stock_reference\\east_coast_usa",
+      "shots": [
+        {
+          "pose_id": "urban_street",
+          "kind": "stock_driver_eye",
+          "coords": [
+            909.23,
+            -208.22,
+            41.55
+          ],
+          "cam_pos": [
+            909.23,
+            -208.22,
+            41.55
+          ],
+          "target_pos": [
+            912.68,
+            -248.07,
+            41.37
+          ],
+          "heading_deg": 274.94,
+          "fov": 62.0,
+          "height_m": 1.5,
+          "time_of_day": 0.24,
+          "level_id": "east_coast_usa",
+          "commit": "17c5ace",
+          "seed": "stock",
+          "screenshot": "east_coast_usa_urban_street.png",
+          "timestamp_utc": "2026-12-12T23:40:41.917277+00:00"
+        },
+        {
+          "pose_id": "urban_junction",
+          "kind": "stock_driver_eye",
+          "coords": [
+            -641.6,
+            409.44,
+            23.74
+          ],
+          "cam_pos": [
+            -641.6,
+            409.44,
+            23.74
+          ],
+          "target_pos": [
+            -665.96,
+            377.71,
+            24.85
+          ],
+          "heading_deg": 232.49,
+          "fov": 62.0,
+          "height_m": 1.5,
+          "time_of_day": 0.24,
+          "level_id": "east_coast_usa",
+          "commit": "17c5ace",
+          "seed": "stock",
+          "screenshot": "east_coast_usa_urban_junction.png",
+          "timestamp_utc": "2026-12-12T23:40:44.165263+00:00"
+        },
+        {
+          "pose_id": "residential_yard",
+          "kind": "stock_driver_eye",
+          "coords": [
+            796.57,
+            -308.46,
+            54.68
+          ],
+          "cam_pos": [
+            796.57,
+            -308.46,
+            54.68
+          ],
+          "target_pos": [
+            800.93,
+            -268.7,
+            54.7
+          ],
+          "heading_deg": 83.74,
+          "fov": 62.0,
+          "height_m": 1.5,
+          "time_of_day": 0.24,
+          "level_id": "east_coast_usa",
+          "commit": "17c5ace",
+          "seed": "stock",
+          "screenshot": "east_coast_usa_residential_yard.png",
+          "timestamp_utc": "2026-12-12T23:40:46.444193+00:00"
+        }
+      ],
+      "perf_summary": {
+        "sample_count": 3,
+        "fps_avg": 113.53,
+        "fps_1pct_low": 98.74,
+        "fps_min_sampled": 79.51,
+        "frametime_avg_ms": 8.81,
+        "frametime_1pct_ms": 10.13,
+        "cpu_ms_avg": 5.46,
+        "gpu_ms_avg": 8.37,
+        "perf_render_ms_avg": 1.71,
+        "perf_shadows_ms_avg": 0.53,
+        "perf_reflections_ms_avg": 0.28,
+        "perf_post_render_ms_avg": 0.0,
+        "perf_lua_ms_avg": 2.07,
+        "perf_physics_nodes_ms_avg": 0.07,
+        "terrain_draw_calls_avg": 226.7,
+        "terrain_draw_calls_max": 237,
+        "forest_items_rendered_avg": 0.0,
+        "forest_items_rendered_max": 0,
+        "draw_calls_avg": null,
+        "draw_calls_max": null,
+        "polys_avg": null,
+        "polys_max": null,
+        "vram_peak_mib": 5192.0,
+        "vram_avg_mib": 5096.0,
+        "proc_ram_peak_mib": null,
+        "proc_private_peak_mib": null,
+        "proc_total_ram_peak_mib": null,
+        "pass_60fps_target": true
+      }
+    },
+    "west_coast_usa": {
+      "wall_load_to_ready_s": 48.45,
+      "time_of_day_result": {
+        "ok": true,
+        "requested": 0.24,
+        "actual": 0.23999999463558
+      },
+      "screenshot_dir": "docs\\benchmarks\\screenshots\\stock_reference\\stock_reference\\west_coast_usa",
+      "shots": [
+        {
+          "pose_id": "urban_street",
+          "kind": "stock_driver_eye",
+          "coords": [
+            -674.06,
+            147.62,
+            118.27
+          ],
+          "cam_pos": [
+            -674.06,
+            147.62,
+            118.27
+          ],
+          "target_pos": [
+            -702.32,
+            119.31,
+            119.87
+          ],
+          "heading_deg": 225.05,
+          "fov": 62.0,
+          "height_m": 1.5,
+          "time_of_day": 0.24,
+          "level_id": "west_coast_usa",
+          "commit": "17c5ace",
+          "seed": "stock",
+          "screenshot": "west_coast_usa_urban_street.png",
+          "timestamp_utc": "2026-12-12T23:41:46.752678+00:00"
+        },
+        {
+          "pose_id": "urban_junction",
+          "kind": "stock_driver_eye",
+          "coords": [
+            -429.75,
+            704.13,
+            76.33
+          ],
+          "cam_pos": [
+            -429.75,
+            704.13,
+            76.33
+          ],
+          "target_pos": [
+            -461.39,
+            679.66,
+            77.91
+          ],
+          "heading_deg": 217.73,
+          "fov": 62.0,
+          "height_m": 1.5,
+          "time_of_day": 0.24,
+          "level_id": "west_coast_usa",
+          "commit": "17c5ace",
+          "seed": "stock",
+          "screenshot": "west_coast_usa_urban_junction.png",
+          "timestamp_utc": "2026-12-12T23:41:49.027521+00:00"
+        },
+        {
+          "pose_id": "residential_yard",
+          "kind": "stock_driver_eye",
+          "coords": [
+            -680.83,
+            16.39,
+            104.18
+          ],
+          "cam_pos": [
+            -680.83,
+            16.39,
+            104.18
+          ],
+          "target_pos": [
+            -708.56,
+            45.21,
+            113.91
+          ],
+          "heading_deg": 133.89,
+          "fov": 62.0,
+          "height_m": 1.5,
+          "time_of_day": 0.24,
+          "level_id": "west_coast_usa",
+          "commit": "17c5ace",
+          "seed": "stock",
+          "screenshot": "west_coast_usa_residential_yard.png",
+          "timestamp_utc": "2026-12-12T23:41:51.284390+00:00"
+        }
+      ],
+      "perf_summary": {
+        "sample_count": 3,
+        "fps_avg": 136.86,
+        "fps_1pct_low": 121.71,
+        "fps_min_sampled": 135.71,
+        "frametime_avg_ms": 7.31,
+        "frametime_1pct_ms": 8.22,
+        "cpu_ms_avg": 6.23,
+        "gpu_ms_avg": 5.85,
+        "perf_render_ms_avg": 1.82,
+        "perf_shadows_ms_avg": 0.74,
+        "perf_reflections_ms_avg": 1.03,
+        "perf_post_render_ms_avg": 0.0,
+        "perf_lua_ms_avg": 2.6,
+        "perf_physics_nodes_ms_avg": 0.08,
+        "terrain_draw_calls_avg": 235.7,
+        "terrain_draw_calls_max": 245,
+        "forest_items_rendered_avg": 0.0,
+        "forest_items_rendered_max": 0,
+        "draw_calls_avg": null,
+        "draw_calls_max": null,
+        "polys_avg": null,
+        "polys_max": null,
+        "vram_peak_mib": 5787.0,
+        "vram_avg_mib": 5757.3,
+        "proc_ram_peak_mib": null,
+        "proc_private_peak_mib": null,
+        "proc_total_ram_peak_mib": null,
+        "pass_60fps_target": true
+      }
+    }
+  }
+}

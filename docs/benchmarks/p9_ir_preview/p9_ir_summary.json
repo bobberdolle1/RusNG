@@ -1,83 +1,83 @@
 {
-  "timestamp_utc": "2026-12-07T04:36:34.600400+00:00",
-  "used_road_network_ir": true,
-  "used_osm_pbf": true,
+  "timestamp_utc": "2026-12-12T21:10:51.702982+00:00",
+  "used_road_network_ir": false,
+  "used_osm_pbf": false,
   "used_built_level": true,
   "polygons": {
     "p9_golden_sector": {
       "counts": {
-        "segments": 120,
-        "junctions": 56,
-        "crosswalks": 2,
+        "segments": 0,
+        "junctions": 0,
+        "crosswalks": 0,
         "bus_stops": 0,
         "signs_and_signals": 0,
-        "built_road_props": 55,
-        "built_decal_markings": 23
+        "built_road_props": 19,
+        "built_decal_markings": 266
       },
       "json": "p9_golden_sector_ir.json",
       "svg": "p9_golden_sector_ir.svg"
     },
     "p9_r152_highway": {
       "counts": {
-        "segments": 48,
-        "junctions": 24,
-        "crosswalks": 4,
+        "segments": 0,
+        "junctions": 0,
+        "crosswalks": 0,
         "bus_stops": 0,
-        "signs_and_signals": 1,
-        "built_road_props": 31,
-        "built_decal_markings": 38
+        "signs_and_signals": 0,
+        "built_road_props": 20,
+        "built_decal_markings": 99
       },
       "json": "p9_r152_highway_ir.json",
       "svg": "p9_r152_highway_ir.svg"
     },
     "p9_ivanovo_junction": {
       "counts": {
-        "segments": 151,
-        "junctions": 67,
-        "crosswalks": 40,
-        "bus_stops": 8,
-        "signs_and_signals": 6,
-        "built_road_props": 33,
-        "built_decal_markings": 95
+        "segments": 0,
+        "junctions": 0,
+        "crosswalks": 0,
+        "bus_stops": 0,
+        "signs_and_signals": 0,
+        "built_road_props": 26,
+        "built_decal_markings": 143
       },
       "json": "p9_ivanovo_junction_ir.json",
       "svg": "p9_ivanovo_junction_ir.svg"
     },
     "p9_kokhma_transition": {
       "counts": {
-        "segments": 46,
-        "junctions": 21,
-        "crosswalks": 4,
-        "bus_stops": 6,
-        "signs_and_signals": 3,
-        "built_road_props": 24,
-        "built_decal_markings": 18
+        "segments": 0,
+        "junctions": 0,
+        "crosswalks": 0,
+        "bus_stops": 0,
+        "signs_and_signals": 0,
+        "built_road_props": 16,
+        "built_decal_markings": 52
       },
       "json": "p9_kokhma_transition_ir.json",
       "svg": "p9_kokhma_transition_ir.svg"
     },
     "p9_shuya_historic": {
       "counts": {
-        "segments": 100,
-        "junctions": 50,
-        "crosswalks": 73,
-        "bus_stops": 17,
-        "signs_and_signals": 2,
-        "built_road_props": 61,
-        "built_decal_markings": 42
+        "segments": 0,
+        "junctions": 0,
+        "crosswalks": 0,
+        "bus_stops": 0,
+        "signs_and_signals": 0,
+        "built_road_props": 18,
+        "built_decal_markings": 124
       },
       "json": "p9_shuya_historic_ir.json",
       "svg": "p9_shuya_historic_ir.svg"
     },
     "p9_complex_split_roundabout": {
       "counts": {
-        "segments": 18,
-        "junctions": 11,
+        "segments": 0,
+        "junctions": 0,
         "crosswalks": 0,
         "bus_stops": 0,
-        "signs_and_signals": 2,
-        "built_road_props": 20,
-        "built_decal_markings": 40
+        "signs_and_signals": 0,
+        "built_road_props": 6,
+        "built_decal_markings": 62
       },
       "json": "p9_complex_split_roundabout_ir.json",
       "svg": "p9_complex_split_roundabout_ir.svg"
