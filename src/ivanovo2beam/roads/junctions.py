@@ -116,6 +116,7 @@ __all__ = [
     "select_signal_type",
     "serialize_urban_interface",
     "verify_controller_conflict_free",
+    "verify_native_signals_export",
 ]
 
 # --------------------------------------------------------------------------- #
@@ -1800,86 +1801,77 @@ def verify_controller_conflict_free(
                     )
 
 
+def _maneuver_head_channel(man: ManeuverIR, app: ApproachControlIR | None) -> str:
+    """Return atomic signal head channel ('main', 'left', or 'right') for ``man``."""
+    if app is None:
+        return "main"
+    if man.turn_kind in _DEDICATED_LEFT_TOKENS and any(pk.turn_kind == "left" for pk in app.turn_pockets):
+        return "left"
+    if man.turn_kind in _DEDICATED_RIGHT_TOKENS and any(pk.turn_kind == "right" for pk in app.turn_pockets):
+        return "right"
+    return "main"
+
+
 def build_signal_controller_plan(model: IntersectionModelIR) -> SignalControllerPlan:
     """Build a verified conflict-free ГОСТ Р 52289-2019 :class:`SignalControllerPlan`."""
     allowed_mans = [m for m in model.maneuvers if m.allowed]
     conflict_map = model.conflict_matrix
     app_by_seg = {a.segment_id: a for a in model.approaches}
 
-    # Group non-conflicting maneuvers deterministically, preferring opposing pairs
-    # that share roughly opposite bearings (~180 deg) when conflict-free.
-    unassigned = list(allowed_mans)
-    man_groups: list[list[ManeuverIR]] = []
+    # Partition maneuvers into atomic signal-head units (from_segment_id, channel).
+    # Un-arrowed T.1 approaches (and all non-pocketed maneuvers on arrowed approaches)
+    # stay together in a single "main" atomic unit so a single T.1 head is never split
+    # across conflicting phases; dedicated "left"/"right" units exist only when real
+    # turn pockets are present.
+    units_by_key: dict[tuple[str, str], list[ManeuverIR]] = {}
+    for man in allowed_mans:
+        ch = _maneuver_head_channel(man, app_by_seg.get(man.from_segment_id))
+        units_by_key.setdefault((man.from_segment_id, ch), []).append(man)
 
-    def _conflicts_with_group(man: ManeuverIR, grp: Sequence[ManeuverIR]) -> bool:
-        peers = conflict_map.get(man.maneuver_id, ())
-        return any(other.maneuver_id in peers for other in grp)
-
-    def _has_dedicated_arrow(man: ManeuverIR) -> bool:
-        app = app_by_seg.get(man.from_segment_id)
-        if app is None:
-            return False
-        if man.turn_kind in _DEDICATED_LEFT_TOKENS:
-            return any(pk.turn_kind == "left" for pk in app.turn_pockets)
-        if man.turn_kind in _DEDICATED_RIGHT_TOKENS:
-            return any(pk.turn_kind == "right" for pk in app.turn_pockets)
-        return False
-
-    # Sort maneuvers by approach bearing and turn_kind (straight/right before left)
-    turn_order = {
-        "straight": 0,
-        "through": 0,
-        "slight_right": 1,
-        "right": 1,
-        "slight_left": 2,
-        "left": 3,
-        "u_turn": 4,
-    }
-    unassigned.sort(
-        key=lambda m: (
-            turn_order.get(m.turn_kind, 5),
-            round(app_by_seg[m.from_segment_id].bearing_deg, 1) if m.from_segment_id in app_by_seg else 0.0,
-            m.maneuver_id,
+    channel_order = {"main": 0, "right": 1, "left": 2}
+    unassigned_units: list[tuple[str, str, list[ManeuverIR]]] = [
+        (seg_id, ch, sorted(mans, key=lambda m: m.maneuver_id))
+        for (seg_id, ch), mans in units_by_key.items()
+    ]
+    unassigned_units.sort(
+        key=lambda item: (
+            channel_order.get(item[1], 9),
+            round(app_by_seg[item[0]].bearing_deg, 1) if item[0] in app_by_seg else 0.0,
+            item[0],
         )
     )
 
-    while unassigned:
-        seed = unassigned.pop(0)
-        grp = [seed]
-        seed_app = app_by_seg.get(seed.from_segment_id)
-        seed_is_arrow = _has_dedicated_arrow(seed)
-        remaining: list[ManeuverIR] = []
+    def _unit_conflicts_with_group(unit_mans: Sequence[ManeuverIR], grp: Sequence[ManeuverIR]) -> bool:
+        for man in unit_mans:
+            peers = conflict_map.get(man.maneuver_id, ())
+            if any(other.maneuver_id in peers for other in grp):
+                return True
+        return False
 
-        # Pass 1: group same-arm maneuvers first when arm lacks dedicated turn-arrow pockets
-        # (so single T.1 heads run cleanly split-phased without conflicting opposing straight traffic).
-        # When an arm HAS a dedicated arrow pocket (T.1.l / T.1.p), keep main vs arrow maneuvers
-        # separable so opposing through movements can run together while arrows run in their own phase.
-        after_same: list[ManeuverIR] = []
-        for cand in unassigned:
-            if _conflicts_with_group(cand, grp):
-                after_same.append(cand)
-                continue
-            cand_is_arrow = _has_dedicated_arrow(cand)
-            if cand.from_segment_id == seed.from_segment_id and cand_is_arrow == seed_is_arrow:
-                grp.append(cand)
-            else:
-                after_same.append(cand)
+    man_groups: list[list[ManeuverIR]] = []
+    while unassigned_units:
+        seed_seg, seed_ch, seed_mans = unassigned_units.pop(0)
+        grp = list(seed_mans)
+        seed_app = app_by_seg.get(seed_seg)
+        seed_is_arrow = seed_ch != "main"
+        remaining: list[tuple[str, str, list[ManeuverIR]]] = []
 
-        # Pass 2: fold compatible opposing (~180 deg) maneuvers that do not conflict with grp
-        for cand in after_same:
-            if _conflicts_with_group(cand, grp):
-                remaining.append(cand)
+        # Fold compatible opposing (~180 deg) atomic units of matching head kind (main vs arrow)
+        # only when EVERY maneuver in the candidate unit is conflict-free with grp.
+        for cand_seg, cand_ch, cand_mans in unassigned_units:
+            if _unit_conflicts_with_group(cand_mans, grp):
+                remaining.append((cand_seg, cand_ch, cand_mans))
                 continue
-            cand_app = app_by_seg.get(cand.from_segment_id)
-            cand_is_arrow = _has_dedicated_arrow(cand)
+            cand_app = app_by_seg.get(cand_seg)
+            cand_is_arrow = cand_ch != "main"
             if seed_app is not None and cand_app is not None and cand_is_arrow == seed_is_arrow:
                 ang_diff = abs(((cand_app.bearing_deg - seed_app.bearing_deg + 180.0) % 360.0) - 180.0)
                 if abs(180.0 - ang_diff) <= 45.0:
-                    grp.append(cand)
+                    grp.extend(cand_mans)
                     continue
-            remaining.append(cand)
+            remaining.append((cand_seg, cand_ch, cand_mans))
 
-        unassigned = remaining
+        unassigned_units = remaining
         man_groups.append(grp)
 
     # Fallback if intersection has signalized flag but zero modeled maneuvers (e.g., 2-arm midblock signal)
@@ -2390,6 +2382,483 @@ def place_traffic_signals(
 # --------------------------------------------------------------------------- #
 
 
+_NATIVE_GREEN_STATES = frozenset({"greenTrafficLight", "greenFlashingTrafficLight"})
+_NATIVE_YELLOW_STATES = frozenset({"yellowTrafficLight"})
+
+
+def _phase_spec_for_count(n_phases: int) -> tuple[float, float, float, float, float, float]:
+    """Return ``(red_yellow_s, green_s, yellow_s, all_red_s, ped_green_s, ped_red_s)`` for N phases."""
+    if n_phases <= 2:
+        return (1.5, 11.5, 2.5, 1.5, 12.0, 5.0)
+    if n_phases == 3:
+        return (1.5, 9.5, 2.5, 1.5, 10.0, 5.0)
+    return (1.5, 8.5, 2.5, 1.5, 9.0, 5.0)
+
+
+def _stagger_offsets_for_count(n_phases: int) -> tuple[int, ...]:
+    """Return deterministic ``startTime`` offsets (seconds) to distribute sequence transitions."""
+    if n_phases <= 2:
+        return (0, 11, 22)
+    if n_phases == 3:
+        return (0, 11, 22, 33)
+    if n_phases == 4:
+        return (0, 14, 28, 42)
+    if n_phases == 5:
+        return (0, 23)
+    return (0,)
+
+
+def _contiguous_runs(sorted_slots: Sequence[int]) -> list[tuple[int, int]]:
+    runs: list[tuple[int, int]] = []
+    for s in sorted_slots:
+        if runs and s == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], s)
+        else:
+            runs.append((s, s))
+    return runs
+
+
+def _build_multiphase_states(
+    *,
+    n_phases: int,
+    active_slots: tuple[int, ...],
+    phase_spec: tuple[float, float, float, float, float, float],
+    is_ped: bool,
+) -> list[dict[str, Any]]:
+    """Build a full-cycle BeamNG ``lightsBasicEU`` state list covering ``active_slots``."""
+    ry_s, g_s, y_s, r_s, pg_s, pr_s = phase_spec
+    phase_dur = round(ry_s + g_s + y_s + r_s, 3)
+    states: list[dict[str, Any]] = []
+
+    def _push(state_name: str, dur: float) -> None:
+        dur_r = round(dur, 3)
+        if dur_r <= 0.0:
+            return
+        if states and states[-1]["state"] == state_name:
+            states[-1]["duration"] = round(states[-1]["duration"] + dur_r, 3)
+        else:
+            states.append({"name": "State", "state": state_name, "duration": dur_r})
+
+    runs = _contiguous_runs(sorted(set(active_slots)))
+    cur_p = 0
+    for run_start, run_end in runs:
+        if run_start > cur_p:
+            _push("redTrafficLight", (run_start - cur_p) * phase_dur)
+        run_len = run_end - run_start + 1
+        if is_ped:
+            _push("greenTrafficLight", (run_len - 1) * phase_dur + pg_s)
+            _push("redTrafficLight", pr_s)
+        else:
+            _push("redYellowTrafficLight", ry_s)
+            _push("greenTrafficLight", g_s + (run_len - 1) * phase_dur)
+            _push("yellowTrafficLight", y_s)
+            _push("redTrafficLight", r_s)
+        cur_p = run_end + 1
+    if cur_p < n_phases:
+        _push("redTrafficLight", (n_phases - cur_p) * phase_dur)
+    return states
+
+
+def _find_conflicting_maneuver_pair(
+    seg1: str,
+    seg2: str,
+    mans_by_seg: dict[str, list[ManeuverIR]],
+    conflict_map: dict[str, tuple[str, ...]],
+) -> tuple[str, str] | None:
+    """Return first conflicting ``(maneuver_id_1, maneuver_id_2)`` between two segments, if any."""
+    if seg1 == seg2:
+        return None
+    for m1 in mans_by_seg.get(seg1, ()):
+        peers = conflict_map.get(m1.maneuver_id, ())
+        for m2 in mans_by_seg.get(seg2, ()):
+            if m2.maneuver_id in peers:
+                return (m1.maneuver_id, m2.maneuver_id)
+    return None
+
+
+def _sanitize_controller_phases_for_native_export(
+    plan: SignalControllerPlan,
+    ctrl_sigs: Sequence[PlacedSignalProp],
+    model: IntersectionModelIR | None,
+) -> tuple[dict[str, tuple[int, ...]], list[dict[str, Any]]]:
+    """Validate/sanitize signal phase sets for BeamNG 0.40 whole-approach ``signals.json``.
+
+    BeamNG 0.40 ignores ``useCurrentLane`` (one green/red state per approach edge),
+    so two vehicle approaches with conflicting maneuvers in ``model.conflict_matrix``
+    cannot safely share an arrow-only phase in ``signals.json``, and a ``P.1`` signal
+    cannot share a phase with a vehicle signal whose other-phase maneuver crosses it.
+    Any such exotic scheme is resolved safely and recorded for ``unsupportedSchemes``.
+    """
+    phases_by_sig: dict[str, list[int]] = {
+        sig.signal_id: sorted(set(sig.phase_indices or (0,))) for sig in ctrl_sigs
+    }
+    if model is None:
+        return {k: tuple(v) for k, v in phases_by_sig.items()}, []
+
+    mans_by_seg: dict[str, list[ManeuverIR]] = {}
+    for man in model.maneuvers:
+        if man.allowed:
+            mans_by_seg.setdefault(man.from_segment_id, []).append(man)
+    cw_by_id = {cw.crossing_id: cw for cw in model.crosswalks}
+    conflict_map = model.conflict_matrix
+
+    def _segs_conflict(seg1: str, seg2: str) -> bool:
+        return _find_conflicting_maneuver_pair(seg1, seg2, mans_by_seg, conflict_map) is not None
+
+    def _cw_conflicts_seg(cw: CrosswalkGeometryIR | None, seg_id: str) -> bool:
+        if cw is None:
+            return False
+        return any(_crosswalk_conflicts_with_maneuver(cw, m) for m in mans_by_seg.get(seg_id, ()))
+
+    notes: list[dict[str, Any]] = []
+    veh_sigs = [s for s in ctrl_sigs if s.signal_type != "P.1"]
+    ped_sigs = [s for s in ctrl_sigs if s.signal_type == "P.1"]
+    all_used = sorted({p for phs in phases_by_sig.values() for p in phs})
+    next_extra_ph = (max(all_used) + 1) if all_used else 0
+
+    # 1. Vehicle-vs-vehicle whole-approach compatibility per phase
+    for ph in list(all_used):
+        active_here = [s for s in veh_sigs if ph in phases_by_sig[s.signal_id]]
+        if len(active_here) < 2:
+            continue
+        # Prioritize signals with fewest phases so single-phase signals are preserved first.
+        ordered = sorted(active_here, key=lambda s: (len(phases_by_sig[s.signal_id]), s.signal_id))
+        kept: list[PlacedSignalProp] = []
+        dropped: list[PlacedSignalProp] = []
+        for sig in ordered:
+            if any(_segs_conflict(sig.segment_id, k.segment_id) for k in kept):
+                dropped.append(sig)
+            else:
+                kept.append(sig)
+        if dropped:
+            notes.append(
+                {
+                    "controllerId": plan.controller_id,
+                    "junctionId": plan.junction_id,
+                    "reason": "beamng_040_shared_arrow_phase_unsupported_per_lane",
+                    "phaseIndex": ph,
+                    "signalIds": sorted(s.signal_id for s in active_here),
+                    "droppedSignalIds": sorted(s.signal_id for s in dropped),
+                    "detail": (
+                        "BeamNG 0.40 ignores useCurrentLane; concurrent turn-arrow phase "
+                        "cannot be represented per-lane without conflicting full-approach green."
+                    ),
+                }
+            )
+            for sig in dropped:
+                phases_by_sig[sig.signal_id] = [p for p in phases_by_sig[sig.signal_id] if p != ph]
+                if not phases_by_sig[sig.signal_id]:
+                    phases_by_sig[sig.signal_id] = [next_extra_ph]
+                    next_extra_ph += 1
+
+    # 2. Pedestrian P.1 vs vehicle whole-approach compatibility per phase
+    ped_dedicated_ph: int | None = None
+    for s_ped in ped_sigs:
+        cw = cw_by_id.get(s_ped.crossing_id or "")
+        if cw is None:
+            continue
+        orig_phs = list(phases_by_sig[s_ped.signal_id])
+        safe_phs = [
+            p
+            for p in orig_phs
+            if not any(_cw_conflicts_seg(cw, s_veh.segment_id) for s_veh in veh_sigs if p in phases_by_sig[s_veh.signal_id])
+        ]
+        if len(safe_phs) == len(orig_phs):
+            continue
+        if not safe_phs:
+            # Try reusing an existing controller phase that is safe against active vehicles
+            candidate_phs = sorted({p for phs in phases_by_sig.values() for p in phs})
+            reused = next(
+                (
+                    p
+                    for p in candidate_phs
+                    if not any(
+                        _cw_conflicts_seg(cw, s_veh.segment_id)
+                        for s_veh in veh_sigs
+                        if p in phases_by_sig[s_veh.signal_id]
+                    )
+                ),
+                None,
+            )
+            if reused is not None:
+                safe_phs = [reused]
+            else:
+                if ped_dedicated_ph is None:
+                    ped_dedicated_ph = next_extra_ph
+                    next_extra_ph += 1
+                safe_phs = [ped_dedicated_ph]
+        notes.append(
+            {
+                "controllerId": plan.controller_id,
+                "junctionId": plan.junction_id,
+                "reason": "beamng_040_per_lane_ped_arrow_conflict",
+                "signalIds": [s_ped.signal_id],
+                "originalPhases": orig_phs,
+                "mappedPhases": safe_phs,
+                "detail": (
+                    "BeamNG 0.40 ignores useCurrentLane; P.1 phase adjusted so no vehicle "
+                    "approach with crossing maneuvers is concurrently green in signals.json."
+                ),
+            }
+        )
+        phases_by_sig[s_ped.signal_id] = safe_phs
+
+    return {k: tuple(sorted(set(v))) for k, v in phases_by_sig.items()}, notes
+
+
+def _simulate_sequence_timeline(
+    seq_doc: dict[str, Any],
+    ctrl_by_id: dict[int, dict[str, Any]],
+) -> tuple[float, float, dict[int, str], list[tuple[float, float, dict[int, str]]]]:
+    """Simulate a BeamNG ``SignalSequence`` timeline per ``core/trafficSignals.lua``."""
+    seq_name = str(seq_doc.get("name", seq_doc.get("id")))
+    start_time = float(seq_doc.get("startTime", 0.0))
+    phases = seq_doc.get("phases") or []
+    if not phases:
+        raise SignalConflictError(f"Sequence {seq_name} has no phases")
+
+    timeline: dict[float, list[tuple[int, str]]] = {}
+    default_states: dict[int, str] = {}
+    total_time = 0.0
+    seq_total_duration = 0.0
+
+    for phase in phases:
+        has_start = "startTime" in phase and phase["startTime"] is not None
+        phase_time = float(phase["startTime"]) if has_start else total_time
+        phase_max_dur = 0.0
+        for raw_cid in phase.get("controllerIds") or ():
+            cid = int(raw_cid)
+            ctrl = ctrl_by_id.get(cid)
+            if ctrl is None:
+                raise SignalConflictError(f"Sequence {seq_name} references missing controllerId {cid}")
+            states = ctrl.get("states") or []
+            if not states:
+                raise SignalConflictError(f"Controller {cid} has no states")
+            def_idx = int(ctrl.get("defaultIndex", len(states)))
+            if not (1 <= def_idx <= len(states)):
+                raise SignalConflictError(f"Controller {cid} has invalid defaultIndex {def_idx}")
+            default_states[cid] = str(states[def_idx - 1]["state"])
+
+            state_time = phase_time
+            ctrl_dur = 0.0
+            for st in states:
+                dur = float(st["duration"])
+                if dur < 0.0:
+                    dur = 1e6
+                elif dur == 0.0:
+                    dur = 0.001
+                t_key = round(state_time, 6)
+                timeline.setdefault(t_key, []).append((cid, str(st["state"])))
+                state_time += dur
+                ctrl_dur += dur
+                total_time = max(total_time, state_time)
+            phase_max_dur = max(phase_max_dur, ctrl_dur)
+        if has_start:
+            seq_total_duration = max(seq_total_duration, phase_time + phase_max_dur)
+        else:
+            seq_total_duration += phase_max_dur
+
+    if seq_total_duration <= 0.0:
+        raise SignalConflictError(f"Sequence {seq_name} resolved zero totalDuration")
+
+    timeline_times = sorted(t for t in timeline if t < seq_total_duration - 1e-6)
+    if not timeline_times:
+        raise SignalConflictError(f"Sequence {seq_name} produced empty timeline")
+
+    intervals: list[tuple[float, float, dict[int, str]]] = []
+    cur_states = dict(default_states)
+    if timeline_times[0] > 1e-6:
+        intervals.append((0.0, timeline_times[0], dict(cur_states)))
+
+    for idx, t0 in enumerate(timeline_times):
+        for cid, st_name in timeline[t0]:
+            cur_states[cid] = st_name
+        t1 = timeline_times[idx + 1] if idx + 1 < len(timeline_times) else seq_total_duration
+        if t1 - t0 > 1e-6:
+            intervals.append((t0, t1, dict(cur_states)))
+
+    return start_time, seq_total_duration, default_states, intervals
+
+
+def verify_native_signals_export(
+    native_signals_doc: dict[str, Any],
+    placed_signals: Sequence[PlacedSignalProp],
+    models: Sequence[IntersectionModelIR],
+) -> dict[str, Any]:
+    """Simulate BeamNG ``SignalSequence`` timelines on ``signals.json`` and assert 0 conflicts."""
+    controllers = native_signals_doc.get("controllers") or []
+    sequences = native_signals_doc.get("sequences") or []
+    instances = native_signals_doc.get("instances") or []
+
+    seen_ids: set[int] = set()
+    ctrl_by_id: dict[int, dict[str, Any]] = {}
+    seq_by_id: dict[int, dict[str, Any]] = {}
+
+    for group_name, items in (("controller", controllers), ("sequence", sequences), ("instance", instances)):
+        for item in items:
+            uid = int(item["id"])
+            if uid in seen_ids:
+                raise SignalConflictError(f"Duplicate native signals.json id {uid} ({group_name})")
+            seen_ids.add(uid)
+    for c in controllers:
+        states = c.get("states") or []
+        if not states:
+            raise SignalConflictError(f"Native controller {c.get('name', c['id'])} has empty states")
+        def_idx = int(c.get("defaultIndex", 0))
+        if not (1 <= def_idx <= len(states)):
+            raise SignalConflictError(f"Native controller {c.get('name', c['id'])} invalid defaultIndex {def_idx}")
+        if states[def_idx - 1].get("state") != "redTrafficLight":
+            raise SignalConflictError(
+                f"Native controller {c.get('name', c['id'])} defaultIndex must point to redTrafficLight"
+            )
+        ctrl_by_id[int(c["id"])] = c
+    for s in sequences:
+        seq_by_id[int(s["id"])] = s
+
+    sim_by_seq: dict[int, tuple[float, float, dict[int, str], list[tuple[float, float, dict[int, str]]]]] = {
+        sid: _simulate_sequence_timeline(sdoc, ctrl_by_id) for sid, sdoc in seq_by_id.items()
+    }
+
+    placed_by_name = {sig.signal_id: sig for sig in placed_signals}
+    insts_by_junc: dict[str, list[tuple[dict[str, Any], PlacedSignalProp]]] = {}
+    for inst in instances:
+        cid = int(inst["controllerId"])
+        sid = int(inst["sequenceId"])
+        if cid not in ctrl_by_id:
+            raise SignalConflictError(f"SignalInstance {inst.get('name')} references missing controllerId {cid}")
+        if sid not in seq_by_id:
+            raise SignalConflictError(f"SignalInstance {inst.get('name')} references missing sequenceId {sid}")
+        sig_prop = placed_by_name.get(str(inst.get("name", "")))
+        if sig_prop is not None:
+            insts_by_junc.setdefault(sig_prop.junction_id, []).append((inst, sig_prop))
+
+    model_by_junc = {m.junction_id: m for m in models}
+    total_intervals = 0
+    checked_junctions = 0
+
+    def _state_at_rel(intervals: list[tuple[float, float, dict[int, str]]], t_rel: float, cid: int, fallback: str) -> str:
+        for t0, t1, st_map in intervals:
+            if t0 - 1e-9 <= t_rel < t1 - 1e-9:
+                return st_map.get(cid, fallback)
+        return intervals[-1][2].get(cid, fallback)
+
+    for junc_id, junc_items in insts_by_junc.items():
+        model = model_by_junc.get(junc_id)
+        if model is None:
+            continue
+        checked_junctions += 1
+        conflict_map = model.conflict_matrix
+        mans_by_seg: dict[str, list[ManeuverIR]] = {}
+        for man in model.maneuvers:
+            if man.allowed:
+                mans_by_seg.setdefault(man.from_segment_id, []).append(man)
+        cw_by_id = {cw.crossing_id: cw for cw in model.crosswalks}
+
+        seq_ids = sorted({int(inst["sequenceId"]) for inst, _ in junc_items})
+        sample_states: list[tuple[float, dict[str, str]]] = []
+        if len(seq_ids) == 1:
+            _, _, default_st, intervals = sim_by_seq[seq_ids[0]]
+            for t0, t1, st_map in intervals:
+                t_mid = 0.5 * (t0 + t1)
+                inst_states = {
+                    str(inst["name"]): st_map.get(int(inst["controllerId"]), default_st.get(int(inst["controllerId"]), "redTrafficLight"))
+                    for inst, _ in junc_items
+                }
+                sample_states.append((t_mid, inst_states))
+        else:
+            # Multi-sequence junction: sample across union of transition edges over common horizon
+            starts = [sim_by_seq[sid][0] for sid in seq_ids]
+            durs = [sim_by_seq[sid][1] for sid in seq_ids]
+            horizon = max(starts) + max(durs) * 2.0
+            t_edges: set[float] = {0.0, round(horizon, 6)}
+            for sid in seq_ids:
+                st_t, dur_t, _, ivs = sim_by_seq[sid]
+                k = 0
+                while st_t + k * dur_t < horizon:
+                    base = st_t + k * dur_t
+                    for t0, t1, _ in ivs:
+                        if 0.0 <= base + t0 <= horizon:
+                            t_edges.add(round(base + t0, 6))
+                        if 0.0 <= base + t1 <= horizon:
+                            t_edges.add(round(base + t1, 6))
+                    k += 1
+            sorted_edges = sorted(t_edges)
+            for idx in range(len(sorted_edges) - 1):
+                t0, t1 = sorted_edges[idx], sorted_edges[idx + 1]
+                if t1 - t0 <= 1e-6:
+                    continue
+                t_mid = 0.5 * (t0 + t1)
+                inst_states = {}
+                for inst, _ in junc_items:
+                    sid = int(inst["sequenceId"])
+                    cid = int(inst["controllerId"])
+                    st_t, dur_t, def_st, ivs = sim_by_seq[sid]
+                    if t_mid < st_t:
+                        inst_states[str(inst["name"])] = def_st.get(cid, "redTrafficLight")
+                    else:
+                        t_rel = (t_mid - st_t) % dur_t
+                        inst_states[str(inst["name"])] = _state_at_rel(ivs, t_rel, cid, def_st.get(cid, "redTrafficLight"))
+                sample_states.append((t_mid, inst_states))
+
+        for t_mid, inst_states in sample_states:
+            total_intervals += 1
+            green_veh: list[PlacedSignalProp] = []
+            yellow_veh: list[PlacedSignalProp] = []
+            green_ped: list[PlacedSignalProp] = []
+            for _, sig_prop in junc_items:
+                st = inst_states.get(sig_prop.signal_id, "redTrafficLight")
+                if sig_prop.signal_type == "P.1":
+                    if st in _NATIVE_GREEN_STATES:
+                        green_ped.append(sig_prop)
+                else:
+                    if st in _NATIVE_GREEN_STATES:
+                        green_veh.append(sig_prop)
+                    elif st in _NATIVE_YELLOW_STATES:
+                        yellow_veh.append(sig_prop)
+
+            # Vehicle-vs-vehicle conflicts (concurrent greens, or green overlapping conflicting yellow)
+            for i in range(len(green_veh)):
+                s1 = green_veh[i]
+                for s2 in green_veh[i + 1 :]:
+                    pair = _find_conflicting_maneuver_pair(s1.segment_id, s2.segment_id, mans_by_seg, conflict_map)
+                    if pair is not None:
+                        raise SignalConflictError(
+                            f"Native signals.json conflict at {junc_id} t={t_mid:.2f}s: "
+                            f"{s1.signal_id} ({pair[0]}) and {s2.signal_id} ({pair[1]}) concurrently green"
+                        )
+                for s2 in yellow_veh:
+                    pair = _find_conflicting_maneuver_pair(s1.segment_id, s2.segment_id, mans_by_seg, conflict_map)
+                    if pair is not None:
+                        raise SignalConflictError(
+                            f"Native signals.json clearance conflict at {junc_id} t={t_mid:.2f}s: "
+                            f"{s1.signal_id} green ({pair[0]}) overlaps {s2.signal_id} yellow ({pair[1]})"
+                        )
+
+            # Pedestrian-vs-vehicle conflicts
+            for s_ped in green_ped:
+                cw = cw_by_id.get(s_ped.crossing_id or "")
+                if cw is None:
+                    continue
+                for s_veh in green_veh:
+                    for man in mans_by_seg.get(s_veh.segment_id, ()):
+                        if _crosswalk_conflicts_with_maneuver(cw, man):
+                            raise SignalConflictError(
+                                f"Native signals.json pedestrian conflict at {junc_id} t={t_mid:.2f}s: "
+                                f"{s_ped.signal_id} ({cw.crossing_id}) green with {s_veh.signal_id} ({man.maneuver_id})"
+                            )
+
+    return {
+        "verified": True,
+        "junctions_checked": checked_junctions,
+        "controllers_checked": len(ctrl_by_id),
+        "sequences_checked": len(seq_by_id),
+        "instances_checked": len(instances),
+        "timeline_intervals_checked": total_intervals,
+        "vehicle_conflicts": 0,
+        "pedestrian_conflicts": 0,
+    }
+
+
 def export_beamng_traffic_signals(
     controllers: Sequence[SignalControllerPlan],
     placed_signals: Sequence[PlacedSignalProp],
@@ -2508,39 +2977,38 @@ def export_beamng_traffic_signals(
     traffic_signals_path.write_text(json.dumps(traffic_signals_doc, indent=2), encoding="utf-8")
 
     # Native BeamNG 0.40 core_trafficSignals file at level_dir / "signals.json".
-    # Share a compact pool of non-flashing sequences (matching stock west_coast_usa)
-    # so 846 signals run smoothly without 4 Hz Lua flashing scans or 200 duplicate timers.
+    # Support arbitrary N-phase sequences (2..7+ phases) with zero slot compression,
+    # full multi-phase timelines via dedicated phase-0 controllers (startTime: 0),
+    # and staggered sequence startTime offsets.
     native_controllers: list[dict[str, Any]] = []
     native_sequences: list[dict[str, Any]] = []
     veh_native_instances: list[dict[str, Any]] = []
     ped_native_instances: list[dict[str, Any]] = []
+    unsupported_schemes: list[dict[str, Any]] = []
     next_uid = 1
-    pool_defs: dict[str, tuple[str, int, tuple[tuple[float, float, float, float, float, float], ...]]] = {
-        "2ph_a": ("seq_rusng_2ph_a", 0, ((1.5, 11.5, 2.5, 1.5, 12.0, 5.0), (1.5, 11.5, 2.5, 1.5, 12.0, 5.0))),
-        "2ph_b": ("seq_rusng_2ph_b", 8, ((1.5, 11.5, 2.5, 1.5, 12.0, 5.0), (1.5, 11.5, 2.5, 1.5, 12.0, 5.0))),
-        "3ph": (
-            "seq_rusng_3ph",
-            0,
-            (
-                (1.5, 9.5, 2.5, 1.5, 10.0, 5.0),
-                (1.5, 9.5, 2.5, 1.5, 10.0, 5.0),
-                (1.5, 9.5, 2.5, 1.5, 10.0, 5.0),
-            ),
-        ),
-    }
-    pool_built: dict[str, tuple[int, list[int], list[int]]] = {}
 
-    def _ensure_pool(pool_key: str) -> tuple[int, list[int], list[int]]:
+    model_by_junc = {m.junction_id: m for m in models}
+    pool_built: dict[str, tuple[int, list[int], list[int], list[dict[str, Any]], tuple[float, float, float, float, float, float]]] = {}
+    multiphase_ctrl_cache: dict[tuple[str, bool, tuple[int, ...]], int] = {}
+    stagger_counters: dict[int, int] = {}
+
+    def _ensure_pool(n_phases: int, stagger_idx: int) -> tuple[int, list[int], list[int], list[dict[str, Any]], tuple[float, float, float, float, float, float]]:
         nonlocal next_uid
+        pool_key = f"{n_phases}ph_s{stagger_idx}"
         if pool_key in pool_built:
             return pool_built[pool_key]
-        seq_name, start_time, phase_specs = pool_defs[pool_key]
+        phase_spec = _phase_spec_for_count(n_phases)
+        ry_s, g_s, y_s, r_s, pg_s, pr_s = phase_spec
+        phase_dur = round(ry_s + g_s + y_s + r_s, 3)
+        offsets = _stagger_offsets_for_count(n_phases)
+        start_time = offsets[stagger_idx % len(offsets)]
+
         seq_id = next_uid
         next_uid += 1
         veh_cids: list[int] = []
         ped_cids: list[int] = []
         seq_phases: list[dict[str, Any]] = []
-        for p_idx, (ry_s, g_s, y_s, r_s, pg_s, pr_s) in enumerate(phase_specs):
+        for p_idx in range(n_phases):
             vcid = next_uid
             next_uid += 1
             pcid = next_uid
@@ -2580,48 +3048,105 @@ def export_beamng_traffic_signals(
             seq_phases.append(
                 {
                     "autoReset": True,
+                    "startTime": round(p_idx * phase_dur, 3),
                     "controllerIds": [vcid, pcid],
-                    "totalDuration": round(ry_s + g_s + y_s + r_s, 3),
+                    "totalDuration": phase_dur,
                 }
             )
         native_sequences.append(
             {
                 "id": seq_id,
-                "name": seq_name,
+                "name": f"seq_rusng_{pool_key}",
                 "ignoreTimer": False,
                 "startDisabled": False,
                 "startTime": start_time,
                 "phases": seq_phases,
             }
         )
-        pool_built[pool_key] = (seq_id, veh_cids, ped_cids)
+        pool_built[pool_key] = (seq_id, veh_cids, ped_cids, seq_phases, phase_spec)
         return pool_built[pool_key]
 
-    two_ph_toggle = 0
+    def _ensure_multiphase_controller(
+        *,
+        pool_key: str,
+        n_phases: int,
+        is_ped: bool,
+        active_slots: tuple[int, ...],
+        seq_phases: list[dict[str, Any]],
+        phase_spec: tuple[float, float, float, float, float, float],
+    ) -> int:
+        nonlocal next_uid
+        cache_key = (pool_key, is_ped, active_slots)
+        if cache_key in multiphase_ctrl_cache:
+            return multiphase_ctrl_cache[cache_key]
+        cid = next_uid
+        next_uid += 1
+        states = _build_multiphase_states(
+            n_phases=n_phases,
+            active_slots=active_slots,
+            phase_spec=phase_spec,
+            is_ped=is_ped,
+        )
+        kind_tag = "ped" if is_ped else "veh"
+        slots_tag = "_".join(str(s) for s in active_slots)
+        native_controllers.append(
+            {
+                "id": cid,
+                "name": f"ctrl_{pool_key}_{kind_tag}_multi_{slots_tag}",
+                "type": "lightsBasicEU",
+                "defaultIndex": len(states),
+                "isSimple": False,
+                "states": states,
+            }
+        )
+        # Attach full-cycle controller to phase 0 (startTime: 0) per core/trafficSignals.lua
+        seq_phases[0]["controllerIds"].append(cid)
+        multiphase_ctrl_cache[cache_key] = cid
+        return cid
+
     for plan in controllers:
         ctrl_sigs = by_ctrl.get(plan.controller_id, ())
         if not ctrl_sigs:
             continue
 
-        used_phases = sorted({sig.phase_indices[0] if sig.phase_indices else 0 for sig in ctrl_sigs})
-        if len(used_phases) >= 3:
-            pool_key = "3ph"
-        else:
-            pool_key = "2ph_a" if (two_ph_toggle % 2 == 0) else "2ph_b"
-            two_ph_toggle += 1
-        seq_id, veh_cids, ped_cids = _ensure_pool(pool_key)
-        n_pool_phases = len(veh_cids)
-        phase_slot_map = {orig_ph: min(slot_idx, n_pool_phases - 1) for slot_idx, orig_ph in enumerate(used_phases)}
+        model = model_by_junc.get(plan.junction_id)
+        phases_by_sig, scheme_notes = _sanitize_controller_phases_for_native_export(
+            plan,
+            ctrl_sigs,
+            model,
+        )
+        unsupported_schemes.extend(scheme_notes)
+
+        used_phases = sorted({p for phs in phases_by_sig.values() for p in phs})
+        phase_slot_map = {orig_ph: slot_idx for slot_idx, orig_ph in enumerate(used_phases)}
+        n_pool_phases = max(2, len(used_phases))
+        offsets = _stagger_offsets_for_count(n_pool_phases)
+        stagger_idx = stagger_counters.get(n_pool_phases, 0) % len(offsets)
+        stagger_counters[n_pool_phases] = stagger_counters.get(n_pool_phases, 0) + 1
+        pool_key = f"{n_pool_phases}ph_s{stagger_idx}"
+        seq_id, veh_cids, ped_cids, seq_phases, phase_spec = _ensure_pool(n_pool_phases, stagger_idx)
 
         ref_veh_sig = next((vs for vs in ctrl_sigs if vs.signal_type != "P.1"), None)
 
         for sig in ctrl_sigs:
-            orig_ph = sig.phase_indices[0] if sig.phase_indices else 0
-            slot = phase_slot_map.get(orig_ph, 0)
+            active_slots = tuple(sorted({phase_slot_map[p] for p in phases_by_sig[sig.signal_id]}))
+            is_ped = sig.signal_type == "P.1"
+            if len(active_slots) == 1:
+                slot = active_slots[0]
+                cid = ped_cids[slot] if is_ped else veh_cids[slot]
+            else:
+                cid = _ensure_multiphase_controller(
+                    pool_key=pool_key,
+                    n_phases=n_pool_phases,
+                    is_ped=is_ped,
+                    active_slots=active_slots,
+                    seq_phases=seq_phases,
+                    phase_spec=phase_spec,
+                )
+
             inst_id = next_uid
             next_uid += 1
-            if sig.signal_type == "P.1":
-                cid = ped_cids[slot]
+            if is_ped:
                 # Anchor mapNodeSignals lookup behind an incoming vehicle signal so AI cars never stop for P.1 red
                 if ref_veh_sig is not None:
                     inst_pos = [round(ref_veh_sig.x, 4), round(ref_veh_sig.y, 4), round(ref_veh_sig.z, 4)]
@@ -2642,7 +3167,6 @@ def export_beamng_traffic_signals(
                     }
                 )
             else:
-                cid = veh_cids[slot]
                 veh_native_instances.append(
                     {
                         "id": inst_id,
@@ -2661,6 +3185,7 @@ def export_beamng_traffic_signals(
         "sequences": native_sequences,
         "instances": veh_native_instances + ped_native_instances,
     }
+    verify_native_signals_export(native_signals_doc, placed_signals, models)
     (base_dir / "signals.json").write_text(json.dumps(native_signals_doc, indent=2), encoding="utf-8")
 
     # Phase 6 AI / Navgraph traffic_interface.json
@@ -2727,6 +3252,7 @@ def export_beamng_traffic_signals(
             "decalRoadNavgraph": "cannot represent parallel same-pair edges or turn:lanes without Phase 6 map.reset()",
             "aiPlannerStopClearanceM": DEFAULT_PLANNER_STOP_CLEARANCE_M,
         },
+        "unsupportedSchemes": unsupported_schemes,
         "controllers": [
             {
                 "controllerId": c.controller_id,

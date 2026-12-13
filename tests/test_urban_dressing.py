@@ -343,10 +343,10 @@ class TestUrbanDressingExport:
         junc_intrusions = [p for p in pts_world if 115.0 <= p[0] <= 125.0 and -3.5 <= p[1] <= 3.5]
         assert not junc_intrusions, f"urban geometry intruded on junction: {junc_intrusions[:3]}"
 
-        # 3. Every vertex z tracks slope_z within [-0.35, +1.00] (skirt to 0.95 m ped guardrail height)
+        # 3. Every vertex z tracks slope_z within [-0.35, +2.60] (skirt to 2.35 m bus shelter height)
         for wx, wy, wz in pts_world:
             gz = slope_z(wx, wy)
-            assert gz - 0.35 <= wz <= gz + 1.00
+            assert gz - 0.35 <= wz <= gz + 2.60
 
     def test_delineator_posts_clear_carriageways_and_deterministic_output(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
