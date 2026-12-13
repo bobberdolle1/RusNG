@@ -2412,6 +2412,250 @@ def run_night_lighting_test(
     }
 
 
+def _snap_two_way_corridor_endpoints(
+    mcp: BeamNgMcpClient,
+    poly: P9Polygon,
+    *,
+    distance_m: float = 180.0,
+) -> dict[str, Any]:
+    """Resolve on-road ``(start, target)`` waypoints ~``distance_m`` apart via live navgraph/DecalRoad.
+
+    Walks connected ``map.getMap().nodes`` (falling back to ``DecalRoad`` nodes matching
+    ``poly.osm_way_ids`` and finally straight projection if offline/mocked) so neither
+    endpoint lands off-road or on a parallel street.
+    """
+    rad = math.radians(poly.heading_deg)
+    fwd_x, fwd_y = math.cos(rad), math.sin(rad)
+    rx, ry = float(poly.road_xy[0]), float(poly.road_xy[1])
+    way_prefixes = [f"way{int(wid)}" for wid in poly.osm_way_ids]
+    way_prefixes_lua = ", ".join(json.dumps(wp) for wp in way_prefixes)
+
+    lua = f"""
+    local function dist2d(ax, ay, bx, by)
+        local dx, dy = ax - bx, ay - by
+        return math.sqrt(dx * dx + dy * dy)
+    end
+    local rx, ry = {rx:.3f}, {ry:.3f}
+    local fx, fy = {fwd_x:.6f}, {fwd_y:.6f}
+    local target_dist = {float(distance_m):.2f}
+    local out = {{source = "fallback"}}
+
+    local prefixes = {{{way_prefixes_lua}}}
+    if #prefixes > 0 then
+        local pts = {{}}
+        local drs = scenetree.findClassObjects("DecalRoad") or {{}}
+        for _, name in ipairs(drs) do
+            local match = false
+            for _, pf in ipairs(prefixes) do
+                if string.sub(name, 1, #pf) == pf and not string.find(name, "_mark") and not string.find(name, "_edge") then
+                    match = true
+                    break
+                end
+            end
+            if match then
+                local o = scenetree.findObject(name)
+                local mat = o and tostring(o.material or "") or ""
+                local is_surface = (string.sub(mat, 1, 5) == "road_" or string.sub(mat, 1, 7) == "m_dirt_")
+                    and not string.find(mat, "edge")
+                    and not string.find(mat, "line")
+                    and not string.find(mat, "mark")
+                if is_surface and o.getNodeCount then
+                    local nc = o:getNodeCount()
+                    for idx = 0, nc - 1 do
+                        local np = o:getNodePosition(idx)
+                        if np then
+                            table.insert(pts, {{np.x, np.y, np.z}})
+                        end
+                    end
+                end
+            end
+        end
+        if #pts >= 2 then
+            local s_pt, s_d = nil, 1e9
+            for _, p in ipairs(pts) do
+                local d = dist2d(p[1], p[2], rx, ry)
+                if d < s_d then s_d = d; s_pt = p end
+            end
+            if s_pt and s_d <= 45.0 then
+                local e_pt, e_err = nil, 1e9
+                for _, p in ipairs(pts) do
+                    local dx, dy = p[1] - s_pt[1], p[2] - s_pt[2]
+                    local d = math.sqrt(dx * dx + dy * dy)
+                    if d >= target_dist * 0.85 and d <= target_dist * 1.35 then
+                        local dot = (dx / d) * fx + (dy / d) * fy
+                        if dot > 0.45 then
+                            local err = math.abs(d - target_dist)
+                            if err < e_err then e_err = err; e_pt = p end
+                        end
+                    end
+                end
+                if e_pt then
+                    out = {{
+                        source = "decalroad_nodes",
+                        start = s_pt,
+                        target = e_pt,
+                        euclid_m = dist2d(e_pt[1], e_pt[2], s_pt[1], s_pt[2]),
+                    }}
+                    return jsonEncode(out)
+                end
+            end
+        end
+    end
+
+    local nodes = nil
+    pcall(function()
+        if map and map.getMap then
+            local m = map.getMap()
+            if m and m.nodes then nodes = m.nodes end
+        end
+    end)
+
+    if nodes then
+        local start_id, start_d = nil, 1e9
+        for nid, nd in pairs(nodes) do
+            if nd and nd.pos and nd.pos.z and nd.pos.z > 5.0 then
+                local d = dist2d(nd.pos.x, nd.pos.y, rx, ry)
+                if d < start_d and d <= 60.0 then
+                    start_d = d
+                    start_id = nid
+                end
+            end
+        end
+        if start_id then
+            local cur_id = start_id
+            local visited = {{[tostring(start_id)] = true}}
+            local prev_dx, prev_dy = fx, fy
+            local arc = 0.0
+            local best_id = start_id
+            local best_score = -1e9
+            for _ = 1, 64 do
+                local cur = nodes[cur_id]
+                if not cur or not cur.links then break end
+                local next_id, next_step, next_dot = nil, 0.0, -2.0
+                for lid, _ in pairs(cur.links) do
+                    local cand = nodes[lid]
+                    if cand and cand.pos and cand.pos.z and cand.pos.z > 5.0 and not visited[tostring(lid)] then
+                        local vx = cand.pos.x - cur.pos.x
+                        local vy = cand.pos.y - cur.pos.y
+                        local slen = math.sqrt(vx * vx + vy * vy)
+                        if slen > 0.5 then
+                            local dot = (vx / slen) * prev_dx + (vy / slen) * prev_dy
+                            if dot > 0.25 and dot > next_dot then
+                                next_dot = dot
+                                next_id = lid
+                                next_step = slen
+                            end
+                        end
+                    end
+                end
+                if not next_id then break end
+                local nxt = nodes[next_id]
+                local vx = nxt.pos.x - cur.pos.x
+                local vy = nxt.pos.y - cur.pos.y
+                local slen = math.sqrt(vx * vx + vy * vy)
+                if slen > 0.5 then
+                    prev_dx, prev_dy = vx / slen, vy / slen
+                end
+                visited[tostring(next_id)] = true
+                arc = arc + next_step
+                cur_id = next_id
+                local euclid = dist2d(nxt.pos.x, nxt.pos.y, nodes[start_id].pos.x, nodes[start_id].pos.y)
+                local score = -math.abs(euclid - target_dist)
+                if euclid >= target_dist * 0.80 and euclid <= target_dist * 1.35 and score > best_score then
+                    best_score = score
+                    best_id = next_id
+                end
+                if arc >= target_dist * 1.40 then break end
+            end
+            if best_id ~= start_id then
+                local sp = nodes[start_id].pos
+                local ep = nodes[best_id].pos
+                out = {{
+                    source = "navgraph_walk",
+                    start = {{sp.x, sp.y, sp.z}},
+                    target = {{ep.x, ep.y, ep.z}},
+                    start_node = tostring(start_id),
+                    target_node = tostring(best_id),
+                    euclid_m = dist2d(ep.x, ep.y, sp.x, sp.y),
+                }}
+                return jsonEncode(out)
+            end
+        end
+    end
+    return jsonEncode(out)
+    """
+    with contextlib.suppress(Exception):
+        raw = mcp.call_tool("run_lua", {"code": lua})
+        parsed = json.loads(raw) if raw else {}
+        if isinstance(parsed, dict) and parsed.get("start") and parsed.get("target"):
+            sp = parsed["start"]
+            tp = parsed["target"]
+            p_a = (float(sp[0]), float(sp[1]), _query_surface_z(mcp, float(sp[0]), float(sp[1]), float(sp[2])))
+            p_b = (float(tp[0]), float(tp[1]), _query_surface_z(mcp, float(tp[0]), float(tp[1]), float(tp[2])))
+            return {
+                "source": str(parsed.get("source", "navgraph")),
+                "snapped_to_navgraph": True,
+                "start": p_a,
+                "target": p_b,
+                "actual_distance_m": round(math.hypot(p_b[0] - p_a[0], p_b[1] - p_a[1]), 2),
+                "start_node": parsed.get("start_node"),
+                "target_node": parsed.get("target_node"),
+            }
+
+    p_a = (rx, ry, _query_surface_z(mcp, rx, ry, poly.z_hint))
+    bx, by = rx + fwd_x * float(distance_m), ry + fwd_y * float(distance_m)
+    p_b = (bx, by, _query_surface_z(mcp, bx, by, poly.z_hint))
+    return {
+        "source": "heading_projection_fallback",
+        "snapped_to_navgraph": False,
+        "start": p_a,
+        "target": p_b,
+        "actual_distance_m": round(math.hypot(p_b[0] - p_a[0], p_b[1] - p_a[1]), 2),
+    }
+
+
+def _place_vehicle_facing_target(
+    mcp: BeamNgMcpClient,
+    start: tuple[float, float, float],
+    target: tuple[float, float, float],
+) -> None:
+    """Place vehicle on surface at ``start`` and verify ``getDirectionVector()`` points toward ``target``."""
+    dx = float(target[0]) - float(start[0])
+    dy = float(target[1]) - float(start[1])
+    lua_place = f"""
+    local d = castRayStatic(vec3({start[0]}, {start[1]}, 500), vec3(0, 0, -1), 600)
+    local z = (d and d > 0) and (500 - d + 0.45) or {float(start[2]) + 0.5}
+    local v = be:getPlayerVehicle(0)
+    if v then
+        local dir = vec3({dx}, {dy}, 0):normalized()
+        local q = quatFromDir(dir, vec3(0,0,1))
+        v:setPosRot({start[0]}, {start[1]}, z, q.x, q.y, q.z, q.w)
+        v:resetBrokenFlexMesh()
+    end
+    return "ok"
+    """
+    lua_verify = f"""
+    local v = be:getPlayerVehicle(0)
+    if v then
+        local dir = vec3({dx}, {dy}, 0):normalized()
+        local fwd = v:getDirectionVector()
+        if fwd and (fwd.x * dir.x + fwd.y * dir.y) < 0 then
+            local p = v:getPosition()
+            local q2 = quatFromDir(vec3(-dir.x, -dir.y, 0), vec3(0,0,1))
+            v:setPosRot(p.x, p.y, p.z, q2.x, q2.y, q2.z, q2.w)
+            v:resetBrokenFlexMesh()
+            return "flipped"
+        end
+    end
+    return "aligned"
+    """
+    with contextlib.suppress(Exception):
+        mcp.call_tool("run_lua", {"code": lua_place})
+        time.sleep(0.25)
+        mcp.call_tool("run_lua", {"code": lua_verify})
+        time.sleep(0.55)
+
+
 def run_two_way_drive_check(
     mcp: BeamNgMcpClient,
     *,
@@ -2419,19 +2663,21 @@ def run_two_way_drive_check(
     t0: float,
     distance_m: float = 180.0,
     speed_ms: float = 12.0,
-    max_time_s: float = 30.0,
+    max_time_s: float = 60.0,
 ) -> dict[str, Any]:
     """Run clean forward (``fwd``) and reverse (``rev``) AI drives across a P9 corridor."""
-    rad = math.radians(poly.heading_deg)
-    fwd_x, fwd_y = math.cos(rad), math.sin(rad)
-    rx, ry = poly.road_xy
-    p_a = (rx, ry, _query_surface_z(mcp, rx, ry, poly.z_hint))
-    bx, by = rx + fwd_x * float(distance_m), ry + fwd_y * float(distance_m)
-    p_b = (bx, by, _query_surface_z(mcp, bx, by, poly.z_hint))
+    endpoints = _snap_two_way_corridor_endpoints(mcp, poly, distance_m=distance_m)
+    p_a = endpoints["start"]
+    p_b = endpoints["target"]
+    actual_dist_m = float(endpoints["actual_distance_m"])
+    eff_max_time_s = max(float(max_time_s), (actual_dist_m / max(4.0, float(speed_ms))) * 2.5 + 15.0)
 
     legs: dict[str, Any] = {}
+    reached_flags: list[bool] = []
+    damage_values: list[float] = []
     for direction, start, target in (("fwd", p_a, p_b), ("rev", p_b, p_a)):
         perf_samples: list[dict[str, Any]] = []
+        _place_vehicle_facing_target(mcp, start, target)
         _start_frame_dt_recorder(mcp)
         leg_res = run_drive_leg(
             mcp,
@@ -2439,21 +2685,37 @@ def run_two_way_drive_check(
             start=start,
             target=target,
             speed_ms=speed_ms,
-            max_time_s=max_time_s,
+            max_time_s=eff_max_time_s,
             perf_samples=perf_samples,
             t0=t0,
-            teleport_to_start=True,
+            teleport_to_start=False,
         )
         dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
+        leg_reached = bool(leg_res.get("reached_target"))
+        raw_dmg = leg_res.get("damage_sum", 0.0)
+        leg_dmg = float(raw_dmg) if isinstance(raw_dmg, (int, float)) else 0.0
+        reached_flags.append(leg_reached)
+        damage_values.append(leg_dmg)
         legs[direction] = {
             "drive": leg_res,
+            "reached_target": leg_reached,
+            "damage_sum": leg_dmg,
             "frame_dt_stats": dt_stats,
             "perf_summary": summarize_samples(perf_samples),
         }
     return {
         "polygon_id": poly.polygon_id,
         "distance_m": float(distance_m),
+        "actual_distance_m": actual_dist_m,
         "speed_ms": float(speed_ms),
+        "max_time_s": round(eff_max_time_s, 1),
+        "endpoint_source": endpoints["source"],
+        "snapped_to_navgraph": bool(endpoints["snapped_to_navgraph"]),
+        "start_xy": [round(p_a[0], 2), round(p_a[1], 2)],
+        "target_xy": [round(p_b[0], 2), round(p_b[1], 2)],
+        "all_reached_target": all(reached_flags) if reached_flags else False,
+        "max_damage_sum": round(max(damage_values), 2) if damage_values else 0.0,
+        "zero_damage": all(d == 0.0 for d in damage_values),
         "legs": legs,
     }
 

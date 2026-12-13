@@ -56,3 +56,5 @@ assets_external/**
 
 # Raw uncompressed screenshot dumps (keep curated compressed gallery in git)
 docs/benchmarks/screenshots/
+.tmp_qa/
+.tmp_pytest/

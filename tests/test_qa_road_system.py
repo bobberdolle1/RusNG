@@ -966,6 +966,51 @@ def test_two_way_drive_and_lod_proximity_hooks(
     assert set(tw["legs"].keys()) == {"fwd", "rev"}
     assert tw["legs"]["fwd"]["drive"]["start"] == tw["legs"]["rev"]["drive"]["target"]
     assert tw["legs"]["fwd"]["drive"]["target"] == tw["legs"]["rev"]["drive"]["start"]
+    assert tw["snapped_to_navgraph"] is False
+    assert "all_reached_target" in tw
+    assert "max_damage_sum" in tw
+
+    class _NavSnapMcp:
+        def call_tool(self, name: str, _args: dict[str, object] | None = None) -> str:
+            if name == "run_lua":
+                return json.dumps(
+                    {
+                        "source": "navgraph_walk",
+                        "start": [7944.0, -8306.0, 108.5],
+                        "target": [8127.9, -8348.0, 106.2],
+                        "start_node": "n_a",
+                        "target_node": "n_b",
+                        "euclid_m": 188.64,
+                    }
+                )
+            return "{}"
+
+    monkeypatch.setattr(
+        qa_rs,
+        "run_drive_leg",
+        lambda _mcp, *, name, start, target, speed_ms, max_time_s, perf_samples, t0, teleport_to_start=True: {
+            "name": name,
+            "start": list(start),
+            "target": list(target),
+            "max_time_s": max_time_s,
+            "reached_target": name.endswith("_fwd"),
+            "damage_sum": 12.5 if name.endswith("_rev") else 0.0,
+        },
+    )
+    gs_poly = next(p for p in DEFAULT_P9_POLYGONS if p.polygon_id == "p9_golden_sector")
+    tw_snap = run_two_way_drive_check(_NavSnapMcp(), poly=gs_poly, t0=0.0)  # type: ignore[arg-type]
+    assert tw_snap["snapped_to_navgraph"] is True
+    assert tw_snap["endpoint_source"] == "navgraph_walk"
+    assert tw_snap["start_xy"] == [7944.0, -8306.0]
+    assert tw_snap["target_xy"] == [8127.9, -8348.0]
+    assert tw_snap["max_time_s"] >= 50.0
+    assert tw_snap["legs"]["fwd"]["reached_target"] is True
+    assert tw_snap["legs"]["fwd"]["damage_sum"] == 0.0
+    assert tw_snap["legs"]["rev"]["reached_target"] is False
+    assert tw_snap["legs"]["rev"]["damage_sum"] == 12.5
+    assert tw_snap["all_reached_target"] is False
+    assert tw_snap["max_damage_sum"] == 12.5
+    assert tw_snap["zero_damage"] is False
 
     lod = run_lod_proximity_check(
         _DummyMcp(),  # type: ignore[arg-type]
