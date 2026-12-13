@@ -1,0 +1,495 @@
+{
+  "timestamp_utc": "2026-12-13T18:57:25.193920+00:00",
+  "poses": [
+    {
+      "pose_id": "shuya_sidewalk",
+      "level_id": "ivanovo_shuya_v2",
+      "label": "Shuya Left Sidewalk (v2_p9_shuya_historic_driver_eye_fwd match)",
+      "cam_xy": [
+        24790.55,
+        -16243.19
+      ],
+      "cam_z_offset": 1.35,
+      "target_xy": [
+        24799.83,
+        -16287.22
+      ],
+      "target_z_offset": 1.45,
+      "fov": 62.0,
+      "heading_deg": 281.9,
+      "z_hint": 106.8,
+      "match_note": "Matches v2_p9_shuya_historic_driver_eye_fwd"
+    },
+    {
+      "pose_id": "gs_sidewalk",
+      "level_id": "ivanovo_golden_sector",
+      "label": "Golden Sector South Sidewalk (gs_sidewalk match)",
+      "cam_xy": [
+        8350.0,
+        -8472.0
+      ],
+      "cam_z_offset": 1.65,
+      "target_xy": [
+        8320.0,
+        -8452.0
+      ],
+      "target_z_offset": 0.9,
+      "fov": 64.0,
+      "heading_deg": 146.31,
+      "z_hint": 109.0,
+      "match_note": "Matches gs_sidewalk"
+    },
+    {
+      "pose_id": "ivanovo_azs",
+      "level_id": "ivanovo_shuya_v2",
+      "label": "AZS Opti (1192.7, 638.8) approached from ul. 8 Marta",
+      "cam_xy": [
+        1164.0,
+        668.0
+      ],
+      "cam_z_offset": 1.55,
+      "target_xy": [
+        1192.7,
+        638.8
+      ],
+      "target_z_offset": 1.5,
+      "fov": 62.0,
+      "heading_deg": 314.5,
+      "z_hint": 114.5,
+      "match_note": "OSM way1212131235 approach from way491285852 / ul. 8 Marta"
+    },
+    {
+      "pose_id": "ivanovo_bus_stop",
+      "level_id": "ivanovo_shuya_v2",
+      "label": "Bus Stop Kinoteatr Sovremennik (978.5, 884.7)",
+      "cam_xy": [
+        974.5,
+        914.5
+      ],
+      "cam_z_offset": 1.65,
+      "target_xy": [
+        981.0,
+        882.0
+      ],
+      "target_z_offset": 1.4,
+      "fov": 62.0,
+      "heading_deg": 281.3,
+      "z_hint": 125.0,
+      "match_note": "Sheremetevsky Pr bus_1157456847 & crosswalk approach"
+    },
+    {
+      "pose_id": "ivanovo_courtyard",
+      "level_id": "ivanovo_shuya_v2",
+      "label": "Apartment Courtyard Sheremetevsky Pr 72 / 72A",
+      "cam_xy": [
+        1011.0,
+        867.0
+      ],
+      "cam_z_offset": 1.65,
+      "target_xy": [
+        1052.0,
+        912.0
+      ],
+      "target_z_offset": 2.2,
+      "fov": 64.0,
+      "heading_deg": 47.7,
+      "z_hint": 125.0,
+      "match_note": "Street-to-courtyard entrance off way488311970 along way249652409/way119677816"
+    },
+    {
+      "pose_id": "ivanovo_junction",
+      "level_id": "ivanovo_shuya_v2",
+      "label": "p9_ivanovo_junction (1041.3, 696.6) ul. 8 Marta approach",
+      "cam_xy": [
+        1005.0,
+        696.4
+      ],
+      "cam_z_offset": 1.65,
+      "target_xy": [
+        1045.0,
+        696.6
+      ],
+      "target_z_offset": 1.5,
+      "fov": 62.0,
+      "heading_deg": 0.3,
+      "z_hint": 118.0,
+      "match_note": "Eastbound ul. 8 Marta approach to Sheremetevsky Pr / Sokovsky bridge"
+    }
+  ],
+  "before_shots": {
+    "shuya_sidewalk_before": {
+      "pose_id": "shuya_sidewalk_before",
+      "kind": "locked_before",
+      "coords": [
+        24790.55,
+        -16243.19,
+        109.35
+      ],
+      "cam_pos": [
+        24790.55,
+        -16243.19,
+        109.35
+      ],
+      "target_pos": [
+        24799.83,
+        -16287.22,
+        109.27
+      ],
+      "heading_deg": 281.9,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "ed5e801",
+      "seed": "deterministic_default",
+      "screenshot": "shuya_sidewalk_before.png",
+      "timestamp_utc": "2026-12-13T10:13:20.465919+00:00",
+      "fps_inst": 161.838491,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_before\\ivanovo_shuya_v2\\shuya_sidewalk_before.png"
+    },
+    "ivanovo_azs_before": {
+      "pose_id": "ivanovo_azs_before",
+      "kind": "locked_before",
+      "coords": [
+        1164.0,
+        668.0,
+        116.51
+      ],
+      "cam_pos": [
+        1164.0,
+        668.0,
+        116.51
+      ],
+      "target_pos": [
+        1192.7,
+        638.8,
+        119.44
+      ],
+      "heading_deg": 314.5,
+      "fov": 62.0,
+      "height_m": 1.55,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "ed5e801",
+      "seed": "deterministic_default",
+      "screenshot": "ivanovo_azs_before.png",
+      "timestamp_utc": "2026-12-13T10:13:25.424886+00:00",
+      "fps_inst": 119.432931,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_before\\ivanovo_shuya_v2\\ivanovo_azs_before.png"
+    },
+    "ivanovo_bus_stop_before": {
+      "pose_id": "ivanovo_bus_stop_before",
+      "kind": "locked_before",
+      "coords": [
+        974.5,
+        914.5,
+        127.9
+      ],
+      "cam_pos": [
+        974.5,
+        914.5,
+        127.9
+      ],
+      "target_pos": [
+        981.0,
+        882.0,
+        126.16
+      ],
+      "heading_deg": 281.3,
+      "fov": 62.0,
+      "height_m": 1.65,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "ed5e801",
+      "seed": "deterministic_default",
+      "screenshot": "ivanovo_bus_stop_before.png",
+      "timestamp_utc": "2026-12-13T10:13:28.412639+00:00",
+      "fps_inst": 59.603634,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_before\\ivanovo_shuya_v2\\ivanovo_bus_stop_before.png"
+    },
+    "ivanovo_courtyard_before": {
+      "pose_id": "ivanovo_courtyard_before",
+      "kind": "locked_before",
+      "coords": [
+        1011.0,
+        867.0,
+        125.8
+      ],
+      "cam_pos": [
+        1011.0,
+        867.0,
+        125.8
+      ],
+      "target_pos": [
+        1052.0,
+        912.0,
+        131.01
+      ],
+      "heading_deg": 47.7,
+      "fov": 64.0,
+      "height_m": 1.65,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "ed5e801",
+      "seed": "deterministic_default",
+      "screenshot": "ivanovo_courtyard_before.png",
+      "timestamp_utc": "2026-12-13T10:13:31.094256+00:00",
+      "fps_inst": 200.420878,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_before\\ivanovo_shuya_v2\\ivanovo_courtyard_before.png"
+    },
+    "ivanovo_junction_before": {
+      "pose_id": "ivanovo_junction_before",
+      "kind": "locked_before",
+      "coords": [
+        1005.0,
+        696.4,
+        118.27
+      ],
+      "cam_pos": [
+        1005.0,
+        696.4,
+        118.27
+      ],
+      "target_pos": [
+        1045.0,
+        696.6,
+        119.18
+      ],
+      "heading_deg": 0.3,
+      "fov": 62.0,
+      "height_m": 1.65,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "ed5e801",
+      "seed": "deterministic_default",
+      "screenshot": "ivanovo_junction_before.png",
+      "timestamp_utc": "2026-12-13T10:13:33.736085+00:00",
+      "fps_inst": 145.594313,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_before\\ivanovo_shuya_v2\\ivanovo_junction_before.png"
+    },
+    "gs_sidewalk_before": {
+      "pose_id": "gs_sidewalk_before",
+      "kind": "locked_before",
+      "coords": [
+        8350.0,
+        -8472.0,
+        109.22
+      ],
+      "cam_pos": [
+        8350.0,
+        -8472.0,
+        109.22
+      ],
+      "target_pos": [
+        8320.0,
+        -8452.0,
+        107.37
+      ],
+      "heading_deg": 146.31,
+      "fov": 64.0,
+      "height_m": 1.65,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_golden_sector",
+      "commit": "ed5e801",
+      "seed": "deterministic_default",
+      "screenshot": "gs_sidewalk_before.png",
+      "timestamp_utc": "2026-12-13T10:14:30.481809+00:00",
+      "fps_inst": 145.626124,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_before\\ivanovo_golden_sector\\gs_sidewalk_before.png"
+    }
+  },
+  "after_shots": {
+    "gs_sidewalk_after": {
+      "pose_id": "gs_sidewalk_after",
+      "kind": "locked_after",
+      "coords": [
+        8350.0,
+        -8472.0,
+        109.22
+      ],
+      "cam_pos": [
+        8350.0,
+        -8472.0,
+        109.22
+      ],
+      "target_pos": [
+        8320.0,
+        -8452.0,
+        107.37
+      ],
+      "heading_deg": 146.31,
+      "fov": 64.0,
+      "height_m": 1.65,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_golden_sector",
+      "commit": "393d494",
+      "seed": "deterministic_default",
+      "screenshot": "gs_sidewalk_after.png",
+      "timestamp_utc": "2026-12-13T13:03:05.193049+00:00",
+      "fps_inst": 127.354468,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_after\\ivanovo_golden_sector\\gs_sidewalk_after.png"
+    },
+    "shuya_sidewalk_after": {
+      "pose_id": "shuya_sidewalk_after",
+      "kind": "locked_after",
+      "coords": [
+        24790.55,
+        -16243.19,
+        109.35
+      ],
+      "cam_pos": [
+        24790.55,
+        -16243.19,
+        109.35
+      ],
+      "target_pos": [
+        24799.83,
+        -16287.22,
+        109.27
+      ],
+      "heading_deg": 281.9,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "deterministic_default",
+      "screenshot": "shuya_sidewalk_after.png",
+      "timestamp_utc": "2026-12-13T18:57:09.440327+00:00",
+      "fps_inst": 183.318062,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_after\\ivanovo_shuya_v2\\shuya_sidewalk_after.png"
+    },
+    "ivanovo_azs_after": {
+      "pose_id": "ivanovo_azs_after",
+      "kind": "locked_after",
+      "coords": [
+        1164.0,
+        668.0,
+        116.51
+      ],
+      "cam_pos": [
+        1164.0,
+        668.0,
+        116.51
+      ],
+      "target_pos": [
+        1192.7,
+        638.8,
+        114.13
+      ],
+      "heading_deg": 314.5,
+      "fov": 62.0,
+      "height_m": 1.55,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "deterministic_default",
+      "screenshot": "ivanovo_azs_after.png",
+      "timestamp_utc": "2026-12-13T18:57:17.001496+00:00",
+      "fps_inst": 102.398164,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_after\\ivanovo_shuya_v2\\ivanovo_azs_after.png"
+    },
+    "ivanovo_bus_stop_after": {
+      "pose_id": "ivanovo_bus_stop_after",
+      "kind": "locked_after",
+      "coords": [
+        974.5,
+        914.5,
+        127.9
+      ],
+      "cam_pos": [
+        974.5,
+        914.5,
+        127.9
+      ],
+      "target_pos": [
+        981.0,
+        882.0,
+        126.16
+      ],
+      "heading_deg": 281.3,
+      "fov": 62.0,
+      "height_m": 1.65,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "deterministic_default",
+      "screenshot": "ivanovo_bus_stop_after.png",
+      "timestamp_utc": "2026-12-13T18:57:19.739808+00:00",
+      "fps_inst": 85.136813,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_after\\ivanovo_shuya_v2\\ivanovo_bus_stop_after.png"
+    },
+    "ivanovo_courtyard_after": {
+      "pose_id": "ivanovo_courtyard_after",
+      "kind": "locked_after",
+      "coords": [
+        1011.0,
+        867.0,
+        125.8
+      ],
+      "cam_pos": [
+        1011.0,
+        867.0,
+        125.8
+      ],
+      "target_pos": [
+        1052.0,
+        912.0,
+        131.01
+      ],
+      "heading_deg": 47.7,
+      "fov": 64.0,
+      "height_m": 1.65,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "deterministic_default",
+      "screenshot": "ivanovo_courtyard_after.png",
+      "timestamp_utc": "2026-12-13T18:57:22.451302+00:00",
+      "fps_inst": 175.318641,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_after\\ivanovo_shuya_v2\\ivanovo_courtyard_after.png"
+    },
+    "ivanovo_junction_after": {
+      "pose_id": "ivanovo_junction_after",
+      "kind": "locked_after",
+      "coords": [
+        1005.0,
+        696.4,
+        118.27
+      ],
+      "cam_pos": [
+        1005.0,
+        696.4,
+        118.27
+      ],
+      "target_pos": [
+        1045.0,
+        696.6,
+        119.18
+      ],
+      "heading_deg": 0.3,
+      "fov": 62.0,
+      "height_m": 1.65,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "deterministic_default",
+      "screenshot": "ivanovo_junction_after.png",
+      "timestamp_utc": "2026-12-13T18:57:25.159326+00:00",
+      "fps_inst": 134.605805,
+      "draw_calls": -1,
+      "screenshot_path": "<REPO_ROOT>\\.tmp_qa\\locked_after\\ivanovo_shuya_v2\\ivanovo_junction_after.png"
+    }
+  }
+}

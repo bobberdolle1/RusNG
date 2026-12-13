@@ -1,0 +1,366 @@
+{
+  "timestamp_utc": "2026-12-13T10:10:15.764167+00:00",
+  "level_id": "west_coast_usa",
+  "commit": "ed5e801",
+  "height_m": 1.5,
+  "fov": 62.0,
+  "time_of_day": 0.24,
+  "wall_load_to_ready_s": 52.97,
+  "time_of_day_result": {
+    "ok": true,
+    "requested": 0.24,
+    "actual": 0.23999999463558
+  },
+  "settings": {
+    "settings_path": "<BEAMNG_USER_DIR>\\settings\\settings.json",
+    "GraphicDisplayResolutions": "1920 1080",
+    "GraphicDisplayModes": "Borderless",
+    "GraphicDisplayRefreshRates": 144,
+    "GraphicAntialiasType": "dlss",
+    "GraphicAntialias": 4,
+    "GraphicOverallQuality": "Ultra",
+    "GraphicTerrainQuality": "High",
+    "GraphicTextureQuality": "Normal",
+    "GraphicMeshQuality": "Ultra",
+    "GraphicShadowsQuality": "High",
+    "GraphicLightingQuality": "Ultra",
+    "GraphicDynReflectionEnabled": true,
+    "GraphicDynReflectionDistance": 250,
+    "GraphicDynMirrorsDistance": 500,
+    "enableMcp": true,
+    "pref_Terrain": {
+      "lodScale": 0.75,
+      "detailScale": 1.5
+    },
+    "pref_TS": {
+      "maxDecalCount": 8000,
+      "detailAdjust": 2,
+      "skipRenderDLs": 0
+    },
+    "pref_Video_displayDevice": "D3D12",
+    "pref_Video_gpu": "NVIDIA GeForce RTX 3080",
+    "resolution_warning": "Active resolution is '1920 1080', not '2560 1440' (1440p target). Set 2560x1440 in BeamNG Display settings before final benchmark."
+  },
+  "shots": [
+    {
+      "pose_id": "belasco_signalized_intersection",
+      "kind": "stock_urban_driver_eye",
+      "coords": [
+        -697.72,
+        92.95,
+        117.99
+      ],
+      "cam_pos": [
+        -697.72,
+        92.95,
+        117.99
+      ],
+      "target_pos": [
+        -710.43,
+        105.69,
+        119.85
+      ],
+      "heading_deg": 134.95,
+      "fov": 62.0,
+      "height_m": 1.5,
+      "time_of_day": 0.24,
+      "level_id": "west_coast_usa",
+      "commit": "ed5e801",
+      "seed": "stock",
+      "screenshot": "west_coast_usa_belasco_signalized_intersection.png",
+      "timestamp_utc": "2026-12-13T10:09:37.751194+00:00"
+    },
+    {
+      "pose_id": "belasco_downtown_block",
+      "kind": "stock_urban_driver_eye",
+      "coords": [
+        -725.38,
+        556.12,
+        121.58
+      ],
+      "cam_pos": [
+        -725.38,
+        556.12,
+        121.58
+      ],
+      "target_pos": [
+        -765.3,
+        553.5,
+        125.12
+      ],
+      "heading_deg": 183.76,
+      "fov": 62.0,
+      "height_m": 1.5,
+      "time_of_day": 0.24,
+      "level_id": "west_coast_usa",
+      "commit": "ed5e801",
+      "seed": "stock",
+      "screenshot": "west_coast_usa_belasco_downtown_block.png",
+      "timestamp_utc": "2026-12-13T10:09:40.127833+00:00"
+    },
+    {
+      "pose_id": "belasco_service_station",
+      "kind": "stock_urban_driver_eye",
+      "coords": [
+        884.3,
+        -484.83,
+        163.76
+      ],
+      "cam_pos": [
+        884.3,
+        -484.83,
+        163.76
+      ],
+      "target_pos": [
+        889.61,
+        -482.65,
+        163.64
+      ],
+      "heading_deg": 19.46,
+      "fov": 62.0,
+      "height_m": 1.5,
+      "time_of_day": 0.24,
+      "level_id": "west_coast_usa",
+      "commit": "ed5e801",
+      "seed": "stock",
+      "screenshot": "west_coast_usa_belasco_service_station.png",
+      "timestamp_utc": "2026-12-13T10:09:42.472267+00:00"
+    }
+  ],
+  "static_shot_perf": {
+    "sample_count": 3,
+    "fps_avg": 170.58,
+    "fps_1pct_low": 99.52,
+    "fps_min_sampled": 127.16,
+    "frametime_avg_ms": 5.86,
+    "frametime_1pct_ms": 10.05,
+    "cpu_ms_avg": 5.83,
+    "gpu_ms_avg": 6.51,
+    "perf_render_ms_avg": 2.08,
+    "perf_shadows_ms_avg": 1.14,
+    "perf_reflections_ms_avg": 0.45,
+    "perf_post_render_ms_avg": 0.0,
+    "perf_lua_ms_avg": 6.26,
+    "perf_physics_nodes_ms_avg": 0.12,
+    "terrain_draw_calls_avg": 196.0,
+    "terrain_draw_calls_max": 224,
+    "forest_items_rendered_avg": 0.0,
+    "forest_items_rendered_max": 0,
+    "draw_calls_avg": null,
+    "draw_calls_max": null,
+    "polys_avg": null,
+    "polys_max": null,
+    "vram_peak_mib": 6559.0,
+    "vram_avg_mib": 6510.3,
+    "proc_ram_peak_mib": 7119.6,
+    "proc_private_peak_mib": 11470.0,
+    "proc_total_ram_peak_mib": 8257.2,
+    "pass_60fps_target": true
+  },
+  "urban_drive_perf": {
+    "condition": "west_coast_usa_belasco_urban_drive",
+    "route": {
+      "start": [
+        -697.71527559901,
+        92.953295009055,
+        116.49377441406
+      ],
+      "target": [
+        889.60540771484,
+        -482.65252685547,
+        162.14263916016
+      ],
+      "speed_ms": 13.9
+    },
+    "first_entry_0_10s": {
+      "sample_count": 10,
+      "fps_avg": 109.81,
+      "fps_1pct_low": 86.96,
+      "fps_min_sampled": 46.4,
+      "frametime_avg_ms": 9.11,
+      "frametime_1pct_ms": 11.5,
+      "cpu_ms_avg": 9.64,
+      "gpu_ms_avg": 6.51,
+      "perf_render_ms_avg": 2.22,
+      "perf_shadows_ms_avg": 2.48,
+      "perf_reflections_ms_avg": 1.88,
+      "perf_post_render_ms_avg": 0.0,
+      "perf_lua_ms_avg": 7.95,
+      "perf_physics_nodes_ms_avg": 0.12,
+      "terrain_draw_calls_avg": 286.7,
+      "terrain_draw_calls_max": 373,
+      "forest_items_rendered_avg": 0.0,
+      "forest_items_rendered_max": 0,
+      "draw_calls_avg": null,
+      "draw_calls_max": null,
+      "polys_avg": null,
+      "polys_max": null,
+      "vram_peak_mib": 6604.0,
+      "vram_avg_mib": 6559.0,
+      "proc_ram_peak_mib": 7141.4,
+      "proc_private_peak_mib": 11858.2,
+      "proc_total_ram_peak_mib": 8213.1,
+      "pass_60fps_target": true,
+      "dxgi_vram_peak_mib": 4083.9,
+      "dxgi_vram_avg_mib": 4023.3,
+      "nvidia_smi_vram_peak_mib": 6604.0,
+      "nvidia_smi_vram_avg_mib": 6559.0,
+      "proc_working_set_peak_mib": 7141.4,
+      "proc_private_mib_peak": 11858.2,
+      "fps_avg_dt": 113.53,
+      "fps_1pct_low_dt": 83.14,
+      "hitches_gt_33ms": 0,
+      "frame_dt_stats": {
+        "frames_total": 1145,
+        "frametime_avg_ms": 8.81,
+        "frametime_min_ms": 6.55,
+        "frametime_p50_ms": 8.41,
+        "frametime_p90_ms": 11.16,
+        "frametime_p95_ms": 11.72,
+        "frametime_p99_ms": 12.03,
+        "frametime_p999_ms": 12.17,
+        "frametime_max_ms": 12.21,
+        "fps_avg_exact": 113.53,
+        "fps_p50_exact": 118.93,
+        "fps_1pct_low_exact": 83.14,
+        "fps_0_1pct_low_exact": 82.19,
+        "hitches_gt_33ms": 0,
+        "hitches_gt_50ms": 0,
+        "hitches_gt_100ms": 0,
+        "histogram": {
+          "lt_4ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "4_to_8ms": {
+            "count": 224,
+            "pct": 19.56
+          },
+          "8_to_12ms": {
+            "count": 904,
+            "pct": 78.95
+          },
+          "12_to_16_7ms": {
+            "count": 17,
+            "pct": 1.48
+          },
+          "16_7_to_25ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "25_to_33_3ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "33_3_to_50ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "50_to_100ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "ge_100ms": {
+            "count": 0,
+            "pct": 0.0
+          }
+        }
+      }
+    },
+    "steady_state_12_32s": {
+      "sample_count": 20,
+      "fps_avg": 100.75,
+      "fps_1pct_low": 81.97,
+      "fps_min_sampled": 85.65,
+      "frametime_avg_ms": 9.93,
+      "frametime_1pct_ms": 12.2,
+      "cpu_ms_avg": 9.8,
+      "gpu_ms_avg": 6.51,
+      "perf_render_ms_avg": 2.75,
+      "perf_shadows_ms_avg": 3.43,
+      "perf_reflections_ms_avg": 1.81,
+      "perf_post_render_ms_avg": 0.0,
+      "perf_lua_ms_avg": 8.58,
+      "perf_physics_nodes_ms_avg": 0.14,
+      "terrain_draw_calls_avg": 278.0,
+      "terrain_draw_calls_max": 311,
+      "forest_items_rendered_avg": 0.0,
+      "forest_items_rendered_max": 0,
+      "draw_calls_avg": null,
+      "draw_calls_max": null,
+      "polys_avg": null,
+      "polys_max": null,
+      "vram_peak_mib": 6701.0,
+      "vram_avg_mib": 6634.9,
+      "proc_ram_peak_mib": 7139.5,
+      "proc_private_peak_mib": 11808.4,
+      "proc_total_ram_peak_mib": 8213.9,
+      "pass_60fps_target": true,
+      "dxgi_vram_peak_mib": 4058.5,
+      "dxgi_vram_avg_mib": 4053.2,
+      "nvidia_smi_vram_peak_mib": 6701.0,
+      "nvidia_smi_vram_avg_mib": 6634.9,
+      "proc_working_set_peak_mib": 7139.5,
+      "proc_private_mib_peak": 11808.4,
+      "fps_avg_dt": 98.37,
+      "fps_1pct_low_dt": 82.44,
+      "hitches_gt_33ms": 0,
+      "frame_dt_stats": {
+        "frames_total": 1968,
+        "frametime_avg_ms": 10.17,
+        "frametime_min_ms": 7.34,
+        "frametime_p50_ms": 10.3,
+        "frametime_p90_ms": 11.49,
+        "frametime_p95_ms": 11.69,
+        "frametime_p99_ms": 12.13,
+        "frametime_p999_ms": 12.81,
+        "frametime_max_ms": 12.88,
+        "fps_avg_exact": 98.37,
+        "fps_p50_exact": 97.13,
+        "fps_1pct_low_exact": 82.44,
+        "fps_0_1pct_low_exact": 78.05,
+        "hitches_gt_33ms": 0,
+        "hitches_gt_50ms": 0,
+        "hitches_gt_100ms": 0,
+        "histogram": {
+          "lt_4ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "4_to_8ms": {
+            "count": 39,
+            "pct": 1.98
+          },
+          "8_to_12ms": {
+            "count": 1905,
+            "pct": 96.8
+          },
+          "12_to_16_7ms": {
+            "count": 24,
+            "pct": 1.22
+          },
+          "16_7_to_25ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "25_to_33_3ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "33_3_to_50ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "50_to_100ms": {
+            "count": 0,
+            "pct": 0.0
+          },
+          "ge_100ms": {
+            "count": 0,
+            "pct": 0.0
+          }
+        }
+      }
+    }
+  }
+}

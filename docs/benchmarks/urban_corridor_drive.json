@@ -1,0 +1,876 @@
+{
+  "level_id": "ivanovo_shuya_v2",
+  "total_distance_km": 2.774,
+  "all_reached_target": false,
+  "damage_sum": 0.0,
+  "zero_damage": true,
+  "legs": [
+    {
+      "leg_id": "textil_east_to_textil_west",
+      "reached_target": true,
+      "distance_km": 0.299,
+      "duration_s": 33.06,
+      "max_speed_kmh": 39.64,
+      "max_abs_vz": 0.226,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "textil_west_to_kukonkovy_loop_n",
+      "reached_target": true,
+      "distance_km": 0.169,
+      "duration_s": 26.53,
+      "max_speed_kmh": 39.31,
+      "max_abs_vz": 0.63,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "kukonkovy_loop_n_to_kukonkovy_entry",
+      "reached_target": true,
+      "distance_km": 0.035,
+      "duration_s": 5.52,
+      "max_speed_kmh": 25.31,
+      "max_abs_vz": 0.445,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "kukonkovy_entry_to_kukonkovy_exit",
+      "reached_target": true,
+      "distance_km": 0.112,
+      "duration_s": 16.89,
+      "max_speed_kmh": 25.34,
+      "max_abs_vz": 0.303,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "kukonkovy_exit_to_pr_lenina_sw_mid",
+      "reached_target": true,
+      "distance_km": 0.172,
+      "duration_s": 17.81,
+      "max_speed_kmh": 38.41,
+      "max_abs_vz": 0.619,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "pr_lenina_sw_mid_to_pr_lenina_south",
+      "reached_target": true,
+      "distance_km": 0.186,
+      "duration_s": 18.92,
+      "max_speed_kmh": 37.85,
+      "max_abs_vz": 0.272,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "pr_lenina_south_to_pr_lenina_entry",
+      "reached_target": true,
+      "distance_km": 0.13,
+      "duration_s": 14.5,
+      "max_speed_kmh": 37.59,
+      "max_abs_vz": 0.619,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "pr_lenina_entry_to_pl_revolyutsii",
+      "reached_target": true,
+      "distance_km": 0.07,
+      "duration_s": 7.87,
+      "max_speed_kmh": 35.63,
+      "max_abs_vz": 0.578,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "pl_revolyutsii_to_pr_lenina_mid",
+      "reached_target": true,
+      "distance_km": 0.498,
+      "duration_s": 49.24,
+      "max_speed_kmh": 38.73,
+      "max_abs_vz": 0.609,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "pr_lenina_mid_to_ul_8_marta_corner",
+      "reached_target": true,
+      "distance_km": 0.165,
+      "duration_s": 34.03,
+      "max_speed_kmh": 37.71,
+      "max_abs_vz": 0.32,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "ul_8_marta_corner_to_ul_8_marta_turn",
+      "reached_target": false,
+      "distance_km": 0.054,
+      "duration_s": 44.22,
+      "max_speed_kmh": 23.19,
+      "max_abs_vz": 0.364,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "ul_8_marta_turn_to_ul_8_marta_west",
+      "reached_target": true,
+      "distance_km": 0.366,
+      "duration_s": 46.64,
+      "max_speed_kmh": 31.23,
+      "max_abs_vz": 0.578,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "ul_8_marta_west_to_gromoboya_mid",
+      "reached_target": true,
+      "distance_km": 0.301,
+      "duration_s": 33.41,
+      "max_speed_kmh": 36.34,
+      "max_abs_vz": 0.691,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "gromoboya_mid_to_gromoboya_north_turn",
+      "reached_target": true,
+      "distance_km": 0.147,
+      "duration_s": 24.92,
+      "max_speed_kmh": 35.67,
+      "max_abs_vz": 0.359,
+      "damage_sum": 0.0
+    },
+    {
+      "leg_id": "gromoboya_north_turn_to_zhideleva_corner",
+      "reached_target": true,
+      "distance_km": 0.071,
+      "duration_s": 11.62,
+      "max_speed_kmh": 23.49,
+      "max_abs_vz": 0.422,
+      "damage_sum": 0.0
+    }
+  ],
+  "keyframes": [
+    {
+      "pose_id": "wp_1_textil_west",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        545.71,
+        -465.55,
+        125.43
+      ],
+      "cam_pos": [
+        545.71,
+        -465.55,
+        125.43
+      ],
+      "target_pos": [
+        517.6,
+        -443.86,
+        125.43
+      ],
+      "heading_deg": 142.35,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp1_textil_west.png",
+      "timestamp_utc": "2026-12-13T20:07:31.467757+00:00"
+    },
+    {
+      "pose_id": "wp_2_kukonkovy_loop_n",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        412.4,
+        -381.81,
+        122.8
+      ],
+      "cam_pos": [
+        412.4,
+        -381.81,
+        122.8
+      ],
+      "target_pos": [
+        388.15,
+        -407.46,
+        122.8
+      ],
+      "heading_deg": 226.61,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp2_kukonkovy_loop_n.png",
+      "timestamp_utc": "2026-12-13T20:07:58.027617+00:00"
+    },
+    {
+      "pose_id": "wp_3_kukonkovy_entry",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        386.21,
+        -410.11,
+        121.54
+      ],
+      "cam_pos": [
+        386.21,
+        -410.11,
+        121.54
+      ],
+      "target_pos": [
+        361.7,
+        -435.79,
+        121.54
+      ],
+      "heading_deg": 226.33,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp3_kukonkovy_entry.png",
+      "timestamp_utc": "2026-12-13T20:08:03.596815+00:00"
+    },
+    {
+      "pose_id": "wp_4_kukonkovy_exit",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        295.48,
+        -460.27,
+        124.13
+      ],
+      "cam_pos": [
+        295.48,
+        -460.27,
+        124.13
+      ],
+      "target_pos": [
+        267.73,
+        -438.17,
+        124.13
+      ],
+      "heading_deg": 141.47,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp4_kukonkovy_exit.png",
+      "timestamp_utc": "2026-12-13T20:08:20.547908+00:00"
+    },
+    {
+      "pose_id": "wp_5_pr_lenina_sw_mid",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        181.58,
+        -327.17,
+        127.17
+      ],
+      "cam_pos": [
+        181.58,
+        -327.17,
+        127.17
+      ],
+      "target_pos": [
+        158.23,
+        -300.43,
+        127.17
+      ],
+      "heading_deg": 131.12,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp5_pr_lenina_sw_mid.png",
+      "timestamp_utc": "2026-12-13T20:08:38.388732+00:00"
+    },
+    {
+      "pose_id": "wp_6_pr_lenina_south",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        46.68,
+        -188.13,
+        125.2
+      ],
+      "cam_pos": [
+        46.68,
+        -188.13,
+        125.2
+      ],
+      "target_pos": [
+        21.32,
+        -163.29,
+        125.2
+      ],
+      "heading_deg": 135.59,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp6_pr_lenina_south.png",
+      "timestamp_utc": "2026-12-13T20:08:57.357106+00:00"
+    },
+    {
+      "pose_id": "wp_7_pr_lenina_entry",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        -15.66,
+        -80.27,
+        119.65
+      ],
+      "cam_pos": [
+        -15.66,
+        -80.27,
+        119.65
+      ],
+      "target_pos": [
+        -11.26,
+        -45.11,
+        119.65
+      ],
+      "heading_deg": 82.88,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp7_pr_lenina_entry.png",
+      "timestamp_utc": "2026-12-13T20:09:11.895364+00:00"
+    },
+    {
+      "pose_id": "wp_8_pl_revolyutsii",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        -11.53,
+        -5.11,
+        115.83
+      ],
+      "cam_pos": [
+        -11.53,
+        -5.11,
+        115.83
+      ],
+      "target_pos": [
+        -9.01,
+        30.23,
+        115.83
+      ],
+      "heading_deg": 85.92,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp8_pl_revolyutsii.png",
+      "timestamp_utc": "2026-12-13T20:09:19.815207+00:00"
+    },
+    {
+      "pose_id": "kf_9_09",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        -16.94,
+        424.03,
+        117.65
+      ],
+      "cam_pos": [
+        -16.94,
+        424.03,
+        117.65
+      ],
+      "target_pos": [
+        -18.9,
+        459.46,
+        117.65
+      ],
+      "heading_deg": 93.16,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_leg9_09.png",
+      "timestamp_utc": "2026-12-13T20:10:01.731242+00:00"
+    },
+    {
+      "pose_id": "wp_9_pr_lenina_mid",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        -21.28,
+        500.92,
+        120.3
+      ],
+      "cam_pos": [
+        -21.28,
+        500.92,
+        120.3
+      ],
+      "target_pos": [
+        -22.2,
+        536.39,
+        120.3
+      ],
+      "heading_deg": 91.48,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp9_pr_lenina_mid.png",
+      "timestamp_utc": "2026-12-13T20:10:09.098236+00:00"
+    },
+    {
+      "pose_id": "wp_10_ul_8_marta_corner",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        -52.26,
+        667.84,
+        126.09
+      ],
+      "cam_pos": [
+        -52.26,
+        667.84,
+        126.09
+      ],
+      "target_pos": [
+        -57.29,
+        702.98,
+        126.09
+      ],
+      "heading_deg": 98.14,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp10_ul_8_marta_corner.png",
+      "timestamp_utc": "2026-12-13T20:10:43.163437+00:00"
+    },
+    {
+      "pose_id": "wp_11_ul_8_marta_turn",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        -7.21,
+        684.81,
+        128.0
+      ],
+      "cam_pos": [
+        -7.21,
+        684.81,
+        128.0
+      ],
+      "target_pos": [
+        28.25,
+        685.35,
+        128.0
+      ],
+      "heading_deg": 0.87,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp11_ul_8_marta_turn.png",
+      "timestamp_utc": "2026-12-13T20:11:27.411422+00:00"
+    },
+    {
+      "pose_id": "wp_12_ul_8_marta_west",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        357.21,
+        721.65,
+        128.63
+      ],
+      "cam_pos": [
+        357.21,
+        721.65,
+        128.63
+      ],
+      "target_pos": [
+        392.52,
+        724.89,
+        128.63
+      ],
+      "heading_deg": 5.24,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp12_ul_8_marta_west.png",
+      "timestamp_utc": "2026-12-13T20:12:14.082901+00:00"
+    },
+    {
+      "pose_id": "wp_13_gromoboya_mid",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        353.44,
+        1012.57,
+        132.55
+      ],
+      "cam_pos": [
+        353.44,
+        1012.57,
+        132.55
+      ],
+      "target_pos": [
+        351.22,
+        1047.99,
+        132.55
+      ],
+      "heading_deg": 93.59,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp13_gromoboya_mid.png",
+      "timestamp_utc": "2026-12-13T20:12:47.535319+00:00"
+    },
+    {
+      "pose_id": "wp_14_gromoboya_north_turn",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        340.15,
+        1163.75,
+        134.2
+      ],
+      "cam_pos": [
+        340.15,
+        1163.75,
+        134.2
+      ],
+      "target_pos": [
+        336.27,
+        1199.03,
+        134.2
+      ],
+      "heading_deg": 96.28,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp14_gromoboya_north_turn.png",
+      "timestamp_utc": "2026-12-13T20:13:12.492346+00:00"
+    },
+    {
+      "pose_id": "wp_15_zhideleva_corner",
+      "kind": "corridor_driver_eye",
+      "coords": [
+        330.07,
+        1236.38,
+        132.37
+      ],
+      "cam_pos": [
+        330.07,
+        1236.38,
+        132.37
+      ],
+      "target_pos": [
+        333.18,
+        1271.52,
+        132.37
+      ],
+      "heading_deg": 84.94,
+      "fov": 62.0,
+      "height_m": 1.35,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "5e4026e",
+      "seed": "corridor",
+      "screenshot": "corridor_wp15_zhideleva_corner.png",
+      "timestamp_utc": "2026-12-13T20:13:24.169700+00:00"
+    }
+  ],
+  "first_entry_0_10s": {
+    "sample_count": 9,
+    "fps_avg": 91.97,
+    "fps_1pct_low": 65.97,
+    "fps_min_sampled": 57.62,
+    "frametime_avg_ms": 10.87,
+    "frametime_1pct_ms": 15.16,
+    "cpu_ms_avg": 10.94,
+    "gpu_ms_avg": 9.5,
+    "perf_render_ms_avg": 4.88,
+    "perf_shadows_ms_avg": 1.67,
+    "perf_reflections_ms_avg": 1.18,
+    "perf_post_render_ms_avg": 0.0,
+    "perf_lua_ms_avg": 12.03,
+    "perf_physics_nodes_ms_avg": 0.27,
+    "terrain_draw_calls_avg": 167.8,
+    "terrain_draw_calls_max": 172,
+    "forest_items_rendered_avg": 0.0,
+    "forest_items_rendered_max": 0,
+    "draw_calls_avg": null,
+    "draw_calls_max": null,
+    "polys_avg": null,
+    "polys_max": null,
+    "vram_peak_mib": 9216.0,
+    "vram_avg_mib": 9154.3,
+    "proc_ram_peak_mib": 10849.8,
+    "proc_private_peak_mib": 16641.0,
+    "proc_total_ram_peak_mib": 12386.7,
+    "pass_60fps_target": true,
+    "dxgi_vram_peak_mib": 5351.0,
+    "dxgi_vram_avg_mib": 5273.2,
+    "nvidia_smi_vram_peak_mib": 9216.0,
+    "nvidia_smi_vram_avg_mib": 9154.3,
+    "proc_working_set_peak_mib": 10849.8,
+    "proc_private_mib_peak": 16641.0,
+    "fps_avg_dt": 102.93,
+    "fps_1pct_low_dt": 83.72,
+    "hitches_gt_33ms": 0,
+    "frame_dt_stats": {
+      "frames_total": 938,
+      "frametime_avg_ms": 9.72,
+      "frametime_min_ms": 8.91,
+      "frametime_p50_ms": 9.5,
+      "frametime_p90_ms": 10.68,
+      "frametime_p95_ms": 11.48,
+      "frametime_p99_ms": 11.94,
+      "frametime_p999_ms": 12.37,
+      "frametime_max_ms": 12.37,
+      "fps_avg_exact": 102.93,
+      "fps_p50_exact": 105.28,
+      "fps_1pct_low_exact": 83.72,
+      "fps_0_1pct_low_exact": 80.82,
+      "hitches_gt_33ms": 0,
+      "hitches_gt_50ms": 0,
+      "hitches_gt_100ms": 0,
+      "histogram": {
+        "lt_4ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "4_to_8ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "8_to_12ms": {
+          "count": 929,
+          "pct": 99.04
+        },
+        "12_to_16_7ms": {
+          "count": 9,
+          "pct": 0.96
+        },
+        "16_7_to_25ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "25_to_33_3ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "33_3_to_50ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "50_to_100ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "ge_100ms": {
+          "count": 0,
+          "pct": 0.0
+        }
+      }
+    }
+  },
+  "steady_state_post_12s": {
+    "sample_count": 348,
+    "fps_avg": 105.09,
+    "fps_1pct_low": 78.32,
+    "fps_min_sampled": 26.19,
+    "frametime_avg_ms": 9.52,
+    "frametime_1pct_ms": 12.77,
+    "cpu_ms_avg": 9.62,
+    "gpu_ms_avg": 9.5,
+    "perf_render_ms_avg": 4.21,
+    "perf_shadows_ms_avg": 1.49,
+    "perf_reflections_ms_avg": 1.03,
+    "perf_post_render_ms_avg": 0.01,
+    "perf_lua_ms_avg": 12.5,
+    "perf_physics_nodes_ms_avg": 0.33,
+    "terrain_draw_calls_avg": 178.7,
+    "terrain_draw_calls_max": 216,
+    "forest_items_rendered_avg": 0.0,
+    "forest_items_rendered_max": 0,
+    "draw_calls_avg": null,
+    "draw_calls_max": null,
+    "polys_avg": null,
+    "polys_max": null,
+    "vram_peak_mib": 9342.0,
+    "vram_avg_mib": 9190.4,
+    "proc_ram_peak_mib": 10877.6,
+    "proc_private_peak_mib": 16921.9,
+    "proc_total_ram_peak_mib": 12289.7,
+    "pass_60fps_target": true,
+    "dxgi_vram_peak_mib": 5552.5,
+    "dxgi_vram_avg_mib": 5370.3,
+    "nvidia_smi_vram_peak_mib": 9342.0,
+    "nvidia_smi_vram_avg_mib": 9190.4,
+    "proc_working_set_peak_mib": 10877.6,
+    "proc_private_mib_peak": 16921.9,
+    "fps_avg_dt": 105.54,
+    "fps_1pct_low_dt": 74.98,
+    "hitches_gt_33ms": 0,
+    "frame_dt_stats": {
+      "frames_total": 39455,
+      "frametime_avg_ms": 9.47,
+      "frametime_min_ms": 6.51,
+      "frametime_p50_ms": 9.34,
+      "frametime_p90_ms": 11.17,
+      "frametime_p95_ms": 11.86,
+      "frametime_p99_ms": 13.34,
+      "frametime_p999_ms": 15.47,
+      "frametime_max_ms": 19.44,
+      "fps_avg_exact": 105.54,
+      "fps_p50_exact": 107.04,
+      "fps_1pct_low_exact": 74.98,
+      "fps_0_1pct_low_exact": 64.64,
+      "hitches_gt_33ms": 0,
+      "hitches_gt_50ms": 0,
+      "hitches_gt_100ms": 0,
+      "histogram": {
+        "lt_4ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "4_to_8ms": {
+          "count": 4963,
+          "pct": 12.58
+        },
+        "8_to_12ms": {
+          "count": 32800,
+          "pct": 83.13
+        },
+        "12_to_16_7ms": {
+          "count": 1666,
+          "pct": 4.22
+        },
+        "16_7_to_25ms": {
+          "count": 26,
+          "pct": 0.07
+        },
+        "25_to_33_3ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "33_3_to_50ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "50_to_100ms": {
+          "count": 0,
+          "pct": 0.0
+        },
+        "ge_100ms": {
+          "count": 0,
+          "pct": 0.0
+        }
+      }
+    }
+  },
+  "wall_load_to_ready_s": 81.92,
+  "settings": {
+    "settings_path": "<BEAMNG_USER_DIR>\\settings\\settings.json",
+    "GraphicDisplayResolutions": "1920 1080",
+    "GraphicDisplayModes": "Borderless",
+    "GraphicDisplayRefreshRates": 144,
+    "GraphicAntialiasType": "dlss",
+    "GraphicAntialias": 4,
+    "GraphicOverallQuality": "Ultra",
+    "GraphicTerrainQuality": "High",
+    "GraphicTextureQuality": "Normal",
+    "GraphicMeshQuality": "Ultra",
+    "GraphicShadowsQuality": "High",
+    "GraphicLightingQuality": "Ultra",
+    "GraphicDynReflectionEnabled": true,
+    "GraphicDynReflectionDistance": 250,
+    "GraphicDynMirrorsDistance": 500,
+    "enableMcp": true,
+    "pref_Terrain": {
+      "lodScale": 0.75,
+      "detailScale": 1.5
+    },
+    "pref_TS": {
+      "maxDecalCount": 8000,
+      "detailAdjust": 2,
+      "skipRenderDLs": 0
+    },
+    "pref_Video_displayDevice": "D3D12",
+    "pref_Video_gpu": "NVIDIA GeForce RTX 3080",
+    "resolution_warning": "Active resolution is '1920 1080', not '2560 1440' (1440p target). Set 2560x1440 in BeamNG Display settings before final benchmark."
+  },
+  "log_metrics": {
+    "world_ready_s": 81.82501,
+    "load_stages_s": {
+      "engine.loading.stage.Terrain::TerrainBlock": {
+        "count": 1,
+        "seconds": 1.884
+      },
+      "engine.loading.stage.Environment::CloudLayer": {
+        "count": 1,
+        "seconds": 0.011
+      },
+      "engine.loading.stage.Environment::ScatterSky": {
+        "count": 1,
+        "seconds": 0.055
+      },
+      "engine.loading.stage.Environment::WaterBlock": {
+        "count": 1859,
+        "seconds": 0.166
+      },
+      "engine.loading.stage.Environment::GroundCover": {
+        "count": 8,
+        "seconds": 0.115
+      },
+      "engine.loading.stage.Forest::Forest": {
+        "count": 1,
+        "seconds": 1.263
+      },
+      "engine.loading.stage.Meshes::TSStatic": {
+        "count": 4010,
+        "seconds": 23.162
+      },
+      "engine.loading.stage.Roads::DecalRoad": {
+        "count": 79674,
+        "seconds": 9.464
+      },
+      "engine.loading.stage.Other::River": {
+        "count": 157,
+        "seconds": 0.149
+      },
+      "engine.loading.stage.Other::SpotLight": {
+        "count": 2660,
+        "seconds": 0.559
+      }
+    },
+    "forest_items_loaded": 240000,
+    "forest_types_loaded": 32,
+    "static_collision_verts": 5744448,
+    "static_collision_tris": 7443044,
+    "static_collision_mb": 307.11,
+    "physics_instances": 253437,
+    "physics_memory_mb": 255.54,
+    "free_ram_at_spawn_gb": 3.722,
+    "total_error_lines": 153,
+    "total_warning_lines": 87,
+    "stock_error_lines": 153,
+    "level_error_lines": 0,
+    "decal_road_batch_errors": 0,
+    "level_error_samples": [],
+    "level_warning_samples": [],
+    "signal_hits": {}
+  }
+}
