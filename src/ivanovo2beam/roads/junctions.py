@@ -2398,12 +2398,14 @@ def _phase_spec_for_count(n_phases: int) -> tuple[float, float, float, float, fl
 def _stagger_offsets_for_count(n_phases: int) -> tuple[int, ...]:
     """Return deterministic ``startTime`` offsets (seconds) to distribute sequence transitions."""
     if n_phases <= 2:
-        return (0, 8, 17, 25)
+        return (0, 11, 22)
     if n_phases == 3:
-        return (0, 7, 15, 22, 30, 37)
+        return (0, 11, 22, 33)
     if n_phases == 4:
-        return (0, 7, 14, 21, 28, 35)
-    return (0, 10, 20, 30)
+        return (0, 14, 28, 42)
+    if n_phases == 5:
+        return (0, 23)
+    return (0,)
 
 
 def _contiguous_runs(sorted_slots: Sequence[int]) -> list[tuple[int, int]]:
