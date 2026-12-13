@@ -226,9 +226,12 @@ See the full 8-phase engineering plan in [`docs/ROADMAP.md`](docs/ROADMAP.md) (i
 * Overpass is a donated service. Regional builds should use a local Geofabrik
   `.osm.pbf` file in `.cache/` (`osm/pbf.py`); Overpass fallback degrades
   gracefully per tile if rate-limited.
-* The whole-oblast build (220 × 145 km) requires multi-`TerrainBlock` tiling at
-  BeamNG's 8192-vertex limit — see
-  [`docs/research/beamng_engine_limits.md`](docs/research/beamng_engine_limits.md).
+* A complete 220 × 145 km Ivanovo Oblast level has not been demonstrated.
+  Adjacent native `TerrainBlock`s failed live boundary checks on BeamNG.drive
+  0.40.6.0 ([#10](https://github.com/bobberdolle1/RusNG/issues/10)). Build-time
+  sectorization ([#11](https://github.com/bobberdolle1/RusNG/issues/11)) and
+  runtime handoff ([#12](https://github.com/bobberdolle1/RusNG/issues/12)) are
+  tracked separately.
 
 ## Documentation
 
