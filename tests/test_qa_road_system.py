@@ -17,6 +17,7 @@ from scripts.qa_road_system import (
     P9Polygon,
     _collect_polygon_ir_payload,
     build_p9_camera_poses,
+    build_shot_metadata,
     compare_road_system_reports,
     ensure_safe_output_path,
     inspect_asphalt_edge_groundmodels,
@@ -27,7 +28,12 @@ from scripts.qa_road_system import (
     polygon_to_visual_zone,
     probe_asphalt_edge_groundmodels,
     render_polygon_ir_svg,
+    run_lod_proximity_check,
+    run_night_lighting_test,
     run_p9_zone_visual_and_perf,
+    run_signal_cycle_probe,
+    run_stock_reference_capture,
+    run_two_way_drive_check,
 )
 from ivanovo2beam.roads.network import Road
 
@@ -694,3 +700,361 @@ def test_probe_asphalt_edge_groundmodels_and_mode_live_without_roundtrip(
     assert "asphalt_edge_probes" in live_data
     assert live_data["p9_zones_live"]["p9_ivanovo_junction"]["post_warmup_settled"] is True
     assert (tmp_path / "live_report_comparison.json").is_file()
+
+
+def test_shot_metadata_complete_and_p9_zone_emits_full_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    meta = build_shot_metadata(
+        pose_id="driver_eye_fwd",
+        kind="driver_eye",
+        cam_pos=(1053.3, 696.8, 121.5),
+        target_pos=(1010.0, 692.0, 121.45),
+        heading_deg=264.0,
+        fov=62.0,
+        height_m=1.5,
+        time_of_day=0.24,
+        level_id="ivanovo_shuya_v2",
+        commit="b1c6317",
+        seed=42,
+        screenshot="shot.png",
+    )
+    for k in ("coords", "heading_deg", "fov", "height_m", "time_of_day", "level_id", "commit", "seed"):
+        assert k in meta
+    assert meta["coords"] == [1053.3, 696.8, 121.5]
+    assert meta["height_m"] == 1.5
+    assert meta["time_of_day"] == 0.24
+    assert meta["commit"] == "b1c6317"
+    assert meta["seed"] == 42
+
+    monkeypatch.setattr(qa_rs.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(qa_rs, "_query_surface_z", lambda _mcp, _x, _y, fb: fb)
+    monkeypatch.setattr(qa_rs, "look_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(qa_rs, "_start_frame_dt_recorder", lambda _mcp: None)
+    monkeypatch.setattr(qa_rs, "stop_frame_dt_recorder_with_histogram", lambda _mcp: {"frames_total": 120, "hitches_gt_33ms": 0})
+    monkeypatch.setattr(qa_rs, "sample_live_telemetry", lambda _mcp, _t0: {"vram_usage": 2048 * 1024 * 1024})
+    monkeypatch.setattr(qa_rs, "snap_screenshot", lambda _mcp, _d, fn, _s: str(_d / fn))
+    monkeypatch.setattr(
+        qa_rs,
+        "run_camera_spin_stress",
+        lambda _mcp, *, name, pos, t0: {"zone": name, "frame_dt_stats": {"hitches_gt_33ms": 0}},
+    )
+
+    class _DummyMcp:
+        def call_tool(self, _name: str, _args: dict[str, object]) -> str:
+            return "{}"
+
+    poly = next(p for p in DEFAULT_P9_POLYGONS if p.polygon_id == "p9_ivanovo_junction")
+    res = run_p9_zone_visual_and_perf(
+        _DummyMcp(),  # type: ignore[arg-type]
+        level_id="ivanovo_shuya_v2",
+        polygons=[poly],
+        screenshot_dir=tmp_path / "shots",
+        phase="test",
+        t0=0.0,
+        warmup_s=0.0,
+        time_of_day=0.24,
+        commit="deadbeef",
+        seed=7,
+    )
+    first_pose = res["p9_ivanovo_junction"]["poses"][0]
+    assert first_pose["level_id"] == "ivanovo_shuya_v2"
+    assert first_pose["commit"] == "deadbeef"
+    assert first_pose["seed"] == 7
+    assert first_pose["time_of_day"] == 0.24
+    assert "heading_deg" in first_pose and "height_m" in first_pose and "coords" in first_pose
+
+
+def test_stock_reference_cli_captures_matched_scenes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(qa_rs.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(qa_rs, "_query_surface_z", lambda _mcp, _x, _y, fb: fb)
+    monkeypatch.setattr(qa_rs, "look_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(qa_rs, "sample_live_telemetry", lambda _mcp, _t0: {"fps_inst": 110.0})
+    monkeypatch.setattr(qa_rs, "snap_screenshot", lambda _mcp, d, fn, _s: str(d / fn))
+    monkeypatch.setattr(qa_rs, "_resolve_git_commit", lambda: "abc1234")
+
+    restarted_levels: list[str] = []
+
+    class _FakeBridge:
+        def get(self, path: str, timeout: float = 5.0) -> dict[str, object]:
+            if path == "/health":
+                return {"ok": True}
+            if path == "/status":
+                return {"running": False, "mcp_ready": False}
+            return {}
+
+        def post(self, path: str, body: dict[str, object] | None = None, timeout: float = 20.0) -> dict[str, object]:
+            if path == "/beamng/restart" and body:
+                restarted_levels.append(str(body.get("level_id")))
+                return {"ok": True, "start": {"world_ready_s": 12.5, "mcp_url": "http://127.0.0.1:29999"}}
+            return {"ok": True}
+
+    tod_requests: list[float] = []
+
+    class _FakeMcp:
+        def __init__(self, url: str = "", timeout: float = 15.0) -> None:
+            self.url = url
+
+        def initialize(self) -> bool:
+            return True
+
+        def call_tool(self, name: str, args: dict[str, object] | None = None) -> str:
+            if name == "run_lua":
+                code = str((args or {}).get("code", ""))
+                if "core_environment.setTimeOfDay" in code:
+                    tod_requests.append(0.24)
+                    return json.dumps({"ok": True, "requested": 0.24, "actual": 0.24})
+                if "push_scene" in code:
+                    return json.dumps(
+                        [
+                            {"scene_id": "urban_street", "cam_xy": [10.0, 20.0], "target_xy": [50.0, 20.0], "z_hint": 35.0, "heading_deg": 0.0},
+                            {"scene_id": "urban_junction", "cam_xy": [30.0, 40.0], "target_xy": [30.0, 80.0], "z_hint": 35.0, "heading_deg": 90.0},
+                        ]
+                    )
+            return "{}"
+
+    monkeypatch.setattr(qa_rs, "BeamNgBridgeClient", _FakeBridge)
+    monkeypatch.setattr(qa_rs, "BeamNgMcpClient", _FakeMcp)
+
+    out_json = tmp_path / "stock_ref.json"
+    shots_dir = tmp_path / "shots"
+    rc = main(
+        [
+            "--stock-reference",
+            "--stock-levels",
+            "east_coast_usa",
+            "west_coast_usa",
+            "--screenshot-dir",
+            str(shots_dir),
+            "--out",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    assert restarted_levels == ["east_coast_usa", "west_coast_usa"]
+    assert len(tod_requests) == 2
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert data["height_m"] == 1.5
+    assert data["time_of_day"] == 0.24
+    assert set(data["levels"].keys()) == {"east_coast_usa", "west_coast_usa"}
+    ecu_shots = data["levels"]["east_coast_usa"]["shots"]
+    assert len(ecu_shots) == 2
+    assert ecu_shots[0]["height_m"] == 1.5
+    assert ecu_shots[0]["fov"] == 62.0
+    assert ecu_shots[0]["commit"] == "abc1234"
+
+
+def test_signal_cycle_probe_records_5_frames_transitions_and_honest_ai_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(qa_rs.time, "sleep", lambda s: sleeps.append(float(s)))
+    monkeypatch.setattr(qa_rs, "_query_surface_z", lambda _mcp, _x, _y, fb: fb)
+    monkeypatch.setattr(qa_rs, "look_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(qa_rs, "snap_screenshot", lambda _mcp, d, fn, _s: str(d / fn))
+    monkeypatch.setattr(qa_rs, "_resolve_git_commit", lambda: "sig1234")
+
+    phases = iter(
+        [
+            {"has_module": True, "active": True, "controller_count": 1, "instance_count": 2, "nearby_controllers": [{"id": "c1", "currPhase": 1}], "nearby_instances": [{"name": "s1", "state": "green"}, {"name": "s2", "state": "red"}]},
+            {"has_module": True, "active": True, "controller_count": 1, "instance_count": 2, "nearby_controllers": [{"id": "c1", "currPhase": 1}], "nearby_instances": [{"name": "s1", "state": "yellow"}, {"name": "s2", "state": "red"}]},
+            {"has_module": True, "active": True, "controller_count": 1, "instance_count": 2, "nearby_controllers": [{"id": "c1", "currPhase": 2}], "nearby_instances": [{"name": "s1", "state": "red"}, {"name": "s2", "state": "green"}]},
+            {"has_module": True, "active": True, "controller_count": 1, "instance_count": 2, "nearby_controllers": [{"id": "c1", "currPhase": 2}], "nearby_instances": [{"name": "s1", "state": "red"}, {"name": "s2", "state": "yellow"}]},
+            {"has_module": True, "active": True, "controller_count": 1, "instance_count": 2, "nearby_controllers": [{"id": "c1", "currPhase": 1}], "nearby_instances": [{"name": "s1", "state": "green"}, {"name": "s2", "state": "red"}]},
+        ]
+    )
+
+    class _SigMcp:
+        def call_tool(self, name: str, _args: dict[str, object] | None = None) -> str:
+            if name == "run_lua":
+                return json.dumps(next(phases))
+            return "{}"
+
+    poly = next(p for p in DEFAULT_P9_POLYGONS if p.polygon_id == "p9_ivanovo_junction")
+    res = run_signal_cycle_probe(
+        _SigMcp(),  # type: ignore[arg-type]
+        poly=poly,
+        level_id="ivanovo_shuya_v2",
+        screenshot_dir=tmp_path,
+    )
+    assert len(res["frames"]) == 5
+    assert res["offsets_s"] == [0.0, 4.0, 14.0, 22.0, 30.0]
+    assert res["observed_state_transitions"] == 4
+    assert res["core_trafficSignals_active"] is True
+    assert res["ai_obedience_status"] == "controller_cycling_observed_ai_obedience_unverified_without_traffic_drive"
+    assert res["frames"][2]["conflict_check"]["green_instances"] == ["s2"]
+    assert res["frames"][0]["shot"]["commit"] == "sig1234"
+    assert [s for s in sleeps if s >= 4.0] == [4.0, 10.0, 8.0, 8.0]
+
+
+def test_night_test_sets_050_waits_2s_and_restores_024_on_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleeps: list[float] = []
+    tod_calls: list[float] = []
+
+    monkeypatch.setattr(qa_rs.time, "sleep", lambda s: sleeps.append(float(s)))
+    monkeypatch.setattr(qa_rs, "_query_surface_z", lambda _mcp, _x, _y, fb: fb)
+    monkeypatch.setattr(qa_rs, "look_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(qa_rs, "sample_live_telemetry", lambda _mcp, _t0: {"fps_inst": 98.5, "vram_usage": 3000 * 1024 * 1024})
+    monkeypatch.setattr(qa_rs, "snap_screenshot", lambda _mcp, d, fn, _s: str(d / fn))
+    monkeypatch.setattr(qa_rs, "_start_frame_dt_recorder", lambda _mcp: None)
+    monkeypatch.setattr(qa_rs, "stop_frame_dt_recorder_with_histogram", lambda _mcp: {"frames_total": 200, "fps_avg_exact": 99.1, "hitches_gt_33ms": 0})
+    monkeypatch.setattr(
+        qa_rs,
+        "run_drive_leg",
+        lambda *_a, **_kw: {"distance_m": 155.0, "damage_sum": 0.0, "avg_speed_kmh": 38.0},
+    )
+    monkeypatch.setattr(
+        qa_rs,
+        "set_beamng_time_of_day",
+        lambda _mcp, t, play=False: tod_calls.append(float(t)) or {"ok": True, "requested": float(t)},
+    )
+
+    class _NightMcp:
+        def call_tool(self, _name: str, _args: dict[str, object] | None = None) -> str:
+            return "{}"
+
+    poly = next(p for p in DEFAULT_P9_POLYGONS if p.polygon_id == "p9_ivanovo_junction")
+    res = run_night_lighting_test(
+        _NightMcp(),  # type: ignore[arg-type]
+        polygons=[poly],
+        level_id="ivanovo_shuya_v2",
+        screenshot_dir=tmp_path,
+        t0=0.0,
+        commit="nite123",
+        seed=99,
+    )
+    assert tod_calls == [0.50, 0.24]
+    assert 2.0 in sleeps
+    assert len(res["shots"]) == 1
+    assert res["shots"][0]["time_of_day"] == 0.50
+    assert res["shots"][0]["height_m"] == 1.5
+    assert res["short_drive"]["damage_sum"] == 0.0
+    assert res["frame_dt_stats"]["fps_avg_exact"] == 99.1
+
+
+def test_two_way_drive_and_lod_proximity_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(qa_rs.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(qa_rs, "_query_surface_z", lambda _mcp, _x, _y, fb: fb)
+    monkeypatch.setattr(qa_rs, "look_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(qa_rs, "_start_frame_dt_recorder", lambda _mcp: None)
+    monkeypatch.setattr(qa_rs, "stop_frame_dt_recorder_with_histogram", lambda _mcp: {"frames_total": 100, "hitches_gt_33ms": 0})
+    monkeypatch.setattr(qa_rs, "sample_live_telemetry", lambda _mcp, _t0: {"fps_inst": 120.0, "terrain_draw_calls": 180})
+    monkeypatch.setattr(qa_rs, "snap_screenshot", lambda _mcp, d, fn, _s: str(d / fn))
+    monkeypatch.setattr(
+        qa_rs,
+        "run_drive_leg",
+        lambda _mcp, *, name, start, target, speed_ms, max_time_s, perf_samples, t0, teleport_to_start=True: {
+            "name": name,
+            "start": list(start),
+            "target": list(target),
+            "damage_sum": 0.0,
+        },
+    )
+
+    class _DummyMcp:
+        def call_tool(self, _name: str, _args: dict[str, object] | None = None) -> str:
+            return "{}"
+
+    poly = next(p for p in DEFAULT_P9_POLYGONS if p.polygon_id == "p9_ivanovo_junction")
+    tw = run_two_way_drive_check(_DummyMcp(), poly=poly, t0=0.0)  # type: ignore[arg-type]
+    assert set(tw["legs"].keys()) == {"fwd", "rev"}
+    assert tw["legs"]["fwd"]["drive"]["start"] == tw["legs"]["rev"]["drive"]["target"]
+    assert tw["legs"]["fwd"]["drive"]["target"] == tw["legs"]["rev"]["drive"]["start"]
+
+    lod = run_lod_proximity_check(
+        _DummyMcp(),  # type: ignore[arg-type]
+        poly=poly,
+        level_id="ivanovo_shuya_v2",
+        screenshot_dir=tmp_path,
+        t0=0.0,
+        commit="lod123",
+        seed=5,
+    )
+    assert lod["distances_m"] == [50.0, 150.0, 400.0]
+    assert [s["distance_m"] for s in lod["steps"]] == [50.0, 150.0, 400.0]
+    assert lod["steps"][1]["shot"]["pose_id"] == "lod_150m"
+    assert lod["steps"][1]["shot"]["commit"] == "lod123"
+
+
+def test_cli_targeted_live_flags_dispatch_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lvl = _make_synthetic_level(tmp_path, bad_bridge_mark=False)
+    monkeypatch.setattr(qa_rs.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(qa_rs, "_query_surface_z", lambda _mcp, _x, _y, fb: fb)
+    monkeypatch.setattr(qa_rs, "look_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(qa_rs, "_start_frame_dt_recorder", lambda _mcp: None)
+    monkeypatch.setattr(qa_rs, "stop_frame_dt_recorder_with_histogram", lambda _mcp: {"frames_total": 100, "hitches_gt_33ms": 0})
+    monkeypatch.setattr(qa_rs, "sample_live_telemetry", lambda _mcp, _t0: {"fps_inst": 105.0})
+    monkeypatch.setattr(qa_rs, "snap_screenshot", lambda _mcp, d, fn, _s: str(d / fn))
+    monkeypatch.setattr(qa_rs, "run_drive_leg", lambda *_a, **_kw: {"distance_m": 150.0, "damage_sum": 0.0})
+    monkeypatch.setattr(qa_rs, "inspect_settings", lambda *_a, **_kw: {})
+    monkeypatch.setattr(qa_rs, "query_nvidia_smi", lambda: None)
+    monkeypatch.setattr(qa_rs, "classify_beamng_log", lambda *_a: {"level_error_lines": 0})
+
+    class _FakeBridge:
+        def get(self, path: str, timeout: float = 5.0) -> dict[str, object]:
+            if path == "/health":
+                return {"ok": True}
+            if path == "/status":
+                return {"running": True, "mcp_ready": True, "current_level": "ivanovo_shuya_v2"}
+            return {}
+
+        def post(self, path: str, body: dict[str, object] | None = None, timeout: float = 20.0) -> dict[str, object]:
+            return {"ok": True}
+
+    class _FakeMcp:
+        def __init__(self, url: str = "", timeout: float = 15.0) -> None:
+            self.url = url
+
+        def initialize(self) -> bool:
+            return True
+
+        def call_tool(self, name: str, _args: dict[str, object] | None = None) -> str:
+            if name == "run_lua":
+                return json.dumps({"has_module": True, "active": False, "controller_count": 0, "instance_count": 0, "nearby_controllers": [], "nearby_instances": []})
+            return "{}"
+
+    @dataclass
+    class _FakeStaticBudget:
+        decal_roads: int = 3
+        ts_statics: int = 2
+
+    monkeypatch.setattr(qa_rs, "BeamNgBridgeClient", _FakeBridge)
+    monkeypatch.setattr(qa_rs, "BeamNgMcpClient", _FakeMcp)
+    monkeypatch.setattr(qa_rs, "inspect_static_budget", lambda *_a, **_kw: _FakeStaticBudget())
+    monkeypatch.setattr(qa_rs, "inspect_extended_static", lambda *_a, **_kw: {})
+
+    out_json = tmp_path / "targeted_live.json"
+    rc = main(
+        [
+            "--level",
+            "ivanovo_shuya_v2",
+            "--level-dir",
+            str(lvl),
+            "--polygon",
+            "p9_ivanovo_junction",
+            "--no-restart",
+            "--signal-cycle",
+            "--night-test",
+            "--two-way-drive",
+            "--lod-check",
+            "--screenshot-dir",
+            str(tmp_path / "shots"),
+            "--out",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["mode"] == "targeted-live"
+    assert report["signal_cycle"]["ai_obedience_status"] == "inactive_or_unbound_in_core_trafficSignals"
+    assert report["night_test"]["night_time"] == 0.5
+    assert set(report["two_way_drive"]["legs"].keys()) == {"fwd", "rev"}
+    assert len(report["lod_proximity"]["steps"]) == 3

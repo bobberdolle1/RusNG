@@ -29,8 +29,10 @@ import html
 import json
 import math
 import statistics
+import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -77,6 +79,7 @@ from qa_scaling_experiment import (  # noqa: E402
     probe_surface_and_double_collision,
     probe_zfighting_and_materials,
     run_camera_spin_stress,
+    run_drive_leg,
     run_stabilization_suite,
     sample_live_telemetry,
     snap_screenshot,
@@ -559,6 +562,105 @@ def build_p9_camera_poses(
     return poses
 
 
+def _resolve_git_commit() -> str:
+    """Return current short git HEAD SHA or ``'unknown'``."""
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(REPO_ROOT),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        )
+        return out.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _resolve_level_seed(config_path: Path | None, level_dir: Path | None) -> Any:
+    """Extract deterministic build seed from config YAML or level ``attribution.json``."""
+    if config_path is not None and config_path.is_file():
+        with contextlib.suppress(Exception):
+            import yaml
+
+            raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            if isinstance(raw, dict):
+                for key in ("seed", "random_seed"):
+                    if key in raw:
+                        return raw[key]
+                for sec in ("buildings", "vegetation", "roads"):
+                    sub = raw.get(sec)
+                    if isinstance(sub, dict) and "seed" in sub:
+                        return sub["seed"]
+    if level_dir is not None and (level_dir / "attribution.json").is_file():
+        with contextlib.suppress(Exception):
+            attr = json.loads((level_dir / "attribution.json").read_text(encoding="utf-8"))
+            if isinstance(attr, dict) and "seed" in attr:
+                return attr["seed"]
+    return "deterministic_default"
+
+
+def build_shot_metadata(
+    *,
+    pose_id: str,
+    kind: str,
+    cam_pos: tuple[float, float, float],
+    target_pos: tuple[float, float, float],
+    heading_deg: float,
+    fov: float,
+    height_m: float,
+    time_of_day: float,
+    level_id: str,
+    commit: str,
+    seed: Any,
+    screenshot: str | None,
+) -> dict[str, Any]:
+    """Build standardized per-shot metadata required by §12 visual proof."""
+    coords = [round(float(cam_pos[0]), 2), round(float(cam_pos[1]), 2), round(float(cam_pos[2]), 2)]
+    tgt = [round(float(target_pos[0]), 2), round(float(target_pos[1]), 2), round(float(target_pos[2]), 2)]
+    return {
+        "pose_id": pose_id,
+        "kind": kind,
+        "coords": coords,
+        "cam_pos": coords,
+        "target_pos": tgt,
+        "heading_deg": round(float(heading_deg) % 360.0, 2),
+        "fov": round(float(fov), 2),
+        "height_m": round(float(height_m), 3),
+        "time_of_day": round(float(time_of_day), 3),
+        "level_id": level_id,
+        "commit": commit,
+        "seed": seed,
+        "screenshot": screenshot,
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+    }
+
+
+def set_beamng_time_of_day(mcp: BeamNgMcpClient, time_val: float, *, play: bool = False) -> dict[str, Any]:
+    """Set BeamNG environment ``time_of_day`` via ``core_environment.setTimeOfDay``."""
+    lua = f"""
+    local ok, err = pcall(function()
+        if core_environment and core_environment.setTimeOfDay then
+            core_environment.setTimeOfDay({{time = {float(time_val):.4f}, play = {str(bool(play)).lower()}}})
+        end
+    end)
+    local cur = nil
+    pcall(function()
+        if core_environment and core_environment.getTimeOfDay then
+            local tod = core_environment.getTimeOfDay()
+            if type(tod) == "table" then cur = tod.time else cur = tod end
+        end
+    end)
+    return jsonEncode({{ok = ok, requested = {float(time_val):.4f}, actual = cur, err = err}})
+    """
+    try:
+        raw = mcp.call_tool("run_lua", {"code": lua})
+        parsed = json.loads(raw) if raw else {}
+        return parsed if isinstance(parsed, dict) else {"ok": True, "requested": float(time_val)}
+    except Exception as exc:
+        return {"ok": False, "requested": float(time_val), "error": str(exc)}
+
+
 def run_p9_zone_visual_and_perf(
     mcp: BeamNgMcpClient,
     *,
@@ -572,6 +674,9 @@ def run_p9_zone_visual_and_perf(
     pose_settle_s: float = 0.85,
     level_items: list[tuple[str, dict[str, Any]]] | None = None,
     include_multi_heading: bool = False,
+    time_of_day: float = 0.24,
+    commit: str | None = None,
+    seed: Any = None,
 ) -> dict[str, Any]:
     """Capture targeted P9 screenshots and post-warmup ``dtReal`` stats per polygon.
 
@@ -583,6 +688,7 @@ def run_p9_zone_visual_and_perf(
     results: dict[str, Any] = {}
     phase_dir = screenshot_dir / phase / level_id
     phase_dir.mkdir(parents=True, exist_ok=True)
+    eff_commit = commit or _resolve_git_commit()
 
     with contextlib.suppress(Exception):
         mcp.call_tool("toggle_ui", {"show": False})
@@ -658,14 +764,20 @@ def run_p9_zone_visual_and_perf(
                 f"{level_id} [{phase}] {poly.label} - {pose.pose_id}",
             )
             pose_records.append(
-                {
-                    "pose_id": pose.pose_id,
-                    "kind": pose.kind,
-                    "cam_pos": [round(cam_pos[0], 2), round(cam_pos[1], 2), round(cam_pos[2], 2)],
-                    "target_pos": [round(tgt_pos[0], 2), round(tgt_pos[1], 2), round(tgt_pos[2], 2)],
-                    "fov": pose.fov,
-                    "screenshot": fname if saved else None,
-                }
+                build_shot_metadata(
+                    pose_id=pose.pose_id,
+                    kind=pose.kind,
+                    cam_pos=cam_pos,
+                    target_pos=tgt_pos,
+                    heading_deg=pose.heading_deg,
+                    fov=pose.fov,
+                    height_m=pose.cam_z_offset,
+                    time_of_day=time_of_day,
+                    level_id=level_id,
+                    commit=eff_commit,
+                    seed=seed,
+                    screenshot=fname if saved else None,
+                )
             )
         spin_result: dict[str, Any] | None = None
         if spin_stress:
@@ -1705,6 +1817,699 @@ def compare_road_system_reports(
     }
 
 
+def discover_stock_urban_scenes(mcp: BeamNgMcpClient, level_id: str) -> list[dict[str, Any]]:
+    """Discover up to 3 representative driver-eye urban scenes on a stock BeamNG map.
+
+    Selects: (1) ``urban_street`` (paved road near buildings),
+    (2) ``urban_junction`` (multi-way paved intersection), and
+    (3) ``residential_yard`` (secondary/side street or spawn fallback).
+    """
+    lua = """
+    local out = {}
+    local spawn = {0, 0, 100}
+    local dir_x, dir_y = 1, 0
+    pcall(function()
+        local v = be:getPlayerVehicle(0)
+        if v then
+            local p = v:getPosition()
+            spawn = {p.x, p.y, p.z}
+            local fwd = v:getDirectionVector()
+            if fwd then
+                local len = math.sqrt(fwd.x * fwd.x + fwd.y * fwd.y)
+                if len > 0.01 then dir_x, dir_y = fwd.x / len, fwd.y / len end
+            end
+        end
+    end)
+
+    local nodes = {}
+    pcall(function()
+        if map and map.getMap then
+            local m = map.getMap()
+            if m and m.nodes then nodes = m.nodes end
+        end
+    end)
+
+    local best_junc, best_jdeg, best_jd = nil, 0, 1e9
+    local best_street, best_sd = nil, 1e9
+    local best_yard, best_yd = nil, 1e9
+
+    for nid, nd in pairs(nodes) do
+        local pos = nd.pos
+        if pos then
+            local deg = 0
+            local target_n = nil
+            local target_pos = nil
+            if nd.links then
+                for k, lk in pairs(nd.links) do
+                    deg = deg + 1
+                    if not target_n and nodes[k] and nodes[k].pos then
+                        target_n = k
+                        target_pos = nodes[k].pos
+                    end
+                end
+            end
+            if target_pos then
+                local dx = pos.x - spawn[1]
+                local dy = pos.y - spawn[2]
+                local d = math.sqrt(dx * dx + dy * dy)
+                if deg >= 3 and (deg > best_jdeg or (deg == best_jdeg and d < best_jd)) then
+                    best_jdeg = deg
+                    best_jd = d
+                    best_junc = {x = pos.x, y = pos.y, z = pos.z, tx = target_pos.x, ty = target_pos.y, tz = target_pos.z}
+                elseif deg == 2 and d > 25 and d < best_sd then
+                    best_sd = d
+                    best_street = {x = pos.x, y = pos.y, z = pos.z, tx = target_pos.x, ty = target_pos.y, tz = target_pos.z}
+                elseif deg == 2 and d > 80 and d < best_yd then
+                    best_yd = d
+                    best_yard = {x = pos.x, y = pos.y, z = pos.z, tx = target_pos.x, ty = target_pos.y, tz = target_pos.z}
+                end
+            end
+        end
+    end
+
+    local function push_scene(id, rec, fb_off)
+        if rec then
+            local vx = rec.tx - rec.x
+            local vy = rec.ty - rec.y
+            local vl = math.sqrt(vx * vx + vy * vy)
+            if vl < 0.5 then vx, vy, vl = dir_x, dir_y, 1.0 end
+            local ux, uy = vx / vl, vy / vl
+            table.insert(out, {
+                scene_id = id,
+                cam_xy = {rec.x, rec.y},
+                target_xy = {rec.x + ux * 40.0, rec.y + uy * 40.0},
+                z_hint = rec.z,
+                heading_deg = (math.deg(math.atan2(uy, ux)) % 360.0),
+            })
+        else
+            local cx = spawn[1] + dir_x * fb_off
+            local cy = spawn[2] + dir_y * fb_off
+            table.insert(out, {
+                scene_id = id,
+                cam_xy = {cx, cy},
+                target_xy = {cx + dir_x * 40.0, cy + dir_y * 40.0},
+                z_hint = spawn[3],
+                heading_deg = (math.deg(math.atan2(dir_y, dir_x)) % 360.0),
+            })
+        end
+    end
+
+    push_scene("urban_street", best_street, 0.0)
+    push_scene("urban_junction", best_junc, 25.0)
+    push_scene("residential_yard", best_yard, 55.0)
+    return jsonEncode(out)
+    """
+    try:
+        raw = mcp.call_tool("run_lua", {"code": lua})
+        parsed = json.loads(raw) if raw else []
+        if isinstance(parsed, list) and parsed:
+            return parsed
+    except Exception:
+        pass
+    return [
+        {
+            "scene_id": "urban_street",
+            "cam_xy": [0.0, 0.0],
+            "target_xy": [40.0, 0.0],
+            "z_hint": 100.0,
+            "heading_deg": 0.0,
+            "fallback": True,
+        }
+    ]
+
+
+def run_stock_reference_capture(
+    bridge: BeamNgBridgeClient,
+    *,
+    stock_levels: Sequence[str] = ("east_coast_usa",),
+    screenshot_dir: Path,
+    mcp_url: str = DEFAULT_MCP_URL,
+    vehicle: str = "etk800",
+    load_timeout: float = 240.0,
+    no_restart: bool = False,
+    height_m: float = 1.5,
+    fov: float = 62.0,
+    time_of_day: float = 0.24,
+    t0: float | None = None,
+) -> dict[str, Any]:
+    """Load stock BeamNG level(s) via Bridge+MCP and capture matched urban reference scenes."""
+    t_base = t0 if t0 is not None else time.perf_counter()
+    eff_commit = _resolve_git_commit()
+    results: dict[str, Any] = {
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+        "height_m": float(height_m),
+        "fov": float(fov),
+        "time_of_day": float(time_of_day),
+        "levels": {},
+    }
+
+    for stock_lvl in stock_levels:
+        status = bridge.get("/status", timeout=10.0)
+        cur_mcp_url = mcp_url
+        wall_ready_s = 0.0
+        if no_restart and status.get("running") and status.get("mcp_ready") and status.get("current_level") == stock_lvl:
+            cur_mcp_url = str(status.get("mcp_url") or mcp_url)
+        else:
+            rst = bridge.post(
+                "/beamng/restart",
+                {
+                    "level_id": stock_lvl,
+                    "vehicle": vehicle,
+                    "install": False,
+                    "clear_cache": False,
+                    "wait_ready": True,
+                    "timeout_s": load_timeout,
+                },
+                timeout=load_timeout + 45.0,
+            )
+            start_res = rst.get("start") or {}
+            wall_ready_s = float(start_res.get("world_ready_s") or start_res.get("wall_ready_s") or 0.0)
+            if start_res.get("mcp_url"):
+                cur_mcp_url = str(start_res["mcp_url"])
+
+        mcp = BeamNgMcpClient(url=cur_mcp_url, timeout=15.0)
+        if not mcp.initialize():
+            raise RuntimeError(f"Failed to connect to BeamNG MCP at {cur_mcp_url} for stock level {stock_lvl}")
+
+        time.sleep(2.0)
+        with contextlib.suppress(Exception):
+            mcp.call_tool("set_ui_state", {"route": "play"})
+            mcp.call_tool("toggle_ui", {"show": False})
+            time.sleep(0.3)
+
+        tod_res = set_beamng_time_of_day(mcp, time_of_day, play=False)
+        time.sleep(0.8)
+
+        scenes = discover_stock_urban_scenes(mcp, stock_lvl)
+        out_dir = screenshot_dir / "stock_reference" / stock_lvl
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        shots: list[dict[str, Any]] = []
+        telemetry: list[dict[str, Any]] = []
+        for sc in scenes:
+            cx, cy = float(sc["cam_xy"][0]), float(sc["cam_xy"][1])
+            tx, ty = float(sc["target_xy"][0]), float(sc["target_xy"][1])
+            z_hint = float(sc.get("z_hint", 100.0))
+            gz_cam = _query_surface_z(mcp, cx, cy, z_hint)
+            gz_tgt = _query_surface_z(mcp, tx, ty, z_hint)
+            cam_pos = (cx, cy, gz_cam + height_m)
+            tgt_pos = (tx, ty, gz_tgt + height_m)
+            look_at(mcp, cam_pos, tgt_pos, fov=fov)
+            time.sleep(0.85)
+            telemetry.append(sample_live_telemetry(mcp, t_base))
+            fname = f"{stock_lvl}_{sc['scene_id']}.png"
+            saved = snap_screenshot(mcp, out_dir, fname, f"{stock_lvl} [stock_reference] {sc['scene_id']}")
+            shots.append(
+                build_shot_metadata(
+                    pose_id=str(sc["scene_id"]),
+                    kind="stock_driver_eye",
+                    cam_pos=cam_pos,
+                    target_pos=tgt_pos,
+                    heading_deg=float(sc.get("heading_deg", 0.0)),
+                    fov=fov,
+                    height_m=height_m,
+                    time_of_day=time_of_day,
+                    level_id=stock_lvl,
+                    commit=eff_commit,
+                    seed="stock",
+                    screenshot=fname if saved else None,
+                )
+            )
+
+        with contextlib.suppress(Exception):
+            mcp.call_tool("toggle_ui", {"show": True})
+            mcp.call_tool("set_camera", {"name": "chase"})
+
+        results["levels"][stock_lvl] = {
+            "wall_load_to_ready_s": wall_ready_s,
+            "time_of_day_result": tod_res,
+            "screenshot_dir": str(out_dir),
+            "shots": shots,
+            "perf_summary": summarize_samples(telemetry),
+        }
+    return results
+
+
+def poll_traffic_signals_state(
+    mcp: BeamNgMcpClient,
+    *,
+    center_xy: tuple[float, float],
+    radius_m: float = 160.0,
+) -> dict[str, Any]:
+    """Query live ``core_trafficSignals`` controllers and instances near ``center_xy``."""
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    lua = f"""
+    local res = {{
+        has_module = false,
+        active = false,
+        controller_count = 0,
+        instance_count = 0,
+        nearby_controllers = {{}},
+        nearby_instances = {{}},
+        err = nil,
+    }}
+    local ok, err = pcall(function()
+        if not core_trafficSignals then return end
+        res.has_module = true
+        if core_trafficSignals.getData then
+            local data = core_trafficSignals.getData()
+            if data then
+                res.active = data.active ~= false
+                if data.controllers then
+                    for cid, ctrl in pairs(data.controllers) do
+                        res.controller_count = res.controller_count + 1
+                        table.insert(res.nearby_controllers, {{
+                            id = tostring(cid),
+                            name = ctrl.name or tostring(cid),
+                            currPhase = ctrl.currPhase or ctrl.phaseIndex,
+                            timer = ctrl.timer,
+                            isDynamic = ctrl.isDynamic,
+                        }})
+                    end
+                end
+                if data.instances then
+                    for _, inst in ipairs(data.instances) do
+                        res.instance_count = res.instance_count + 1
+                        if inst.pos then
+                            local dx = inst.pos.x - {cx:.3f}
+                            local dy = inst.pos.y - {cy:.3f}
+                            if math.sqrt(dx*dx + dy*dy) <= {float(radius_m):.1f} then
+                                local stName = (inst.getState and inst:getState()) or inst.state
+                                local ctrlObj = inst.getController and inst:getController()
+                                local ctrlName = (ctrlObj and ctrlObj.name) or (inst.controller and (inst.controller.name or tostring(inst.controller))) or inst.controllerName
+                                local linkedCnt = (inst.linkedObjects and #inst.linkedObjects) or 0
+                                table.insert(res.nearby_instances, {{
+                                    name = inst.name,
+                                    controller = ctrlName,
+                                    signal = inst.signal,
+                                    state = stName,
+                                    linked_objects = linkedCnt,
+                                    pos = {{inst.pos.x, inst.pos.y, inst.pos.z}},
+                                    useCurrentLane = inst.useCurrentLane,
+                                }})
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if res.controller_count == 0 and core_trafficSignals.getControllers then
+            local ctrls = core_trafficSignals.getControllers() or {{}}
+            for cid, ctrl in pairs(ctrls) do
+                res.controller_count = res.controller_count + 1
+                table.insert(res.nearby_controllers, {{
+                    id = tostring(cid),
+                    currPhase = ctrl.currPhase or ctrl.phaseIndex,
+                    timer = ctrl.timer,
+                }})
+            end
+        end
+        if res.instance_count == 0 and core_trafficSignals.getInstances then
+            local insts = core_trafficSignals.getInstances() or {{}}
+            for _, inst in pairs(insts) do
+                res.instance_count = res.instance_count + 1
+                if inst.pos then
+                    local dx = inst.pos.x - {cx:.3f}
+                    local dy = inst.pos.y - {cy:.3f}
+                    if math.sqrt(dx*dx + dy*dy) <= {float(radius_m):.1f} then
+                        table.insert(res.nearby_instances, {{
+                            name = inst.name,
+                            signal = inst.signal,
+                            state = inst.state,
+                            pos = {{inst.pos.x, inst.pos.y, inst.pos.z}},
+                        }})
+                    end
+                end
+            end
+        end
+    end)
+    if not ok then res.err = tostring(err) end
+    return jsonEncode(res)
+    """
+    try:
+        raw = mcp.call_tool("run_lua", {"code": lua})
+        parsed = json.loads(raw) if raw else {}
+        return parsed if isinstance(parsed, dict) else {"has_module": False}
+    except Exception as exc:
+        return {"has_module": False, "error": str(exc)}
+
+
+def _evaluate_signal_frame_conflict(state: dict[str, Any]) -> dict[str, Any]:
+    """Inspect polled signal instance states for conflicting simultaneous greens or static stuck states."""
+    instances = state.get("nearby_instances") or []
+    green_names: list[str] = []
+    states_seen: set[str] = set()
+    for inst in instances:
+        st = str(inst.get("state") or inst.get("signal") or "").lower()
+        if st:
+            states_seen.add(st)
+        if "green" in st:
+            green_names.append(str(inst.get("name") or "unknown"))
+    return {
+        "nearby_instance_count": len(instances),
+        "states_seen": sorted(states_seen),
+        "green_instances": green_names,
+        "all_states_identical": len(states_seen) == 1 and len(instances) > 1,
+    }
+
+
+def run_signal_cycle_probe(
+    mcp: BeamNgMcpClient,
+    *,
+    poly: P9Polygon,
+    level_id: str,
+    screenshot_dir: Path,
+    phase: str = "signal_cycle",
+    offsets_s: Sequence[float] = (0.0, 4.0, 14.0, 22.0, 30.0),
+    time_of_day: float = 0.24,
+    commit: str | None = None,
+    seed: Any = None,
+) -> dict[str, Any]:
+    """Park at signalized junction, poll ``core_trafficSignals`` + snap 5 sequential frames across ~32 s."""
+    eff_commit = commit or _resolve_git_commit()
+    out_dir = screenshot_dir / phase / level_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    rad = math.radians(poly.heading_deg)
+    fwd_x, fwd_y = math.cos(rad), math.sin(rad)
+    cam_xy = (poly.focus_xy[0] - fwd_x * 26.0, poly.focus_xy[1] - fwd_y * 26.0)
+    tgt_xy = poly.focus_xy
+    gz_cam = _query_surface_z(mcp, cam_xy[0], cam_xy[1], poly.z_hint)
+    gz_tgt = _query_surface_z(mcp, tgt_xy[0], tgt_xy[1], poly.z_hint)
+    height_m = 3.2
+    fov = 62.0
+    cam_pos = (cam_xy[0], cam_xy[1], gz_cam + height_m)
+    tgt_pos = (tgt_xy[0], tgt_xy[1], gz_tgt + 2.2)
+
+    with contextlib.suppress(Exception):
+        mcp.call_tool("toggle_ui", {"show": False})
+    look_at(mcp, cam_pos, tgt_pos, fov=fov)
+    time.sleep(0.9)
+
+    frames: list[dict[str, Any]] = []
+    observed_transitions = 0
+    prev_signature: str | None = None
+    prev_offset = 0.0
+    t_cycle0 = time.perf_counter()
+
+    for idx, target_off in enumerate(offsets_s):
+        dt = max(0.0, float(target_off) - prev_offset)
+        if dt > 0.0:
+            time.sleep(dt)
+        prev_offset = float(target_off)
+
+        sig_state = poll_traffic_signals_state(mcp, center_xy=poly.focus_xy, radius_m=180.0)
+        conflict = _evaluate_signal_frame_conflict(sig_state)
+        sig_key = json.dumps(
+            {
+                "ctrls": [c.get("currPhase") for c in sig_state.get("nearby_controllers") or ()],
+                "insts": [(i.get("name"), i.get("state") or i.get("signal")) for i in sig_state.get("nearby_instances") or ()],
+            },
+            sort_keys=True,
+        )
+        if prev_signature is not None and sig_key != prev_signature:
+            observed_transitions += 1
+        prev_signature = sig_key
+
+        fname = f"{poly.polygon_id}_signal_t{int(round(target_off)):02d}.png"
+        saved = snap_screenshot(
+            mcp,
+            out_dir,
+            fname,
+            f"{level_id} [signal_cycle] {poly.polygon_id} +{target_off:.0f}s",
+        )
+        meta = build_shot_metadata(
+            pose_id=f"signal_t{int(round(target_off)):02d}",
+            kind="signal_cycle",
+            cam_pos=cam_pos,
+            target_pos=tgt_pos,
+            heading_deg=poly.heading_deg,
+            fov=fov,
+            height_m=height_m,
+            time_of_day=time_of_day,
+            level_id=level_id,
+            commit=eff_commit,
+            seed=seed,
+            screenshot=fname if saved else None,
+        )
+        frames.append(
+            {
+                "frame_index": idx,
+                "offset_s": float(target_off),
+                "elapsed_s": round(time.perf_counter() - t_cycle0, 2),
+                "shot": meta,
+                "traffic_signals_state": sig_state,
+                "conflict_check": conflict,
+            }
+        )
+
+    with contextlib.suppress(Exception):
+        mcp.call_tool("toggle_ui", {"show": True})
+
+    has_instances = any((f["traffic_signals_state"].get("nearby_instances") or []) for f in frames)
+    has_controllers = any((f["traffic_signals_state"].get("controller_count") or 0) > 0 for f in frames)
+    # Honest AI obedience status: static camera / Lua state polling never proves AI obedience.
+    if not has_instances and not has_controllers:
+        ai_status = "inactive_or_unbound_in_core_trafficSignals"
+    elif observed_transitions == 0:
+        ai_status = "static_no_phase_transition_observed_ai_unverified"
+    else:
+        ai_status = "controller_cycling_observed_ai_obedience_unverified_without_traffic_drive"
+
+    return {
+        "polygon_id": poly.polygon_id,
+        "level_id": level_id,
+        "offsets_s": [float(x) for x in offsets_s],
+        "duration_s": round(time.perf_counter() - t_cycle0, 2),
+        "observed_state_transitions": observed_transitions,
+        "core_trafficSignals_active": bool(has_instances or has_controllers),
+        "ai_obedience_status": ai_status,
+        "frames": frames,
+    }
+
+
+def run_night_lighting_test(
+    mcp: BeamNgMcpClient,
+    *,
+    polygons: Sequence[P9Polygon],
+    level_id: str,
+    screenshot_dir: Path,
+    t0: float,
+    night_time: float = 0.50,
+    restore_time: float = 0.24,
+    settle_s: float = 2.0,
+    commit: str | None = None,
+    seed: Any = None,
+) -> dict[str, Any]:
+    """Switch to night (``0.50``), wait for ``nightLights``, snap frames + short drive + FPS, then restore ``0.24``."""
+    eff_commit = commit or _resolve_git_commit()
+    out_dir = screenshot_dir / "night_test" / level_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    active_polys = [p for p in polygons if level_id in p.level_ids] or list(polygons)
+
+    night_shots: list[dict[str, Any]] = []
+    night_telemetry: list[dict[str, Any]] = []
+    night_dt_stats: dict[str, Any] = {}
+    drive_result: dict[str, Any] | None = None
+    tod_night_res: dict[str, Any] = {}
+    tod_restore_res: dict[str, Any] = {}
+
+    try:
+        tod_night_res = set_beamng_time_of_day(mcp, night_time, play=False)
+        if settle_s > 0.0:
+            time.sleep(float(settle_s))
+
+        with contextlib.suppress(Exception):
+            mcp.call_tool("toggle_ui", {"show": False})
+
+        for poly in active_polys:
+            rad = math.radians(poly.heading_deg)
+            fwd_x, fwd_y = math.cos(rad), math.sin(rad)
+            rx, ry = poly.road_xy
+            gz_cam = _query_surface_z(mcp, rx, ry, poly.z_hint)
+            tx, ty = rx + fwd_x * 45.0, ry + fwd_y * 45.0
+            gz_tgt = _query_surface_z(mcp, tx, ty, poly.z_hint)
+            cam_pos = (rx, ry, gz_cam + 1.5)
+            tgt_pos = (tx, ty, gz_tgt + 1.45)
+            look_at(mcp, cam_pos, tgt_pos, fov=62.0)
+            time.sleep(0.85)
+            night_telemetry.append(sample_live_telemetry(mcp, t0))
+            fname = f"{poly.polygon_id}_night_driver_eye.png"
+            saved = snap_screenshot(mcp, out_dir, fname, f"{level_id} [night] {poly.polygon_id}")
+            night_shots.append(
+                build_shot_metadata(
+                    pose_id="night_driver_eye",
+                    kind="night_driver_eye",
+                    cam_pos=cam_pos,
+                    target_pos=tgt_pos,
+                    heading_deg=poly.heading_deg,
+                    fov=62.0,
+                    height_m=1.5,
+                    time_of_day=night_time,
+                    level_id=level_id,
+                    commit=eff_commit,
+                    seed=seed,
+                    screenshot=fname if saved else None,
+                )
+            )
+
+        if active_polys:
+            p0 = active_polys[0]
+            rad = math.radians(p0.heading_deg)
+            fwd_x, fwd_y = math.cos(rad), math.sin(rad)
+            z0 = _query_surface_z(mcp, p0.road_xy[0], p0.road_xy[1], p0.z_hint)
+            end_x = p0.road_xy[0] + fwd_x * 160.0
+            end_y = p0.road_xy[1] + fwd_y * 160.0
+            z1 = _query_surface_z(mcp, end_x, end_y, z0)
+            _start_frame_dt_recorder(mcp)
+            drive_perf: list[dict[str, Any]] = []
+            with contextlib.suppress(Exception):
+                drive_result = run_drive_leg(
+                    mcp,
+                    name=f"night_{p0.polygon_id}",
+                    start=(p0.road_xy[0], p0.road_xy[1], z0),
+                    target=(end_x, end_y, z1),
+                    speed_ms=11.0,
+                    max_time_s=22.0,
+                    perf_samples=drive_perf,
+                    t0=t0,
+                    teleport_to_start=True,
+                )
+            night_dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
+            night_telemetry.extend(drive_perf)
+    finally:
+        with contextlib.suppress(Exception):
+            mcp.call_tool("toggle_ui", {"show": True})
+        tod_restore_res = set_beamng_time_of_day(mcp, restore_time, play=False)
+        with contextlib.suppress(Exception):
+            mcp.call_tool("set_camera", {"name": "chase"})
+
+    return {
+        "level_id": level_id,
+        "night_time": float(night_time),
+        "restore_time": float(restore_time),
+        "settle_s": float(settle_s),
+        "time_of_day_night": tod_night_res,
+        "time_of_day_restored": tod_restore_res,
+        "shots": night_shots,
+        "short_drive": drive_result,
+        "frame_dt_stats": night_dt_stats,
+        "perf_summary": summarize_samples(night_telemetry),
+    }
+
+
+def run_two_way_drive_check(
+    mcp: BeamNgMcpClient,
+    *,
+    poly: P9Polygon,
+    t0: float,
+    distance_m: float = 180.0,
+    speed_ms: float = 12.0,
+    max_time_s: float = 30.0,
+) -> dict[str, Any]:
+    """Run clean forward (``fwd``) and reverse (``rev``) AI drives across a P9 corridor."""
+    rad = math.radians(poly.heading_deg)
+    fwd_x, fwd_y = math.cos(rad), math.sin(rad)
+    rx, ry = poly.road_xy
+    p_a = (rx, ry, _query_surface_z(mcp, rx, ry, poly.z_hint))
+    bx, by = rx + fwd_x * float(distance_m), ry + fwd_y * float(distance_m)
+    p_b = (bx, by, _query_surface_z(mcp, bx, by, poly.z_hint))
+
+    legs: dict[str, Any] = {}
+    for direction, start, target in (("fwd", p_a, p_b), ("rev", p_b, p_a)):
+        perf_samples: list[dict[str, Any]] = []
+        _start_frame_dt_recorder(mcp)
+        leg_res = run_drive_leg(
+            mcp,
+            name=f"{poly.polygon_id}_{direction}",
+            start=start,
+            target=target,
+            speed_ms=speed_ms,
+            max_time_s=max_time_s,
+            perf_samples=perf_samples,
+            t0=t0,
+            teleport_to_start=True,
+        )
+        dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
+        legs[direction] = {
+            "drive": leg_res,
+            "frame_dt_stats": dt_stats,
+            "perf_summary": summarize_samples(perf_samples),
+        }
+    return {
+        "polygon_id": poly.polygon_id,
+        "distance_m": float(distance_m),
+        "speed_ms": float(speed_ms),
+        "legs": legs,
+    }
+
+
+def run_lod_proximity_check(
+    mcp: BeamNgMcpClient,
+    *,
+    poly: P9Polygon,
+    level_id: str,
+    screenshot_dir: Path,
+    t0: float,
+    distances_m: Sequence[float] = (50.0, 150.0, 400.0),
+    time_of_day: float = 0.24,
+    commit: str | None = None,
+    seed: Any = None,
+) -> dict[str, Any]:
+    """Step camera from near to far (50/150/400 m) to verify LOD stability & pop-in."""
+    eff_commit = commit or _resolve_git_commit()
+    out_dir = screenshot_dir / "lod_proximity" / level_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rad = math.radians(poly.heading_deg)
+    fwd_x, fwd_y = math.cos(rad), math.sin(rad)
+    fx, fy = poly.focus_xy
+    gz_tgt = _query_surface_z(mcp, fx, fy, poly.z_hint)
+
+    steps: list[dict[str, Any]] = []
+    with contextlib.suppress(Exception):
+        mcp.call_tool("toggle_ui", {"show": False})
+    for dist_m in distances_m:
+        cx = fx - fwd_x * float(dist_m)
+        cy = fy - fwd_y * float(dist_m)
+        gz_cam = _query_surface_z(mcp, cx, cy, poly.z_hint)
+        height_m = max(1.5, float(dist_m) * 0.08)
+        cam_pos = (cx, cy, gz_cam + height_m)
+        tgt_pos = (fx, fy, gz_tgt + 2.0)
+        look_at(mcp, cam_pos, tgt_pos, fov=62.0)
+        time.sleep(0.85)
+        tel = sample_live_telemetry(mcp, t0)
+        fname = f"{poly.polygon_id}_lod_{int(round(dist_m))}m.png"
+        saved = snap_screenshot(mcp, out_dir, fname, f"{level_id} [lod] {poly.polygon_id} @ {dist_m:.0f}m")
+        steps.append(
+            {
+                "distance_m": float(dist_m),
+                "shot": build_shot_metadata(
+                    pose_id=f"lod_{int(round(dist_m))}m",
+                    kind="lod_proximity",
+                    cam_pos=cam_pos,
+                    target_pos=tgt_pos,
+                    heading_deg=poly.heading_deg,
+                    fov=62.0,
+                    height_m=height_m,
+                    time_of_day=time_of_day,
+                    level_id=level_id,
+                    commit=eff_commit,
+                    seed=seed,
+                    screenshot=fname if saved else None,
+                ),
+                "fps_inst": tel.get("fps_inst"),
+                "terrain_draw_calls": tel.get("terrain_draw_calls"),
+            }
+        )
+    with contextlib.suppress(Exception):
+        mcp.call_tool("toggle_ui", {"show": True})
+    return {
+        "polygon_id": poly.polygon_id,
+        "distances_m": [float(d) for d in distances_m],
+        "steps": steps,
+    }
+
+
 def _resolve_level_paths(
     level_id: str,
     user_dir: Path,
@@ -1763,6 +2568,48 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--load-timeout", type=float, default=240.0)
     parser.add_argument("--screenshot-dir", type=Path, default=REPO_ROOT / "docs" / "benchmarks" / "screenshots")
     parser.add_argument("--keep-running", action="store_true")
+    parser.add_argument(
+        "--stock-reference",
+        action="store_true",
+        help="Capture matched driver-eye urban reference scenes on stock BeamNG level(s)",
+    )
+    parser.add_argument(
+        "--stock-levels",
+        nargs="+",
+        default=["east_coast_usa"],
+        help="Stock level ID(s) for --stock-reference (e.g. east_coast_usa west_coast_usa)",
+    )
+    parser.add_argument(
+        "--signal-cycle",
+        action="store_true",
+        help="Poll core_trafficSignals state and snap 5 sequential frames across ~32s",
+    )
+    parser.add_argument(
+        "--signal-target",
+        default="p9_ivanovo_junction",
+        help="Target polygon_id for --signal-cycle (default: p9_ivanovo_junction)",
+    )
+    parser.add_argument(
+        "--night-test",
+        action="store_true",
+        help="Set time_of_day=0.50 (wait 2.0s for nightLights), snap frames + short drive + FPS, restore 0.24",
+    )
+    parser.add_argument(
+        "--two-way-drive",
+        action="store_true",
+        help="Run two-way (fwd + rev) AI corridor drive check on first active P9 polygon",
+    )
+    parser.add_argument(
+        "--lod-check",
+        action="store_true",
+        help="Run near-to-far (50/150/400 m) LOD proximity screenshot & draw-call check",
+    )
+    parser.add_argument(
+        "--time-of-day",
+        type=float,
+        default=0.24,
+        help="Target time_of_day metadata / environment setting (default: 0.24)",
+    )
     args = parser.parse_args(argv)
 
     polygons = load_p9_polygons(args.polygons_json)
@@ -1787,7 +2634,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.level_dir is not None:
         target_dir = args.level_dir
 
-    effective_mode = "offline-audit" if args.dry_run else args.mode
+    has_targeted_live = bool(args.signal_cycle or args.night_test or args.two_way_drive or args.lod_check)
+    if args.dry_run:
+        effective_mode = "offline-audit"
+    elif args.mode == "offline-audit" and args.stock_reference and not has_targeted_live:
+        effective_mode = "stock-reference"
+    elif args.mode == "offline-audit" and has_targeted_live:
+        effective_mode = "targeted-live"
+    else:
+        effective_mode = args.mode
 
     if args.inspect_ir or effective_mode == "inspect-ir":
         ir_summary = inspect_polygons_ir(
@@ -1851,7 +2706,42 @@ def main(argv: list[str] | None = None) -> int:
         print(f"OFFLINE_REPORT_WRITTEN: {out_path}", flush=True)
         return 0
 
-    # Live modes: polygons-live / live / all
+    if effective_mode == "stock-reference":
+        out_path = args.out or (REPO_ROOT / "docs" / "benchmarks" / "stock_reference.json")
+        ensure_safe_output_path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        bridge = BeamNgBridgeClient()
+        health = bridge.get("/health", timeout=5.0)
+        if not health.get("ok"):
+            raise RuntimeError(
+                "BeamNG Host Bridge is offline at http://127.0.0.1:29300; "
+                "start `scripts/beamng_host_bridge.py serve` on host."
+            )
+        stock_res = run_stock_reference_capture(
+            bridge,
+            stock_levels=args.stock_levels,
+            screenshot_dir=args.screenshot_dir,
+            mcp_url=args.mcp_url,
+            vehicle=args.vehicle,
+            load_timeout=args.load_timeout,
+            no_restart=bool(args.no_restart),
+            height_m=1.5,
+            fov=62.0,
+            time_of_day=float(args.time_of_day),
+        )
+        if not args.keep_running:
+            with contextlib.suppress(Exception):
+                bridge.post("/beamng/stop", timeout=20.0)
+            time.sleep(1.0)
+        out_path.write_text(
+            json.dumps(anonymize_obj(stock_res, args.user_dir, args.beamng_exe), indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        print(f"STOCK_REFERENCE_WRITTEN: {out_path}", flush=True)
+        return 0
+
+    # Live modes: polygons-live / live / all / targeted-live
     out_path = args.out or (REPO_ROOT / "docs" / "benchmarks" / f"{args.level}_road_system_live.json")
     ensure_safe_output_path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1867,6 +2757,8 @@ def main(argv: list[str] | None = None) -> int:
     if target_dir is None or not target_dir.is_dir():
         raise FileNotFoundError(f"Level directory not found for {args.level}")
 
+    eff_commit = _resolve_git_commit()
+    eff_seed = _resolve_level_seed(cfg_path, target_dir)
     static_budget = inspect_static_budget(args.level, target_dir, zip_path)
     ext_static = inspect_extended_static(target_dir)
     road_static = inspect_road_system_static(target_dir, polygons)
@@ -1901,42 +2793,120 @@ def main(argv: list[str] | None = None) -> int:
     if not mcp.initialize():
         raise RuntimeError(f"Failed to connect to BeamNG MCP at {mcp_url}")
 
-    cold_settle_s = 10.0 if args.cold else 2.5
+    cold_settle_s = 12.0 if args.cold else 2.5
     time.sleep(cold_settle_s)
     with contextlib.suppress(Exception):
         mcp.call_tool("set_ui_state", {"route": "play"})
         time.sleep(0.5)
 
-    scene_info = probe_scene_lua(mcp)
-    zfighting_audit = probe_zfighting_and_materials(mcp)
-    plan = discover_p152_waypoints(mcp, "regression" if args.level == "ivanovo_golden_sector" else "p2", scene_info)
-    surface_probes = probe_surface_and_double_collision(mcp, plan["probe_points"])
     active_polys = [p for p in polygons if args.level in p.level_ids] or polygons
-    asphalt_edge_probes = probe_asphalt_edge_groundmodels(mcp, active_polys, level_dir=target_dir)
-    navgraph_probes = probe_navgraph_points(mcp, plan["navgraph_anchors"])
-    end_to_end_path = probe_end_to_end_nav_path(mcp, plan["navgraph_anchors"])
-
-    level_items = _iter_level_items(target_dir)
-    p9_zones = run_p9_zone_visual_and_perf(
-        mcp,
-        level_id=args.level,
-        polygons=polygons,
-        screenshot_dir=args.screenshot_dir,
-        phase="road_system_v1",
-        t0=t0,
-        spin_stress=not args.no_spin,
-        warmup_s=args.warmup_s,
-        level_items=level_items,
-        include_multi_heading=bool(args.multi_heading),
-    )
-
+    scene_info: dict[str, Any] = {}
+    zfighting_audit: dict[str, Any] = {}
+    surface_probes: list[Any] = []
+    asphalt_edge_probes: dict[str, Any] = {}
+    navgraph_probes: list[Any] = []
+    end_to_end_path: dict[str, Any] = {}
+    p9_zones: dict[str, Any] = {}
     stabilization_data: dict[str, Any] | None = None
-    if effective_mode in ("live", "all") and not args.no_stabilization:
-        stabilization_data = run_stabilization_suite(
+
+    if effective_mode in ("polygons-live", "live", "all"):
+        scene_info = probe_scene_lua(mcp)
+        zfighting_audit = probe_zfighting_and_materials(mcp)
+        plan = discover_p152_waypoints(mcp, "regression" if args.level == "ivanovo_golden_sector" else "p2", scene_info)
+        surface_probes = probe_surface_and_double_collision(mcp, plan["probe_points"])
+        asphalt_edge_probes = probe_asphalt_edge_groundmodels(mcp, active_polys, level_dir=target_dir)
+        navgraph_probes = probe_navgraph_points(mcp, plan["navgraph_anchors"])
+        end_to_end_path = probe_end_to_end_nav_path(mcp, plan["navgraph_anchors"])
+
+        level_items = _iter_level_items(target_dir)
+        p9_zones = run_p9_zone_visual_and_perf(
             mcp,
             level_id=args.level,
+            polygons=polygons,
+            screenshot_dir=args.screenshot_dir,
+            phase="road_system_v1",
             t0=t0,
-            run_roundtrip=bool(args.roundtrip) if effective_mode == "all" else False,
+            spin_stress=not args.no_spin,
+            warmup_s=args.warmup_s,
+            level_items=level_items,
+            include_multi_heading=bool(args.multi_heading),
+            time_of_day=float(args.time_of_day),
+            commit=eff_commit,
+            seed=eff_seed,
+        )
+
+        if effective_mode in ("live", "all") and not args.no_stabilization:
+            stabilization_data = run_stabilization_suite(
+                mcp,
+                level_id=args.level,
+                t0=t0,
+                run_roundtrip=bool(args.roundtrip) if effective_mode == "all" else False,
+            )
+
+    signal_cycle_data: dict[str, Any] | None = None
+    if args.signal_cycle:
+        sig_poly = next((p for p in polygons if p.polygon_id == args.signal_target), None)
+        if sig_poly is None:
+            all_polys = load_p9_polygons(args.polygons_json)
+            sig_poly = next((p for p in all_polys if p.polygon_id == args.signal_target), active_polys[0])
+        signal_cycle_data = run_signal_cycle_probe(
+            mcp,
+            poly=sig_poly,
+            level_id=args.level,
+            screenshot_dir=args.screenshot_dir,
+            time_of_day=float(args.time_of_day),
+            commit=eff_commit,
+            seed=eff_seed,
+        )
+
+    night_test_data: dict[str, Any] | None = None
+    if args.night_test:
+        night_test_data = run_night_lighting_test(
+            mcp,
+            polygons=active_polys,
+            level_id=args.level,
+            screenshot_dir=args.screenshot_dir,
+            t0=t0,
+            restore_time=float(args.time_of_day),
+            commit=eff_commit,
+            seed=eff_seed,
+        )
+
+    two_way_drive_data: dict[str, Any] | None = None
+    if args.two_way_drive and active_polys:
+        two_way_drive_data = run_two_way_drive_check(
+            mcp,
+            poly=active_polys[0],
+            t0=t0,
+        )
+
+    lod_proximity_data: dict[str, Any] | None = None
+    if args.lod_check and active_polys:
+        lod_proximity_data = run_lod_proximity_check(
+            mcp,
+            poly=active_polys[0],
+            level_id=args.level,
+            screenshot_dir=args.screenshot_dir,
+            t0=t0,
+            time_of_day=float(args.time_of_day),
+            commit=eff_commit,
+            seed=eff_seed,
+        )
+
+    stock_ref_data: dict[str, Any] | None = None
+    if args.stock_reference:
+        stock_ref_data = run_stock_reference_capture(
+            bridge,
+            stock_levels=args.stock_levels,
+            screenshot_dir=args.screenshot_dir,
+            mcp_url=args.mcp_url,
+            vehicle=args.vehicle,
+            load_timeout=args.load_timeout,
+            no_restart=False,
+            height_m=1.5,
+            fov=62.0,
+            time_of_day=float(args.time_of_day),
+            t0=t0,
         )
 
     if not args.keep_running:
@@ -1948,6 +2918,9 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "timestamp_utc": datetime.now(UTC).isoformat(),
         "level_id": args.level,
+        "commit": eff_commit,
+        "seed": eff_seed,
+        "time_of_day": float(args.time_of_day),
         "mode": effective_mode,
         "vehicle": args.vehicle,
         "wall_load_to_ready_s": wall_ready_s,
@@ -1966,6 +2939,11 @@ def main(argv: list[str] | None = None) -> int:
         "end_to_end_nav_path": end_to_end_path,
         "p9_zones_live": p9_zones,
         "stabilization": stabilization_data,
+        "signal_cycle": signal_cycle_data,
+        "night_test": night_test_data,
+        "two_way_drive": two_way_drive_data,
+        "lod_proximity": lod_proximity_data,
+        "stock_reference": stock_ref_data,
         "log_metrics": log_summary,
     }
     out_path.write_text(
@@ -1974,7 +2952,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"LIVE_REPORT_WRITTEN: {out_path}", flush=True)
 
-    if args.baseline.is_file():
+    if effective_mode in ("polygons-live", "live", "all") and args.baseline.is_file():
         cmp_res = compare_road_system_reports(args.baseline, out_path)
         cmp_out = out_path.with_name(out_path.stem + "_comparison.json")
         ensure_safe_output_path(cmp_out)
