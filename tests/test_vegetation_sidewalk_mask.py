@@ -1,0 +1,266 @@
+"""Tests for urban sidewalk/hardscape terrain masking, GroundCover limits, and forest keepout."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import numpy as np
+from shapely.geometry import Point, Polygon, box
+
+from ivanovo2beam.beamng.materials import DEFAULT_MATERIAL_ORDER
+from ivanovo2beam.terrain.builder import (
+    RoadCorridor,
+    _apply_urban_grounding,
+    stamp_urban_hardscape_layers,
+)
+from ivanovo2beam.vegetation.extract import TreePoint, VegetationArea
+from ivanovo2beam.vegetation.forest import (
+    VegetationExportStats,
+    _KeepoutContext,
+    _VegetationValidator,
+    build_keepout_mask,
+    export_vegetation,
+)
+from ivanovo2beam.vegetation.groundcover import (
+    EXCLUDED_TERRAIN_LAYERS,
+    LINKED_GROUNDCOVER_SHAPES,
+    build_groundcover_objects,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _mat_index() -> dict[str, int]:
+    return {key: idx for idx, key in enumerate(DEFAULT_MATERIAL_ORDER)}
+
+
+def test_apply_urban_grounding_emits_zero_drygrass_bleed() -> None:
+    """_apply_urban_grounding replaces pasture/DryGrass around urban corridors/buildings without DryGrass bleed."""
+    mat_idx = _mat_index()
+    n = 96
+    cell = 1.0
+    layers = np.full((n, n), mat_idx["Grass"], dtype=np.uint8)
+    # Seed pre-existing DryGrass and Meadow across the whole urban zone
+    layers[10:80, 10:80] = mat_idx["DryGrass"]
+    layers[20:40, 20:40] = mat_idx["Meadow"]
+    # Existing Concrete sidewalk / Asphalt road strip
+    layers[45:48, 15:75] = mat_idx["Concrete"]
+    layers[48:54, 15:75] = mat_idx["Asphalt"]
+
+    corridors = [
+        RoadCorridor(
+            points=np.array([[15.0, 51.0], [75.0, 51.0]], dtype=np.float64),
+            half_width_m=3.0,
+            corridor_half_width_m=8.0,
+            priority=50,
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="urban_st",
+        ),
+        RoadCorridor(
+            points=np.array([[35.0, 15.0], [35.0, 75.0]], dtype=np.float64),
+            half_width_m=3.0,
+            corridor_half_width_m=8.0,
+            priority=50,
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="urban_cross",
+        ),
+    ]
+    building_poly = box(20.0, 20.0, 32.0, 32.0)
+
+    replaced = _apply_urban_grounding(
+        layers,
+        mat_idx,
+        corridors=corridors,
+        urban_polygons=[building_poly],
+        origin_x=0.0,
+        origin_y=0.0,
+        cell_size_m=cell,
+    )
+    assert replaced > 0
+
+    # Zero DryGrass anywhere inside the grounded urban zone (near sidewalks, roads, or buildings)
+    urban_zone = layers[25:68, 18:70]
+    assert not (urban_zone == mat_idx["DryGrass"]).any()
+    assert (urban_zone == mat_idx["UrbanTurf"]).any()
+    building_zone = layers[18:36, 18:36]
+    assert not (building_zone == mat_idx["DryGrass"]).any()
+
+    # Sidewalk-adjacent belt (1-2 m north of Concrete sidewalk at rows 43..44) has zero Dirt/DryGrass
+    sidewalk_edge = layers[43:45, 20:70]
+    assert (sidewalk_edge == mat_idx["UrbanTurf"]).all()
+
+
+def test_stamp_urban_hardscape_layers_preserves_asphalt_carriageway() -> None:
+    """stamp_urban_hardscape_layers stamps Concrete (padded) and Asphalt_worn without clobbering Asphalt."""
+    mat_idx = _mat_index()
+    n = 64
+    cell = 1.0
+    layers = np.full((n, n), mat_idx["Grass"], dtype=np.uint8)
+    # Existing Asphalt carriageway at y in [20, 26]
+    layers[20:27, 5:60] = mat_idx["Asphalt"]
+
+    sidewalk_poly = box(10.0, 26.8, 50.0, 29.0)  # overlaps near carriageway edge when padded
+    courtyard_apron = box(10.0, 14.0, 30.0, 22.0)  # overlaps carriageway y=20..22
+
+    stamped = stamp_urban_hardscape_layers(
+        layers,
+        mat_idx,
+        origin_x=0.0,
+        origin_y=0.0,
+        cell_size_m=cell,
+        concrete_polygons=[sidewalk_poly],
+        asphalt_polygons=[courtyard_apron],
+    )
+    assert stamped > 0
+
+    # Existing Asphalt carriageway remains untouched
+    assert (layers[20:27, 5:60] == mat_idx["Asphalt"]).all()
+    # Sidewalk polygon + padding (max(0.35, 0.35*1.0)=0.35 -> row 29 stays covered) is Concrete
+    assert (layers[27:30, 10:51] == mat_idx["Concrete"]).all()
+    # Courtyard apron strictly inside bounds outside carriageway is Asphalt_worn
+    assert (layers[15:20, 11:30] == mat_idx["Asphalt_worn"]).all()
+
+
+def test_groundcover_excludes_hardscape_and_clamps_urban_turf_and_grass() -> None:
+    """All 8 GroundCover layers block hardscape materials and clamp UrbanTurf <= 0.09 m / Grass <= 0.12 m."""
+    required_blocked = {
+        "Concrete",
+        "Asphalt",
+        "Asphalt_worn",
+        "Gravel",
+        "Sidewalk",
+        "UrbanPlaza",
+        "Cobblestone",
+        "Bridge",
+    }
+    assert required_blocked.issubset(EXCLUDED_TERRAIN_LAYERS)
+
+    mats = list(DEFAULT_MATERIAL_ORDER)
+    for extra in ("UrbanTurf", "Sidewalk", "UrbanPlaza", "Cobblestone", "Bridge"):
+        if extra not in mats:
+            mats.append(extra)
+    linked_shapes = {k: f"/levels/lvl/art/shapes/linked/east_coast_usa/{k}.dae" for k in LINKED_GROUNDCOVER_SHAPES}
+
+    objs = build_groundcover_objects(
+        "lvl",
+        terrain_materials=mats,
+        linked_shapes=linked_shapes,
+    )
+    assert len(objs) == 8
+    by_name = {o["name"]: o for o in objs}
+
+    for obj in objs:
+        for t in obj["Types"]:
+            lyr = t.get("layer")
+            if lyr is None:
+                continue
+            assert lyr not in EXCLUDED_TERRAIN_LAYERS
+            if lyr == "UrbanTurf":
+                assert t["sizeMax"] <= 0.09
+                assert t["clumpRadius"] <= 0.28
+            elif lyr == "Grass":
+                assert t["sizeMax"] <= 0.12
+                assert t["clumpRadius"] <= 0.30
+
+    for forbidden_for_urban in (
+        "gc_meadow_grass_distant",
+        "gc_tall_roadside_grass",
+        "gc_field_grass",
+        "gc_wildflowers",
+        "gc_forest_undergrowth",
+        "gc_low_scrub",
+    ):
+        used_layers = {t.get("layer") for t in by_name[forbidden_for_urban]["Types"] if t.get("layer")}
+        assert "UrbanTurf" not in used_layers
+        assert "Grass" not in used_layers
+
+
+def test_forest_validator_blocks_trees_and_bushes_on_urban_hardscape(tmp_path: Path) -> None:
+    """_KeepoutContext / _VegetationValidator and export_vegetation exclude trees inside urban_hardscape_geoms."""
+    mat_idx = _mat_index()
+    n = 128
+    layers = np.full((n, n), mat_idx["Grass"], dtype=np.uint8)
+    build = SimpleNamespace(
+        elevations=np.full((n, n), 100.0, dtype=np.float64),
+        layers=layers,
+        materials=DEFAULT_MATERIAL_ORDER,
+        origin_x=0.0,
+        origin_y=0.0,
+        cell_size_m=1.0,
+        grid_size=n,
+    )
+
+    sidewalk_poly = box(20.0, 20.0, 80.0, 25.0)
+    azs_forecourt = box(30.0, 40.0, 60.0, 65.0)
+    hardscape_geoms = [sidewalk_poly, azs_forecourt]
+
+    mask, ox, oy, cell = build_keepout_mask(build, urban_hardscape_geoms=hardscape_geoms)
+    assert mask[22, 50]  # inside sidewalk
+    assert mask[50, 45]  # inside AZS forecourt
+
+    stats = VegetationExportStats()
+    validator = _VegetationValidator(
+        build,
+        mask,
+        ox,
+        oy,
+        cell,
+        urban_hardscape_geoms=hardscape_geoms,
+        stats=stats,
+    )
+    assert isinstance(validator, _KeepoutContext)
+
+    # Inside sidewalk and within 0.8 m margin -> blocked
+    assert not validator.check_point(50.0, 22.5, road_margin_m=3.0)
+    assert not validator.check_point(50.0, 25.5, road_margin_m=3.0)  # 0.5 m from sidewalk (< 0.8 m)
+    # Inside AZS forecourt -> blocked
+    assert not validator.check_point(45.0, 52.0, road_margin_m=3.0)
+    # Well clear (>= 0.8 m outside) -> allowed
+    assert validator.check_point(50.0, 27.0, road_margin_m=3.0)
+
+    batch_ok = validator.filter_exact_batch(
+        np.array([50.0, 50.0, 45.0, 50.0]),
+        np.array([22.5, 25.4, 52.0, 27.0]),
+    )
+    assert batch_ok.tolist() == [False, False, False, True]
+
+    # End-to-end export_vegetation with overlapping park polygon and explicit TreePoints
+    park_poly = Polygon([(10.0, 10.0), (110.0, 10.0), (110.0, 110.0), (10.0, 110.0)])
+    park_area = VegetationArea(
+        osm_id=101,
+        ring=np.asarray(park_poly.exterior.coords, dtype=np.float64),
+        kind="park",
+        is_urban_green=True,
+    )
+    explicit_pts = [
+        TreePoint(osm_id=201, xy=(45.0, 22.5)),  # inside sidewalk -> must be rejected
+        TreePoint(osm_id=202, xy=(45.0, 52.0)),  # inside AZS forecourt -> must be rejected
+        TreePoint(osm_id=203, xy=(95.0, 95.0)),  # clear -> placed
+    ]
+    _, exp_stats = export_vegetation(
+        [park_area],
+        build,
+        level_id="test_lvl",
+        level_dir=tmp_path,
+        max_trees=500,
+        tree_points=explicit_pts,
+        urban_hardscape_geoms=hardscape_geoms,
+        include_groundcover=False,
+    )
+    assert exp_stats.total_trees > 0
+
+    import json
+
+    for forest_file in (tmp_path / "forest").glob("*.forest4.json"):
+        for line in forest_file.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            px, py = float(item["pos"][0]), float(item["pos"][1])
+            pt = Point(px, py)
+            for geom in hardscape_geoms:
+                assert pt.distance(geom) >= 0.8 - 1e-6

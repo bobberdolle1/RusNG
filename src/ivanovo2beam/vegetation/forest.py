@@ -110,6 +110,8 @@ _DEFAULT_MIN_URBAN_SHARE = 0.25
 _SIGHTLINE_ARM_M = 12.0
 #: Crosswalk sightline keepout radius (m).
 _CROSSWALK_KEEPOUT_M = 6.0
+#: Minimum clearance (m) from emitted urban hardscape (sidewalks, walkways, bus pads, driveways, aprons, AZS).
+_URBAN_HARDSCAPE_KEEPOUT_MARGIN_M = 0.8
 #: Urban park / square target densities (stems / ha).
 _PARK_CANOPY_DENSITY_PER_HA = 72.0
 _PARK_SHRUB_DENSITY_PER_HA = 24.0
@@ -1420,11 +1422,49 @@ def _road_keepout_half_width(road: Any, *, is_urban: bool) -> float:
     return half_w + _RURAL_ROAD_KEEPOUT_MARGIN_M
 
 
+def _collect_urban_hardscape_polygons(
+    urban_hardscape_geoms: Sequence[Any] | None,
+    *,
+    margin_m: float = _URBAN_HARDSCAPE_KEEPOUT_MARGIN_M,
+) -> list[Polygon]:
+    """Convert emitted urban hardscape geometries into buffered keepout Polygons."""
+    if not urban_hardscape_geoms:
+        return []
+    out: list[Polygon] = []
+    for item in urban_hardscape_geoms:
+        if item is None:
+            continue
+        geom: Any = None
+        if isinstance(item, (Polygon, MultiPolygon)) or hasattr(item, "geom_type"):
+            geom = item
+        elif hasattr(item, "polygon") and getattr(item, "polygon") is not None:
+            geom = getattr(item, "polygon")
+        else:
+            ring = getattr(item, "ring", None)
+            if ring is None:
+                ring = item
+            try:
+                pts = np.asarray(ring, dtype=np.float64)
+                if pts.ndim == 2 and pts.shape[0] >= 3:
+                    geom = Polygon(pts)
+            except (TypeError, ValueError):
+                geom = None
+        if geom is None or getattr(geom, "is_empty", True):
+            continue
+        if not getattr(geom, "is_valid", True):
+            geom = make_valid(geom)
+        if margin_m > 0.0:
+            geom = geom.buffer(margin_m)
+        out.extend(_geom_to_polygons(geom))
+    return out
+
+
 def _collect_keepout_shapes(
     roads: Sequence[Any] | None,
     buildings: Sequence[BuildingFootprint] | None,
     water: Sequence[Any] | None,
     railways: Sequence[Any] | None,
+    urban_hardscape_geoms: Sequence[Any] | None = None,
 ) -> list[Any]:
     """Build world-space Shapely polygons for rasterio keep-out rasterization."""
     shapes: list[Any] = []
@@ -1489,6 +1529,9 @@ def _collect_keepout_shapes(
                 if not geom.is_empty:
                     shapes.append(geom)
 
+    if urban_hardscape_geoms:
+        shapes.extend(_collect_urban_hardscape_polygons(urban_hardscape_geoms))
+
     return shapes
 
 
@@ -1499,6 +1542,7 @@ def build_keepout_mask(
     water: Sequence[Any] | None = None,
     railways: Sequence[Any] | None = None,
     *,
+    urban_hardscape_geoms: Sequence[Any] | None = None,
     grid_size: int | None = None,
     cell_size_m: float | None = None,
     origin_x: float | None = None,
@@ -1507,9 +1551,9 @@ def build_keepout_mask(
     """Build a fast 2D boolean keep-out mask raster (True = keep out).
 
     Burns road corridors + shoulders, railways, water bodies (+2m shoreline buffer),
-    and building footprints (+2m wall clearance) into a boolean raster mask for
-    O(1) clearance checks. Uses ``PIL.ImageDraw``, ``rasterio.features.rasterize``,
-    or a pure-NumPy scanline fallback.
+    building footprints (+2m wall clearance), and urban hardscape polygons (+0.8m
+    clearance) into a boolean raster mask for O(1) clearance checks. Uses
+    ``PIL.ImageDraw``, ``rasterio.features.rasterize``, or a pure-NumPy scanline fallback.
     """
     sz, ox, oy, cell = _resolve_grid_params(
         build,
@@ -1520,7 +1564,13 @@ def build_keepout_mask(
     )
 
     if not _HAS_PIL and _HAS_RASTERIO and _rio_rasterize is not None and Affine is not None:
-        shapes = _collect_keepout_shapes(roads, buildings, water, railways)
+        shapes = _collect_keepout_shapes(
+            roads,
+            buildings,
+            water,
+            railways,
+            urban_hardscape_geoms=urban_hardscape_geoms,
+        )
         if not shapes:
             mask = np.zeros((sz, sz), dtype=bool)
         else:
@@ -1597,6 +1647,12 @@ def build_keepout_mask(
                 width_px = max(1, round((width_m + 4.0) / cell))
                 pix_pts = [to_pixel(float(p[0]), float(p[1])) for p in pts]
                 canvas.line(pix_pts, width=width_px)
+
+    # 5. Urban hardscape (sidewalks, walkways, bus pads, driveways, aprons, AZS forecourts +0.8m)
+    if urban_hardscape_geoms:
+        for poly in _collect_urban_hardscape_polygons(urban_hardscape_geoms):
+            pix_pts = [to_pixel(float(c[0]), float(c[1])) for c in poly.exterior.coords]
+            canvas.polygon(pix_pts)
 
     mask = canvas.to_mask()
     _mask_excluded_terrain_layers(mask, build)
@@ -2437,6 +2493,7 @@ class _KeepoutContext:
         water: Sequence[Any] | None = None,
         railways: Sequence[Any] | None = None,
         crosswalks: Sequence[tuple[float, float]] | None = None,
+        urban_hardscape_geoms: Sequence[Any] | None = None,
         stats: VegetationExportStats,
     ) -> None:
         self.mask = mask
@@ -2570,6 +2627,9 @@ class _KeepoutContext:
         self.rail_tree = STRtree(rail_lines) if rail_lines else None
         self.rail_arr = np.asarray(rail_lines, dtype=object) if rail_lines else None
 
+        hardscape_bufs = _collect_urban_hardscape_polygons(urban_hardscape_geoms)
+        self.hardscape_tree = STRtree(hardscape_bufs) if hardscape_bufs else None
+
     def is_in_bounds(self, x: float, y: float) -> bool:
         col = round((x - self.ox) / self.cell)
         row = round((y - self.oy) / self.cell)
@@ -2625,6 +2685,11 @@ class _KeepoutContext:
             return False
 
         if self.is_excluded_layer(x, y):
+            if count_rejection:
+                self.stats.skipped_road += 1
+            return False
+
+        if self.hardscape_tree is not None and len(self.hardscape_tree.query(pt, predicate="intersects")) > 0:
             if count_rejection:
                 self.stats.skipped_road += 1
             return False
@@ -2726,6 +2791,15 @@ class _KeepoutContext:
                 idx_cur = np.flatnonzero(keep)
                 pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
 
+        if self.hardscape_tree is not None and idx_cur.size > 0:
+            hits = self.hardscape_tree.query(pts, predicate="intersects")
+            if hits.shape[1] > 0:
+                bad_local = np.unique(hits[0])
+                self.stats.skipped_road += int(bad_local.size)
+                keep[idx_cur[bad_local]] = False
+                idx_cur = np.flatnonzero(keep)
+                pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+
         if idx_cur.size > 0:
             bad_road = np.zeros(idx_cur.size, dtype=bool)
             if self.layers is not None and self.excluded_indices.size > 0:
@@ -2775,6 +2849,9 @@ class _KeepoutContext:
         leftover = int(rem.sum())
         if leftover > 0:
             self.stats.skipped_road += leftover
+
+
+_VegetationValidator = _KeepoutContext
 
 
 def _populate_polygon(
@@ -4119,6 +4196,7 @@ def export_vegetation(
     terrain_materials: Sequence[str] | None = None,
     rivers: Sequence[Any] | None = None,
     waterbodies: Sequence[Any] | None = None,
+    urban_hardscape_geoms: Sequence[Any] | None = None,
 ) -> tuple[list[dict[str, Any]], VegetationExportStats]:
     """Generate BeamNG .forest4.json, managedItemData.json, materials, and scene objects.
 
@@ -4192,7 +4270,12 @@ def export_vegetation(
 
     # 3. Build keep-out mask, exact keepout context & road proximity structures
     mask, ox, oy, cell = build_keepout_mask(
-        build, roads=roads, buildings=buildings, water=water, railways=railways
+        build,
+        roads=roads,
+        buildings=buildings,
+        water=water,
+        railways=railways,
+        urban_hardscape_geoms=urban_hardscape_geoms,
     )
     n_mask = mask.shape[0]
     elevations = getattr(build, "elevations", None) if build is not None else None
@@ -4208,6 +4291,7 @@ def export_vegetation(
         water=water,
         railways=railways,
         crosswalks=eff_crosswalks,
+        urban_hardscape_geoms=urban_hardscape_geoms,
         stats=stats,
     )
 

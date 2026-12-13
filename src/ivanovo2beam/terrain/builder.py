@@ -2378,7 +2378,7 @@ def _apply_urban_grounding(
         return 0
     n = layers.shape[0]
     urban_mask = np.zeros((n, n), dtype=bool)
-    building_edge_mask = np.zeros((n, n), dtype=bool)
+    poly_edge_mask = np.zeros((n, n), dtype=bool)
 
     hardscape_mask = np.zeros((n, n), dtype=bool)
     for hs_key in ("Concrete", "Asphalt_worn", "Asphalt"):
@@ -2387,9 +2387,7 @@ def _apply_urban_grounding(
             hardscape_mask |= layers == hs_idx
     if hardscape_mask.any():
         urban_r = max(1, round(24.0 / cell_size_m))
-        edge_r = max(1, round(8.0 / cell_size_m))
         urban_mask |= _morph_mask(hardscape_mask, urban_r, erode=False)
-        building_edge_mask |= _morph_mask(hardscape_mask, edge_r, erode=False) & ~hardscape_mask
 
     if urban_polygons:
         all_x = origin_x + np.arange(n, dtype=np.float64) * cell_size_m
@@ -2415,7 +2413,7 @@ def _apply_urban_grounding(
         if poly_mask.any():
             urban_r = max(1, round(16.0 / cell_size_m))
             urban_mask |= _morph_mask(poly_mask, urban_r, erode=False)
-            building_edge_mask |= _morph_mask(poly_mask, max(1, round(6.0 / cell_size_m)), erode=False)
+            poly_edge_mask |= _morph_mask(poly_mask, max(1, round(6.0 / cell_size_m)), erode=False)
 
     if corridors:
         urban_mask |= _dense_urban_corridor_mask(
@@ -2440,26 +2438,112 @@ def _apply_urban_grounding(
     if not replaceable.any():
         return 0
 
-    noise_detail = _fbm_noise_grid(
-        n,
-        cell_size_m,
-        origin_x,
-        origin_y,
-        seed=503,
-        octaves_m=((32.0, 0.45), (12.0, 0.35), (max(3.5, 2.0 * cell_size_m), 0.20)),
-    )
     chosen = np.full((n, n), idx_urban, dtype=np.uint8)
-    idx_dry = material_index.get("DryGrass")
     idx_dirt = material_index.get("Dirt")
-    if idx_dry is not None:
-        worn_dry = (noise_detail < 0.12) | (building_edge_mask & (noise_detail < 0.28))
-        chosen = np.where(worn_dry, idx_dry, chosen)
-    if idx_dirt is not None:
-        courtyard_soil = building_edge_mask & (noise_detail < 0.10)
+    if idx_dirt is not None and poly_edge_mask.any():
+        noise_detail = _fbm_noise_grid(
+            n,
+            cell_size_m,
+            origin_x,
+            origin_y,
+            seed=503,
+            octaves_m=((32.0, 0.45), (12.0, 0.35), (max(3.5, 2.0 * cell_size_m), 0.20)),
+        )
+        near_hardscape = (
+            _morph_mask(hardscape_mask, max(1, round(3.0 / cell_size_m)), erode=False)
+            if hardscape_mask.any()
+            else np.zeros((n, n), dtype=bool)
+        )
+        courtyard_soil = poly_edge_mask & ~near_hardscape & (noise_detail < 0.06)
         chosen = np.where(courtyard_soil, idx_dirt, chosen)
 
     layers[replaceable] = chosen[replaceable]
     return int(replaceable.sum())
+
+
+def stamp_urban_hardscape_layers(
+    layers: NDArray[np.uint8],
+    material_index: dict[str, int],
+    *,
+    origin_x: float,
+    origin_y: float,
+    cell_size_m: float,
+    concrete_polygons: Sequence[Any] = (),
+    asphalt_polygons: Sequence[Any] = (),
+) -> int:
+    """Stamp emitted urban sidewalks/walkways as ``Concrete`` and aprons/driveways as ``Asphalt_worn``.
+
+    Existing ``Asphalt`` carriageway cells are never overwritten.
+    ``concrete_polygons`` are padded by ``max(0.35, 0.35 * cell_size_m)`` so
+    sidewalk edges suppress adjacent grass/GroundCover bleed.
+    """
+    if layers.ndim != 2 or layers.size == 0 or cell_size_m <= 0:
+        return 0
+
+    idx_concrete = material_index.get("Concrete")
+    idx_asphalt_worn = material_index.get("Asphalt_worn", material_index.get("Asphalt"))
+    idx_asphalt = material_index.get("Asphalt")
+    if idx_concrete is None and idx_asphalt_worn is None:
+        return 0
+
+    ny, nx = layers.shape
+    all_x = origin_x + np.arange(nx, dtype=np.float64) * cell_size_m
+    all_y = origin_y + np.arange(ny, dtype=np.float64) * cell_size_m
+    carriageway_mask = (
+        (layers == idx_asphalt) if idx_asphalt is not None else np.zeros((ny, nx), dtype=bool)
+    )
+
+    def _rasterize_polys(polys: Sequence[Any], pad_m: float) -> NDArray[np.bool_]:
+        mask = np.zeros((ny, nx), dtype=bool)
+        for shape in polys:
+            if shape is None or (hasattr(shape, "is_empty") and shape.is_empty):
+                continue
+            if getattr(shape, "geom_type", None) == "GeometryCollection":
+                sub_polys = [
+                    g for g in getattr(shape, "geoms", ())
+                    if getattr(g, "geom_type", None) in {"Polygon", "MultiPolygon"} and not g.is_empty
+                ]
+                if not sub_polys:
+                    continue
+                poly: Any = shapely.unary_union(sub_polys)
+            else:
+                poly = _to_shapely_polygon(shape)
+            if poly is None or poly.is_empty:
+                continue
+            if pad_m > 0.0:
+                poly = poly.buffer(pad_m)
+                if poly.is_empty:
+                    continue
+            min_x, min_y, max_x, max_y = poly.bounds
+            col_lo = max(0, math.floor((min_x - origin_x) / cell_size_m))
+            col_hi = min(nx - 1, math.ceil((max_x - origin_x) / cell_size_m))
+            row_lo = max(0, math.floor((min_y - origin_y) / cell_size_m))
+            row_hi = min(ny - 1, math.ceil((max_y - origin_y) / cell_size_m))
+            if col_hi < col_lo or row_hi < row_lo:
+                continue
+            sub_ny = row_hi - row_lo + 1
+            sub_nx = col_hi - col_lo + 1
+            gx = np.broadcast_to(all_x[col_lo : col_hi + 1][None, :], (sub_ny, sub_nx))
+            gy = np.broadcast_to(all_y[row_lo : row_hi + 1][:, None], (sub_ny, sub_nx))
+            inside = shapely.contains_xy(poly, gx.ravel(), gy.ravel()).reshape(sub_ny, sub_nx)
+            mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= inside
+        return mask
+
+    stamped = np.zeros((ny, nx), dtype=bool)
+    if asphalt_polygons and idx_asphalt_worn is not None:
+        asphalt_mask = _rasterize_polys(asphalt_polygons, 0.0) & ~carriageway_mask
+        if asphalt_mask.any():
+            layers[asphalt_mask] = idx_asphalt_worn
+            stamped |= asphalt_mask
+
+    if concrete_polygons and idx_concrete is not None:
+        pad_m = max(0.35, 0.35 * float(cell_size_m))
+        concrete_mask = _rasterize_polys(concrete_polygons, pad_m) & ~carriageway_mask
+        if concrete_mask.any():
+            layers[concrete_mask] = idx_concrete
+            stamped |= concrete_mask
+
+    return int(stamped.sum())
 
 
 _HARDSCAPE_BUILDING_TAGS = frozenset({

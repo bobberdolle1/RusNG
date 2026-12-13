@@ -86,7 +86,7 @@ from ivanovo2beam.roads.railways import (
     railways_to_corridors,
 )
 from ivanovo2beam.roads.semantics import build_road_network_ir
-from ivanovo2beam.terrain.builder import build_terrain
+from ivanovo2beam.terrain.builder import build_terrain, stamp_urban_hardscape_layers
 from ivanovo2beam.urban.dressing import export_urban_dressing
 from ivanovo2beam.vegetation.extract import extract_vegetation
 from ivanovo2beam.vegetation.forest import export_vegetation
@@ -1527,6 +1527,7 @@ def build_level(
     # -- urban dressing & highway delineators ------------------------------
     stage = time.perf_counter()
     urban_dressing_stats: dict[str, Any] = {"enabled": False}
+    urban_hardscape_geoms: list[Any] = []
     urban_shapes_dir = level_dir / "art" / "shapes" / "urban"
     if network_ir is not None or (config.buildings_enabled and buildings):
         report(0.835, "generating urban curbs, sidewalks, courtyards, and highway delineators")
@@ -1555,6 +1556,22 @@ def build_level(
             for obj in urban_objects:
                 tree.add_object(("level_objects", "urban_dressing"), obj)
             urban_dressing_stats = {"enabled": True, **u_exp.as_dict(), "objects": len(urban_objects)}
+            concrete_polys = tuple(getattr(u_exp, "hardscape_concrete_polys", ()) or ())
+            asphalt_polys = tuple(getattr(u_exp, "hardscape_asphalt_polys", ()) or ())
+            if concrete_polys or asphalt_polys:
+                urban_hardscape_geoms.extend(concrete_polys)
+                urban_hardscape_geoms.extend(asphalt_polys)
+                mat_idx = {key: idx for idx, key in enumerate(build.materials)}
+                stamped_cells = stamp_urban_hardscape_layers(
+                    build.layers,
+                    mat_idx,
+                    origin_x=build.origin_x,
+                    origin_y=build.origin_y,
+                    cell_size_m=build.cell_size_m,
+                    concrete_polygons=concrete_polys,
+                    asphalt_polygons=asphalt_polys,
+                )
+                urban_dressing_stats["hardscape_stamped_cells"] = stamped_cells
         except Exception as exc:
             warnings.append(f"urban dressing export failed cleanly: {exc}")
             urban_dressing_stats = {"enabled": False, "error": str(exc)}
@@ -1615,6 +1632,7 @@ def build_level(
                     "crosswalks": getattr(vegetation_areas, "crosswalks", None),
                     "rivers": (water_network.rivers if water_network else None),
                     "waterbodies": (water_network.water_bodies if water_network else None),
+                    "urban_hardscape_geoms": (urban_hardscape_geoms or None),
                 },
             )
             veg_objects, v_exp = export_vegetation(

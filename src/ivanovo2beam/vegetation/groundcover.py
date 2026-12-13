@@ -427,8 +427,9 @@ def build_groundcover_objects(
 
     objects: list[dict[str, Any]] = []
 
-    # 1. Close turf & riverbank grass: keep Grass/UrbanTurf tidy (0.18-0.32m) for urban lawns,
-    #    while Meadow and RiverbankSoil stay fuller and richer (0.24-0.46m).
+    # 1. Close turf & riverbank grass: keep Grass <= 0.12 m (clump_radius <= 0.30 m)
+    #    when rural_meadow_layers exist, and UrbanTurf strictly <= 0.09 m (clump_radius <= 0.28 m),
+    #    while Meadow and RiverbankSoil stay fuller and richer (0.24-0.46 m).
     close_grass_types: list[dict[str, Any]] = []
     for lyr in grass_layers[:2]:
         is_urban_turf = lyr == "Grass" and bool(rural_meadow_layers)
@@ -437,11 +438,11 @@ def build_groundcover_objects(
                 _make_billboard_type(
                     lyr,
                     (0.0, 0.0078125, 1.0, 0.464844),
-                    size_min=0.09 if is_urban_turf else 0.24,
-                    size_max=0.14 if is_urban_turf else 0.44,
-                    min_clump=3 if is_urban_turf else 3,
+                    size_min=0.07 if is_urban_turf else 0.24,
+                    size_max=0.11 if is_urban_turf else 0.44,
+                    min_clump=3,
                     max_clump=6 if is_urban_turf else 7,
-                    clump_radius=0.38 if is_urban_turf else 0.62,
+                    clump_radius=0.28 if is_urban_turf else 0.62,
                     probability=0.80 if is_urban_turf else 0.94,
                     wind_scale=0.10 if is_urban_turf else 0.14,
                     max_slope=38.0 if is_urban_turf else 42.0,
@@ -449,11 +450,11 @@ def build_groundcover_objects(
                 _make_billboard_type(
                     lyr,
                     (0.0, 0.505125, 1.0, 0.472656),
-                    size_min=0.09 if is_urban_turf else 0.25,
-                    size_max=0.14 if is_urban_turf else 0.46,
+                    size_min=0.07 if is_urban_turf else 0.25,
+                    size_max=0.12 if is_urban_turf else 0.46,
                     min_clump=2 if is_urban_turf else 3,
                     max_clump=5 if is_urban_turf else 6,
-                    clump_radius=0.38 if is_urban_turf else 0.60,
+                    clump_radius=0.28 if is_urban_turf else 0.60,
                     probability=0.65 if is_urban_turf else 0.80,
                     wind_scale=0.12 if is_urban_turf else 0.15,
                     max_slope=38.0 if is_urban_turf else 42.0,
@@ -480,11 +481,11 @@ def build_groundcover_objects(
             _make_billboard_type(
                 "UrbanTurf",
                 (0.0, 0.0078125, 1.0, 0.464844),
-                size_min=0.06,
-                size_max=0.10,
+                size_min=0.05,
+                size_max=0.085,
                 min_clump=2,
                 max_clump=4,
-                clump_radius=0.34,
+                clump_radius=0.26,
                 probability=0.45,
                 wind_scale=0.08,
                 max_slope=32.0,
@@ -819,7 +820,11 @@ def build_groundcover_objects(
     forest_edge_grass = (
         "Meadow"
         if "Meadow" in allowed_layers
-        else (grass_layers[0] if grass_layers and "ForestFloor" not in allowed_layers else None)
+        else (
+            grass_layers[0]
+            if grass_layers and "ForestFloor" not in allowed_layers and not rural_meadow_layers
+            else None
+        )
     )
     if forest_edge_grass is not None:
         forest_gc_types.extend(
@@ -939,10 +944,9 @@ def build_groundcover_objects(
     if linked_shapes:
         shape_types: list[dict[str, Any]] = []
         urban_safe_layer = grass_layers[0] if grass_layers else None
-        rural_tall_layer = (
-            "Meadow"
-            if "Meadow" in allowed_layers
-            else ("DryGrass" if "DryGrass" in allowed_layers else urban_safe_layer)
+        rural_tall_layer = next(
+            (lyr for lyr in ("Meadow", "DryGrass", "Field") if lyr in allowed_layers),
+            None if rural_meadow_layers else urban_safe_layer,
         )
         if urban_safe_layer and "s_grass_green_short_01" in linked_shapes:
             is_urban_turf = urban_safe_layer == "Grass" and bool(rural_meadow_layers)
@@ -950,11 +954,11 @@ def build_groundcover_objects(
                 _make_shape_type(
                     urban_safe_layer,
                     linked_shapes["s_grass_green_short_01"],
-                    size_min=0.08 if is_urban_turf else 0.35,
-                    size_max=0.13 if is_urban_turf else 0.60,
+                    size_min=0.06 if is_urban_turf else 0.35,
+                    size_max=0.11 if is_urban_turf else 0.60,
                     min_clump=2,
                     max_clump=4 if is_urban_turf else 5,
-                    clump_radius=0.36 if is_urban_turf else 0.70,
+                    clump_radius=0.28 if is_urban_turf else 0.70,
                     probability=0.45 if is_urban_turf else 0.55,
                     wind_scale=0.15 if is_urban_turf else 0.20,
                     max_slope=36.0 if is_urban_turf else 40.0,
@@ -969,7 +973,7 @@ def build_groundcover_objects(
                     size_max=0.08,
                     min_clump=2,
                     max_clump=3,
-                    clump_radius=0.34,
+                    clump_radius=0.26,
                     probability=0.20,
                     wind_scale=0.10,
                     max_slope=32.0,
@@ -1010,11 +1014,11 @@ def build_groundcover_objects(
                 _make_shape_type(
                     urban_safe_layer,
                     linked_shapes["clover_closetop"],
-                    size_min=0.18 if is_urban_turf else 0.35,
-                    size_max=0.30 if is_urban_turf else 0.55,
+                    size_min=0.06 if is_urban_turf else 0.35,
+                    size_max=0.11 if is_urban_turf else 0.55,
                     min_clump=2,
                     max_clump=3 if is_urban_turf else 4,
-                    clump_radius=0.34 if is_urban_turf else 0.65,
+                    clump_radius=0.26 if is_urban_turf else 0.65,
                     probability=0.25 if is_urban_turf else 0.32,
                     wind_scale=0.10,
                 )
