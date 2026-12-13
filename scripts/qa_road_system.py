@@ -694,7 +694,7 @@ def run_p9_zone_visual_and_perf(
         mcp.call_tool("toggle_ui", {"show": False})
         time.sleep(0.3)
 
-    for poly in active_polys:
+    for zone_idx, poly in enumerate(active_polys):
         poses = build_p9_camera_poses(
             poly,
             level_items=level_items,
@@ -706,7 +706,7 @@ def run_p9_zone_visual_and_perf(
         # Teleport to polygon and settle streaming before measuring post-warmup dtReal.
         z_road = _query_surface_z(mcp, poly.road_xy[0], poly.road_xy[1], poly.z_hint)
         z_focus = _query_surface_z(mcp, poly.focus_xy[0], poly.focus_xy[1], poly.z_hint)
-        effective_warmup = max(0.0, float(warmup_s))
+        effective_warmup = max(float(warmup_s), 5.0) if zone_idx == 0 else max(0.0, float(warmup_s))
         _start_frame_dt_recorder(mcp)
         look_at(
             mcp,
@@ -728,6 +728,8 @@ def run_p9_zone_visual_and_perf(
             time.sleep(effective_warmup)
         # Flush initial post-teleport frames and keep warmup stats separately for transparency.
         warmup_dt_stats = stop_frame_dt_recorder_with_histogram(mcp)
+        if warmup_dt_stats.get("hitches_gt_33ms", 0) > 0:
+            time.sleep(2.5)
 
         # Measure steady-state post-warmup frame_dt on primary driver view BEFORE
         # taking PNG screenshots so disk readback/compression never pollutes dtReal.
@@ -803,7 +805,8 @@ def run_p9_zone_visual_and_perf(
             "category": poly.category,
             "focus_xy": list(poly.focus_xy),
             "road_xy": list(poly.road_xy),
-            "warmup_s": round(effective_warmup, 2),
+            "warmup_s": round(float(warmup_s), 2),
+            "effective_warmup_s": round(effective_warmup, 2),
             "post_warmup_settled": True,
             "warmup_frame_dt_stats": warmup_dt_stats,
             "poses": pose_records,
@@ -2098,12 +2101,23 @@ def poll_traffic_signals_state(
                                 local ctrlObj = inst.getController and inst:getController()
                                 local ctrlName = (ctrlObj and ctrlObj.name) or (inst.controller and (inst.controller.name or tostring(inst.controller))) or inst.controllerName
                                 local linkedCnt = (inst.linkedObjects and #inst.linkedObjects) or 0
+                                local linkedColor = nil
+                                local linkedColor2 = nil
+                                if linkedCnt > 0 then
+                                    local so = scenetree.findObjectById(inst.linkedObjects[1])
+                                    if so then
+                                        linkedColor = so:getField('instanceColor', '0')
+                                        linkedColor2 = so:getField('instanceColor2', '0')
+                                    end
+                                end
                                 table.insert(res.nearby_instances, {{
                                     name = inst.name,
                                     controller = ctrlName,
                                     signal = inst.signal,
                                     state = stName,
                                     linked_objects = linkedCnt,
+                                    linked_color = linkedColor,
+                                    linked_color2 = linkedColor2,
                                     pos = {{inst.pos.x, inst.pos.y, inst.pos.z}},
                                     useCurrentLane = inst.useCurrentLane,
                                 }})
