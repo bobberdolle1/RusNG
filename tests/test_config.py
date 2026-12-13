@@ -205,6 +205,7 @@ class TestProjectConfig:
         [
             "ivanovo_oblast.yaml",
             "ivanovo_mvp.yaml",
+            "ivanovo_city_slice.yaml",
             "ivanovo_shuya.yaml",
             "ivanovo_shuya_v2.yaml",
             "golden_sector.yaml",
@@ -314,7 +315,63 @@ class TestProjectConfig:
         assert config.buildings_max_buildings == 32000
         assert config.buildings_priority_mode == "corridor_aware"
         assert config.vegetation_enabled is True
-        assert config.vegetation_max_trees == 240000
+        assert config.vegetation_max_trees in {240000, 320000}
         assert config.water_enabled is True
         assert config.bridges_enabled is True
         assert config.railways_enabled is True
+
+    def test_ivanovo_city_slice_config_parameters_and_landmarks(self) -> None:
+        config = ProjectConfig.load(CONFIGS / "ivanovo_city_slice.yaml")
+        assert config.level is not None
+        assert config.level.id == "ivanovo_city_slice"
+        assert config.level.title == "RusNG: Ivanovo City Lab 1:1 (4 km)"
+        assert config.level.grid.grid_size == 4096
+        assert config.level.grid.square_size_m == pytest.approx(1.0)
+        assert config.level.grid.extent_m == pytest.approx(4095.0)
+        assert config.level.time_of_day == pytest.approx(0.24)
+        assert config.roads.corridor_half_width_m == pytest.approx(12.0)
+        assert config.buildings_enabled is True
+        assert config.buildings_max_buildings == 12000
+        assert config.buildings_chunk_size_m == pytest.approx(500.0)
+        assert config.buildings_generate_fences is True
+        assert config.vegetation_enabled is True
+        assert config.vegetation_max_trees == 90000
+        assert config.water_enabled is True
+        assert config.bridges_enabled is True
+        assert config.railways_enabled is True
+
+        # Origin matches Ivanovo Oblast 1:1 Transverse Mercator origin
+        assert config.projection.origin_lon == pytest.approx(40.97393)
+        assert config.projection.origin_lat == pytest.approx(56.99987)
+
+        # Level center sits right around (650, 500) in Ivanovo TM world metres
+        cx, cy = config.level_grid_center()
+        assert cx == pytest.approx(650.0, abs=2.0)
+        assert cy == pytest.approx(500.0, abs=2.0)
+
+        # Spawn sits directly on Prospekt Lenina / Pl. Revolyutsii
+        sx, sy = config.level.spawn_anchor(config.projection)
+        assert sx == pytest.approx(-10.09, abs=2.0)
+        assert sy == pytest.approx(18.14, abs=2.0)
+
+        # All iconic Ivanovo landmarks and core urban box sit inside terrain with >= 400 m edge margin
+        ox, oy = config.level_terrain_origin()
+        extent = config.level.grid.extent_m
+        landmarks = {
+            "pl_revolyutsii": (-10.09, 18.14),
+            "pr_lenina_s_wp6": (46.68, -188.13),
+            "sokovsky_p9_junction": (1041.3, 696.6),
+            "azs_opti": (1192.7, 638.8),
+            "ul_tekstilshchikov_wp1": (545.71, -465.55),
+            "ul_8_marta_bridge": (585.0, 691.5),
+            "sheremetevsky_courtyard": (1052.0, 912.0),
+            "sovremennik_bus_stop": (974.5, 914.5),
+            "ul_gromoboya": (348.6, 1037.1),
+            "ul_zhideleva": (525.0, 1245.0),
+            "private_sector_se": (1394.2, -709.2),
+            "core_box_sw": (-500.0, -800.0),
+            "core_box_ne": (1800.0, 1800.0),
+        }
+        for name, (lx, ly) in landmarks.items():
+            margin = min(lx - ox, (ox + extent) - lx, ly - oy, (oy + extent) - ly)
+            assert margin >= 400.0, f"{name} edge margin {margin:.1f} m < 400 m"

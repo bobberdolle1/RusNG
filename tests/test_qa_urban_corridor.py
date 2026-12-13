@@ -329,3 +329,312 @@ def test_corridor_drive_and_signal_obedience(tmp_path: Path, monkeypatch: pytest
     assert obed["obeyed_red_stop"] is True
     assert obed["red_ran_light"] is False
     assert obed["proceeded_on_green"] is True
+
+
+def test_visual_defect_audit_poses_complete_and_within_city_slice() -> None:
+    from ivanovo2beam.config import REPO_ROOT, ProjectConfig
+
+    expected_ids = [
+        "01_junction_east_signals_arrows",
+        "02_junction_west_signals_arrows",
+        "03_junction_north_signals_arrows",
+        "04_junction_south_ped_signals",
+        "05_pr_lenina_surface_arrows",
+        "06_tekstilshchikov_arrows",
+        "07_azs_opti_forecourt",
+        "08_courtyard_sheremetevsky",
+        "09_bus_stop_sovremennik_streetlights",
+        "10_ul_8_marta_bridge_clearance",
+        "11_downtown_street_skyline",
+        "12_private_sector_fences_canopy",
+    ]
+    poses = qa_uc.VISUAL_DEFECT_AUDIT_POSES
+    assert [p.pose_id for p in poses] == expected_ids
+    for p in poses:
+        assert p.cam_z_offset == pytest.approx(1.45)
+        assert p.fov == pytest.approx(62.0)
+
+    # Every audit pose camera & target sits comfortably inside ivanovo_city_slice (>= 400 m margin)
+    cfg = ProjectConfig.load(REPO_ROOT / "configs" / "ivanovo_city_slice.yaml")
+    assert cfg.level is not None
+    ox, oy = cfg.level_terrain_origin()
+    extent = cfg.level.grid.extent_m
+    for p in poses:
+        for pt in (p.cam_xy, p.target_xy):
+            margin = min(pt[0] - ox, (ox + extent) - pt[0], pt[1] - oy, (oy + extent) - pt[1])
+            assert margin >= 400.0, f"{p.pose_id} point {pt} margin {margin:.1f} m < 400 m"
+
+
+def _write_synthetic_level(
+    lvl_dir: Path,
+    *,
+    p1_positions: list[tuple[str, float, float]],
+    unsupported_schemes: list[dict[str, Any]],
+    woody_trees: list[tuple[float, float]],
+    ferns: list[tuple[float, float]],
+    fences_count: int,
+    road_records: list[dict[str, Any]],
+    terrain_origin: tuple[float, float] | None = None,
+    terrain_size: int = 128,
+    terrain_sq: float = 1.0,
+) -> None:
+    road_props = lvl_dir / "main" / "MissionGroup" / "level_objects" / "road_props" / "items.level.json"
+    road_props.parent.mkdir(parents=True, exist_ok=True)
+    prop_lines = [
+        json.dumps(
+            {
+                "class": "TSStatic",
+                "name": name,
+                "shapeName": "/levels/test/art/shapes/signals/p1_post.dae",
+                "position": [x, y, 120.0],
+            }
+        )
+        for name, x, y in p1_positions
+    ]
+    prop_lines.append(
+        json.dumps(
+            {
+                "class": "TSStatic",
+                "name": "sig_vehicle_1",
+                "shapeName": "/levels/test/art/shapes/signals/t1_cantilever.dae",
+                "position": [1000.0, 700.0, 120.0],
+            }
+        )
+    )
+    road_props.write_text("\n".join(prop_lines) + "\n", encoding="utf-8")
+
+    road_net = lvl_dir / "main" / "MissionGroup" / "level_objects" / "road_network" / "items.level.json"
+    road_net.parent.mkdir(parents=True, exist_ok=True)
+    road_net.write_text("\n".join(json.dumps(r) for r in road_records) + "\n", encoding="utf-8")
+
+    if terrain_origin is not None:
+        ter_items = lvl_dir / "main" / "MissionGroup" / "level_objects" / "terrain" / "items.level.json"
+        ter_items.parent.mkdir(parents=True, exist_ok=True)
+        ter_items.write_text(
+            json.dumps(
+                {
+                    "class": "TerrainBlock",
+                    "name": "theTerrain",
+                    "position": [terrain_origin[0], terrain_origin[1], 0.0],
+                    "squareSize": terrain_sq,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (lvl_dir / "theTerrain.terrain.json").write_text(
+            json.dumps({"size": terrain_size, "squareSize": terrain_sq}),
+            encoding="utf-8",
+        )
+
+    ti_path = lvl_dir / "signals" / "traffic_interface.json"
+    ti_path.parent.mkdir(parents=True, exist_ok=True)
+    ti_path.write_text(json.dumps({"unsupportedSchemes": unsupported_schemes}), encoding="utf-8")
+
+    forest_dir = lvl_dir / "forest"
+    forest_dir.mkdir(parents=True, exist_ok=True)
+    (forest_dir / "tree_aspen_forest_a.forest4.json").write_text(
+        "\n".join(json.dumps({"pos": [x, y, 120.0], "type": "tree_aspen_forest_a"}) for x, y in woody_trees) + "\n",
+        encoding="utf-8",
+    )
+    if ferns:
+        (forest_dir / "lush_ferns_01_a.forest4.json").write_text(
+            "\n".join(json.dumps({"pos": [x, y, 120.0], "type": "lush_ferns_01_a"}) for x, y in ferns) + "\n",
+            encoding="utf-8",
+        )
+
+    (lvl_dir / "urban_interface.json").write_text(
+        json.dumps(
+            {
+                "reservationSummary": {"fence": fences_count},
+                "reservedSlots": [{"kind": "fence", "x": 100.0, "y": 100.0} for _ in range(min(fences_count, 5))],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_audit_deployed_level_defects_failing_and_passing(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        qa_uc.audit_deployed_level_defects(tmp_path / "does_not_exist")
+
+    # 1. Defective level: 1 bad P.1 cluster of 3 (plus a clean pair of 2), 2 unsupported schemes,
+    #    low woody density (ferns must not inflate it), surface bias 0.00105 (< 0.012)
+    bad_dir = tmp_path / "bad_level"
+    _write_synthetic_level(
+        bad_dir,
+        p1_positions=[
+            ("ped_a1", 100.0, 100.0),
+            ("ped_a2", 104.0, 100.0),
+            ("ped_a3", 106.0, 102.0),
+            ("ped_ok1", 500.0, 500.0),
+            ("ped_ok2", 508.0, 500.0),
+        ],
+        unsupported_schemes=[{"reason": "shared_arrow"}, {"reason": "ped_conflict"}],
+        woody_trees=[(10.0, 10.0), (20.0, 20.0)],
+        ferns=[(30.0, 30.0)] * 500,
+        fences_count=42,
+        road_records=[
+            {"class": "DecalRoad", "name": "way1", "material": "road_asphalt_2lane", "decalBias": 0.00105, "renderPriority": 13},
+            {"class": "DecalRoad", "name": "way1_edge_left", "material": "m_road_asphalt_edge_grass", "decalBias": 0.0008, "renderPriority": 25},
+            {"class": "DecalRoad", "name": "way1_line", "material": "m_line_white", "decalBias": 0.005, "renderPriority": 1},
+            {"class": "DecalRoad", "name": "way_ai", "material": "road_invisible", "decalBias": 0.0005, "renderPriority": 26},
+        ],
+    )
+    bad_res = qa_uc.audit_deployed_level_defects(bad_dir)
+    assert bad_res["p1_clusters_gt2_within_10m"] == 1
+    assert bad_res["p1_total_count"] == 5
+    assert bad_res["unsupported_signal_schemes"] == 2
+    assert bad_res["core_ivanovo_woody_trees"] == 2
+    assert bad_res["core_ivanovo_trees_per_ha"] < 1.0
+    assert bad_res["osm_fences_count"] == 42
+    assert bad_res["min_surface_decal_bias"] == pytest.approx(0.00105)
+    assert bad_res["all_passed"] is False
+    assert bad_res["checks"] == {
+        "p1_clusters_gt2_within_10m_zero": False,
+        "unsupported_signal_schemes_zero": False,
+        "core_ivanovo_trees_per_ha_ge_30": False,
+        "min_surface_decal_bias_ge_0_012": False,
+    }
+
+    # 2. Clean level: 0 P.1 clusters, 0 unsupported schemes, >= 30 woody trees/ha inside
+    #    127x127m terrain tile (~1.61 ha -> 60 trees ~= 37.2/ha), surface bias >= 0.015
+    good_dir = tmp_path / "good_level"
+    _write_synthetic_level(
+        good_dir,
+        p1_positions=[
+            ("ped_1", 10.0, 10.0),
+            ("ped_2", 18.0, 10.0),
+            ("ped_3", 80.0, 80.0),
+            ("ped_4", 88.0, 80.0),
+        ],
+        unsupported_schemes=[],
+        woody_trees=[(5.0 + (i % 10) * 10.0, 5.0 + (i // 10) * 15.0) for i in range(60)],
+        ferns=[],
+        fences_count=185,
+        road_records=[
+            {"class": "DecalRoad", "name": "way10", "material": "road_asphalt_2lane", "decalBias": 0.018, "renderPriority": 13},
+            {"class": "DecalRoad", "name": "way11", "material": "m_dirt_road", "decalBias": 0.015, "renderPriority": 20},
+            {"class": "DecalRoad", "name": "way10_edge_right", "material": "m_road_asphalt_edge_grass", "decalBias": 0.0008, "renderPriority": 25},
+            {"class": "DecalRoad", "name": "way10_arrow", "material": "m_marking_arrow_right", "decalBias": 0.025, "renderPriority": 3},
+        ],
+        terrain_origin=(0.0, 0.0),
+        terrain_size=128,
+        terrain_sq=1.0,
+    )
+    good_res = qa_uc.audit_deployed_level_defects(good_dir)
+    assert good_res["p1_clusters_gt2_within_10m"] == 0
+    assert good_res["unsupported_signal_schemes"] == 0
+    assert good_res["core_ivanovo_trees_per_ha"] >= 30.0
+    assert good_res["osm_fences_count"] == 185
+    assert good_res["min_surface_decal_bias"] == pytest.approx(0.015)
+    assert good_res["all_passed"] is True
+
+
+def test_run_visual_defect_audit_and_cli_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+
+    # CLI flag checks for both ivanovo_city_slice and ivanovo_shuya_v2
+    parser = qa_uc.build_arg_parser()
+    args_slice = parser.parse_args(["--visual-defect-audit", "--level", "ivanovo_city_slice"])
+    assert args_slice.visual_defect_audit is True
+    assert args_slice.level == "ivanovo_city_slice"
+    args_v2 = parser.parse_args(["--visual-defect-audit", "--level", "ivanovo_shuya_v2"])
+    assert args_v2.visual_defect_audit is True
+    assert args_v2.level == "ivanovo_shuya_v2"
+    args_mode = parser.parse_args(["--mode", "visual-defect-audit", "--level", "ivanovo_city_slice"])
+    assert args_mode.mode == "visual-defect-audit"
+    with pytest.raises(SystemExit):
+        qa_uc.main(["--level", "ivanovo_city_slice"])
+
+    # Synthetic deployed ivanovo_city_slice directory
+    user_dir = tmp_path / "beamng_user"
+    lvl_dir = user_dir / "levels" / "ivanovo_city_slice"
+    _write_synthetic_level(
+        lvl_dir,
+        p1_positions=[("ped_1", 1012.5, 706.2), ("ped_2", 1012.5, 686.7)],
+        unsupported_schemes=[],
+        woody_trees=[(10.0 + (i % 10) * 10.0, 10.0 + (i // 10) * 15.0) for i in range(60)],
+        ferns=[],
+        fences_count=231,
+        road_records=[
+            {"class": "DecalRoad", "name": "way_main", "material": "road_asphalt_2lane", "decalBias": 0.016, "renderPriority": 13},
+        ],
+        terrain_origin=(0.0, 0.0),
+        terrain_size=128,
+        terrain_sq=1.0,
+    )
+
+    # Offline-only CLI mode executes end-to-end without Host Bridge
+    offline_out = tmp_path / "offline_audit.json"
+    rc = qa_uc.main(
+        [
+            "--visual-defect-audit",
+            "--offline-only",
+            "--level",
+            "ivanovo_city_slice",
+            "--user-dir",
+            str(user_dir),
+            "--out",
+            str(offline_out),
+        ]
+    )
+    assert rc == 0
+    offline_doc = json.loads(offline_out.read_text(encoding="utf-8"))
+    assert offline_doc["level_id"] == "ivanovo_city_slice"
+    assert offline_doc["offline_defect_audit"]["all_passed"] is True
+
+    # Full live audit run with mocked MCP and real tiny PNG frames -> 12 JPEGs + 3x4 1080p montage
+    monkeypatch.setattr(qa_uc.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(qa_uc, "_resolve_git_commit", lambda: "abc1234")
+    monkeypatch.setattr(qa_uc, "inspect_settings", lambda _u: {"GraphicDisplayResolutions": "1920 1080"})
+    monkeypatch.setattr(qa_uc, "_query_surface_z", lambda _m, _x, _y, fb: fb)
+    monkeypatch.setattr(qa_uc, "look_at", lambda *_a, **_kw: None)
+    monkeypatch.setattr(qa_uc, "sample_live_telemetry", lambda _m, _t0: {"fps_inst": 96.4, "draw_calls": 1420})
+
+    shot_counter = [0]
+
+    def _fake_snap(_mcp: Any, out_dir: Path, fname: str, _summary: str) -> str:
+        shot_counter[0] += 1
+        p = out_dir / fname
+        p.parent.mkdir(parents=True, exist_ok=True)
+        img = Image.new("RGB", (320, 180), ((shot_counter[0] * 19) % 255, 80, 140))
+        img.save(p, format="PNG")
+        return str(p)
+
+    monkeypatch.setattr(qa_uc, "snap_screenshot", _fake_snap)
+
+    class _DummyMcp:
+        def call_tool(self, name: str, args: dict[str, Any] | None = None) -> str:
+            return "{}"
+
+    out_json = tmp_path / "visual_defect_audit_ivanovo_city_slice.json"
+    swarm_dir = tmp_path / "swarm_shots"
+    res = qa_uc.run_visual_defect_audit(
+        _DummyMcp(),  # type: ignore[arg-type]
+        level_id="ivanovo_city_slice",
+        screenshot_dir=tmp_path / "shots",
+        swarm_shot_dir=swarm_dir,
+        user_dir=user_dir,
+        out_path=out_json,
+    )
+    assert res["level_id"] == "ivanovo_city_slice"
+    assert res["pose_count"] == 12
+    assert res["height_m"] == pytest.approx(1.45)
+    assert res["fov"] == pytest.approx(62.0)
+    assert res["offline_defect_audit"]["all_passed"] is True
+    assert res["offline_defect_audit"]["osm_fences_count"] == 231
+    assert out_json.is_file()
+
+    # Check all 12 individual JPEGs and the 3x4 1080p contact-sheet montage
+    audit_dir = tmp_path / "shots" / "visual_defect_audit" / "ivanovo_city_slice"
+    for pose in qa_uc.VISUAL_DEFECT_AUDIT_POSES:
+        jpg = audit_dir / f"{pose.pose_id}.jpg"
+        assert jpg.is_file(), f"Missing individual JPEG: {jpg}"
+    sheet = audit_dir / "visual_defect_audit_sheet.jpg"
+    assert sheet.is_file()
+    with Image.open(sheet) as im:
+        assert im.size == (1920, 1080)
+    assert (swarm_dir / "ivanovo_city_slice_visual_defect_audit_sheet.jpg").is_file()

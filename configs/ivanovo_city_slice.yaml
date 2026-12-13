@@ -1,0 +1,88 @@
+# ivanovo2beam — Ivanovo City Lab 1:1 (4 km fast urban iteration sandbox).
+#
+# A 4.095 x 4.095 km high-resolution (1.0 m terrain grid) urban vertical slice
+# centered directly on Downtown Ivanovo around world (650, 500) so the core
+# urban audit box [x in -500..1800, y in -800..1800] sits in the middle of the
+# tile with >= 747 m margin from every terrain edge:
+#
+#   * Prospekt Lenina & Ploshchad Revolyutsii (spawn + commercial skyline)
+#   * Sheremetevsky Prospekt, Sovremennik bus stop, and Courtyard 72/72A
+#   * Sokovsky Bridge / p9_ivanovo_junction (1041.3, 696.6)
+#   * AZS Opti (1192.7, 638.8) & ul. 8 Marta bridge (585, 691.5)
+#   * ul. Tekstilshchikov (545.7, -465.6), ul. Gromoboya, ul. Zhideleva (525, 1245)
+#   * SE Ivanovo private-sector residential streets & yard fences
+#
+# Preserves the Ivanovo Oblast 1:1 Transverse Mercator origin [40.97393, 56.99987]
+# so every coordinate matches configs/ivanovo_shuya_v2.yaml 1:1.
+
+region:
+  id: ivanovo_oblast
+  title: Ivanovo Oblast
+  bbox:
+    west: 39.00
+    south: 56.10
+    east: 43.20
+    north: 57.80
+  projection:
+    central_meridian: 41.10
+    latitude_of_origin: 57.00
+    origin: [40.97393, 56.99987]
+
+terrain:
+  source: copernicus_glo30
+  resolution_m: 30
+
+sectors:
+  size_m: 1000
+
+roads:
+  simplify_tolerance_m: 0.5
+  junction_snap_m: 0.5
+  corridor_half_width_m: 12.0
+  max_grade: 0.08
+
+level:
+  id: ivanovo_city_slice
+  title: "RusNG: Ivanovo City Lab 1:1 (4 km)"
+  # Exact world_to_geo(650.0, 500.0): terrain spans x in [-1397.5, 2697.5], y in [-1547.5, 2547.5].
+  center: [40.984613, 57.004371]
+  # Exact world_to_geo(-10.09, 18.14): Prospekt Lenina / Ploshchad Revolyutsii downtown spawn.
+  spawn: [40.973763, 57.000033]
+  terrain:
+    grid_size: 4096
+    square_size_m: 1.0
+  ground_margin_m: 8.0
+  time_of_day: 0.24
+  axis_tilt: 23.44
+
+buildings:
+  enabled: true
+  max_buildings: 12000
+  priority_mode: corridor_aware
+  corridor_radius_m: 100.0
+  chunk_size_m: 500.0
+  lod_thresholds: [600, 200, 14]
+  nulldetail_px: 6
+  fences: true
+
+vegetation:
+  enabled: true
+  max_trees: 90000
+
+water:
+  enabled: true
+
+railways:
+  enabled: true
+
+bridges:
+  enabled: true
+
+satellite:
+  enabled: false
+
+cache:
+  dir: .cache
+
+build:
+  dir: build
