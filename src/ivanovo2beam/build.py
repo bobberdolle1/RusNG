@@ -948,6 +948,22 @@ def build_level(
         footprint_stats = footprints.as_dict()
         footprint_stats["total_extracted"] = len(buildings)
         footprint_stats["priority_mode"] = priority_mode
+        if osm_data is not None and getattr(osm_data, "ways", None) is not None:
+            fuel_bld_ids = {
+                int(w.id)
+                for w in osm_data.ways
+                if (w.tags.get("amenity") or "").strip().lower() == "fuel" and "building" in w.tags
+            }
+            if fuel_bld_ids:
+                # Let _emit_azs_station render dedicated forecourt/canopy/pumps instead of a solid generic box.
+                replaced_fuel = {
+                    int(b.osm_id)
+                    for b in buildings
+                    if int(b.osm_id) in fuel_bld_ids and b.area_m2 <= 1600.0 and b.levels <= 2.5
+                }
+                if replaced_fuel:
+                    suppressed_osm_ids.update(replaced_fuel)
+                    buildings = [b for b in buildings if int(b.osm_id) not in replaced_fuel]
         if asset_manifest_obj is not None:
             try:
                 from ivanovo2beam.assets import compute_suppression_plan

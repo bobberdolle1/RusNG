@@ -484,3 +484,56 @@ class TestCourtyardsBusSheltersAzsAndHardscapeContract:
         # Totem pylon near entry reaches ~4.6 m (z ~ 104.6)
         steel_pts = lod0_mats["urb_ped_guardrail"]
         assert any(25.0 <= p[0] <= 45.0 and 104.4 <= p[2] <= 104.7 for p in steel_pts)
+
+    def test_azs_with_combined_osm_building_and_fuel_tag_is_not_self_clipped(self, tmp_path: Path) -> None:
+        proj = make_projection(BBOX, origin_lon=41.0, origin_lat=56.95)
+        res_idx = SpatialReservationIndex(cell_size_m=16.0)
+        seg = _make_seg("way_road", 502, [(0.0, 0.0), (80.0, 0.0)], role=RoadRole.ARTERIAL.value, highway="primary", width_m=8.0)
+        urban = UrbanExportIR(
+            carriageway_edges=(),
+            crosswalk_polys=(),
+            junction_polys=(),
+            island_polys=(),
+            sidewalk_corridors=(),
+            driveway_anchors=(),
+            bus_bay_anchors=(),
+            reservation_index=res_idx,
+        )
+        net = RoadNetworkIR(
+            segments=(seg,),
+            junctions=(),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=urban,
+        )
+        w1 = [(33.0, 9.0), (47.0, 9.0), (47.0, 19.0), (33.0, 19.0), (33.0, 9.0)]
+        nodes = {i + 1: proj.world_to_geo(x, y) for i, (x, y) in enumerate(w1)}
+        osm = OsmData(
+            nodes=nodes,
+            node_tags={},
+            ways=[OsmWay(id=1212131235, nodes=tuple(range(1, 6)), tags={"amenity": "fuel", "building": "yes", "shop": "yes"})],
+            relations=[],
+            source="test",
+        )
+        bldg_same_id = BuildingFootprint(1212131235, np.asarray(w1[:-1], dtype=np.float64), "yes", 6.5, 2.0, "Опти", 140.0, "default")
+        objects, stats = export_urban_dressing(
+            net,
+            buildings=[bldg_same_id],
+            terrain_sampler=lambda _x, _y: 100.0,
+            level_id="azs_bld",
+            level_dir=tmp_path,
+            generate_textures=False,
+            osm_data=osm,
+            projection=proj,
+        )
+        assert stats.fuel_stations == 1
+        c_azs = next(o for o in objects if o["name"] == "urban_chunk_0_0")
+        dae = tmp_path / c_azs["shapeName"].removeprefix("/levels/azs_bld/")
+        cx, cy = c_azs["position"][0], c_azs["position"][1]
+        lod0_mats = _extract_lod_verts_by_material(dae, cx, cy, 0)
+        assert any(104.8 <= p[2] <= 105.2 for p in lod0_mats["urb_curb_concrete"])
+

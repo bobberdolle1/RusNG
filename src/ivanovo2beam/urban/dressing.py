@@ -2650,7 +2650,11 @@ def export_urban_dressing(
                         else:
                             cw_geoms_by_seg.append((res.owner_id, p))
 
+    fuel_way_ids = {int(f_oid) for f_oid, _, _, f_poly in fuel_stations if f_poly is not None}
     for b in buildings:
+        b_oid = getattr(b, "osm_id", None)
+        if b_oid is not None and int(b_oid) in fuel_way_ids:
+            continue
         p = Polygon(b.ring, b.holes)
         if not p.is_valid:
             p = p.buffer(0)
