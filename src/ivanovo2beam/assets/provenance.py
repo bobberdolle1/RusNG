@@ -10,11 +10,12 @@ This module enforces fail-closed redistribution gating:
   ``apache-2.0``, ``bsd-3-clause``, etc.) pass ``redistributable=True``.
 - Any ``proprietary_local_only`` or unrecognised license marks the entire
   build ``"redistributable": false`` in ``attribution.json`` and raises
-  :class:`RedistributionGateError` if ``--distributable`` packaging is asked.
+  :class:`RedistributionGateError` if ``--require-redistributable-assets`` packaging is asked.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -66,6 +67,70 @@ class AssetIntegrityError(ValueError):
 
 class RedistributionGateError(PermissionError):
     """Raised when distributable packaging is requested with local-only assets."""
+
+
+def external_asset_inventory(level_dir: Path) -> list[dict[str, str]]:
+    """Record the exact files under art/shapes/external, with no machine-specific paths."""
+    root = level_dir
+    for component in ("art", "shapes", "external"):
+        root = root / component
+        if root.is_symlink():
+            raise RedistributionGateError("external asset files must not be symlinks")
+
+    inventory = []
+    for path in sorted(root.rglob("*"), key=lambda item: item.relative_to(root).as_posix()):
+        if path.is_symlink():
+            raise RedistributionGateError("external asset files must not be symlinks")
+        if path.is_file():
+            inventory.append({"path": path.relative_to(root).as_posix(), "sha256": sha256_file(path)})
+    return inventory
+
+
+def check_packaged_asset_provenance(level_dir: Path, level_id: str) -> None:
+    """Check the built level's external-asset gate, not overall release readiness."""
+    path = level_dir / "attribution.json"
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise RedistributionGateError(
+            "missing or unreadable level attribution.json; rebuild the level"
+        ) from exc
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("generator") != "ivanovo2beam"
+        or manifest.get("schema_version") != "1.0"
+        or manifest.get("level_id") != level_id
+    ):
+        raise RedistributionGateError("invalid or mismatched level attribution.json; rebuild the level")
+    if manifest.get("redistributable") is not True:
+        raise RedistributionGateError("external asset redistribution is blocked or unverified")
+    try:
+        inventory = external_asset_inventory(level_dir)
+    except RedistributionGateError:
+        raise
+    except OSError as exc:
+        raise RedistributionGateError("cannot read the built external asset files") from exc
+    if manifest.get("external_asset_files") != inventory:
+        raise RedistributionGateError(
+            "external asset inventory is missing or differs from the build; rebuild the level"
+        )
+    records = manifest.get("external_assets")
+    if not isinstance(records, list) or (not records and inventory):
+        raise RedistributionGateError("external asset provenance records are missing; rebuild the level")
+    for record in records:
+        if (
+            not isinstance(record, dict)
+            or not isinstance(record.get("id"), str)
+            or not record["id"]
+            or record.get("redistributable") is not True
+            or not isinstance(record.get("license"), str)
+            or not is_license_redistributable(record["license"])
+            or not isinstance(record.get("actual_sha256"), str)
+            or not _HEX64_RE.fullmatch(record["actual_sha256"])
+        ):
+            raise RedistributionGateError(
+                "an external asset has incomplete provenance or a non-redistributable license"
+            )
 
 
 def normalize_license(license_str: str | None) -> str:

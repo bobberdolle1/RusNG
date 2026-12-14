@@ -172,6 +172,7 @@ def cmd_download(args: argparse.Namespace) -> int:
 
 def cmd_build(args: argparse.Namespace) -> int:
     """Build the level end to end."""
+    from ivanovo2beam.assets.provenance import RedistributionGateError
     from ivanovo2beam.build import build_level
 
     config = _load(args)
@@ -194,16 +195,20 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     console = Console(quiet=args.quiet)
     started = time.perf_counter()
-    result = build_level(
-        config,
-        progress=console,
-        make_zip=not args.no_zip,
-        osm_tile_km=args.osm_tile_km,
-        osm_budget_s=args.osm_budget_s,
-        max_buildings=args.max_buildings,
-        asset_manifest=getattr(args, "asset_manifest", None),
-        force_download=args.force,
-    )
+    try:
+        result = build_level(
+            config,
+            progress=console,
+            make_zip=not args.no_zip,
+            require_redistributable_assets=args.require_redistributable_assets,
+            osm_tile_km=args.osm_tile_km,
+            osm_budget_s=args.osm_budget_s,
+            max_buildings=args.max_buildings,
+            asset_manifest=getattr(args, "asset_manifest", None),
+            force_download=args.force,
+        )
+    except RedistributionGateError as exc:
+        raise ConfigError(str(exc)) from exc
     if args.json:
         _emit(
             {
@@ -223,12 +228,20 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 def cmd_package(args: argparse.Namespace) -> int:
     """Package an already-built level directory into a mod zip."""
+    from ivanovo2beam.assets.provenance import RedistributionGateError
     from ivanovo2beam.build import package_level
 
     config = _load(args)
     if config.level is None:
         raise ConfigError("config has no 'level' block")
-    target = package_level(config.build_dir, config.level.id)
+    try:
+        target = package_level(
+            config.build_dir,
+            config.level.id,
+            require_redistributable_assets=args.require_redistributable_assets,
+        )
+    except RedistributionGateError as exc:
+        raise ConfigError(str(exc)) from exc
     _emit({"mod_zip": str(target), "bytes": target.stat().st_size}, as_json=args.json)
     return 0
 
@@ -368,7 +381,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     build = sub.add_parser("build", help="build the level end to end")
     build.add_argument("--force", action="store_true", help="ignore existing caches")
-    build.add_argument("--no-zip", action="store_true", help="skip packaging the mod archive")
+    packaging = build.add_mutually_exclusive_group()
+    packaging.add_argument("--no-zip", action="store_true", help="skip packaging the mod archive")
+    packaging.add_argument(
+        "--require-redistributable-assets",
+        action="store_true",
+        help="allow packaging only if the external asset provenance check passes",
+    )
     build.add_argument("--osm-tile-km", type=float, default=1.5, help="OSM fetch tile size in km")
     build.add_argument(
         "--osm-budget-s",
@@ -397,6 +416,11 @@ def build_parser() -> argparse.ArgumentParser:
     build.set_defaults(func=cmd_build)
 
     package = sub.add_parser("package", help="package a built level into a mod zip")
+    package.add_argument(
+        "--require-redistributable-assets",
+        action="store_true",
+        help="allow packaging only if the external asset provenance check passes",
+    )
     package.set_defaults(func=cmd_package)
 
     install = sub.add_parser("install", help="copy a built level into BeamNG")

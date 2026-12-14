@@ -12,6 +12,7 @@ and the real projection, so a georeferencing mistake still fails the test.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
 from pathlib import Path
@@ -129,7 +130,7 @@ def synthetic_osm(projection, extent: float) -> OsmData:
 
 
 @pytest.fixture
-def offline_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def offline_build_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Run a full build with network stages replaced by synthetic data."""
     import ivanovo2beam.build as build_module
 
@@ -158,8 +159,187 @@ def offline_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(build_module, "fetch_level_osm", fake_fetch_osm)
     monkeypatch.setattr("ivanovo2beam.terrain.dem.fetch_dem", fake_fetch_dem)
 
-    result = build_level(config, progress=None, make_zip=True)
-    return config, result
+    return config
+
+
+@pytest.fixture
+def offline_build(offline_build_config):
+    return offline_build_config, build_level(offline_build_config, progress=None, make_zip=True)
+
+
+@pytest.mark.parametrize(
+    ("license_name", "fail_after_export", "expected"),
+    [("cc0", False, 0), ("proprietary_local_only", False, 2), ("cc0", True, 2)],
+)
+def test_external_asset_gate_from_build_and_package_cli(
+    offline_build_config, tmp_path, monkeypatch, capsys, license_name, fail_after_export, expected
+) -> None:
+    import ivanovo2beam.assets as assets
+    from ivanovo2beam import cli
+
+    config = offline_build_config
+    level_id = config.level.id
+    fixture = Path(__file__).parent / "fixtures" / "assets" / "pilot_kiosk.dae"
+    asset_uri = "https://example.invalid/fixture?private=synthetic-secret"
+    asset_manifest = tmp_path / "assets.json"
+    asset_manifest.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "assets": [
+                    {
+                        "id": "test_kiosk",
+                        "source": str(fixture),
+                        "format": "dae",
+                        "license": license_name,
+                        "source_uri": asset_uri,
+                        "placement": {"mode": "geo_pinned", "world_xy": [0, 0], "anchor": "terrain_center"},
+                        "materials": {"cook_bc7_dds": False},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    if fail_after_export:
+        export = assets.export_external_assets
+
+        def partial_export(*args, **kwargs):
+            export(*args, **kwargs)
+            raise RuntimeError("synthetic failure after writing the shape")
+
+        monkeypatch.setattr(assets, "export_external_assets", partial_export)
+    monkeypatch.setattr(cli, "_load", lambda _args: config)
+
+    gate = "--require-redistributable-assets"
+    assert cli.main(["--quiet", "build", "--asset-manifest", str(asset_manifest), gate]) == expected
+    level_dir = config.build_dir / "levels" / level_id
+    assert (level_dir / "art" / "shapes" / "external" / "test_kiosk").is_dir()
+    target = config.build_dir / f"{level_id}.zip"
+    assert target.is_file() == (expected == 0)
+    if expected:
+        assert "external asset redistribution is blocked" in capsys.readouterr().err
+        # A previous archive is not clobbered by a rejection.
+        target.write_bytes(b"old local archive")
+
+    assert cli.main(["--quiet", "package", gate]) == expected
+    manifest = json.loads((level_dir / "attribution.json").read_text(encoding="utf-8"))
+    assert manifest["redistributable"] is (expected == 0)
+    assert manifest["external_asset_files"]
+    for file in manifest["external_asset_files"]:
+        asset_path = level_dir / "art" / "shapes" / "external" / file["path"]
+        assert file["path"].startswith("test_kiosk/")
+        assert file["sha256"] == hashlib.sha256(asset_path.read_bytes()).hexdigest()
+    if fail_after_export:
+        assert not manifest["external_assets"]
+    else:
+        (record,) = manifest["external_assets"]
+        assert record["id"] == "test_kiosk"
+        assert record["license"] == license_name
+        assert record["redistributable"] is (expected == 0)
+        local = json.loads((config.build_dir / "attribution.json").read_text(encoding="utf-8"))
+        assert local["external_assets"][0]["source_uri"] == asset_uri
+    if expected:
+        assert target.read_bytes() == b"old local archive"
+        # Ordinary packaging still works explicitly for local development.
+        assert cli.main(["--quiet", "package"]) == 0
+    with zipfile.ZipFile(target) as archive:
+        content = archive.read(f"levels/{level_id}/attribution.json").decode()
+        assert asset_uri not in content
+        assert "source_path" not in content
+        assert json.loads(content) == manifest
+
+
+@pytest.mark.parametrize("manifest", [None, b"not-json", bytes([0xFF]), b"[]", b'{"redistributable": true}'])
+def test_public_asset_gate_refuses_missing_or_invalid_manifest(tmp_path, manifest) -> None:
+    from ivanovo2beam.assets.provenance import RedistributionGateError
+    from ivanovo2beam.build import package_level
+
+    level_dir = tmp_path / "levels" / "example"
+    level_dir.mkdir(parents=True)
+    (level_dir / "info.json").write_text("{}", encoding="utf-8")
+    if manifest is not None:
+        (level_dir / "attribution.json").write_bytes(manifest)
+
+    with pytest.raises(RedistributionGateError):
+        package_level(tmp_path, "example", require_redistributable_assets=True)
+    assert not (tmp_path / "example.zip").exists()
+
+
+@pytest.mark.parametrize("record", [None, {"redistributable": True, "license": "unknown"}])
+def test_asset_gate_requires_approval_records_for_external_files(tmp_path, record) -> None:
+    from ivanovo2beam.assets.provenance import RedistributionGateError
+    from ivanovo2beam.build import package_level
+
+    level = tmp_path / "levels" / "example"
+    imported = level / "art" / "shapes" / "external"
+    imported.mkdir(parents=True)
+    (imported / "shape.dae").write_bytes(b"synthetic shape")
+    records = [] if record is None else [{"id": "shape", "actual_sha256": "0" * 64, **record}]
+    (level / "attribution.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "generator": "ivanovo2beam",
+                "level_id": "example",
+                "redistributable": True,
+                "external_assets": records,
+                "external_asset_files": [
+                    {"path": "shape.dae", "sha256": hashlib.sha256(b"synthetic shape").hexdigest()}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RedistributionGateError):
+        package_level(tmp_path, "example", require_redistributable_assets=True)
+    assert not (tmp_path / "example.zip").exists()
+
+
+@pytest.mark.parametrize("mutation", ["added", "modified", "removed", "missing inventory", "symlink"])
+def test_asset_gate_refuses_stale_inventory(tmp_path, mutation) -> None:
+    from ivanovo2beam.assets.provenance import RedistributionGateError, external_asset_inventory
+    from ivanovo2beam.build import package_level
+
+    level = tmp_path / "levels" / "example"
+    imported = level / "art" / "shapes" / "external"
+    imported.mkdir(parents=True)
+    shape = imported / "shape.dae"
+    shape.write_bytes(b"synthetic shape")
+    info = level / "attribution.json"
+    manifest = {
+        "schema_version": "1.0",
+        "generator": "ivanovo2beam",
+        "level_id": "example",
+        "redistributable": True,
+        "external_assets": [
+            {"id": "shape", "actual_sha256": "0" * 64, "redistributable": True, "license": "cc0"}
+        ],
+        "external_asset_files": external_asset_inventory(level),
+    }
+    info.write_text(json.dumps(manifest), encoding="utf-8")
+    target = package_level(tmp_path, "example", require_redistributable_assets=True)
+    original_zip = target.read_bytes()
+
+    if mutation == "added":
+        (imported / "other.dae").write_bytes(b"not covered by the approved provenance")
+    elif mutation == "modified":
+        shape.write_bytes(b"modified shape")
+    elif mutation == "removed":
+        shape.unlink()
+    elif mutation == "missing inventory":
+        del manifest["external_asset_files"]
+        info.write_text(json.dumps(manifest), encoding="utf-8")
+    elif mutation == "symlink":
+        try:
+            (imported / "other.dae").symlink_to(shape)
+        except OSError:
+            pytest.skip("symlinks are unavailable")
+
+    with pytest.raises(RedistributionGateError, match=r"inventory|symlinks"):
+        package_level(tmp_path, "example", require_redistributable_assets=True)
+    assert target.read_bytes() == original_zip
 
 
 class TestOfflineEndToEnd:
