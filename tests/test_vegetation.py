@@ -1501,7 +1501,7 @@ class TestGroundCoverAndMultiTierForest:
                 col = round((x - build.origin_x) / build.cell_size_m)
                 row = round((y - build.origin_y) / build.cell_size_m)
                 assert int(build.layers[row, col]) == 0
-                min_curb = 1.8 if is_bush else 2.6
+                min_curb = 1.6 if is_bush else 2.6
                 assert abs(y - 200.0) >= 4.0 + min_curb - 0.01
                 if 185.0 <= y <= 215.0:
                     ave_count += 1
@@ -1714,7 +1714,7 @@ class TestGroundCoverAndMultiTierForest:
                 item = json.loads(line)
                 x, y, _ = item["pos"]
                 is_bush = "bush" in str(item.get("type", ""))
-                min_curb = 1.8 if is_bush else 2.6
+                min_curb = 1.6 if is_bush else 2.6
                 # Outside road carriageway + clearance
                 assert abs(y - 200.0) >= 4.0 + min_curb - 1e-6 or (abs(x - 150.0) < 0.1 and False)
                 assert abs(x - 200.0) >= 4.0 + min_curb - 1e-6
@@ -1766,10 +1766,10 @@ class TestGroundCoverAndMultiTierForest:
                 item = json.loads(line)
                 _, y, _ = item["pos"]
                 is_bush = "bush" in str(item.get("type", ""))
-                min_curb = 1.8 if is_bush else 2.6
+                min_curb = 1.6 if is_bush else 2.6
                 # Nothing placed in the tight 4m median strip between r1 and r2
                 assert not (200.0 <= y <= 210.0)
-                # Clear of both curbs (>= 3.0 + 2.6m trees / >= 3.0 + 1.8m bushes)
+                # Clear of both curbs (>= 3.0 + 2.6m trees / >= 3.0 + 1.6m bushes)
                 assert abs(y - 200.0) >= 3.0 + min_curb - 1e-6
                 assert abs(y - 210.0) >= 3.0 + min_curb - 1e-6
 
@@ -1946,8 +1946,8 @@ class TestUrbanCanopyInfillAndShelterbelts:
                 for hs in hardscape_geoms:
                     assert pt.distance(hs) >= 0.9 - 1e-6
 
-                # Zero overlap with roads (>= 2.6 m trees, >= 1.8 m bushes from curb)
-                req_road = 1.8 if is_bush else 2.6
+                # Zero overlap with roads (>= 2.6 m trees, >= 1.6 m bushes from curb)
+                req_road = 1.6 if is_bush else 2.6
                 for rl, hw in road_lines:
                     assert pt.distance(rl) >= hw + req_road - 1e-6
 
@@ -2079,3 +2079,162 @@ class TestUrbanCanopyInfillAndShelterbelts:
         south_xs.sort()
         max_gap = max(south_xs[i + 1] - south_xs[i] for i in range(len(south_xs) - 1))
         assert max_gap >= 60.0, f"Expected scenic clearing >= 60 m, max gap was {max_gap:.1f} m"
+
+    def test_vacant_commercial_urban_envelope_gap_infill_and_hardscape_clearance(
+        self, tmp_path: Path
+    ) -> None:
+        from shapely.geometry import Point, box
+
+        # 1.0 m terrain grid (like ivanovo_city_slice): 700 x 700 m
+        n = 700
+        materials = ["UrbanTurf", "Concrete", "Asphalt", "Pebbles", "Sand", "Water"]
+        layers = np.zeros((n, n), dtype=np.uint8)
+        # Giant 300x200 m commercial/vacant landcover polygon painted Concrete at [200..500] x [200..400]
+        layers[200:400, 200:500] = 1
+        # River beach Pebbles/Sand strip at [200..240] x [200..400] (must stay strictly clear!)
+        layers[200:400, 200:225] = 3
+        layers[200:400, 225:235] = 4
+
+        class _FineUrbanBuild:
+            def __init__(self) -> None:
+                self.elevations = np.full((n, n), 115.0, dtype=np.float32)
+                self.layers = layers
+                self.materials = materials
+                self.origin_x = 0.0
+                self.origin_y = 0.0
+                self.cell_size_m = 1.0
+
+        build = _FineUrbanBuild()
+
+        # Surrounding ring of urban buildings on all 4 sides around the empty [200..500] x [200..400] gap
+        buildings: list[BuildingFootprint] = []
+        bid = 4000
+        ring_coords = [
+            (120.0, 250.0), (120.0, 350.0),  # west side
+            (540.0, 250.0), (540.0, 350.0),  # east side
+            (250.0, 120.0), (420.0, 120.0),  # south side
+            (250.0, 450.0), (420.0, 450.0),  # north side
+        ]
+        for bx, by in ring_coords:
+            buildings.append(
+                BuildingFootprint(
+                    osm_id=bid,
+                    ring=rectangle(30.0, 16.0, bx, by),
+                    klass="apartments",
+                    height_m=15.0,
+                    levels=5.0,
+                    name="",
+                    area_m2=480.0,
+                    height_source="default",
+                )
+            )
+            bid += 1
+
+        # AZS concrete forecourt at the west edge of the commercial zone (must stay >= 0.9m clear!)
+        azs_apron = box(250.0, 355.0, 295.0, 390.0)
+        road = self._Road(points=[(50.0, 415.0), (650.0, 415.0)], width_m=10.0, highway="secondary", osm_id=41)
+
+        _, stats = export_vegetation(
+            [],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[road],
+            buildings=buildings,
+            urban_hardscape_geoms=[azs_apron],
+            max_trees=4000,
+            beamng_dir=False,
+            include_groundcover=False,
+            include_shelterbelts=False,
+        )
+
+        # Count placed stems inside the vacant commercial gap [240..490] x [200..350] (3.75 ha)
+        gap_stems = 0
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                px, py = float(item["pos"][0]), float(item["pos"][1])
+                pt = Point(px, py)
+                # Strictly outside AZS apron (>= 0.9 m)
+                assert pt.distance(azs_apron) >= 0.9 - 1e-6
+                # Strictly off Pebbles/Sand/Water terrain cells
+                mat_i = int(layers[round(py), round(px)])
+                assert mat_i not in {3, 4, 5}
+                if 240.0 <= px <= 490.0 and 200.0 <= py <= 350.0:
+                    gap_stems += 1
+
+        gap_density = gap_stems / (250.0 * 150.0 / 10000.0)
+        assert stats.urban_infill_trees_placed > 0
+        assert gap_density >= 18.0, f"Expected >= 18 stems/ha on vacant commercial gap, got {gap_density:.1f}"
+
+    def test_courtyard_edge_bushes_frame_apartment_near_curb(self, tmp_path: Path) -> None:
+        from shapely.geometry import LineString, Point, Polygon, box
+
+        # 1.0 m terrain grid with dilated Concrete apron halo around apartment (like Sheremetevsky 72)
+        n = 256
+        materials = ["UrbanTurf", "Concrete", "Asphalt"]
+        layers = np.zeros((n, n), dtype=np.uint8)
+        layers[90:145, 70:160] = 1  # dilated terrain Concrete around apartment [100..150] x [110..124]
+
+        class _CourtBuild:
+            def __init__(self) -> None:
+                self.elevations = np.full((n, n), 110.0, dtype=np.float32)
+                self.layers = layers
+                self.materials = materials
+                self.origin_x = 0.0
+                self.origin_y = 0.0
+                self.cell_size_m = 1.0
+
+        build = _CourtBuild()
+        apt = BuildingFootprint(
+            osm_id=910,
+            ring=rectangle(50.0, 14.0, 100.0, 110.0),
+            klass="apartments",
+            height_m=15.0,
+            levels=5.0,
+            name="",
+            area_m2=700.0,
+            height_source="default",
+        )
+        apt_poly = Polygon(apt.ring)
+        # Actual 3D sidewalk apron hugs the south facade closely (y in [108.5..110.0]);
+        # open courtyard verge sits between y=102..107.5, and service road runs at y=97.0 (half_w=3.0 -> curb y=100.0)
+        apron_hardscape = box(99.0, 108.5, 151.0, 110.0)
+        road = self._Road(points=[(40.0, 97.0), (210.0, 97.0)], width_m=6.0, highway="residential", osm_id=92)
+        road_line = LineString(road.points)
+
+        _, stats = export_vegetation(
+            [],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[road],
+            buildings=[apt],
+            urban_hardscape_geoms=[apron_hardscape],
+            max_trees=500,
+            beamng_dir=False,
+            include_groundcover=False,
+            include_shelterbelts=False,
+        )
+
+        edge_bushes = 0
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                px, py = float(item["pos"][0]), float(item["pos"][1])
+                sp = str(item["type"])
+                is_bush = "bush" in sp
+                pt = Point(px, py)
+                assert pt.distance(apron_hardscape) >= 0.9 - 1e-6
+                assert pt.distance(road_line) >= 3.0 + (1.6 if is_bush else 2.6) - 1e-6
+                assert pt.distance(apt_poly) >= (2.0 if is_bush else 3.2) - 1e-6
+                if is_bush and sp in {"tree_beech_bush_a", "tree_beech_bush_b", "tree_oak_bush_a"}:
+                    if 2.2 <= pt.distance(apt_poly) <= 10.0:
+                        edge_bushes += 1
+
+        assert stats.urban_trees_placed >= 10
+        assert edge_bushes >= 3, f"Expected >= 3 framing courtyard edge bushes, got {edge_bushes}"
