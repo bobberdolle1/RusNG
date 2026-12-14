@@ -1465,5 +1465,74 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         assert 103.8 <= max(p[2] for p in porch_pts) <= 105.3
         assert min(p[2] for p in porch_pts) <= 101.2
 
+    def test_steep_hillside_anchor_avoids_giant_skirt_and_aligns_shopfront_and_uphill_door(
+        self, tmp_path: Path
+    ) -> None:
+        import xml.etree.ElementTree as ET
+
+        # 5.4 m hillside slope across a 60 m long apartment block (mimicking Sheremetevsky 72 / ul. 8 Marta)
+        class _SteepHillBuild:
+            def __init__(self) -> None:
+                self.origin_x = -120.0
+                self.origin_y = -120.0
+                self.cell_size_m = 2.0
+                xs = self.origin_x + np.arange(121, dtype=np.float64) * self.cell_size_m
+                self.elevations = (124.0 + 0.09 * (xs + 30.0))[None, :] * np.ones((121, 1), dtype=np.float64)
+
+        # Building spans x in [-30..30] (z=124.0 downhill west -> 129.4 uphill east; centroid z=126.7)
+        ring = rectangle(60.0, 14.0, -30.0, 10.0)
+        fp = BuildingFootprint(
+            5450,
+            ring,
+            "apartments",
+            15.0,
+            5.0,
+            "",
+            840.0,
+            "levels",
+            shop="supermarket",
+            entrances=((22.0, 10.0, "main"),),  # UPHILL entrance at x=+22 (z=128.68)
+        )
+        road = TestPrivateSectorFencesAndYards._DummyRoad([[-60.0, 0.0], [60.0, 0.0]], width_m=6.0)
+        objs, stats = export_buildings(
+            [fp],
+            _SteepHillBuild(),
+            level_id="hill_lvl",
+            level_dir=tmp_path,
+            roads=[road],
+            road_corridor_lod0_radius_m=40.0,
+            generate_textures=False,
+            generate_fences=False,
+        )
+        assert stats.lod0_buildings == 1
+        dae_path = tmp_path / objs[0]["shapeName"].removeprefix("/levels/hill_lvl/")
+        cx, cy = objs[0]["position"][0], objs[0]["position"][1]
+        root = ET.fromstring(dae_path.read_text(encoding="utf-8"))
+        ns = "{http://www.collada.org/2005/11/COLLADASchema}"
+        lod0_geom = root.findall(f".//{ns}geometry")[0]
+        vals = [float(v) for v in lod0_geom.find(f".//{ns}float_array").text.split()]
+        pts = [(cx + vals[i], cy + vals[i + 1], vals[i + 2]) for i in range(0, len(vals), 3)]
+
+        # 1) Building roof + penthouse (~2.3 m) must NOT sit up at old max_corner-0.18+17.3 (~146.5 m);
+        #    anchor_z lowered by ~3.0 m to ~126.2 m so max_z is ~143.5 m!
+        max_z = max(p[2] for p in pts)
+        assert max_z < 144.2, f"Building anchor was not lowered on steep hill (max_z={max_z:.2f})"
+        # 2) Downhill west end (x ~ -30, ground=124.0) gets walk-out strip panels extending down near 124.5 m
+        strip_tris = [
+            el for el in lod0_geom.findall(f".//{ns}triangles") if el.attrib.get("material") == "bld_atlas_strips"
+        ]
+        assert strip_tris
+        strip_idxs = [int(v) for v in strip_tris[0].find(f"{ns}p").text.split()][0::3]
+        strip_west_zs = [pts[idx][2] for idx in strip_idxs if pts[idx][0] < -25.0]
+        assert min(strip_west_zs) <= 125.6, f"Expected walk-out strip covering downhill wall, min_z={min(strip_west_zs):.2f}"
+        # 3) On the 60 m / 10-bay facade, bay 2 (x ~ -15, downhill ground ~ 125.35 m) and bay 6 (x ~ +9, uphill
+        #    ground ~ 127.51 m) both track their respective local ground Z cleanly (downhill not floating, uphill not buried!)
+        downhill_canopy = [p for p in pts if -18.0 <= p[0] <= -12.0 and p[1] < 9.1 and p[2] < 129.4]
+        uphill_canopy = [p for p in pts if 6.0 <= p[0] <= 12.0 and p[1] < 9.1 and p[2] < 131.5]
+        assert downhill_canopy and uphill_canopy
+        assert 127.2 <= max(p[2] for p in downhill_canopy) <= 128.8
+        assert max(p[2] for p in uphill_canopy) >= 129.6, "Uphill entrance canopy must stay proud of uphill terrain"
+
+
 
 

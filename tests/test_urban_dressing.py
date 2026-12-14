@@ -754,5 +754,73 @@ class TestUrbanFabricStitchingAndAzs:
                 for cw_int in strict_interiors:
                     assert not cw_int.contains(pt_w), f"Colmesh-1 intruded into carriageway interior at {pt_w}"
 
+    def test_sloped_curved_building_apron_densified_no_terrain_poke_through_or_long_skirt(
+        self, tmp_path: Path
+    ) -> None:
+        # Curved hillside with both convex humps and concave dips along a 48 m rotated apartment block
+        def curved_hill(x: float, y: float) -> float:
+            return 100.0 + 0.08 * y + 0.55 * math.sin(0.11 * x)
+
+        net, _ = _make_urban_and_network()
+        # 48 x 14 m rotated apartment block north of seg_w
+        angle = math.radians(22.0)
+        ca, sa = math.cos(angle), math.sin(angle)
+        raw = [(-24.0, -7.0), (24.0, -7.0), (24.0, 7.0), (-24.0, 7.0), (-24.0, -7.0)]
+        rot_ring = np.array([[55.0 + x * ca - y * sa, 24.0 + x * sa + y * ca] for x, y in raw], dtype=np.float64)
+        rot_apt = BuildingFootprint(6101, rot_ring, "apartments", 15.0, 5.0, "Дом на склоне", 672.0, "levels")
+
+        objs, stats = export_urban_dressing(
+            net,
+            buildings=[rot_apt],
+            terrain_sampler=curved_hill,
+            level_id="curved_apron_lvl",
+            level_dir=tmp_path,
+            generate_textures=False,
+        )
+        assert stats.courtyard_aprons >= 1
+        c0 = next(o for o in objs if o["name"] == "urban_chunk_0_0")
+        cx, cy = c0["position"][0], c0["position"][1]
+        root = ET.fromstring(
+            (tmp_path / c0["shapeName"].removeprefix("/levels/curved_apron_lvl/")).read_text(encoding="utf-8")
+        )
+        g0 = root.findall(f".//{COLLADA_NS}geometry")[0]
+        vals = [float(v) for v in g0.find(f".//{COLLADA_NS}float_array").text.split()]
+        pts = np.array(vals, dtype=np.float64).reshape(-1, 3)
+        pts[:, 0] += cx
+        pts[:, 1] += cy
+
+        checked_tris = 0
+        max_horiz_edge = 0.0
+        for tri_el in g0.findall(f".//{COLLADA_NS}triangles"):
+            if tri_el.attrib.get("material") != "urb_courtyard_asphalt":
+                continue
+            p_idx = np.fromstring(tri_el.find(f"{COLLADA_NS}p").text, sep=" ", dtype=int).reshape(-1, 9)[:, [0, 3, 6]]
+            tpts = pts[p_idx]
+            # Restrict to the rotated apartment's perimeter apron zone (y >= 10)
+            in_zone = np.all(tpts[:, :, 1] >= 10.0, axis=1)
+            for tri in tpts[in_zone]:
+                checked_tris += 1
+                e_max = max(
+                    math.hypot(tri[1, 0] - tri[0, 0], tri[1, 1] - tri[0, 1]),
+                    math.hypot(tri[2, 0] - tri[1, 0], tri[2, 1] - tri[1, 1]),
+                    math.hypot(tri[0, 0] - tri[2, 0], tri[0, 1] - tri[2, 1]),
+                )
+                max_horiz_edge = max(max_horiz_edge, e_max)
+                # For upward top triangles, verify centroid & edge midpoints stay strictly above curved terrain
+                nrm = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+                nl = float(np.linalg.norm(nrm))
+                if nl > 1e-9 and (nrm[2] / nl) > 0.7:
+                    for wa, wb, wc in ((1 / 3, 1 / 3, 1 / 3), (0.5, 0.5, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5)):
+                        qx = wa * tri[0, 0] + wb * tri[1, 0] + wc * tri[2, 0]
+                        qy = wa * tri[0, 1] + wb * tri[1, 1] + wc * tri[2, 1]
+                        qz = wa * tri[0, 2] + wb * tri[1, 2] + wc * tri[2, 2]
+                        assert qz >= curved_hill(qx, qy) + 0.055, (
+                            f"Curved terrain poked near/through apron at ({qx:.2f},{qy:.2f}): dz={qz - curved_hill(qx, qy):.4f}"
+                        )
+        assert checked_tris >= 40
+        # Skirt AND top edges must all be densified (diagonal of 1.8 m cell is ~2.55 m — NEVER 48 m / 14 m!)
+        assert max_horiz_edge <= 2.75, f"Found un-densified apron/skirt edge of {max_horiz_edge:.2f} m"
+
+
 
 

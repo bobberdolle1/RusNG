@@ -532,14 +532,15 @@ def _draw_arrow_polys(
     h: int,
     kind: str,
 ) -> None:
-    """Draw GOST 1.18 arrow silhouette aligned with verified BeamNG DecalRoad UV.
+    """Draw GOST 1.18 arrow silhouette aligned with live-verified BeamNG DecalRoad UV.
 
-    Empirically verified on live BeamNG 0.40.6.0 ``DecalRoad`` rendering:
+    Empirically verified on live BeamNG 0.40.6.0 ``DecalRoad`` screenshots
+    (``ivanovo_city_slice`` poses ``01`` and ``06``):
     - Longitudinal V-axis: ``nodes[0] -> nodes[1]`` maps bottom-to-top on the PNG
       (``y = h`` at ``nodes[0]`` -> ``y = 0`` at ``nodes[1]``).
-    - Lateral U-axis is MIRRORED relative to viewer travel: ``u = 0`` (PNG left,
-      ``x < 0.5 * w``) maps to the **RIGHT** side of travel, and ``u = 1`` (PNG
-      right, ``x > 0.5 * w``) maps to the **LEFT** side of travel.
+    - Lateral U-axis is NON-mirrored relative to viewer travel: ``u = 0`` (PNG left,
+      ``x < 0.5 * w``) maps to the **LEFT** side of travel, and ``u = 1`` (PNG
+      right, ``x > 0.5 * w``) maps to the **RIGHT** side of travel.
     """
     cx = w * 0.50
     hw_stem = w * 0.085
@@ -563,9 +564,9 @@ def _draw_arrow_polys(
     for side in ("left", "right"):
         if side not in kind:
             continue
-        # Mirrored U-axis: world left -> u=1 (+x, PNG right); world right -> u=0 (-x, PNG left).
-        sgn = 1.0 if side == "left" else -1.0
-        # Turn branch curving forward (upward toward y=0) & outward in mirrored U space
+        # Live-verified non-mirrored U-axis: world left -> u=0 (-x, PNG left); world right -> u=1 (+x, PNG right).
+        sgn = -1.0 if side == "left" else 1.0
+        # Turn branch curving forward (upward toward y=0) & outward toward x=0 (left) or x=w (right)
         tip_x = cx + sgn * w * 0.42
         tip_y = h * 0.34 if "straight" in kind else h * 0.24
         neck_x = cx + sgn * w * 0.23
@@ -613,10 +614,10 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
         w, h = 128, 256
         rgb_img, mask_img, _, dm = _new_canvas(w, h)
         sw, sh = w * 2, h * 2
-        # Mirrored U-axis: forward traffic drives on right-of-travel -> u=0 (PNG left 0.08..0.40);
-        # backward traffic drives on left-of-travel -> u=1 (PNG right 0.60..0.92).
-        solid_box = (int(sw * 0.08), int(sw * 0.40)) if tex_stem.endswith("forward") else (int(sw * 0.60), int(sw * 0.92))
-        dash_box = (int(sw * 0.60), int(sw * 0.92)) if tex_stem.endswith("forward") else (int(sw * 0.08), int(sw * 0.40))
+        # Live-verified non-mirrored U-axis: forward traffic drives on right-of-travel -> u=1 (PNG right 0.60..0.92);
+        # backward traffic drives on left-of-travel -> u=0 (PNG left 0.08..0.40).
+        solid_box = (int(sw * 0.60), int(sw * 0.92)) if tex_stem.endswith("forward") else (int(sw * 0.08), int(sw * 0.40))
+        dash_box = (int(sw * 0.08), int(sw * 0.40)) if tex_stem.endswith("forward") else (int(sw * 0.60), int(sw * 0.92))
         dm.rectangle([solid_box[0], 0, solid_box[1], sh], fill=255)
         dm.rectangle([dash_box[0], int(sh * 0.05), dash_box[1], int(sh * 0.40)], fill=255)
         dm.rectangle([dash_box[0], int(sh * 0.55), dash_box[1], int(sh * 0.90)], fill=255)
@@ -630,16 +631,16 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
         rgb_img, mask_img, _, dm = _new_canvas(w, h)
         sw, sh = w * 2, h * 2
         # Transverse yield ribbon runs right-of-heading -> left-of-heading (T_ribbon = left_normal).
-        # Under BeamNG's mirrored U-axis, u=0 (PNG left) = RIGHT of T_ribbon = +heading (junction side),
-        # and u=1 (PNG right) = LEFT of T_ribbon = -heading (approaching driver side).
-        # GOST 1.13 triangles must point back at approaching drivers: bases at u=0 (x=0.06*sw), tips at u=1 (x=0.94*sw).
+        # Under BeamNG's live-verified non-mirrored U-axis, u=0 (PNG left) = LEFT of T_ribbon = -heading (approaching driver),
+        # and u=1 (PNG right) = RIGHT of T_ribbon = +heading (junction side).
+        # GOST 1.13 triangles point back at approaching drivers: bases at u=1 (x=0.94*sw), tips at u=0 (x=0.06*sw).
         for y0, y1 in ((0.06, 0.44), (0.56, 0.94)):
             ym = 0.5 * (y0 + y1)
             dm.polygon(
                 [
-                    (int(sw * 0.06), int(sh * y0)),
-                    (int(sw * 0.06), int(sh * y1)),
-                    (int(sw * 0.94), int(sh * ym)),
+                    (int(sw * 0.94), int(sh * y0)),
+                    (int(sw * 0.94), int(sh * y1)),
+                    (int(sw * 0.06), int(sh * ym)),
                 ],
                 fill=255,
             )
@@ -676,7 +677,7 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
         w, h = 128, 256
         rgb_img, mask_img, _, dm = _new_canvas(w, h)
         sw, sh = w * 2, h * 2
-        # Bold horizontally-symmetric Cyrillic 'А' (invariant under BeamNG mirrored U-axis), upright for approaching driver:
+        # Bold horizontally-symmetric Cyrillic 'А' aligned with live-verified non-mirrored U-axis, upright for approaching driver:
         # BeamNG maps nodes[0] (near driver) -> bottom (y=0.88*sh), nodes[1] (ahead) -> top (y=0.12*sh)
         dm.polygon(
             [

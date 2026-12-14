@@ -1986,6 +1986,144 @@ class TestZeroPokeThroughDecalBiasWearAndDensification:
         assert shoulder_material_for("Dirt") == "Dirt"
         assert shoulder_material_for("Gravel") == "Gravel"
 
+    def test_way356548550_micro_segments_and_catmull_rom_ratio_safety(self) -> None:
+        """Prevent SceneStaticDecalRoadManager inf overflow and Catmull-Rom fold bands."""
+        from types import SimpleNamespace
+
+        # Reproduce exact way356548550 geometry (0.69 m / 0.77 m / 1.39 m next to 26.86 m)
+        pts = np.array(
+            [
+                [-121.35119, -20.02858],
+                [-126.15585, -15.74379],
+                [-126.73763, -15.23995],
+                [-127.92813, -14.26131],
+                [-128.54183, -13.79524],
+                [-143.44990, -2.77262],
+                [-159.32674, 8.96131],
+                [-161.58541, 10.80692],
+                [-164.29813, 13.59207],
+                [-166.62788, 16.70465],
+                [-170.64286, 22.86379],
+                [-171.02846, 23.44064],
+                [-171.40043, 24.02593],
+                [-172.04752, 25.25303],
+                [-184.57540, 49.01013],
+                [-197.10328, 72.76722],
+            ],
+            dtype=np.float64,
+        )
+        # Sloped terrain with production caller spacing max_node_spacing_m=40.0
+        xs = np.linspace(-220.0, -100.0, 61)
+        ys = np.linspace(-40.0, 90.0, 66)
+        elev = 114.0 + 0.02 * (xs[None, :] + 170.0) - 0.03 * np.abs(ys[:, None] - 25.0)
+        build = SimpleNamespace(elevations=elev, origin_x=-220.0, origin_y=-40.0, cell_size_m=2.0)
+
+        road = self._make_road(356548550, "service", pts, width_m=4.5, lanes=1)
+        objs = road_to_decal_objects(road, "test_level", terrain_build=build, max_node_spacing_m=40.0)
+        assert len(objs) == 1
+        nodes = objs[0]["nodes"]
+        lens = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(nodes)]
+        assert min(lens) >= 1.5 - 1e-4
+        ratios = [max(a, b) / min(a, b) for a, b in itertools.pairwise(lens)]
+        assert max(ratios) <= 3.6
+
+        # Even on a 100% flat straightaway with a 3 m corner fillet into a 120 m tangent,
+        # geometric ratio grading keeps Catmull-Rom strictly below the 7.0x reversal threshold.
+        flat_fillet = self._make_road(
+            488311966,
+            "primary",
+            np.array([[0.0, 0.0], [3.5, 0.0], [7.0, 0.5], [10.5, 1.5], [130.5, 1.5]], dtype=np.float64),
+            width_m=17.5,
+            lanes=5,
+            oneway=True,
+        )
+        flat_objs = road_to_decal_objects(flat_fillet, "test_level", max_node_spacing_m=40.0)
+        assert len(flat_objs) == 1
+        f_lens = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(flat_objs[0]["nodes"])]
+        f_ratios = [max(a, b) / min(a, b) for a, b in itertools.pairwise(f_lens)]
+        assert max(f_ratios) <= 3.6
+
+        # Sloped Pose 03 arterial with caller max_node_spacing_m=40.0 still keeps <= 6 m nodes on slope
+        sloped_elev = np.broadcast_to(115.0 + 0.03 * np.arange(50, dtype=np.float64)[:, None], (50, 20)).copy()
+        sloped_build = SimpleNamespace(elevations=sloped_elev, origin_x=0.0, origin_y=0.0, cell_size_m=2.0)
+        arterial = self._make_road(
+            488311967,
+            "primary",
+            np.array([[20.0, 10.0], [20.0, 13.8], [20.0, 17.6], [20.0, 56.0]], dtype=np.float64),
+            width_m=17.5,
+            lanes=5,
+        )
+        art_objs = road_to_decal_objects(arterial, "test_level", terrain_build=sloped_build, max_node_spacing_m=40.0)
+        assert len(art_objs) == 1
+        a_lens = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(art_objs[0]["nodes"])]
+        assert max(a_lens) <= 6.2
+        assert max(max(a, b) / min(a, b) for a, b in itertools.pairwise(a_lens)) <= 3.6
+
+        # Sharp > 90 deg kink automatically disables improvedSpline as a hard safety guard
+        sharp_kink = self._make_road(
+            356548551,
+            "service",
+            np.array([[0.0, 0.0], [20.0, 0.0], [18.0, 20.0]], dtype=np.float64),
+            width_m=4.5,
+            lanes=1,
+        )
+        sharp_obj = road_to_decal_object(sharp_kink, "test_level", ground_z=np.array([10.0, 10.0, 10.0]))
+        assert sharp_obj is not None
+        assert sharp_obj["improvedSpline"] is False
+
+    def test_wear_overlay_smooth_12m_fade_and_10m_junction_clip(self) -> None:
+        from types import SimpleNamespace
+
+        from ivanovo2beam.beamng.level import SceneTree
+        from ivanovo2beam.roads.build import add_network_to_scene, generate_wear_decals
+
+        # 1. Direct generate_wear_decals clips >= 10 m at junctions and uses 12 m fade
+        arterial = self._make_road(801, "primary", np.array([[0.0, 0.0], [120.0, 0.0]]), width_m=14.0, lanes=4)
+        pts_3d = np.array([[0.0, 0.0, 100.0], [120.0, 0.0, 100.0]], dtype=np.float64)
+        wears = generate_wear_decals(
+            arterial,
+            "test_level",
+            pts_3d,
+            is_start_junction=True,
+            is_end_junction=True,
+        )
+        assert len(wears) == 1
+        wnodes = wears[0]["nodes"]
+        assert wnodes[0][0] >= 10.0 - 1e-3
+        assert wnodes[-1][0] <= 110.0 + 1e-3
+        assert wears[0]["startEndFade"] == [12.0, 12.0]
+        assert wears[0]["improvedSpline"] is False
+
+        # 2. Shorter 45 m road clipped 10 m on each end leaves 25 m -> fade clamped to 40% (5.0 m each)
+        short_art = self._make_road(802, "primary", np.array([[0.0, 0.0], [45.0, 0.0]]), width_m=14.0, lanes=4)
+        short_wears = generate_wear_decals(
+            short_art,
+            "test_level",
+            np.array([[0.0, 0.0, 100.0], [45.0, 0.0, 100.0]], dtype=np.float64),
+            is_start_junction=True,
+            is_end_junction=True,
+        )
+        assert len(short_wears) == 1
+        assert short_wears[0]["startEndFade"] == [5.0, 5.0]
+
+        # 3. Collinear degree-2 split merges seamlessly without clipping the interior split,
+        # while clipping >= 10 m at a 3-way T-junction endpoint!
+        elev = np.full((12, 16), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=25.0)
+        tree = SceneTree(level_id="test_level")
+        seg_a = self._make_road(810, "primary", np.array([[0.0, 0.0], [80.0, 0.0]]), width_m=14.0, lanes=4)
+        seg_b = self._make_road(811, "primary", np.array([[80.0, 0.0], [160.0, 0.0]]), width_m=14.0, lanes=4)
+        cross = self._make_road(812, "secondary", np.array([[160.0, -40.0], [160.0, 40.0]]), width_m=10.0, lanes=2)
+        add_network_to_scene(tree, [seg_a, seg_b, cross], build, include_props=False)
+        objs = tree.objects[("level_objects", "road_network")]
+        main_wears = [o for o in objs if str(o.get("name", "")).startswith(("way810_wear", "way811_wear"))]
+        # Merged into 1 continuous ribbon crossing x=80 with zero seam, clipped >= 10 m before x=160!
+        assert len(main_wears) == 1
+        xs = [n[0] for n in main_wears[0]["nodes"]]
+        assert min(xs) <= 1.0
+        assert max(xs) <= 150.1
+        assert main_wears[0]["startEndFade"] == [12.0, 12.0]
+
 
 
 

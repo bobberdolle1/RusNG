@@ -100,8 +100,10 @@ _RURAL_ROAD_KEEPOUT_MARGIN_M = 6.5
 _URBAN_ROAD_KEEPOUT_MARGIN_M = 2.6
 #: Minimum clearance (m) from road curb edge for urban boulevard avenue trees.
 _BOULEVARD_CURB_CLEARANCE_M = 2.6
-#: Minimum clearance (m) from road curb edge for urban shrubs/hedges (>=1.8m, clears 4m medians).
+#: Minimum clearance (m) from road curb edge for urban shrubs/hedges in medians (>=1.8m, clears 4m medians).
 _BOULEVARD_BUSH_CURB_CLEARANCE_M = 2.05
+#: Minimum clearance (m) from road curb edge for courtyard/verge edge bushes (outside hardscape & medians).
+_COURTYARD_BUSH_CURB_CLEARANCE_M = 1.6
 #: Minimum clearance (m) from building walls for urban trees and bushes.
 _URBAN_TREE_BLD_MARGIN_M = 3.2
 _URBAN_BUSH_BLD_MARGIN_M = 2.0
@@ -127,6 +129,10 @@ _URBAN_GREEN_DENSITY_PER_HA = 48.0
 _URBAN_INFILL_CELL_M = 100.0
 _URBAN_INFILL_CORE_TARGET_RANGE = (42, 56)
 _URBAN_INFILL_BLOCK_TARGET_RANGE = (34, 46)
+_URBAN_INFILL_GAP_TARGET_RANGE = (22, 35)
+#: Terrain layers that come from broad OSM commercial/industrial landcover or dilated building halos
+#: and may be bypassed in urban_exact_mode when exact 2D urban_hardscape_geoms are supplied.
+_URBAN_RELAXED_TERRAIN_LAYERS = frozenset({"Concrete", "Asphalt_worn"})
 #: Rural highway shelterbelt (лесополоса) road classes and minimum road clearance (m).
 _SHELTERBELT_ROAD_CLASSES = frozenset({"trunk", "primary", "secondary"})
 _SHELTERBELT_MIN_ROAD_CLEARANCE_M = 8.5
@@ -750,6 +756,13 @@ URBAN_SHRUB_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
     ("tree_beech_bush_b", 0.22),
     ("tree_oak_bush_a", 0.26),
     ("tree_aspen_bush_a", 0.18),
+]
+
+#: Lush broadleaf bushes framing apartment courtyard edges (beech & oak bushes).
+COURTYARD_EDGE_BUSH_DISTRIBUTION: list[tuple[str, float]] = [
+    ("tree_beech_bush_a", 0.38),
+    ("tree_beech_bush_b", 0.27),
+    ("tree_oak_bush_a", 0.35),
 ]
 
 #: Rural highway & railway shelterbelt canopy mix (лесополосы: birch, oak, beech, pine/fir).
@@ -2596,6 +2609,12 @@ class _KeepoutContext:
                 dtype=np.int64,
             )
             self._excluded_set = frozenset(int(i) for i in self.excluded_indices.tolist())
+            strict_urban_names = EXCLUDED_TERRAIN_LAYERS - _URBAN_RELAXED_TERRAIN_LAYERS
+            self.strict_urban_indices = np.array(
+                [idx for idx, name in enumerate(materials) if str(name) in strict_urban_names],
+                dtype=np.int64,
+            )
+            self._strict_urban_set = frozenset(int(i) for i in self.strict_urban_indices.tolist())
             self.water_layer_indices = np.array(
                 [
                     idx
@@ -2609,6 +2628,8 @@ class _KeepoutContext:
             self.layers = None
             self.excluded_indices = np.empty(0, dtype=np.int64)
             self._excluded_set = frozenset()
+            self.strict_urban_indices = np.empty(0, dtype=np.int64)
+            self._strict_urban_set = frozenset()
             self.water_layer_indices = np.empty(0, dtype=np.int64)
             self._water_layer_set = frozenset()
 
@@ -2729,20 +2750,50 @@ class _KeepoutContext:
             return True
         return int(self.layers[row, col]) in self._excluded_set
 
-    def _should_check_excluded_layers(self, urban_exact_mode: bool) -> bool:
-        """Return True when coarse terrain-layer exclusions should reject candidates.
+    def _blocked_layer_set(self, urban_exact_mode: bool) -> frozenset[int]:
+        """Return terrain layer indices that reject candidates for the active mode.
 
-        In ``urban_exact_mode=True`` on coarse terrain grids (e.g. 4.0 m), exact 2D
-        road, hardscape, building, water, and sightline geometry already guards every
-        candidate, preventing 80%+ false rejections from coarse 4 m terrain cells.
-        Terrain-layer checks remain active on fine grids (``<= 1.5 m``), rural fills,
-        and medium (``< 3.0 m``) grids when no explicit hardscape polygons exist.
+        - Rural fills (``urban_exact_mode=False``): block all ``EXCLUDED_TERRAIN_LAYERS``.
+        - Coarse grids (``cell >= 3.0 m``) in ``urban_exact_mode=True``: rely on exact 2D
+          road, hardscape, building, water, and sightline geometry (only ``Water`` terrain blocked).
+        - Fine grids (``cell <= 1.5 m``) in ``urban_exact_mode=True`` WITH explicit
+          ``urban_hardscape_geoms``: exact 2D ``hardscape_tree`` already guards every sidewalk,
+          driveway, apron, parking bay, and AZS forecourt (``>= 0.9 m``), so relax broad
+          ``Concrete``/``Asphalt_worn`` landcover layers while still blocking ``Asphalt``,
+          ``Sand``, ``Pebbles``, ``Rock``, ``Bridge``, ``Gravel``, ``Sidewalk``, etc.
+        - Fine/medium grids WITHOUT ``urban_hardscape_geoms``: block all ``EXCLUDED_TERRAIN_LAYERS``.
         """
         if not urban_exact_mode:
-            return True
+            return self._excluded_set
+        if self.cell >= 3.0:
+            return frozenset()
+        if self.hardscape_tree is None:
+            return self._excluded_set
         if self.cell <= 1.5:
+            return self._strict_urban_set
+        return frozenset()
+
+    def _blocked_layer_indices(self, urban_exact_mode: bool) -> np.ndarray:
+        """Vectorized counterpart of ``_blocked_layer_set``."""
+        if not urban_exact_mode:
+            return self.excluded_indices
+        if self.cell >= 3.0:
+            return np.empty(0, dtype=np.int64)
+        if self.hardscape_tree is None:
+            return self.excluded_indices
+        if self.cell <= 1.5:
+            return self.strict_urban_indices
+        return np.empty(0, dtype=np.int64)
+
+    def _is_blocked_terrain_layer(self, x: float, y: float, urban_exact_mode: bool) -> bool:
+        blocked = self._blocked_layer_set(urban_exact_mode)
+        if self.layers is None or not blocked:
+            return False
+        col = round((x - self.ox) / self.cell)
+        row = round((y - self.oy) / self.cell)
+        if col < 0 or col >= self.n_mask or row < 0 or row >= self.n_mask:
             return True
-        return self.cell < 3.0 and self.hardscape_tree is None
+        return int(self.layers[row, col]) in blocked
 
     def check_point(
         self,
@@ -2788,22 +2839,32 @@ class _KeepoutContext:
                     self.stats.skipped_road += 1
                 return False
 
-        if self._should_check_excluded_layers(urban_exact_mode) and self.is_excluded_layer(x, y):
+        if self._is_blocked_terrain_layer(x, y, urban_exact_mode):
             if count_rejection:
                 self.stats.skipped_road += 1
             return False
 
         if self.road_tree is not None and self.road_arr is not None:
             probe_r = self.max_road_hw + max(road_margin_m, _RURAL_ROAD_KEEPOUT_MARGIN_M) + 0.5
+            guard_narrow_median = road_margin_m < _BOULEVARD_BUSH_CURB_CLEARANCE_M
+            close_roads = 0
             for r_idx in self.road_tree.query(box(x - probe_r, y - probe_r, x + probe_r, y + probe_r)):
                 idx = int(r_idx)
-                req = self.road_halves[idx] + (
+                hw_i = self.road_halves[idx]
+                req = hw_i + (
                     _RURAL_ROAD_KEEPOUT_MARGIN_M if self.road_is_bridge[idx] else max(0.0, road_margin_m)
                 )
-                if float(pt.distance(self.road_arr[idx])) < req:
+                d_road = float(pt.distance(self.road_arr[idx]))
+                if d_road < req:
                     if count_rejection:
                         self.stats.skipped_road += 1
                     return False
+                if guard_narrow_median and d_road < hw_i + 2.5:
+                    close_roads += 1
+                    if close_roads >= 2:
+                        if count_rejection:
+                            self.stats.skipped_road += 1
+                        return False
 
         if self.rail_tree is not None and len(self.rail_tree.query(pt, predicate="dwithin", distance=4.0 - 1e-9)) > 0:
             if count_rejection:
@@ -2902,12 +2963,9 @@ class _KeepoutContext:
 
         if idx_cur.size > 0:
             bad_road = np.zeros(idx_cur.size, dtype=bool)
-            if (
-                self._should_check_excluded_layers(urban_exact_mode)
-                and self.layers is not None
-                and self.excluded_indices.size > 0
-            ):
-                bad_road |= np.isin(self.layers[rows[idx_cur], cols[idx_cur]], self.excluded_indices)
+            blocked_idx = self._blocked_layer_indices(urban_exact_mode)
+            if self.layers is not None and blocked_idx.size > 0:
+                bad_road |= np.isin(self.layers[rows[idx_cur], cols[idx_cur]], blocked_idx)
             if self.urban_road_buf_tree is not None:
                 hits = self.urban_road_buf_tree.query(pts, predicate="intersects")
                 if hits.shape[1] > 0:
@@ -4329,18 +4387,18 @@ def _place_urban_boulevard_and_courtyard_trees(
                                 placed_here = True
                                 break
 
-                        # Verge-to-courtyard low shrub/hedge accent clusters (~10-15% of avenue stems)
-                        if shrub_keys and placed < budget and float(rng.random()) < (0.18 if placed_here else 0.14):
+                        # Verge-to-courtyard low shrub/hedge accent clusters (strictly clear of hardscape & narrow medians)
+                        if shrub_keys and placed < budget and float(rng.random()) < (0.26 if placed_here else 0.22):
                             s_sh = min(total_len - 3.5, s + float(rng.uniform(3.5, 6.5)))
                             m_sh = line.interpolate(s_sh)
-                            for sh_base in (2.35, 3.8, 5.4):
-                                sh_off = half_w + sh_base + float(rng.uniform(-0.2, 0.3))
+                            for sh_base in (1.85, 2.55, 3.8, 5.4):
+                                sh_off = half_w + sh_base + float(rng.uniform(-0.18, 0.28))
                                 sx = float(m_sh.x) + sign * nx * sh_off
                                 sy = float(m_sh.y) + sign * ny * sh_off
                                 if keepout_ctx.check_point(
                                     sx,
                                     sy,
-                                    road_margin_m=_BOULEVARD_BUSH_CURB_CLEARANCE_M,
+                                    road_margin_m=_COURTYARD_BUSH_CURB_CLEARANCE_M,
                                     bld_margin_m=_URBAN_BUSH_BLD_MARGIN_M,
                                     woody_cells=woody_cells,
                                     min_spacing_sq=bush_spacing_sq,
@@ -4412,6 +4470,9 @@ def _place_urban_boulevard_and_courtyard_trees(
 
         tree_court_spacing_sq = 3.6 * 3.6
         bush_court_spacing_sq = _MIN_TREE_SPACING_M * _MIN_TREE_SPACING_M
+        edge_b_keys, edge_b_weights = _normalize_distribution(
+            COURTYARD_EDGE_BUSH_DISTRIBUTION, active_species
+        )
 
         for _score, _area_m2, osm_id, idx, poly in courtyard_blds:
             if placed >= budget:
@@ -4421,7 +4482,53 @@ def _place_urban_boulevard_and_courtyard_trees(
             rng = np.random.Generator(np.random.PCG64(osm_id ^ 0xC047))
             n_target = min(int(rng.integers(10, 23)), budget - placed)
             local_placed = 0
-            max_tries = n_target * 7
+
+            # Sub-pass 1: Framing courtyard edge bushes (beech/oak bushes at wall_dist >= 2.2m, curb >= 1.6m)
+            if edge_b_keys and placed < budget:
+                n_edge = min(int(rng.integers(3, 7)), max(1, n_target // 3), budget - placed)
+                edge_placed = 0
+                for _ in range(n_edge * 8):
+                    if edge_placed >= n_edge or local_placed >= n_target or placed >= budget:
+                        break
+                    sample_e = _sample_point_outside_building(poly, rng, 2.2, 9.5)
+                    if sample_e is None:
+                        continue
+                    ex, ey = sample_e
+                    w_dist = float(poly.distance(Point(ex, ey)))
+                    if w_dist < 2.2 or w_dist > 9.5:
+                        continue
+                    if not keepout_ctx.check_point(
+                        ex,
+                        ey,
+                        road_margin_m=_COURTYARD_BUSH_CURB_CLEARANCE_M,
+                        bld_margin_m=_URBAN_BUSH_BLD_MARGIN_M,
+                        woody_cells=woody_cells,
+                        min_spacing_sq=bush_court_spacing_sq,
+                        urban_exact_mode=True,
+                    ):
+                        continue
+                    eb_key = str(rng.choice(edge_b_keys, p=edge_b_weights))
+                    _emit_tree_instance(
+                        ex,
+                        ey,
+                        eb_key,
+                        rng,
+                        elevations=elevations,
+                        g_sz=g_sz,
+                        g_ox=g_ox,
+                        g_oy=g_oy,
+                        g_cell=g_cell,
+                        scale_range=(0.80, 1.20),
+                        spacing_cells=woody_cells,
+                        min_spacing_m=_MIN_TREE_SPACING_M,
+                        trees_by_type=trees_by_type,
+                    )
+                    edge_placed += 1
+                    local_placed += 1
+                    placed += 1
+                    keepout_ctx.stats.urban_trees_placed += 1
+
+            max_tries = max(1, (n_target - local_placed)) * 7
             for _ in range(max_tries):
                 if local_placed >= n_target or placed >= budget:
                     break
@@ -4438,7 +4545,7 @@ def _place_urban_boulevard_and_courtyard_trees(
                 if not keepout_ctx.check_point(
                     px,
                     py,
-                    road_margin_m=(_BOULEVARD_BUSH_CURB_CLEARANCE_M if is_bush else _BOULEVARD_CURB_CLEARANCE_M),
+                    road_margin_m=(_COURTYARD_BUSH_CURB_CLEARANCE_M if is_bush else _BOULEVARD_CURB_CLEARANCE_M),
                     bld_margin_m=(_URBAN_BUSH_BLD_MARGIN_M if is_bush else _URBAN_TREE_BLD_MARGIN_M),
                     woody_cells=woody_cells,
                     min_spacing_sq=(bush_court_spacing_sq if is_bush else tree_court_spacing_sq),
@@ -4473,7 +4580,7 @@ def _place_urban_boulevard_and_courtyard_trees(
                     if keepout_ctx.check_point(
                         bx,
                         by,
-                        road_margin_m=_BOULEVARD_BUSH_CURB_CLEARANCE_M,
+                        road_margin_m=_COURTYARD_BUSH_CURB_CLEARANCE_M,
                         bld_margin_m=_URBAN_BUSH_BLD_MARGIN_M,
                         woody_cells=woody_cells,
                         min_spacing_sq=bush_court_spacing_sq,
@@ -4553,17 +4660,34 @@ def _place_urban_sightline_infill(
     if not bld_cell_counts:
         return 0
 
-    # Include direct building blocks plus empty urban gaps surrounded by >= 2 built blocks
+    # Include:
+    # 1. Direct building blocks (cell_tier=2);
+    # 2. Immediate urban gaps with >= 2 built 3x3 (+/-100m) neighbors (cell_tier=1);
+    # 3. Interior vacant/commercial/untagged urban gaps inside the building bounding envelope
+    #    with >= 4 built 5x5 (+/-200m) neighbors spanning >= 2 quadrants (cell_tier=0, ~22-34/ha).
     neighbor_hits: dict[tuple[int, int], int] = {}
+    wide_hits: dict[tuple[int, int], int] = {}
+    wide_quads: dict[tuple[int, int], int] = {}
+    min_gx = min(k[0] for k in bld_cell_counts)
+    max_gx = max(k[0] for k in bld_cell_counts)
+    min_gy = min(k[1] for k in bld_cell_counts)
+    max_gy = max(k[1] for k in bld_cell_counts)
+
     for gx, gy in bld_cell_counts:
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
+        for dx in (-2, -1, 0, 1, 2):
+            for dy in (-2, -1, 0, 1, 2):
                 if dx == 0 and dy == 0:
                     continue
                 nk = (gx + dx, gy + dy)
-                neighbor_hits[nk] = neighbor_hits.get(nk, 0) + 1
+                if abs(dx) <= 1 and abs(dy) <= 1:
+                    neighbor_hits[nk] = neighbor_hits.get(nk, 0) + 1
+                wide_hits[nk] = wide_hits.get(nk, 0) + 1
+                # Relative direction from nk -> built cell (gx, gy) is (-dx, -dy)
+                q_bit = (1 if dx > 0 else (2 if dx < 0 else 0)) | (4 if dy > 0 else (8 if dy < 0 else 0))
+                wide_quads[nk] = wide_quads.get(nk, 0) | q_bit
 
-    candidate_cells: list[tuple[int, int, int, int]] = []
+    # Tuple: (score, cell_tier, b_cnt, gx, gy)
+    candidate_cells: list[tuple[int, int, int, int, int]] = []
     seen_cand: set[tuple[int, int]] = set()
     for key, b_cnt in bld_cell_counts.items():
         if visited_infill_cells is not None and key in visited_infill_cells:
@@ -4574,48 +4698,72 @@ def _place_urban_sightline_infill(
         if not keepout_ctx.is_in_bounds(cx, cy):
             continue
         score = _urban_core_score(cx, cy, urban_core_grid)
-        candidate_cells.append((score, b_cnt, key[0], key[1]))
+        candidate_cells.append((score, 2, b_cnt, key[0], key[1]))
 
     for key, n_cnt in neighbor_hits.items():
         if n_cnt < 2 or key in seen_cand:
             continue
         if visited_infill_cells is not None and key in visited_infill_cells:
             continue
+        seen_cand.add(key)
         cx = (key[0] + 0.5) * cell_m
         cy = (key[1] + 0.5) * cell_m
         if not keepout_ctx.is_in_bounds(cx, cy):
             continue
         score = _urban_core_score(cx, cy, urban_core_grid)
-        candidate_cells.append((score, 0, key[0], key[1]))
+        candidate_cells.append((score, 1, 0, key[0], key[1]))
+
+    for key, w_cnt in wide_hits.items():
+        if w_cnt < 4 or key in seen_cand:
+            continue
+        if not (min_gx <= key[0] <= max_gx and min_gy <= key[1] <= max_gy):
+            continue
+        # Require buildings on at least 2 distinct cardinal sides (interior urban gap, never rural edge)
+        if bin(wide_quads.get(key, 0)).count("1") < 2:
+            continue
+        if visited_infill_cells is not None and key in visited_infill_cells:
+            continue
+        seen_cand.add(key)
+        cx = (key[0] + 0.5) * cell_m
+        cy = (key[1] + 0.5) * cell_m
+        if not keepout_ctx.is_in_bounds(cx, cy):
+            continue
+        score = _urban_core_score(cx, cy, urban_core_grid)
+        candidate_cells.append((score, 0, 0, key[0], key[1]))
 
     if not candidate_cells:
         return 0
 
-    # Count already placed woody stems per 100m x 100m (1 ha) cell in O(N)
+    # Count already placed woody stems per 100m (1 ha) cell and per 50m sub-quadrant in O(N)
+    half_cell = cell_m * 0.5
     existing_per_ha: dict[tuple[int, int], int] = {}
+    existing_per_quad: dict[tuple[int, int], int] = {}
     for pts_list in woody_cells.values():
         for px, py in pts_list:
             hk = (math.floor(px / cell_m), math.floor(py / cell_m))
             existing_per_ha[hk] = existing_per_ha.get(hk, 0) + 1
+            qk = (math.floor(px / half_cell), math.floor(py / half_cell))
+            existing_per_quad[qk] = existing_per_quad.get(qk, 0) + 1
 
-    candidate_cells.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+    candidate_cells.sort(key=lambda item: (-item[0], -item[1], -item[2], item[3], item[4]))
 
     placed = 0
     tree_sp_sq = 3.8 * 3.8
     bush_sp_sq = _MIN_TREE_SPACING_M * _MIN_TREE_SPACING_M
 
-    for score, b_cnt, gx, gy in candidate_cells:
+    for score, cell_tier, b_cnt, gx, gy in candidate_cells:
         if placed >= budget:
             keepout_ctx.stats.skipped_budget += 1
             break
 
         seed = ((gx * 73856093) ^ (gy * 19349663) ^ 0x4C1F) & 0xFFFFFFFF
         rng = np.random.Generator(np.random.PCG64(seed))
-        lo, hi = (
-            _URBAN_INFILL_CORE_TARGET_RANGE
-            if (score >= 12 or b_cnt >= 3)
-            else _URBAN_INFILL_BLOCK_TARGET_RANGE
-        )
+        if cell_tier == 0:
+            lo, hi = _URBAN_INFILL_GAP_TARGET_RANGE
+        elif score >= 12 or b_cnt >= 3:
+            lo, hi = _URBAN_INFILL_CORE_TARGET_RANGE
+        else:
+            lo, hi = _URBAN_INFILL_BLOCK_TARGET_RANGE
         target_stems = int(rng.integers(lo, hi))
         already = existing_per_ha.get((gx, gy), 0)
         deficit = min(max(0, target_stems - already), budget - placed)
@@ -4626,14 +4774,28 @@ def _place_urban_sightline_infill(
 
         x0 = gx * cell_m
         y0 = gy * cell_m
+        q_base_x = gx * 2
+        q_base_y = gy * 2
         cell_placed = 0
-        max_anchors = max(deficit * 3, 18)
+        max_anchors = max(deficit * 3, 20)
 
-        for _ in range(max_anchors):
+        for anchor_i in range(max_anchors):
             if cell_placed >= deficit or placed >= budget:
                 break
-            ax = x0 + float(rng.uniform(2.0, cell_m - 2.0))
-            ay = y0 + float(rng.uniform(2.0, cell_m - 2.0))
+            # Bias anchors toward the sparsest 50m sub-quadrants so bare courtyard/lot halves fill cleanly
+            if anchor_i < max_anchors // 2:
+                quad_opts = [
+                    (existing_per_quad.get((q_base_x + qx, q_base_y + qy), 0), qx, qy)
+                    for qx in (0, 1)
+                    for qy in (0, 1)
+                ]
+                quad_opts.sort(key=lambda item: (item[0], (item[1] + item[2] + anchor_i) & 1))
+                _, pick_qx, pick_qy = quad_opts[0]
+                ax = x0 + pick_qx * half_cell + float(rng.uniform(2.0, half_cell - 2.0))
+                ay = y0 + pick_qy * half_cell + float(rng.uniform(2.0, half_cell - 2.0))
+            else:
+                ax = x0 + float(rng.uniform(2.0, cell_m - 2.0))
+                ay = y0 + float(rng.uniform(2.0, cell_m - 2.0))
             if excl_poly_tree is not None and len(excl_poly_tree.query(Point(ax, ay), predicate="intersects")) > 0:
                 continue
 
@@ -4660,7 +4822,7 @@ def _place_urban_sightline_infill(
                 if not keepout_ctx.check_point(
                     px,
                     py,
-                    road_margin_m=(_BOULEVARD_BUSH_CURB_CLEARANCE_M if is_bush else _BOULEVARD_CURB_CLEARANCE_M),
+                    road_margin_m=(_COURTYARD_BUSH_CURB_CLEARANCE_M if is_bush else _BOULEVARD_CURB_CLEARANCE_M),
                     bld_margin_m=(_URBAN_BUSH_BLD_MARGIN_M if is_bush else _URBAN_TREE_BLD_MARGIN_M),
                     woody_cells=woody_cells,
                     min_spacing_sq=(bush_sp_sq if is_bush else tree_sp_sq),
@@ -4693,6 +4855,8 @@ def _place_urban_sightline_infill(
                 cell_placed += 1
                 placed += 1
                 existing_per_ha[(gx, gy)] = existing_per_ha.get((gx, gy), 0) + 1
+                qk_p = (math.floor(px / half_cell), math.floor(py / half_cell))
+                existing_per_quad[qk_p] = existing_per_quad.get(qk_p, 0) + 1
                 keepout_ctx.stats.urban_infill_trees_placed += 1
                 keepout_ctx.stats.urban_trees_placed += 1
 

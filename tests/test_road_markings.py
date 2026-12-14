@@ -256,27 +256,27 @@ class TestGostMaterialsAndTextures:
         assert dbl_o[:, 58:70].mean() < 5
         assert dbl_o[:, 90:108].mean() > 150
 
-        # 1.11 forward vs backward orientation under BeamNG mirrored U-axis
-        # (u=0 / PNG left = right-of-travel = forward lane side; u=1 / PNG right = left-of-travel = backward lane side)
+        # 1.11 forward vs backward orientation under live-verified non-mirrored BeamNG U-axis
+        # (u=1 / PNG right = right-of-travel = forward lane side; u=0 / PNG left = left-of-travel = backward lane side)
         fwd_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_11_forward_o.png"))
         bwd_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_11_backward_o.png"))
-        assert fwd_o[:, 30].min() > 150  # continuous solid on PNG left (world right / forward side)
-        assert fwd_o[:, 96].min() < 10   # dashed gaps on PNG right (world left / backward side)
-        assert bwd_o[:, 96].min() > 150  # continuous solid on PNG right (world left / backward side)
-        assert bwd_o[:, 30].min() < 10   # dashed gaps on PNG left (world right / forward side)
+        assert fwd_o[:, 96].min() > 150  # continuous solid on PNG right (world right / forward side)
+        assert fwd_o[:, 30].min() < 10   # dashed gaps on PNG left (world left / backward side)
+        assert bwd_o[:, 30].min() > 150  # continuous solid on PNG left (world left / backward side)
+        assert bwd_o[:, 96].min() < 10   # dashed gaps on PNG right (world right / forward side)
 
         # 1.14 bicolour zebra contains yellow background band
         bi_b = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_14_zebra_bicolour_b.png"))
         yellow_mask = (bi_b[:, :, 0] > 180) & (bi_b[:, :, 1] > 130) & (bi_b[:, :, 2] < 80)
         assert yellow_mask.sum() > 200
 
-        # 1.18 left vs right arrow asymmetry under BeamNG mirrored U-axis
-        # (world left -> u=1 / PNG right; world right -> u=0 / PNG left)
+        # 1.18 left vs right arrow asymmetry under live-verified non-mirrored BeamNG U-axis
+        # (world left -> u=0 / PNG left; world right -> u=1 / PNG right)
         left_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_18_left_o.png"))
         right_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_18_right_o.png"))
         w = left_o.shape[1]
-        assert left_o[:, w // 2 :].sum() > left_o[:, : w // 2].sum()
-        assert right_o[:, : w // 2].sum() > right_o[:, w // 2 :].sum()
+        assert left_o[:, : w // 2].sum() > left_o[:, w // 2 :].sum()
+        assert right_o[:, w // 2 :].sum() > right_o[:, : w // 2].sum()
 
 
 class TestLongitudinalGostMarkings:
@@ -992,8 +992,8 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
         assert straight_o[int(sh * 0.12), sw // 2] > 150  # tip near top
         assert straight_o[int(sh * 0.85), sw // 2] > 150  # tail near bottom
 
-        # 1.18 left/right & straight_left/straight_right under BeamNG's mirrored U-axis:
-        # world LEFT -> PNG right (x > 2w/3); world RIGHT -> PNG left (x < w/3)
+        # 1.18 left/right & straight_left/straight_right under live-verified non-mirrored BeamNG U-axis:
+        # world LEFT -> PNG left (x < w/3); world RIGHT -> PNG right (x > 2w/3)
         for stem, side_is_left in (
             ("t_gost_1_18_left_o.png", True),
             ("t_gost_1_18_right_o.png", False),
@@ -1006,11 +1006,11 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
             bot_half = arr[h // 2 :, :]
             # Turn branch extends laterally into outer third in top half, NOT in bottom stem half
             if side_is_left:
-                assert top_half[:, (2 * w) // 3 :].sum() > bot_half[:, (2 * w) // 3 :].sum() + 5000
-                assert top_half[:, (2 * w) // 3 :].sum() > top_half[:, : w // 3].sum()
-            else:
                 assert top_half[:, : w // 3].sum() > bot_half[:, : w // 3].sum() + 5000
                 assert top_half[:, : w // 3].sum() > top_half[:, (2 * w) // 3 :].sum()
+            else:
+                assert top_half[:, (2 * w) // 3 :].sum() > bot_half[:, (2 * w) // 3 :].sum() + 5000
+                assert top_half[:, (2 * w) // 3 :].sum() > top_half[:, : w // 3].sum()
 
         # 1.23.1 Cyrillic 'А': upright (two separated feet at bottom, single narrow apex at top)
         bus_a = np.asarray(Image.open(tex_dir / "t_gost_1_23_1_bus_a_o.png"))
@@ -1020,11 +1020,11 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
         assert bus_a[int(bh * 0.84), int(bw * 0.74)] > 150
         assert bus_a[int(bh * 0.84), bw // 2] < 10
 
-        # 1.13 yield triangles under BeamNG mirrored U-axis:
-        # bases at u=0 (x -> 0, PNG left = junction side), tips at u=1 (x -> w, PNG right = approaching driver)
+        # 1.13 yield triangles under live-verified non-mirrored BeamNG U-axis:
+        # bases at u=1 (x -> w, PNG right = junction side), tips at u=0 (x -> 0, PNG left = approaching driver)
         yld = np.asarray(Image.open(tex_dir / "t_gost_1_13_yield_o.png"))
-        yh, yw = yld.shape
-        assert (yld[:, int(yw * 0.10)] > 100).sum() > (yld[:, int(yw * 0.88)] > 100).sum() * 3
+        _yh, yw = yld.shape
+        assert (yld[:, int(yw * 0.90)] > 100).sum() > (yld[:, int(yw * 0.12)] > 100).sum() * 3
 
     def test_oneway_negative_one_and_twoway_backward_lane_alignment_and_stopline(self) -> None:
         proj = SimpleNamespace(

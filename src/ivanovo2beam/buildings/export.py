@@ -930,7 +930,12 @@ def _export_buildings_chunked(
             corner_zs = [_sample_ground(build, float(pt[0]), float(pt[1])) for pt in sample_pts]
             min_corner = min(corner_zs) if corner_zs else ground_z
             max_corner = max(corner_zs) if corner_zs else ground_z
-            anchor_z = max(ground_z, max_corner - 0.18)
+            # Anchor near centroid / downhill ground so sloped buildings never expose 4-6 m blank concrete skirts,
+            # while capping uphill embed so low 1-storey houses stay cleanly proud of the hillside.
+            target_anchor = min(ground_z, min_corner + 1.15)
+            max_uphill_embed = min(3.2, max(0.45, footprint.height_m - 2.6))
+            anchor_z = max(target_anchor, max_corner - max_uphill_embed)
+            anchor_z = max(min_corner - 0.05, min(anchor_z, max_corner))
             skirt_depth = max(3.0, (anchor_z - min_corner) + 2.0)
 
             blocked_edges = (
