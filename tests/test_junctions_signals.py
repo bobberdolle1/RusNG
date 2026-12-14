@@ -669,15 +669,23 @@ class TestSignalMeshesCantileverAndPlacement:
         # Matte galvanized metal ~#7a7e82
         assert 0.42 <= pole_s0["baseColorFactor"][0] <= 0.55
         assert pole_s0["roughnessFactor"] >= 0.55
+        # Toned-down muted light-grey front backboard (never glaring white)
+        bb_s0 = mat_doc[MAT_SIGNAL_BACKBOARD]["Stages"][0]
+        assert bb_s0["baseColorFactor"] == pytest.approx([0.62, 0.62, 0.62, 1.0])
+        assert bb_s0["roughnessFactor"] >= 0.85
 
         for sig_type in ("T.1.l", "T.1.p", "T.1.lp"):
             mesh = build_signal_mesh(sig_type, "cantilever")
             bb_sm = next(sm for sm in mesh.lod0_submeshes if sm.material_name == MAT_SIGNAL_BACKBOARD)
-            # Only the front -Y border face (2 tris) uses white MAT_SIGNAL_BACKBOARD
+            # Only the front -Y border face (2 tris) uses MAT_SIGNAL_BACKBOARD
             assert len(bb_sm.triangles) == 2
+            bb_zs = []
             for tri in bb_sm.triangles:
-                for _, ni, _ in tri:
+                for vi, ni, _ in tri:
                     assert mesh.normals[ni] == (0.0, -1.0, 0.0)
+                    bb_zs.append(mesh.positions[vi][2])
+            # Narrower 0.06 m margin around housing (half-height = head_hz + 0.06 <= 0.68 m)
+            assert (max(bb_zs) - min(bb_zs)) * 0.5 <= 0.68
             # Rear +Y face of the backboard is on pole_sm (MAT_SIGNAL_POLE)
             pole_sm = next(sm for sm in mesh.lod0_submeshes if sm.material_name == MAT_SIGNAL_POLE)
             assert any(
@@ -685,6 +693,68 @@ class TestSignalMeshesCantileverAndPlacement:
                 for tri in pole_sm.triangles
                 for _, ni, _ in tri
             )
+
+    def test_place_traffic_signals_clips_out_of_bounds_junctions(self, projection, tmp_path: Path) -> None:
+        from types import SimpleNamespace
+        import numpy as np
+
+        # Two 4-way signalized junctions: node 3000 inside slice at (0, 0),
+        # node 3010 outside slice at (-1599, 0) (reproducing out-of-bounds BeamNG signal log error).
+        ways = [
+            ([(-60.0, 0.0), (0.0, 0.0)], {"highway": "secondary", "lanes": "2"}, 3001, [None, 3000]),
+            ([(0.0, 0.0), (60.0, 0.0)], {"highway": "secondary", "lanes": "2"}, 3002, [3000, None]),
+            ([(0.0, -60.0), (0.0, 0.0)], {"highway": "secondary", "lanes": "2"}, 3003, [None, 3000]),
+            ([(0.0, 0.0), (0.0, 60.0)], {"highway": "secondary", "lanes": "2"}, 3004, [3000, None]),
+            ([(-1660.0, 0.0), (-1599.0, 0.0)], {"highway": "secondary", "lanes": "2"}, 3011, [None, 3010]),
+            ([(-1599.0, 0.0), (-1540.0, 0.0)], {"highway": "secondary", "lanes": "2"}, 3012, [3010, None]),
+            ([(-1599.0, -60.0), (-1599.0, 0.0)], {"highway": "secondary", "lanes": "2"}, 3013, [None, 3010]),
+            ([(-1599.0, 0.0), (-1599.0, 60.0)], {"highway": "secondary", "lanes": "2"}, 3014, [3010, None]),
+        ]
+        tagged_nodes = [
+            (3000, (0.0, 0.0), {"highway": "traffic_signals"}),
+            (3010, (-1599.0, 0.0), {"highway": "traffic_signals"}),
+        ]
+        osm = _build_osm(projection, ways=ways, tagged_nodes=tagged_nodes)
+
+        # (a) Bounds inferred automatically from build.py-style elevation_sampler closure
+        mock_build = SimpleNamespace(
+            elevations=np.full((4096, 4096), 120.0, dtype=np.float32),
+            origin_x=-1397.5,
+            origin_y=-1547.5,
+            cell_size_m=1.0,
+        )
+        net_a = build_road_network_ir(osm, projection, RoadSettings())
+        models_a = build_intersection_models(net_a)
+        rep_a = place_traffic_signals(
+            net_a,
+            models_a,
+            level_dir=tmp_path / "closure_bounds",
+            level_id="slice_clip",
+            elevation_sampler=lambda x, y: float(mock_build.elevations[0, 0]),
+        )
+        assert {c.controller_id for c in rep_a.controllers} == {"ctrl_3000"}
+        assert all(s.junction_id == "junc_3000" for s in rep_a.placed_signals)
+        assert any("ctrl_3010" in r and "outside terrain bounds" in r for r in rep_a.skipped_reasons)
+
+        export_beamng_traffic_signals(
+            rep_a.controllers, rep_a.placed_signals, models_a, tmp_path / "closure_bounds", level_id="slice_clip"
+        )
+        native_doc = json.loads((tmp_path / "closure_bounds" / "signals.json").read_text(encoding="utf-8"))
+        assert len(native_doc["instances"]) == len(rep_a.placed_signals)
+        assert all(inst["group"] == "junc_3000" for inst in native_doc["instances"])
+
+        # (b) Explicit terrain_bounds parameter
+        net_b = build_road_network_ir(osm, projection, RoadSettings())
+        models_b = build_intersection_models(net_b)
+        rep_b = place_traffic_signals(
+            net_b,
+            models_b,
+            level_dir=tmp_path / "explicit_bounds",
+            level_id="slice_clip2",
+            terrain_bounds=(-500.0, -500.0, 500.0, 500.0),
+        )
+        assert {c.controller_id for c in rep_b.controllers} == {"ctrl_3000"}
+        assert all(-500.0 <= s.x <= 500.0 and -500.0 <= s.y <= 500.0 for s in rep_b.placed_signals)
 
     def test_global_p1_dedup_across_dual_carriageway_and_zero_unsupported_schemes(
         self, projection, tmp_path: Path

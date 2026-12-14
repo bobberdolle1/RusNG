@@ -1338,9 +1338,10 @@ def build_signal_mesh(signal_type: str, mount_style: str) -> SignalMeshData:
 
     if has_backboard:
         # Mandatory GOST Р 52289-2019 contrast backboard screen:
-        # white border on -Y front face ONLY; rear (+Y) and side edges use matte galvanized metal.
-        min_x = head_x - head_hx - (sec_w if has_left else 0.0) - 0.10
-        max_x = head_x + head_hx + (sec_w if has_right else 0.0) + 0.10
+        # muted light-grey border (0.06 m margin) on -Y front face ONLY; rear (+Y) and side edges use matte galvanized metal.
+        bb_margin = 0.06
+        min_x = head_x - head_hx - (sec_w if has_left else 0.0) - bb_margin
+        max_x = head_x + head_hx + (sec_w if has_right else 0.0) + bb_margin
         bb_cx = 0.5 * (min_x + max_x)
         bb_hx = 0.5 * (max_x - min_x)
         _append_backboard_box(
@@ -1352,7 +1353,7 @@ def build_signal_mesh(signal_type: str, mount_style: str) -> SignalMeshData:
             head_cz,
             bb_hx,
             0.015,
-            head_hz + 0.10,
+            head_hz + bb_margin,
         )
 
     mesh.lod0_submeshes.extend([pole_sm, housing_sm, red_sm, yel_sm, grn_sm])
@@ -1683,7 +1684,7 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             MAT_SIGNAL_POLE, base_color=[0.48, 0.49, 0.51, 1.0], metallic=0.45, roughness=0.62
         ),
         MAT_SIGNAL_BACKBOARD: _pbr(
-            MAT_SIGNAL_BACKBOARD, base_color=[0.90, 0.90, 0.90, 1.0], metallic=0.0, roughness=0.68
+            MAT_SIGNAL_BACKBOARD, base_color=[0.62, 0.62, 0.62, 1.0], metallic=0.0, roughness=0.90
         ),
         MAT_SIGNAL_LENSES: {
             "name": MAT_SIGNAL_LENSES,
@@ -2191,6 +2192,56 @@ def _try_place_near(
     return None
 
 
+def _extract_terrain_bounds_from_sampler(
+    elevation_sampler: Callable[[float, float], float] | None,
+    *,
+    margin_m: float = 8.0,
+) -> tuple[float, float, float, float] | None:
+    """Derive ``(min_x, min_y, max_x, max_y)`` when ``elevation_sampler`` closes over a terrain build."""
+    if elevation_sampler is None:
+        return None
+    closure = getattr(elevation_sampler, "__closure__", None) or ()
+    for cell in closure:
+        try:
+            obj = cell.cell_contents
+        except ValueError:
+            continue
+        if (
+            hasattr(obj, "elevations")
+            and hasattr(obj, "origin_x")
+            and hasattr(obj, "origin_y")
+            and hasattr(obj, "cell_size_m")
+        ):
+            elev = obj.elevations
+            if hasattr(elev, "shape") and len(elev.shape) >= 2:
+                rows, cols = int(elev.shape[0]), int(elev.shape[1])
+                ox = float(obj.origin_x)
+                oy = float(obj.origin_y)
+                cs = float(obj.cell_size_m)
+                if rows >= 2 and cols >= 2 and cs > 0.0:
+                    span_x = (cols - 1) * cs
+                    span_y = (rows - 1) * cs
+                    eff_margin = min(margin_m, 0.05 * min(span_x, span_y))
+                    min_x = ox + eff_margin
+                    min_y = oy + eff_margin
+                    max_x = ox + span_x - eff_margin
+                    max_y = oy + span_y - eff_margin
+                    if max_x > min_x and max_y > min_y:
+                        return (min_x, min_y, max_x, max_y)
+    return None
+
+
+def _point_in_bounds(
+    x: float,
+    y: float,
+    bounds: tuple[float, float, float, float] | None,
+) -> bool:
+    if bounds is None:
+        return True
+    min_x, min_y, max_x, max_y = bounds
+    return min_x <= x <= max_x and min_y <= y <= max_y
+
+
 def place_traffic_signals(
     network: RoadNetworkIR,
     models: Sequence[IntersectionModelIR],
@@ -2200,8 +2251,14 @@ def place_traffic_signals(
     parent_group: str = SIGNAL_SCENE_GROUP,
     elevation_sampler: Callable[[float, float], float] | None = None,
     min_controller_spacing_m: float = 28.0,
+    terrain_bounds: tuple[float, float, float, float] | None = None,
 ) -> SignalPlacementReport:
     """Place Russian ``Т.1`` / ``Т.1.л`` / ``Т.1.п`` / ``П.1`` signals using ``SpatialReservationIndex``."""
+    eff_bounds = (
+        terrain_bounds
+        if terrain_bounds is not None
+        else _extract_terrain_bounds_from_sampler(elevation_sampler)
+    )
     assets: dict[tuple[str, str], SignalGeometrySpec] = {}
     materials_path: Path | None = None
     if level_dir is not None:
@@ -2226,6 +2283,9 @@ def place_traffic_signals(
     signalized_models = [m for m in models if m.signalized]
     candidate_models: list[IntersectionModelIR] = []
     for m in signalized_models:
+        if not _point_in_bounds(m.xy[0], m.xy[1], eff_bounds):
+            skipped.append(f"ctrl_{m.node_id}: outside terrain bounds ({m.xy[0]:.1f}, {m.xy[1]:.1f})")
+            continue
         if len(m.approaches) < 3 and not m.crosswalks:
             skipped.append(f"ctrl_{m.node_id}: skipped bare {len(m.approaches)}-arm non-crosswalk node")
             continue
@@ -2317,6 +2377,11 @@ def place_traffic_signals(
                 along_y=ty,
                 prop_radius_m=0.35 if mount_style == "cantilever" else 0.25,
                 min_clearance_m=0.35,
+                candidate_filter=(
+                    (lambda cx, cy, _b=eff_bounds: _point_in_bounds(cx, cy, _b))
+                    if eff_bounds is not None
+                    else None
+                ),
             )
             if pos is None:
                 skipped.append(f"{sig_id}: blocked in SpatialReservationIndex")
@@ -2385,6 +2450,8 @@ def place_traffic_signals(
             return int(rel // (0.5 * math.pi)) % 4
 
         def _ped_clear_of_existing(cx: float, cy: float) -> bool:
+            if not _point_in_bounds(cx, cy, eff_bounds):
+                return False
             if not _ped_clear_of_peds(cx, cy) or not _ped_clear_of_veh(cx, cy):
                 return False
             sec = _corner_sector(cx, cy)
@@ -2973,6 +3040,7 @@ def export_beamng_traffic_signals(
     output_dir: str | Path,
     *,
     level_id: str = "ivanovo",
+    terrain_bounds: tuple[float, float, float, float] | None = None,
 ) -> tuple[Path, Path]:
     """Export BeamNG ``settings/trafficSignals.json`` and Phase 6 ``signals/traffic_interface.json``."""
     base_dir = Path(output_dir)
@@ -2981,8 +3049,11 @@ def export_beamng_traffic_signals(
     settings_dir.mkdir(parents=True, exist_ok=True)
     signals_dir.mkdir(parents=True, exist_ok=True)
 
+    filtered_signals = [
+        sig for sig in placed_signals if _point_in_bounds(sig.x, sig.y, terrain_bounds)
+    ]
     by_ctrl: dict[str, list[PlacedSignalProp]] = {}
-    for sig in placed_signals:
+    for sig in filtered_signals:
         by_ctrl.setdefault(sig.controller_id, []).append(sig)
 
     beamng_controllers: dict[str, Any] = {}
@@ -3310,7 +3381,7 @@ def export_beamng_traffic_signals(
         "sequences": native_sequences,
         "instances": veh_native_instances + ped_native_instances,
     }
-    verify_native_signals_export(native_signals_doc, placed_signals, models)
+    verify_native_signals_export(native_signals_doc, filtered_signals, models)
     (base_dir / "signals.json").write_text(json.dumps(native_signals_doc, indent=2), encoding="utf-8")
 
     # Phase 6 AI / Navgraph traffic_interface.json
