@@ -112,9 +112,9 @@ _EXPLICIT_TREE_CURB_CLEARANCE_M = 1.8
 #: Nominal spacing (m) between trees along an OSM natural=tree_row polyline.
 _TREE_ROW_SPACING_M = 8.0
 #: Default minimum share of max_trees reserved for urban greenery + roadside belts before rural fill.
-_DEFAULT_MIN_URBAN_SHARE = 0.35
-#: Fraction of reserved urban+belt share guaranteed for rural highway/railway shelterbelts.
-_SHELTERBELT_RESERVED_FRACTION = 0.25
+_DEFAULT_MIN_URBAN_SHARE = 0.45
+#: Fraction of reserved urban+belt share guaranteed for rural highway/railway shelterbelts (~28.8k on 320k).
+_SHELTERBELT_RESERVED_FRACTION = 0.20
 #: Sightline triangle arm distance (m) back along each leg from junction center (beyond half_w).
 _SIGHTLINE_ARM_M = 12.0
 #: Crosswalk sightline keepout radius (m).
@@ -3700,7 +3700,12 @@ def _build_urban_core_grid(
     *,
     cell_m: float = 250.0,
 ) -> dict[tuple[int, int], int]:
-    """Build a coarse 250 m building-density grid for urban-core priority sorting (O(B))."""
+    """Build a coarse 250 m gross-floor-area grid for urban-core priority sorting (O(B)).
+
+    Weights each building by gross floor area (``area_m2 * levels / 100``, clamped to
+    ``[1, 120]``) so multi-storey urban cores (Ivanovo, Kokhma, Shuya) always outrank
+    dense tiny-garage / dacha suburbs.
+    """
     grid: dict[tuple[int, int], int] = {}
     if not buildings:
         return grid
@@ -3713,18 +3718,18 @@ def _build_urban_core_grid(
         arr = np.asarray(ring, dtype=np.float64)
         cx = float(arr[:, 0].mean())
         cy = float(arr[:, 1].mean())
-        levels = getattr(bld, "levels", None)
         area_m2 = float(getattr(bld, "area_m2", 0.0) or 0.0)
-        klass = str(getattr(bld, "klass", "") or "").strip().lower()
-        weight = (
-            3
-            if (
-                area_m2 >= 280.0
-                or (levels is not None and float(levels) >= 3.0)
-                or klass in _COURTYARD_BUILDING_CLASSES
-            )
-            else 1
-        )
+        if area_m2 <= 0.0:
+            x_a = arr[:, 0]
+            y_a = arr[:, 1]
+            area_m2 = 0.5 * abs(float(np.dot(x_a, np.roll(y_a, -1)) - np.dot(y_a, np.roll(x_a, -1))))
+        levels = getattr(bld, "levels", None)
+        if levels is None:
+            height_m = getattr(bld, "height_m", None)
+            eff_levels = max(1.0, float(height_m) / 3.2) if height_m is not None else 1.0
+        else:
+            eff_levels = max(1.0, float(levels))
+        weight = max(1, min(120, round(max(area_m2, 25.0) * eff_levels / 100.0)))
         key = (math.floor(cx / cell_m), math.floor(cy / cell_m))
         grid[key] = grid.get(key, 0) + weight
     return grid
@@ -4089,7 +4094,7 @@ def _place_urban_park_areas(
                 remaining_targets[key_id] = leftover
                 keepout_ctx.stats.skipped_budget += leftover
             else:
-                remaining_targets.pop(key_id, None)
+                remaining_targets[key_id] = 0
 
     return placed
 
@@ -4278,12 +4283,12 @@ def _place_urban_boulevard_and_courtyard_trees(
     placed = 0
     bld_tree, bld_arr = _build_building_centroid_tree(buildings)
 
-    # Layer 3: Continuous rhythmic street trees on BOTH sides of urban roads (11..16m spacing)
-    #          + low shrub/hedge accent clusters between road verge and courtyards.
+    # Pre-collect eligible urban roads (Layer 3) & courtyard buildings (Layer 4a), sorted
+    # by gross-floor-area urban core score so downtown avenues & courtyards fill first.
     ave_keys, ave_weights = _select_urban_tree_mix(None, active_species)
     shrub_keys, shrub_weights = _normalize_distribution(URBAN_SHRUB_SPECIES_DISTRIBUTION, active_species)
+    urban_roads: list[tuple[int, int, int, LineString, float, int]] = []
     if roads and ave_keys and bld_tree is not None and bld_arr is not None:
-        urban_roads: list[tuple[int, int, int, LineString, float, int]] = []
         for idx, road in enumerate(roads):
             if visited_roads is not None and idx in visited_roads:
                 continue
@@ -4308,23 +4313,63 @@ def _place_urban_boulevard_and_courtyard_trees(
                 mid = line.interpolate(line.length * 0.5)
                 score = _urban_core_score(float(mid.x), float(mid.y), urban_core_grid)
                 urban_roads.append((score, nearby_blds, osm_id, line, half_w, idx))
-
         urban_roads.sort(key=lambda item: (-item[0], -item[1], item[2], item[5]))
 
-        ave_spacing_sq = 5.0 * 5.0
-        bush_spacing_sq = _MIN_TREE_SPACING_M * _MIN_TREE_SPACING_M
+    c_keys, c_weights = _normalize_distribution(COURTYARD_SPECIES_DISTRIBUTION, active_species)
+    courtyard_blds: list[tuple[int, float, int, int, Polygon]] = []
+    if buildings and c_keys:
+        for idx, bld in enumerate(buildings):
+            if visited_courtyards is not None and idx in visited_courtyards:
+                continue
+            ring = getattr(bld, "ring", None)
+            if ring is None and isinstance(bld, np.ndarray):
+                ring = bld
+            if ring is None or len(ring) < 3:
+                continue
+            poly = Polygon(ring)
+            if not poly.is_valid:
+                poly = make_valid(poly)
+            if poly.is_empty:
+                continue
+            area_m2 = float(getattr(bld, "area_m2", 0.0) or poly.area)
+            levels = getattr(bld, "levels", None)
+            klass = str(getattr(bld, "klass", "") or "").strip().lower()
+            is_courtyard = (
+                area_m2 >= 280.0
+                or (levels is not None and float(levels) >= 3.0)
+                or klass in _COURTYARD_BUILDING_CLASSES
+            )
+            if not is_courtyard:
+                continue
+            osm_id = abs(int(getattr(bld, "osm_id", idx) or idx))
+            cx = float(poly.centroid.x)
+            cy = float(poly.centroid.y)
+            score = _urban_core_score(cx, cy, urban_core_grid)
+            courtyard_blds.append((score, area_m2, osm_id, idx, poly))
+        courtyard_blds.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
 
+    ave_spacing_sq = 5.0 * 5.0
+    bush_spacing_sq = _MIN_TREE_SPACING_M * _MIN_TREE_SPACING_M
+
+    def _run_boulevard_roads(road_cap: int, *, record_budget_skip: bool) -> None:
+        nonlocal placed
+        if not urban_roads or placed >= road_cap:
+            return
         for _score, _nb, osm_id, line, half_w, idx in urban_roads:
-            if placed >= budget:
-                keepout_ctx.stats.skipped_budget += 1
+            if visited_roads is not None and idx in visited_roads:
+                continue
+            if placed >= road_cap:
+                if record_budget_skip:
+                    keepout_ctx.stats.skipped_budget += 1
                 break
             rng = np.random.Generator(np.random.PCG64(osm_id ^ 0xA11E ^ idx))
             total_len = float(line.length)
             road_completed = True
 
             for side_idx, sign in enumerate((1.0, -1.0)):
-                if placed >= budget:
-                    keepout_ctx.stats.skipped_budget += 1
+                if placed >= road_cap:
+                    if record_budget_skip:
+                        keepout_ctx.stats.skipped_budget += 1
                     road_completed = False
                     break
                 s = float(rng.uniform(4.5, 11.5)) + (2.5 if side_idx == 1 else 0.0)
@@ -4332,8 +4377,9 @@ def _place_urban_boulevard_and_courtyard_trees(
                 run_species = str(rng.choice(ave_keys, p=ave_weights))
 
                 while s < total_len - 4.0:
-                    if placed >= budget:
-                        keepout_ctx.stats.skipped_budget += 1
+                    if placed >= road_cap:
+                        if record_budget_skip:
+                            keepout_ctx.stats.skipped_budget += 1
                         road_completed = False
                         break
 
@@ -4388,7 +4434,7 @@ def _place_urban_boulevard_and_courtyard_trees(
                                 break
 
                         # Verge-to-courtyard low shrub/hedge accent clusters (strictly clear of hardscape & narrow medians)
-                        if shrub_keys and placed < budget and float(rng.random()) < (0.26 if placed_here else 0.22):
+                        if shrub_keys and placed < road_cap and float(rng.random()) < (0.26 if placed_here else 0.22):
                             s_sh = min(total_len - 3.5, s + float(rng.uniform(3.5, 6.5)))
                             m_sh = line.interpolate(s_sh)
                             for sh_base in (1.85, 2.55, 3.8, 5.4):
@@ -4433,40 +4479,16 @@ def _place_urban_boulevard_and_courtyard_trees(
             if visited_roads is not None and road_completed:
                 visited_roads.add(idx)
 
-    # Layer 4a: Dense 10-22 stem courtyard & pocket-park tree + shrub clusters around apartments/civic
-    c_keys, c_weights = _normalize_distribution(COURTYARD_SPECIES_DISTRIBUTION, active_species)
-    if buildings and c_keys and placed < budget:
-        courtyard_blds: list[tuple[int, float, int, int, Polygon]] = []
-        for idx, bld in enumerate(buildings):
-            if visited_courtyards is not None and idx in visited_courtyards:
-                continue
-            ring = getattr(bld, "ring", None)
-            if ring is None and isinstance(bld, np.ndarray):
-                ring = bld
-            if ring is None or len(ring) < 3:
-                continue
-            poly = Polygon(ring)
-            if not poly.is_valid:
-                poly = make_valid(poly)
-            if poly.is_empty:
-                continue
-            area_m2 = float(getattr(bld, "area_m2", 0.0) or poly.area)
-            levels = getattr(bld, "levels", None)
-            klass = str(getattr(bld, "klass", "") or "").strip().lower()
-            is_courtyard = (
-                area_m2 >= 280.0
-                or (levels is not None and float(levels) >= 3.0)
-                or klass in _COURTYARD_BUILDING_CLASSES
-            )
-            if not is_courtyard:
-                continue
-            osm_id = abs(int(getattr(bld, "osm_id", idx) or idx))
-            cx = float(poly.centroid.x)
-            cy = float(poly.centroid.y)
-            score = _urban_core_score(cx, cy, urban_core_grid)
-            courtyard_blds.append((score, area_m2, osm_id, idx, poly))
+    # Split budget ~55% boulevards / ~45% courtyards when both exist so boulevards across a
+    # 32.8 km map cannot starve downtown courtyards, then spill any unused courtyard budget back.
+    if urban_roads and courtyard_blds:
+        road_pass1_cap = min(budget, max(1, round(budget * 0.55)))
+        _run_boulevard_roads(road_pass1_cap, record_budget_skip=False)
+    elif urban_roads:
+        _run_boulevard_roads(budget, record_budget_skip=True)
 
-        courtyard_blds.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+    # Layer 4a: Dense 10-22 stem courtyard & pocket-park tree + shrub clusters around apartments/civic
+    if courtyard_blds and placed < budget:
 
         tree_court_spacing_sq = 3.6 * 3.6
         bush_court_spacing_sq = _MIN_TREE_SPACING_M * _MIN_TREE_SPACING_M
@@ -4612,6 +4634,10 @@ def _place_urban_boulevard_and_courtyard_trees(
 
             if visited_courtyards is not None and local_placed >= n_target:
                 visited_courtyards.add(idx)
+
+    # Leftover spillover back to unvisited boulevard roads if courtyards left unused budget
+    if urban_roads and placed < budget:
+        _run_boulevard_roads(budget, record_budget_skip=True)
 
     return placed
 
@@ -5316,74 +5342,115 @@ def export_vegetation(
 
     def _run_urban_layers(phase_limit: int) -> None:
         nonlocal total_placed
-        if total_placed < phase_limit and urban_park_areas:
-            total_placed += _place_urban_park_areas(
-                urban_park_areas,
-                budget=phase_limit - total_placed,
-                active_species=active_species,
-                keepout_ctx=keepout_ctx,
-                density_scale=density_scale,
-                elevations=elevations,
-                g_sz=g_sz,
-                g_ox=g_ox,
-                g_oy=g_oy,
-                g_cell=g_cell,
-                woody_cells=woody_cells,
-                trees_by_type=trees_by_type,
-                remaining_targets=park_remaining_targets,
-                urban_core_grid=urban_core_grid,
-            )
+        phase_remaining = max(0, phase_limit - total_placed)
+        if phase_remaining <= 0:
+            return
+
+        def _do_parks(cap: int) -> None:
+            nonlocal total_placed
+            if cap > 0 and urban_park_areas and total_placed < phase_limit:
+                total_placed += _place_urban_park_areas(
+                    urban_park_areas,
+                    budget=min(cap, phase_limit - total_placed),
+                    active_species=active_species,
+                    keepout_ctx=keepout_ctx,
+                    density_scale=density_scale,
+                    elevations=elevations,
+                    g_sz=g_sz,
+                    g_ox=g_ox,
+                    g_oy=g_oy,
+                    g_cell=g_cell,
+                    woody_cells=woody_cells,
+                    trees_by_type=trees_by_type,
+                    remaining_targets=park_remaining_targets,
+                    urban_core_grid=urban_core_grid,
+                )
+
+        def _do_boulevards_and_courtyards(cap: int) -> None:
+            nonlocal total_placed
+            if cap > 0 and total_placed < phase_limit:
+                total_placed += _place_urban_boulevard_and_courtyard_trees(
+                    roads,
+                    buildings,
+                    budget=min(cap, phase_limit - total_placed),
+                    active_species=active_species,
+                    keepout_ctx=keepout_ctx,
+                    elevations=elevations,
+                    g_sz=g_sz,
+                    g_ox=g_ox,
+                    g_oy=g_oy,
+                    g_cell=g_cell,
+                    woody_cells=woody_cells,
+                    trees_by_type=trees_by_type,
+                    visited_roads=visited_roads,
+                    visited_courtyards=visited_courtyards,
+                    urban_core_grid=urban_core_grid,
+                )
+
+        def _do_infill(cap: int) -> None:
+            nonlocal total_placed
+            if cap > 0 and total_placed < phase_limit:
+                total_placed += _place_urban_sightline_infill(
+                    buildings,
+                    budget=min(cap, phase_limit - total_placed),
+                    active_species=active_species,
+                    keepout_ctx=keepout_ctx,
+                    elevations=elevations,
+                    g_sz=g_sz,
+                    g_ox=g_ox,
+                    g_oy=g_oy,
+                    g_cell=g_cell,
+                    woody_cells=woody_cells,
+                    trees_by_type=trees_by_type,
+                    excl_poly_tree=infill_excl_tree,
+                    visited_infill_cells=visited_infill_cells,
+                    urban_core_grid=urban_core_grid,
+                )
+
+        def _do_yards(cap: int) -> None:
+            nonlocal total_placed
+            if cap > 0 and total_placed < phase_limit:
+                total_placed += _place_private_yard_greenery(
+                    buildings,
+                    budget=min(cap, phase_limit - total_placed),
+                    active_species=active_species,
+                    keepout_ctx=keepout_ctx,
+                    elevations=elevations,
+                    g_sz=g_sz,
+                    g_ox=g_ox,
+                    g_oy=g_oy,
+                    g_cell=g_cell,
+                    woody_cells=woody_cells,
+                    trees_by_type=trees_by_type,
+                    visited_buildings=visited_yards,
+                    urban_core_grid=urban_core_grid,
+                )
+
+        # Pass 1: Proportional sub-budgets (parks 16%, boulevards+courtyards 46%,
+        # sightline infill 28%, private yards 10%) so no single layer across a 32.8 km
+        # map can starve downtown sightline infill, courtyards, parks, or yards.
+        park_cap = max(4, round(phase_remaining * 0.16)) if urban_park_areas else 0
+        bc_cap = max(1, round(phase_remaining * 0.46))
+        infill_cap = max(1, round(phase_remaining * 0.28))
+        yard_cap = max(1, round(phase_remaining * 0.10))
+        _do_parks(park_cap)
+        _do_boulevards_and_courtyards(bc_cap)
+        _do_infill(infill_cap)
+        _do_yards(yard_cap)
+
+        # Pass 2: Proportional redistribution of any unused Pass-1 budget + final top-up
+        leftover = max(0, phase_limit - total_placed)
+        if leftover > 0:
+            _do_parks(leftover)
+            leftover = max(0, phase_limit - total_placed)
+        if leftover > 0:
+            _do_boulevards_and_courtyards(max(1, round(leftover * 0.50)))
+            _do_infill(max(1, round(leftover * 0.35)))
+            _do_yards(max(1, round(leftover * 0.15)))
         if total_placed < phase_limit:
-            total_placed += _place_urban_boulevard_and_courtyard_trees(
-                roads,
-                buildings,
-                budget=phase_limit - total_placed,
-                active_species=active_species,
-                keepout_ctx=keepout_ctx,
-                elevations=elevations,
-                g_sz=g_sz,
-                g_ox=g_ox,
-                g_oy=g_oy,
-                g_cell=g_cell,
-                woody_cells=woody_cells,
-                trees_by_type=trees_by_type,
-                visited_roads=visited_roads,
-                visited_courtyards=visited_courtyards,
-                urban_core_grid=urban_core_grid,
-            )
-        if total_placed < phase_limit:
-            total_placed += _place_private_yard_greenery(
-                buildings,
-                budget=phase_limit - total_placed,
-                active_species=active_species,
-                keepout_ctx=keepout_ctx,
-                elevations=elevations,
-                g_sz=g_sz,
-                g_ox=g_ox,
-                g_oy=g_oy,
-                g_cell=g_cell,
-                woody_cells=woody_cells,
-                trees_by_type=trees_by_type,
-                visited_buildings=visited_yards,
-                urban_core_grid=urban_core_grid,
-            )
-        if total_placed < phase_limit:
-            total_placed += _place_urban_sightline_infill(
-                buildings,
-                budget=phase_limit - total_placed,
-                active_species=active_species,
-                keepout_ctx=keepout_ctx,
-                elevations=elevations,
-                g_sz=g_sz,
-                g_ox=g_ox,
-                g_oy=g_oy,
-                g_cell=g_cell,
-                woody_cells=woody_cells,
-                trees_by_type=trees_by_type,
-                excl_poly_tree=infill_excl_tree,
-                visited_infill_cells=visited_infill_cells,
-                urban_core_grid=urban_core_grid,
-            )
+            _do_boulevards_and_courtyards(phase_limit - total_placed)
+            _do_infill(phase_limit - total_placed)
+            _do_yards(phase_limit - total_placed)
 
     urban_core_cap = max(total_placed, reserved_urban_budget - shelterbelt_reserve)
     _run_urban_layers(urban_core_cap)

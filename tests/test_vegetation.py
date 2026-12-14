@@ -1794,7 +1794,7 @@ class TestUrbanCanopyInfillAndShelterbelts:
             _DEFAULT_MIN_URBAN_SHARE,
         )
 
-        assert _DEFAULT_MIN_URBAN_SHARE == pytest.approx(0.35)
+        assert _DEFAULT_MIN_URBAN_SHARE == pytest.approx(0.45)
         all_known = set(SPECIES_DATA) | set(LINKED_SPECIES_DATA)
         assert "tree_oak_large_a" in LINKED_SPECIES_DATA
 
@@ -2238,3 +2238,149 @@ class TestUrbanCanopyInfillAndShelterbelts:
 
         assert stats.urban_trees_placed >= 10
         assert edge_bushes >= 3, f"Expected >= 3 framing courtyard edge bushes, got {edge_bushes}"
+
+    def test_floor_area_core_priority_and_proportional_urban_budgets_on_large_map(
+        self, tmp_path: Path
+    ) -> None:
+        from types import SimpleNamespace
+
+        from ivanovo2beam.vegetation.forest import _build_urban_core_grid, _urban_core_score
+
+        # 4096 m x 4096 m map @ 4.0 m cell_size (mirrors ivanovo_shuya_v2 coarse grid scaling)
+        n = 1024
+        build = SimpleNamespace(
+            elevations=np.full((n, n), 120.0, dtype=np.float32),
+            layers=np.zeros((n, n), dtype=np.uint8),
+            materials=["Grass"],
+            origin_x=0.0,
+            origin_y=0.0,
+            cell_size_m=4.0,
+        )
+
+        buildings: list[BuildingFootprint] = []
+        roads: list[TestUrbanCanopyInfillAndShelterbelts._Road] = []
+        bid = 1
+        rid = 1
+
+        # District A: Multi-storey downtown core at [400..700] x [400..700] (9 ha, 6x 9-storey apartments)
+        for ix in range(3):
+            for iy in range(2):
+                bx = 425.0 + ix * 90.0
+                by = 435.0 + iy * 130.0
+                buildings.append(
+                    BuildingFootprint(
+                        osm_id=bid,
+                        ring=rectangle(50.0, 16.0, bx, by),
+                        klass="apartments",
+                        height_m=28.0,
+                        levels=9.0,
+                        name="",
+                        area_m2=800.0,
+                        height_source="default",
+                    )
+                )
+                bid += 1
+        for k in range(3):
+            y_r = 415.0 + k * 135.0
+            roads.append(self._Road(points=[(380.0, y_r), (720.0, y_r)], width_m=10.0, highway="secondary", osm_id=rid))
+            rid += 1
+
+        # District B: Dense tiny-garage / dacha suburb at [2400..2700] x [2400..2700]
+        # (42 tiny 25 m² sheds + 12 long suburban roads that would overwhelm naive 1-vs-3 counting & boulevard budgets!)
+        for ix in range(7):
+            for iy in range(6):
+                bx = 2410.0 + ix * 42.0
+                by = 2410.0 + iy * 46.0
+                buildings.append(
+                    BuildingFootprint(
+                        osm_id=bid,
+                        ring=rectangle(5.0, 5.0, bx, by),
+                        klass="garage",
+                        height_m=3.0,
+                        levels=1.0,
+                        name="",
+                        area_m2=25.0,
+                        height_source="default",
+                    )
+                )
+                bid += 1
+        # Add private houses in a nearby suburban strip to verify private-yard proportional slice
+        for i in range(6):
+            buildings.append(
+                BuildingFootprint(
+                    osm_id=bid,
+                    ring=rectangle(10.0, 10.0, 420.0 + i * 45.0, 760.0),
+                    klass="house",
+                    height_m=5.0,
+                    levels=1.0,
+                    name="",
+                    area_m2=100.0,
+                    height_source="default",
+                )
+            )
+            bid += 1
+        for k in range(12):
+            y_s = 2360.0 + k * 34.0
+            roads.append(self._Road(points=[(2200.0, y_s), (3400.0, y_s)], width_m=7.0, highway="residential", osm_id=rid))
+            rid += 1
+
+        # Verify gross-floor-area urban core score strictly prioritizes 9-storey downtown over 42 tiny garages
+        core_grid = _build_urban_core_grid(buildings)
+        downtown_score = _urban_core_score(550.0, 550.0, core_grid)
+        garage_suburb_score = _urban_core_score(2550.0, 2550.0, core_grid)
+        assert downtown_score > garage_suburb_score * 4, (
+            f"Expected multi-storey downtown ({downtown_score}) >> tiny-garage suburb ({garage_suburb_score})"
+        )
+
+        # Competing huge rural forest so reserved urban budget is tight (45% of 2000 = 900 urban stems)
+        rural_forest = VegetationArea(
+            osm_id=9801,
+            ring=rectangle(1000.0, 1000.0, 2900.0, 200.0),
+            kind="forest",
+            area_m2=1_000_000.0,
+        )
+        downtown_park = VegetationArea(
+            osm_id=9802,
+            ring=rectangle(80.0, 80.0, 510.0, 500.0),
+            kind="park",
+            area_m2=6400.0,
+            is_urban_green=True,
+        )
+
+        _, stats = export_vegetation(
+            [rural_forest, downtown_park],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=roads,
+            buildings=buildings,
+            max_trees=2000,
+            beamng_dir=False,
+            include_groundcover=False,
+            include_shelterbelts=False,
+        )
+
+        # Sightline infill MUST get its proportional share despite 12 km of suburban boulevard roads!
+        assert stats.urban_trees_placed >= 880  # ~45% reserved of 2000
+        assert stats.urban_infill_trees_placed >= 150, (
+            f"Expected proportional sightline infill share >= 150, got {stats.urban_infill_trees_placed}"
+        )
+
+        downtown_count = 0
+        suburb_count = 0
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                px, py, _ = json.loads(line)["pos"]
+                if 400.0 <= px <= 700.0 and 400.0 <= py <= 700.0:
+                    downtown_count += 1
+                elif 2400.0 <= px <= 2700.0 and 2400.0 <= py <= 2700.0:
+                    suburb_count += 1
+
+        downtown_density = downtown_count / 9.0
+        suburb_density = suburb_count / 9.0
+        assert downtown_density >= 30.0, f"Expected downtown >= 30 stems/ha, got {downtown_density:.1f}"
+        assert downtown_density > suburb_density * 1.5, (
+            f"Expected downtown ({downtown_density:.1f}/ha) > 1.5x garage suburb ({suburb_density:.1f}/ha)"
+        )
