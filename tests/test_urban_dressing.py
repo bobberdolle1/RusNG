@@ -392,14 +392,17 @@ class TestFenceFilteringAndMaterialContrast:
             self.highway = highway
             self.drivable = drivable
 
-    def test_orphan_open_field_and_zigzag_osm_barriers_filtered(self) -> None:
+    def test_all_valid_osm_barriers_retained_with_russian_styles_while_zigzags_and_roads_filtered(self) -> None:
         proj = make_projection(BBOX, origin_lon=41.0, origin_lat=56.95)
-        # Build OsmData containing:
-        # 1) A valid residential house at (10..20, 10..18)
-        # 2) A valid yard fence hugging that house at (6..24, 6..22)
-        # 3) An orphan open-field fence far away at (150..180, 150..160)
-        # 4) A stair-step zigzag fence at (14..26, 28..38)
-        # 5) A commercial building at (80..110, 10..30) with an adjacent non-residential barrier
+        # Build OsmData containing barriers across diverse Russian urban landuses + zigzag noise + road crossing:
+        # 1) Private house at (10..20, 10..18) + yard fence (way 2)
+        # 2) Open-field / railway perimeter fence at (150..180, 150..165) (way 3) -> retained!
+        # 3) Stair-step zigzag artifact (way 4) -> still dropped!
+        # 4) Industrial warehouse (80..110, 10..30) + concrete wall (way 6) -> ПО-2 concrete diamond panel (2.2 m)!
+        # 5) School / park (130..160, 10..30) + fence (way 8) -> wrought-steel vertical picket railing (1.5 m)!
+        # 6) Apartment block (180..210, 10..26) + yard fence (way 10) -> low Russian tubular yard railing (0.75 m)!
+        # 7) Clipped hedge (way 11) -> fence_hedge (1.35 m)!
+        # 8) Fence crossing straight over drivable road at y=-5..+5 -> clipped strictly clear of road!
         shapes = [
             ([(10.0, 10.0), (20.0, 10.0), (20.0, 18.0), (10.0, 18.0), (10.0, 10.0)], {"building": "house"}),
             ([(6.0, 6.0), (24.0, 6.0), (24.0, 22.0), (6.0, 22.0)], {"barrier": "fence"}),
@@ -408,8 +411,17 @@ class TestFenceFilteringAndMaterialContrast:
                 [(10.0, 24.0), (14.0, 24.0), (14.0, 28.0), (18.0, 28.0), (18.0, 32.0), (22.0, 32.0)],
                 {"barrier": "fence"},
             ),
-            ([(80.0, 10.0), (110.0, 10.0), (110.0, 30.0), (80.0, 30.0), (80.0, 10.0)], {"building": "commercial"}),
+            ([(80.0, 10.0), (110.0, 10.0), (110.0, 30.0), (80.0, 30.0), (80.0, 10.0)], {"building": "industrial"}),
             ([(76.0, 8.0), (114.0, 8.0), (114.0, 34.0)], {"barrier": "wall"}),
+            ([(130.0, 10.0), (160.0, 10.0), (160.0, 30.0), (130.0, 30.0), (130.0, 10.0)], {"building": "school"}),
+            ([(126.0, 8.0), (164.0, 8.0), (164.0, 34.0)], {"barrier": "fence"}),
+            (
+                [(180.0, 10.0), (210.0, 10.0), (210.0, 26.0), (180.0, 26.0), (180.0, 10.0)],
+                {"building": "apartments", "building:levels": "5"},
+            ),
+            ([(176.0, 8.0), (214.0, 8.0), (214.0, 28.0)], {"barrier": "fence"}),
+            ([(35.0, 12.0), (55.0, 12.0)], {"barrier": "hedge"}),
+            ([(50.0, -4.0), (50.0, 4.0)], {"barrier": "fence"}),
         ]
         nodes: dict[int, tuple[float, float]] = {}
         ways: list[OsmWay] = []
@@ -423,12 +435,21 @@ class TestFenceFilteringAndMaterialContrast:
                 nid += 1
             ways.append(OsmWay(id=wid, nodes=tuple(refs), tags=tags))
         osm = OsmData(nodes=nodes, node_tags={}, ways=ways, relations=[], source="test")
-        road = self._DummyRoad([[-20.0, 0.0], [200.0, 0.0]], width_m=6.0)
+        road = self._DummyRoad([[-20.0, 0.0], [230.0, 0.0]], width_m=6.0)
 
         barriers = extract_osm_barriers(osm, proj, roads=[road])
-        # Only the valid residential yard fence (way 2) survives!
-        assert len(barriers) == 1
-        assert barriers[0].osm_id == 2
+        by_id = {b.osm_id: b for b in barriers}
+
+        # All 6 valid non-road barriers survive; zigzag (way 4) and road-crossing stub (way 12) are dropped!
+        assert set(by_id) == {2, 3, 6, 8, 10, 11}
+        assert by_id[6].style == "fence_concrete_po2"
+        assert by_id[6].height_m == pytest.approx(2.2)
+        assert by_id[8].style == "fence_wrought_picket"
+        assert by_id[8].height_m == pytest.approx(1.5)
+        assert by_id[10].style == "fence_yard_railing"
+        assert by_id[10].height_m == pytest.approx(0.75)
+        assert by_id[11].style == "fence_hedge"
+        assert by_id[11].height_m == pytest.approx(1.35)
 
     def test_filter_valid_yard_fences_drops_junction_and_isolated_fragments(self) -> None:
         house = BuildingFootprint(1, _rect_ring(10.0, 8.0, 10.0, 10.0), "house", 3.6, 1.0, "", 80.0, "default")
@@ -618,5 +639,120 @@ class TestUrbanFabricStitchingAndAzs:
         assert stats.overrides_applied >= 2
         assert stats.max_batches_per_chunk <= 10
         assert len(objects) >= 1
+
+    def test_upgraded_azs_parking_stall_lines_shelter_schedule_citylights_and_colmesh_clearance(
+        self, tmp_path: Path
+    ) -> None:
+        from ivanovo2beam.urban.dressing import _AZS_PALETTES, _URBAN_ATLAS_REGIONS
+
+        proj = make_projection(BBOX, origin_lon=41.0, origin_lat=56.95)
+        net, base_buildings = _make_urban_and_network()
+
+        # Add an apartment with osm_id divisible by 3 so it gets parking bay + stall lines + waste enclosure
+        apt_waste = BuildingFootprint(
+            3003, _rect_ring(32.0, 12.0, 145.0, 16.0), "apartments", 15.0, 5.0, "Дом 3", 384.0, "levels"
+        )
+        # Add 2 AZS stations with distinct IDs -> vivid palettes, price totem, soffit, bollards & clean driveways
+        n1_lon, n1_lat = proj.world_to_geo(55.0, -24.0)
+        n2_lon, n2_lat = proj.world_to_geo(165.0, -26.0)
+        osm = OsmData(
+            nodes={8001: (n1_lon, n1_lat), 8002: (n2_lon, n2_lat)},
+            node_tags={
+                8001: {"amenity": "fuel", "name": "АЗС-1"},
+                8002: {"amenity": "fuel", "name": "АЗС-2"},
+            },
+            ways=[],
+            relations=[],
+            source="test",
+        )
+
+        objects, stats = export_urban_dressing(
+            net,
+            buildings=[*base_buildings, apt_waste],
+            terrain_sampler=lambda _x, _y: 100.0,
+            level_id="rich_urban_lvl",
+            level_dir=tmp_path,
+            tex_size=64,
+            osm_data=osm,
+            projection=proj,
+        )
+        assert len(_AZS_PALETTES) == 4
+        assert {"azs_totem_0", "azs_totem_3", "azs_soffit", "bus_schedule", "shelter_accent", "white_stripe"}.issubset(
+            _URBAN_ATLAS_REGIONS
+        )
+        assert stats.fuel_stations == 2
+        assert stats.parking_bays >= 1
+        assert stats.parking_stall_lines >= 4
+        assert stats.bus_shelters >= 1
+        assert stats.waste_enclosures >= 1
+        assert stats.citylight_frames >= 1
+        assert stats.max_batches_per_chunk <= 10
+        assert len(URBAN_MATERIALS) == 6
+
+        # Verify urban atlas texture was synthesized cleanly with rich colorful variation (not monochrome grey)
+        from tests.test_building_materials import _decode_png
+
+        atlas = _decode_png(tmp_path / "art" / "shapes" / "urban" / "t_urb_ped_guardrail_b.color.png").astype(np.float32)
+        cmax = np.max(atlas, axis=-1)
+        cmin = np.min(atlas, axis=-1)
+        chroma = cmax - cmin
+        assert float(np.max(chroma)) > 80.0, "Expected vivid AZS palettes, transit accents & Cyrillic price boards"
+
+        # Verify ZERO Colmesh-1 vertices land strictly inside any drivable carriageway interior at angled/dual crossings
+        seg_a = _make_segment("dc_eb", 701, [(0.0, 0.0), (140.0, 0.0)], role=RoadRole.ARTERIAL.value, highway="primary", width_m=8.0)
+        seg_b = _make_segment("dc_wb", 702, [(0.0, 12.0), (140.0, 12.0)], role=RoadRole.ARTERIAL.value, highway="primary", width_m=8.0)
+        seg_cross = _make_segment("dc_x", 703, [(50.0, -35.0), (85.0, 45.0)], role=RoadRole.URBAN_STREET.value, highway="secondary", width_m=7.0)
+        res_x = SpatialReservationIndex(cell_size_m=16.0)
+        cw_edges_x = (
+            CarriagewayEdgeIR("dc_eb", "left", np.array([[0.0, 4.0], [140.0, 4.0]]), 0.2, True, False, True, "raised"),
+            CarriagewayEdgeIR("dc_eb", "right", np.array([[0.0, -4.0], [140.0, -4.0]]), 0.2, True, False, True, "raised"),
+            CarriagewayEdgeIR("dc_wb", "left", np.array([[0.0, 16.0], [140.0, 16.0]]), 0.2, True, False, True, "raised"),
+            CarriagewayEdgeIR("dc_wb", "right", np.array([[0.0, 8.0], [140.0, 8.0]]), 0.2, True, False, True, "raised"),
+            CarriagewayEdgeIR("dc_x", "left", np.array([[46.8, -33.6], [81.8, 46.4]]), 0.2, True, False, True, "raised"),
+            CarriagewayEdgeIR("dc_x", "right", np.array([[53.2, -36.4], [88.2, 43.6]]), 0.2, True, False, True, "raised"),
+        )
+        net_x = RoadNetworkIR(
+            segments=(seg_a, seg_b, seg_cross),
+            junctions=(),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR(
+                carriageway_edges=cw_edges_x,
+                crosswalk_polys=(),
+                junction_polys=(),
+                island_polys=(),
+                sidewalk_corridors=(),
+                driveway_anchors=(),
+                bus_bay_anchors=(),
+                reservation_index=res_x,
+            ),
+        )
+        objs_x, _ = export_urban_dressing(
+            net_x,
+            terrain_sampler=lambda _x, _y: 100.0,
+            level_id="dual_cw_lvl",
+            level_dir=tmp_path / "dual_cw",
+            generate_textures=False,
+        )
+        strict_interiors = [
+            LineString(s.points_xy).buffer(s.half_width_m - 0.16, cap_style="round", quad_segs=6)
+            for s in (seg_a, seg_b, seg_cross)
+        ]
+        for obj in objs_x:
+            cx, cy = obj["position"][0], obj["position"][1]
+            root = ET.fromstring((tmp_path / "dual_cw" / obj["shapeName"].removeprefix("/levels/dual_cw_lvl/")).read_text(encoding="utf-8"))
+            col_geom = root.findall(f".//{COLLADA_NS}geometry")[-1]
+            pos_el = col_geom.find(f".//{COLLADA_NS}float_array")
+            assert pos_el is not None and pos_el.text
+            vals = [float(v) for v in pos_el.text.split()]
+            for i in range(0, len(vals), 3):
+                pt_w = Point(cx + vals[i], cy + vals[i + 1])
+                for cw_int in strict_interiors:
+                    assert not cw_int.contains(pt_w), f"Colmesh-1 intruded into carriageway interior at {pt_w}"
+
 
 

@@ -299,12 +299,12 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
     ),
     BuildingMaterialSpec(
         key="bld_plinth_stone",
-        title="Dark concrete and stone foundation plinth (tsokol)",
+        title="Natural light-medium weathered concrete plaster foundation plinth (tsokol)",
         ground_type="CONCRETE",
         texture_stem="t_bld_plinth_stone",
-        tile_width_m=3.0,
-        tile_height_m=1.2,
-        normal_strength=0.58,
+        tile_width_m=3.2,
+        tile_height_m=2.0,
+        normal_strength=0.40,
     ),
     BuildingMaterialSpec(
         key="bld_courtyard_pad",
@@ -396,7 +396,7 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
     ),
     BuildingMaterialSpec(
         key="bld_atlas_fence",
-        title="Shared private-sector fence & gate strip atlas (picket, profnastil, PO-2)",
+        title="Shared Russian fence & gate strip atlas (wood, profnastil, PO-2, wrought picket, yard railing, hedge)",
         ground_type="WOOD",
         texture_stem="t_bld_atlas_fence",
         tile_width_m=2.5,
@@ -475,6 +475,53 @@ def _band_region(
     )
 
 
+def _rect_region(
+    key: str,
+    material: str,
+    x0_px: int,
+    y_top_px: int,
+    x1_px: int,
+    y_bot_px: int,
+    *,
+    atlas_width: int = DEFAULT_ATLAS_SIZE,
+    atlas_height: int = DEFAULT_ATLAS_SIZE,
+    wrap_u: bool = False,
+    tile_width_m: float,
+    tile_height_m: float,
+    gutter: int = ATLAS_GUTTER_PX,
+) -> AtlasRegion:
+    """Create a discrete or wrapped rectangular region inside an atlas (inset by gutter)."""
+    u0 = 0.0 if wrap_u else (x0_px + gutter) / atlas_width
+    u1 = 1.0 if wrap_u else (x1_px - gutter) / atlas_width
+    v0 = 1.0 - (y_bot_px - gutter) / atlas_height
+    v1 = 1.0 - (y_top_px + gutter) / atlas_height
+    return AtlasRegion(
+        key=key,
+        material=material,
+        u0=u0,
+        v0=v0,
+        u1=u1,
+        v1=v1,
+        wrap_u=wrap_u,
+        tile_width_m=tile_width_m,
+        tile_height_m=tile_height_m,
+    )
+
+
+#: Generic non-trademarked Cyrillic shop fascia signboards baked into ``bld_atlas_facade``.
+SHOP_SIGN_SPECS: tuple[tuple[str, str, tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]], ...] = (
+    # (region_key, cyrillic_text, bg_rgb, fg_rgb, accent_rgb)
+    ("sign_shop_produkty", "ПРОДУКТЫ", (46.0, 92.0, 58.0), (236.0, 234.0, 224.0), (192.0, 162.0, 96.0)),
+    ("sign_shop_apteka", "АПТЕКА", (212.0, 220.0, 214.0), (36.0, 108.0, 62.0), (48.0, 134.0, 74.0)),
+    ("sign_shop_avtozapchasti", "АВТОЗАПЧАСТИ", (48.0, 74.0, 114.0), (236.0, 234.0, 228.0), (206.0, 152.0, 66.0)),
+    ("sign_shop_pekarnya", "ПЕКАРНЯ", (102.0, 58.0, 48.0), (236.0, 214.0, 164.0), (196.0, 154.0, 92.0)),
+    ("sign_shop_kafe", "КАФЕ", (118.0, 58.0, 56.0), (238.0, 224.0, 192.0), (196.0, 154.0, 102.0)),
+    ("sign_shop_khoztovary", "ХОЗТОВАРЫ", (54.0, 88.0, 96.0), (234.0, 234.0, 228.0), (176.0, 148.0, 96.0)),
+    ("sign_shop_parikmakherskaya", "ПАРИКМАХЕРСКАЯ", (104.0, 72.0, 88.0), (236.0, 228.0, 226.0), (186.0, 152.0, 156.0)),
+    ("sign_shop_odezhda", "ОДЕЖДА", (58.0, 64.0, 82.0), (234.0, 228.0, 214.0), (168.0, 142.0, 108.0)),
+)
+
+
 def _build_atlas_regions() -> dict[str, AtlasRegion]:
     regions: list[AtlasRegion] = [
         # --- bld_atlas_facade Row 0: Apartment / Civic / Industrial Windows ---
@@ -492,39 +539,73 @@ def _build_atlas_regions() -> dict[str, AtlasRegion]:
         _cell_region("door_house_wood", 1, 2, tile_width_m=1.2, tile_height_m=2.2),
         _cell_region("door_garage_metal", 2, 2, tile_width_m=2.8, tile_height_m=2.3),
         _cell_region("balcony_panel_concrete", 3, 2, tile_width_m=3.0, tile_height_m=1.2),
-        # --- bld_atlas_facade Row 3: 4 Seamless-U Horizontal Trim Strips (128 px each) ---
-        _band_region("trim_nalichnik_eaves", "bld_atlas_facade", 1536, 1664, atlas_height=2048, tile_width_m=2.0, tile_height_m=0.35),
-        _band_region("trim_concrete_cornice", "bld_atlas_facade", 1664, 1792, atlas_height=2048, tile_width_m=3.2, tile_height_m=0.35),
-        _band_region("trim_metal_canopy", "bld_atlas_facade", 1792, 1920, atlas_height=2048, tile_width_m=2.0, tile_height_m=0.35),
-        _band_region("trim_porch_steps", "bld_atlas_facade", 1920, 2048, atlas_height=2048, tile_width_m=2.0, tile_height_m=0.45),
+        # --- bld_atlas_facade Row 3 top half: 4 Seamless-U Horizontal Trim Strips (64 px each) ---
+        _band_region("trim_nalichnik_eaves", "bld_atlas_facade", 1536, 1600, atlas_height=2048, tile_width_m=2.0, tile_height_m=0.35, gutter=2),
+        _band_region("trim_concrete_cornice", "bld_atlas_facade", 1600, 1664, atlas_height=2048, tile_width_m=3.2, tile_height_m=0.35, gutter=2),
+        _band_region("trim_metal_canopy", "bld_atlas_facade", 1664, 1728, atlas_height=2048, tile_width_m=2.0, tile_height_m=0.35, gutter=2),
+        _band_region("trim_porch_steps", "bld_atlas_facade", 1728, 1792, atlas_height=2048, tile_width_m=2.0, tile_height_m=0.45, gutter=2),
     ]
 
-    # --- bld_atlas_strips: 8 Seamless-U Horizontal 1-Storey Facade Strips (256 px each) ---
+    # --- bld_atlas_facade Row 3 bottom half: 8 Cyrillic Shop Fascia Signboards (4x2 grid of 512x128 px) ---
+    for idx, (skey, _label, _bg, _fg, _acc) in enumerate(SHOP_SIGN_SPECS):
+        col = idx % 4
+        srow = idx // 4
+        x0 = col * 512
+        y0 = 1792 + srow * 128
+        regions.append(
+            _rect_region(
+                skey,
+                "bld_atlas_facade",
+                x0,
+                y0,
+                x0 + 512,
+                y0 + 128,
+                atlas_width=2048,
+                atlas_height=2048,
+                wrap_u=False,
+                tile_width_m=3.6,
+                tile_height_m=0.75,
+                gutter=4,
+            )
+        )
+
+    # --- bld_atlas_strips: 16 Seamless-U Horizontal 1-Storey Facade Strips (128 px each) ---
     strip_names = (
         "strip_khrushchevka_brick",
+        "strip_khrushchevka_silicate",
+        "strip_stalinka_ochre",
         "strip_brezhnevka_panel",
+        "strip_brezhnevka_cream",
+        "strip_plaster_sage",
+        "strip_plaster_terracotta",
         "strip_industrial_brick",
         "strip_civic_plaster",
         "strip_commercial_shop",
+        "strip_commercial_shop_brick",
         "strip_izba_wood_white",
         "strip_izba_painted_sage",
+        "strip_izba_painted_blue",
+        "strip_izba_painted_ochre",
         "strip_izba_brick_cottage",
     )
+    n_strips = len(strip_names)
     for idx, name in enumerate(strip_names):
-        y0 = idx * 256
+        y0 = (idx * 2048) // n_strips
+        y1 = ((idx + 1) * 2048) // n_strips
         regions.append(
             _band_region(
                 name,
                 "bld_atlas_strips",
                 y0,
-                y0 + 256,
+                y1,
                 atlas_height=2048,
                 tile_width_m=12.0,
                 tile_height_m=3.0,
+                gutter=2,
             )
         )
 
-    # --- bld_atlas_fence: 8 Seamless-U Horizontal Fence & Gate Bands (256 px each) ---
+    # --- bld_atlas_fence: 11 Seamless-U Horizontal Russian Fence & Gate Bands ---
     fence_specs = (
         ("fence_wood_picket", 2.0, 1.5),
         ("fence_wood_picket_painted", 2.0, 1.5),
@@ -532,20 +613,26 @@ def _build_atlas_regions() -> dict[str, AtlasRegion]:
         ("fence_profnastil_green", 2.5, 2.0),
         ("fence_profnastil_red", 2.5, 2.0),
         ("fence_profnastil_galv", 2.5, 2.0),
-        ("fence_concrete_po2", 4.0, 2.5),
-        ("fence_gate_wood_metal", 4.0, 2.0),
+        ("fence_concrete_po2", 4.0, 2.2),
+        ("fence_gate_wood_metal", 4.0, 1.9),
+        ("fence_wrought_picket", 2.5, 1.5),
+        ("fence_yard_railing", 2.0, 0.75),
+        ("fence_hedge", 2.5, 1.35),
     )
+    n_fences = len(fence_specs)
     for idx, (name, tw, th) in enumerate(fence_specs):
-        y0 = idx * 256
+        y0 = (idx * 2048) // n_fences
+        y1 = ((idx + 1) * 2048) // n_fences
         regions.append(
             _band_region(
                 name,
                 "bld_atlas_fence",
                 y0,
-                y0 + 256,
+                y1,
                 atlas_height=2048,
                 tile_width_m=tw,
                 tile_height_m=th,
+                gutter=3,
             )
         )
 
@@ -759,6 +846,59 @@ def _pad_cell_into_atlas(
         dst[y0 : y0 + cell_size, x0 + cell_size - 1 - g] = dst[
             y0 : y0 + cell_size, x0 + cell_size - 1 - gutter
         ]
+
+
+def _pad_rect_into_atlas(
+    dst: NDArray[Any],
+    tile: NDArray[Any],
+    x0: int,
+    y0: int,
+    rect_w: int,
+    rect_h: int,
+    gutter: int,
+) -> None:
+    """Copy a rectangular tile into ``[y0:y0+rect_h, x0:x0+rect_w]`` with gutter clamping."""
+    inner_w = max(1, rect_w - 2 * gutter)
+    inner_h = max(1, rect_h - 2 * gutter)
+    tile_arr = _resize_bilinear(tile, inner_h, inner_w)
+    dst[y0 + gutter : y0 + gutter + inner_h, x0 + gutter : x0 + gutter + inner_w] = tile_arr
+    for g in range(gutter):
+        dst[y0 + g, x0 + gutter : x0 + gutter + inner_w] = tile_arr[0]
+        dst[y0 + rect_h - 1 - g, x0 + gutter : x0 + gutter + inner_w] = tile_arr[-1]
+    for g in range(gutter):
+        dst[y0 : y0 + rect_h, x0 + g] = dst[y0 : y0 + rect_h, x0 + gutter]
+        dst[y0 : y0 + rect_h, x0 + rect_w - 1 - g] = dst[y0 : y0 + rect_h, x0 + gutter + inner_w - 1]
+
+
+def _load_cyrillic_font(size_px: int, *, bold: bool = True) -> Any:
+    """Load a crisp Cyrillic TrueType font (Windows or Linux) via Pillow, or fallback."""
+    from ivanovo2beam.roads._raster import ImageFont
+
+    candidates = (
+        (
+            r"C:\Windows\Fonts\arialbd.ttf",
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\tahomabd.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        )
+        if bold
+        else (
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\tahoma.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        )
+    )
+    for fpath in candidates:
+        if Path(fpath).is_file():
+            try:
+                return ImageFont.truetype(fpath, size=max(10, int(size_px)))
+            except OSError:
+                continue
+    return ImageFont.load_default()
 
 
 def _place_band_into_atlas(
@@ -978,25 +1118,30 @@ def _synth_wood_shed(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArr
 
 
 def _synth_plinth_stone(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
-    rng = _seeded_rng(seed_key)
-    mask, relief, jitter = _brick_pattern(size, courses=6, bricks_per_row=6, seed_key=seed_key)
-    grain = _periodic_fbm(size, size, ((16, 16, 0.5), (48, 48, 0.5)), rng)
-    yy_norm = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
-    # Darker weathered concrete/stone foundation plinth (tsokol) with ground-splash dampening
-    cap_course = (yy_norm < 0.13).astype(np.float32)
-    cap_shadow = np.clip((yy_norm - 0.13) / 0.06, 0.0, 1.0)
-    cap_AO = 0.82 + 0.18 * cap_shadow
-    damp = 0.72 + 0.28 * (1.0 - np.clip((yy_norm - 0.55) / 0.45, 0.0, 1.0))
+    """Natural light-medium weathered Russian concrete plaster foundation (tsokol).
 
-    stone_val = (88.0 + jitter * 10.0 + grain * 9.0) * damp * cap_AO
-    mortar_val = (62.0 + grain * 5.0) * damp * cap_AO
-    val = stone_val * mask + mortar_val * (1.0 - mask)
-    val = val * (1.0 - cap_course) + (104.0 + grain * 6.0) * cap_course
-    albedo = np.stack((val + 2.0, val + 1.0, val - 3.0), axis=-1)
-    height = np.where(cap_course > 0.5, 0.96, relief * 0.78 + grain * 0.16)
-    normal = _height_to_normal(height, strength=2.6)
-    rough = 0.86 + grain * 0.05
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.62, 0.98) * 255.0)
+    Seamlessly periodic in both X and Y (no repeating horizontal cap bands or dark
+    prison cinderblocks), so both compact 0.45 m flat plinths and deeper hillside
+    foundation skirts look clean and architecturally authentic.
+    """
+    rng = _seeded_rng(seed_key)
+    coarse = _periodic_fbm(size, size, ((2, 2, 0.50), (6, 6, 0.32), (14, 14, 0.18)), rng)
+    grain = _periodic_fbm(size, size, ((24, 24, 0.50), (64, 64, 0.50)), rng)
+    streaks = _periodic_fbm(size, size, ((2, 14, 0.60), (4, 32, 0.40)), rng)
+
+    # Subtle wide precast concrete/plaster expansion seams (low contrast, periodic)
+    xx = np.linspace(0.0, 2.0, size, endpoint=False, dtype=np.float32)[None, :]
+    fx = xx - np.floor(xx)
+    v_seam = np.clip(np.minimum(fx, 1.0 - fx) / 0.018, 0.0, 1.0)
+    seam_shade = 0.88 + 0.12 * v_seam
+
+    # Natural light-medium warm grey weathered concrete plaster (~130-142 mean)
+    val = (135.0 + coarse * 10.0 + grain * 6.5 - np.clip(streaks, 0.0, 1.0) * 14.0) * seam_shade
+    albedo = np.stack((val + 3.0, val + 1.5, val - 3.5), axis=-1)
+    height = 0.62 + v_seam * 0.18 + coarse * 0.12 + grain * 0.10
+    normal = _height_to_normal(height, strength=1.5)
+    rough = 0.88 + grain * 0.05 - coarse * 0.03
+    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.68, 0.98) * 255.0)
 
 
 def _synth_courtyard_pad(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
@@ -1167,6 +1312,21 @@ def _render_glass_interior(
         blind_col = np.array([142.0, 144.0, 140.0], dtype=np.float32)
         rgb = rgb * (1.0 - mask[..., None]) + blind_col * mask[..., None]
 
+    elif curtain_style == "shop_warm":
+        # Inviting Russian ground-floor commercial vitrine: warm lit ceiling & subtle shelf glow
+        glow = np.clip(1.0 - np.abs(yy - 0.38) * 1.4, 0.0, 1.0)
+        shelf = ((yy > 0.58) & (yy < 0.64)).astype(np.float32) * 0.35
+        r_s = 74.0 + glow * 88.0 + sky_refl * 24.0 - shelf * 40.0
+        g_s = 68.0 + glow * 72.0 + sky_refl * 28.0 - shelf * 36.0
+        b_s = 56.0 + glow * 44.0 + sky_refl * 36.0 - shelf * 28.0
+        rgb = np.stack(
+            (np.broadcast_to(r_s, (h, w)), np.broadcast_to(g_s, (h, w)), np.broadcast_to(b_s, (h, w))),
+            axis=-1,
+        ).copy()
+        # Subtle warm interior poster/display cards inside vitrine
+        card = (xx > 0.16) & (xx < 0.42) & (yy > 0.24) & (yy < 0.72)
+        rgb[np.broadcast_to(card, (h, w))] *= np.array([1.08, 1.04, 0.96], dtype=np.float32)
+
     # Subtle grime gradient near sill
     grime = np.clip((yy - 0.75) / 0.25, 0.0, 1.0) * 0.18
     rgb = rgb * (1.0 - grime[..., None]) + np.array([48.0, 48.0, 45.0], dtype=np.float32) * grime[..., None]
@@ -1199,56 +1359,59 @@ def _render_window_tile(
     rough = np.full((size, size), 0.86, dtype=np.float32) + noise * 0.04
     metal = np.zeros((size, size), dtype=np.float32)
 
-    pad_x = int(size * (0.06 if storefront else 0.10))
-    pad_top = int(size * (0.14 if storefront else 0.08))
-    pad_bot = int(size * (0.08 if storefront else 0.12))
+    pad_x = int(size * (0.05 if storefront else 0.10))
+    pad_top = int(size * (0.09 if storefront else 0.08))
+    pad_bot = int(size * (0.06 if storefront else 0.12))
     ox0, oy0, ox1, oy1 = pad_x, pad_top, size - pad_x, size - pad_bot
 
     # Recessed masonry reveal & upper lintel AO shadow for authentic facade depth
-    lintel_h = max(3, int(size * 0.045))
+    lintel_h = max(2, int(size * 0.045))
     _fill_rect(
         albedo,
         max(0, ox0 - 2),
         max(0, oy0 - lintel_h),
         min(size, ox1 + 2),
         oy0,
-        (surround_rgb[0] * 0.72, surround_rgb[1] * 0.72, surround_rgb[2] * 0.72),
+        (surround_rgb[0] * 0.76, surround_rgb[1] * 0.76, surround_rgb[2] * 0.76),
     )
     _fill_rect(height, max(0, ox0 - 2), max(0, oy0 - lintel_h), min(size, ox1 + 2), oy0, 0.95)
-    _fill_rect(albedo, ox0, oy0, ox1, oy1, (frame_rgb[0] * 0.48, frame_rgb[1] * 0.48, frame_rgb[2] * 0.48))
+    _fill_rect(albedo, ox0, oy0, ox1, oy1, (frame_rgb[0] * 0.52, frame_rgb[1] * 0.52, frame_rgb[2] * 0.52))
     _fill_rect(height, ox0, oy0, ox1, oy1, 0.30)
 
-    fw = max(4, int(size * 0.05))
+    fw = max(1, min(max(3, int(size * 0.05)), max(1, (ox1 - ox0) // 6)))
     ix0, iy0, ix1, iy1 = ox0 + fw, oy0 + fw, ox1 - fw, oy1 - fw
 
     # Outer sash frame
     _fill_rect(
         albedo,
-        ox0 + 2,
-        oy0 + 2,
-        ox1 - 2,
-        oy1 - 2,
+        ox0 + 1,
+        oy0 + 1,
+        ox1 - 1,
+        oy1 - 1,
         (frame_rgb[0] + noise[0, 0] * 3.0, frame_rgb[1] + noise[0, 0] * 3.0, frame_rgb[2] + noise[0, 0] * 3.0),
     )
-    _fill_rect(height, ox0 + 2, oy0 + 2, ox1 - 2, oy1 - 2, 0.62)
-    _fill_rect(rough, ox0 + 2, oy0 + 2, ox1 - 2, oy1 - 2, 0.62)
+    _fill_rect(height, ox0 + 1, oy0 + 1, ox1 - 1, oy1 - 1, 0.62)
+    _fill_rect(rough, ox0 + 1, oy0 + 1, ox1 - 1, oy1 - 1, 0.62)
 
-    # Commercial fascia signboard above storefront
+    # Commercial fascia header trim above storefront
     if storefront:
-        _fill_rect(albedo, ox0, int(size * 0.02), ox1, oy0 - 2, (54.0, 62.0, 70.0))
-        _fill_rect(height, ox0, int(size * 0.02), ox1, oy0 - 2, 0.92)
-        _fill_rect(rough, ox0, int(size * 0.02), ox1, oy0 - 2, 0.45)
+        _fill_rect(albedo, ox0, max(0, int(size * 0.01)), ox1, max(1, oy0 - 1), (192.0, 188.0, 178.0))
+        _fill_rect(height, ox0, max(0, int(size * 0.01)), ox1, max(1, oy0 - 1), 0.92)
+        _fill_rect(rough, ox0, max(0, int(size * 0.01)), ox1, max(1, oy0 - 1), 0.55)
 
-    # Glass interior + curtains
+    # Glass interior + curtains / warm shop interior
     warmth = float(rng.uniform(-0.2, 0.4))
-    pane_rgb, pane_rough = _render_glass_interior(size, ix0, iy0, ix1, iy1, rng, curtain_style=curtain_style, warmth=warmth)
-    albedo[iy0:iy1, ix0:ix1] = pane_rgb
-    height[iy0:iy1, ix0:ix1] = 0.10
-    rough[iy0:iy1, ix0:ix1] = pane_rough
-    metal[iy0:iy1, ix0:ix1] = 0.16
+    if ix1 > ix0 and iy1 > iy0:
+        pane_rgb, pane_rough = _render_glass_interior(
+            size, ix0, iy0, ix1, iy1, rng, curtain_style=curtain_style, warmth=warmth
+        )
+        albedo[iy0:iy1, ix0:ix1] = pane_rgb
+        height[iy0:iy1, ix0:ix1] = 0.10
+        rough[iy0:iy1, ix0:ix1] = pane_rough
+        metal[iy0:iy1, ix0:ix1] = 0.14
 
     # Vertical mullions
-    mw = max(3, int(size * 0.028))
+    mw = max(1, int(size * 0.028))
     span_w = ix1 - ix0
     for k in range(1, panes_x):
         mx = ix0 + (span_w * k) // panes_x
@@ -1420,25 +1583,26 @@ def _render_door_tile(
     metal = np.zeros((size, size), dtype=np.float32)
 
     if kind == "balcony":
-        # Concrete/corrugated balcony balustrade (bottom 72% solid parapet + top 28% rail/glass)
-        parapet_y = int(size * 0.28)
-        _fill_rect(albedo, 0, 0, size, parapet_y, (42.0, 46.0, 50.0))
-        _fill_rect(rough, 0, 0, size, parapet_y, 0.12)
-        _fill_rect(metal, 0, 0, size, parapet_y, 0.16)
-        _fill_rect(height, 0, 0, size, parapet_y, 0.15)
-        # Top handrail
-        _fill_rect(albedo, 0, int(size * 0.06), size, int(size * 0.13), (68.0, 72.0, 74.0))
-        _fill_rect(height, 0, int(size * 0.06), size, int(size * 0.13), 0.95)
-        _fill_rect(rough, 0, int(size * 0.06), size, int(size * 0.13), 0.45)
-        _fill_rect(metal, 0, int(size * 0.06), size, int(size * 0.13), 0.65)
-        # Ribbed concrete/metal apron
+        # Weathered Soviet concrete/ribbed balcony balustrade (muted matte finish, no specular glare)
+        parapet_y = int(size * 0.24)
+        _fill_rect(albedo, 0, 0, size, parapet_y, (56.0, 60.0, 64.0))
+        _fill_rect(rough, 0, 0, size, parapet_y, 0.42)
+        _fill_rect(metal, 0, 0, size, parapet_y, 0.08)
+        _fill_rect(height, 0, 0, size, parapet_y, 0.22)
+        # Top painted steel handrail + subtle balusters
+        _fill_rect(albedo, 0, int(size * 0.04), size, int(size * 0.11), (86.0, 90.0, 92.0))
+        _fill_rect(height, 0, int(size * 0.04), size, int(size * 0.11), 0.92)
+        _fill_rect(rough, 0, int(size * 0.04), size, int(size * 0.11), 0.62)
+        _fill_rect(metal, 0, int(size * 0.04), size, int(size * 0.11), 0.25)
+        # Matte weathered concrete/corrugated apron
         rib = _trapezoidal_ribs(size, ribs=12)[None, :]
         apron_h = size - parapet_y
-        albedo[parapet_y:, :, 0] = door_rgb[0] + (rib - 0.5) * 14.0 + noise[parapet_y:] * 6.0
-        albedo[parapet_y:, :, 1] = door_rgb[1] + (rib - 0.5) * 14.0 + noise[parapet_y:] * 6.0
-        albedo[parapet_y:, :, 2] = door_rgb[2] + (rib - 0.5) * 13.0 + noise[parapet_y:] * 5.0
-        height[parapet_y:, :] = 0.72 + np.broadcast_to(rib, (apron_h, size)) * 0.22
-        rough[parapet_y:, :] = 0.78
+        albedo[parapet_y:, :, 0] = door_rgb[0] * 0.88 + (rib - 0.5) * 12.0 + noise[parapet_y:] * 6.0
+        albedo[parapet_y:, :, 1] = door_rgb[1] * 0.88 + (rib - 0.5) * 12.0 + noise[parapet_y:] * 6.0
+        albedo[parapet_y:, :, 2] = door_rgb[2] * 0.88 + (rib - 0.5) * 11.0 + noise[parapet_y:] * 5.0
+        height[parapet_y:, :] = 0.72 + np.broadcast_to(rib, (apron_h, size)) * 0.20
+        rough[parapet_y:, :] = 0.86
+        metal[parapet_y:, :] = 0.0
         return _clamp_u8(albedo), height, rough, metal
 
     px = int(size * (0.06 if kind == "garage_metal" else 0.14))
@@ -1505,10 +1669,109 @@ def _render_door_tile(
 # ---------------------------------------------------------------------------
 
 
+def _render_shop_sign_tile(
+    width: int,
+    height_px: int,
+    *,
+    seed_key: str,
+    label: str,
+    bg_rgb: tuple[float, float, float],
+    fg_rgb: tuple[float, float, float],
+    accent_rgb: tuple[float, float, float],
+) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+    """Render a crisp generic Cyrillic Russian commercial fascia signboard."""
+    from ivanovo2beam.roads._raster import Image, ImageDraw
+
+    # Render at minimum crisp working resolution then downsample cleanly if needed
+    w = max(width, 256)
+    h = max(height_px, 64)
+    rng = _seeded_rng(seed_key)
+    grit = _periodic_fbm(h, w, ((4, 16, 0.5), (12, 48, 0.5)), rng)
+    yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+
+    # Subtle glossy signboard illumination gradient
+    grad = 1.04 - 0.14 * yy
+    alb = np.zeros((h, w, 3), dtype=np.float32)
+    alb[..., 0] = bg_rgb[0] * grad + grit * 4.5
+    alb[..., 1] = bg_rgb[1] * grad + grit * 4.5
+    alb[..., 2] = bg_rgb[2] * grad + grit * 4.0
+
+    h_arr = np.full((h, w), 0.78, dtype=np.float32)
+    r_arr = np.full((h, w), 0.34, dtype=np.float32) + grit * 0.04
+    m_arr = np.full((h, w), 0.08, dtype=np.float32)
+
+    # Aluminum outer trim frame + clean horizontal accent bands
+    bw = max(3, h // 14)
+    frame_rgb = (124.0, 128.0, 132.0)
+    alb[:bw, :] = frame_rgb
+    alb[-bw:, :] = frame_rgb
+    alb[:, :bw] = frame_rgb
+    alb[:, -bw:] = frame_rgb
+    h_arr[:bw, :] = 0.95
+    h_arr[-bw:, :] = 0.95
+    h_arr[:, :bw] = 0.95
+    h_arr[:, -bw:] = 0.95
+    r_arr[:bw, :] = 0.48
+    r_arr[-bw:, :] = 0.48
+    m_arr[:bw, :] = 0.55
+    m_arr[-bw:, :] = 0.55
+
+    acc_h = max(2, h // 18)
+    alb[bw + 2 : bw + 2 + acc_h, bw + 4 : w - bw - 4] = accent_rgb
+    alb[h - bw - 2 - acc_h : h - bw - 2, bw + 4 : w - bw - 4] = accent_rgb
+
+    # Draw crisp Cyrillic lettering + optional pharmacy cross icon onto Pillow image
+    img = Image.fromarray(_clamp_u8(alb), mode="RGB")
+    draw = ImageDraw.Draw(img)
+    fg_u8 = (int(fg_rgb[0]), int(fg_rgb[1]), int(fg_rgb[2]))
+    acc_u8 = (int(accent_rgb[0]), int(accent_rgb[1]), int(accent_rgb[2]))
+    shadow_u8 = (max(0, int(bg_rgb[0] * 0.45)), max(0, int(bg_rgb[1] * 0.45)), max(0, int(bg_rgb[2] * 0.45)))
+
+    text_cx = w * 0.5
+    max_text_w = w - 2 * bw - max(18, w // 12)
+    if label == "АПТЕКА":
+        # Crisp green medical cross icon on left
+        icon_cx = bw + int(h * 0.58)
+        icon_cy = h // 2
+        arm = max(6, int(h * 0.27))
+        thick = max(3, int(h * 0.11))
+        draw.rectangle((icon_cx - arm, icon_cy - thick, icon_cx + arm, icon_cy + thick), fill=acc_u8)
+        draw.rectangle((icon_cx - thick, icon_cy - arm, icon_cx + thick, icon_cy + arm), fill=acc_u8)
+        text_cx = w * 0.56
+        max_text_w = w - (icon_cx + arm + 12) - bw - 10
+
+    font_size = max(12, int(h * 0.56))
+    font = _load_cyrillic_font(font_size, bold=True)
+    while font_size > 11:
+        bbox = draw.textbbox((0, 0), label, font=font)
+        tw = bbox[2] - bbox[0]
+        th = bbox[3] - bbox[1]
+        if tw <= max_text_w and th <= int(h * 0.62):
+            break
+        font_size = max(11, int(font_size * 0.86))
+        font = _load_cyrillic_font(font_size, bold=True)
+
+    bbox = draw.textbbox((0, 0), label, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    tx = text_cx - tw * 0.5 - bbox[0]
+    ty = h * 0.5 - th * 0.5 - bbox[1]
+    draw.text((tx + 1.5, ty + 1.5), label, font=font, fill=shadow_u8)
+    draw.text((tx, ty), label, font=font, fill=fg_u8)
+
+    out_alb = np.asarray(img, dtype=np.uint8)
+    # Slightly raise normal relief on painted/acrylic lettering
+    lum_diff = np.mean(np.abs(out_alb.astype(np.float32) - alb), axis=-1)
+    text_mask = lum_diff > 18.0
+    h_arr[text_mask] = 0.90
+    r_arr[text_mask] = 0.28
+    return out_alb, h_arr, r_arr, m_arr
+
+
 def _synthesize_facade_atlas(
     atlas_size: int = DEFAULT_ATLAS_SIZE,
 ) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
-    """Synthesize ``bld_atlas_facade`` (windows, nalichniki, doors, balconies & 4 trims)."""
+    """Synthesize ``bld_atlas_facade`` (windows, nalichniki, doors, balconies, trims & Cyrillic shop signs)."""
     albedo = np.zeros((atlas_size, atlas_size, 3), dtype=np.uint8)
     height = np.full((atlas_size, atlas_size), 0.7, dtype=np.float32)
     rough = np.full((atlas_size, atlas_size), 0.80, dtype=np.float32)
@@ -1528,12 +1791,12 @@ def _synthesize_facade_atlas(
         (0, 1, _render_nalichnik_tile(inner, seed_key="win_izba_nalichnik_white", casing_rgb=(204.0, 200.0, 192.0), accent_rgb=(184.0, 180.0, 170.0), surround_rgb=(132.0, 108.0, 86.0))),
         (1, 1, _render_nalichnik_tile(inner, seed_key="win_izba_nalichnik_blue", casing_rgb=(112.0, 144.0, 162.0), accent_rgb=(204.0, 202.0, 196.0), surround_rgb=(132.0, 108.0, 86.0))),
         (2, 1, _render_nalichnik_tile(inner, seed_key="win_izba_nalichnik_wood", casing_rgb=(118.0, 88.0, 62.0), accent_rgb=(156.0, 126.0, 92.0), surround_rgb=(128.0, 106.0, 84.0), shutters=True)),
-        (3, 1, _render_window_tile(inner, seed_key="win_shop_storefront", frame_rgb=(58.0, 62.0, 66.0), surround_rgb=(162.0, 158.0, 150.0), sill_rgb=(110.0, 110.0, 108.0), panes_x=3, curtain_style="blinds", storefront=True)),
+        (3, 1, _render_window_tile(inner, seed_key="win_shop_storefront", frame_rgb=(74.0, 78.0, 84.0), surround_rgb=(176.0, 172.0, 164.0), sill_rgb=(138.0, 138.0, 134.0), panes_x=3, curtain_style="shop_warm", storefront=True)),
         # Row 2
         (0, 2, _render_door_tile(inner, seed_key="door_apt_entrance", door_rgb=(74.0, 80.0, 74.0), frame_rgb=(56.0, 58.0, 56.0), surround_rgb=(148.0, 146.0, 140.0), kind="apt_entrance")),
         (1, 2, _render_door_tile(inner, seed_key="door_house_wood", door_rgb=(118.0, 90.0, 64.0), frame_rgb=(88.0, 68.0, 48.0), surround_rgb=(132.0, 108.0, 86.0), kind="house_wood")),
         (2, 2, _render_door_tile(inner, seed_key="door_garage_metal", door_rgb=(84.0, 96.0, 86.0), frame_rgb=(62.0, 66.0, 64.0), surround_rgb=(138.0, 136.0, 132.0), kind="garage_metal")),
-        (3, 2, _render_door_tile(inner, seed_key="balcony_panel_concrete", door_rgb=(156.0, 154.0, 148.0), frame_rgb=(120.0, 120.0, 118.0), surround_rgb=(148.0, 148.0, 144.0), kind="balcony")),
+        (3, 2, _render_door_tile(inner, seed_key="balcony_panel_concrete", door_rgb=(152.0, 150.0, 144.0), frame_rgb=(118.0, 118.0, 114.0), surround_rgb=(146.0, 146.0, 142.0), kind="balcony")),
     ]
 
     for col, row, (t_alb, t_h, t_r, t_m) in tiles:
@@ -1542,107 +1805,197 @@ def _synthesize_facade_atlas(
         _pad_cell_into_atlas(rough, t_r, col, row, cell, gutter)
         _pad_cell_into_atlas(metal, t_m, col, row, cell, gutter)
 
-    # Row 3: 4 seamless-U horizontal trim bands
-    band_h = cell // 4
-    inner_bh = band_h - 2 * gutter
+    # Row 3 top half: 4 seamless-U horizontal trim bands (64 px each at 2048)
+    band_h = cell // 8
+    trim_gutter = max(1, (2 * atlas_size) // DEFAULT_ATLAS_SIZE)
+    work_bh = max(32, band_h - 2 * trim_gutter)
     row3_y = 3 * cell
 
     # 3.0 trim_nalichnik_eaves (carved scalloped bargeboard podzor)
     rng_tr = _seeded_rng("facade_trims")
-    n_tr = _periodic_fbm(inner_bh, atlas_size, ((4, 32, 0.5), (12, 96, 0.5)), rng_tr)
-    eave_alb = np.zeros((inner_bh, atlas_size, 3), dtype=np.float32)
+    n_tr = _periodic_fbm(work_bh, atlas_size, ((4, 32, 0.5), (12, 96, 0.5)), rng_tr)
+    eave_alb = np.zeros((work_bh, atlas_size, 3), dtype=np.float32)
     eave_alb[..., 0] = 198.0 + n_tr * 8.0
     eave_alb[..., 1] = 195.0 + n_tr * 8.0
     eave_alb[..., 2] = 186.0 + n_tr * 7.0
-    eave_h = np.full((inner_bh, atlas_size), 0.75, dtype=np.float32) + n_tr * 0.08
-    # Scalloped folk cutout motif along bottom third
+    eave_h = np.full((work_bh, atlas_size), 0.75, dtype=np.float32) + n_tr * 0.08
     xx_sc = np.linspace(0.0, 32.0, atlas_size, endpoint=False, dtype=np.float32)[None, :]
     fx_sc = np.abs((xx_sc - np.floor(xx_sc)) - 0.5) * 2.0
-    yy_sc = np.linspace(0.0, 1.0, inner_bh, dtype=np.float32)[:, None]
+    yy_sc = np.linspace(0.0, 1.0, work_bh, dtype=np.float32)[:, None]
     scallop = (yy_sc > 0.55 + 0.30 * (1.0 - fx_sc))
     eave_alb[scallop] *= 0.45
     eave_h[scallop] = 0.25
-    _place_band_into_atlas(albedo, _clamp_u8(eave_alb), row3_y + 0 * band_h, band_h, gutter)
-    _place_band_into_atlas(height, eave_h, row3_y + 0 * band_h, band_h, gutter)
-    _place_band_into_atlas(rough, np.full((inner_bh, atlas_size), 0.76, dtype=np.float32), row3_y + 0 * band_h, band_h, gutter)
-    _place_band_into_atlas(metal, np.zeros((inner_bh, atlas_size), dtype=np.float32), row3_y + 0 * band_h, band_h, gutter)
+    _place_band_into_atlas(albedo, _clamp_u8(eave_alb), row3_y + 0 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(height, eave_h, row3_y + 0 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(rough, np.full((work_bh, atlas_size), 0.76, dtype=np.float32), row3_y + 0 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(metal, np.zeros((work_bh, atlas_size), dtype=np.float32), row3_y + 0 * band_h, band_h, trim_gutter)
 
     # 3.1 trim_concrete_cornice
-    corn_alb = np.zeros((inner_bh, atlas_size, 3), dtype=np.float32)
-    corn_grad = np.linspace(1.06, 0.84, inner_bh, dtype=np.float32)[:, None]
-    corn_alb[..., 0] = (158.0 + n_tr * 9.0) * corn_grad
-    corn_alb[..., 1] = (156.0 + n_tr * 9.0) * corn_grad
-    corn_alb[..., 2] = (150.0 + n_tr * 8.0) * corn_grad
-    corn_h = np.broadcast_to(np.linspace(0.95, 0.40, inner_bh, dtype=np.float32)[:, None], (inner_bh, atlas_size)).copy()
-    _place_band_into_atlas(albedo, _clamp_u8(corn_alb), row3_y + 1 * band_h, band_h, gutter)
-    _place_band_into_atlas(height, corn_h, row3_y + 1 * band_h, band_h, gutter)
-    _place_band_into_atlas(rough, np.full((inner_bh, atlas_size), 0.86, dtype=np.float32), row3_y + 1 * band_h, band_h, gutter)
-    _place_band_into_atlas(metal, np.zeros((inner_bh, atlas_size), dtype=np.float32), row3_y + 1 * band_h, band_h, gutter)
+    corn_alb = np.zeros((work_bh, atlas_size, 3), dtype=np.float32)
+    corn_grad = np.linspace(1.06, 0.84, work_bh, dtype=np.float32)[:, None]
+    corn_alb[..., 0] = (164.0 + n_tr * 8.0) * corn_grad
+    corn_alb[..., 1] = (162.0 + n_tr * 8.0) * corn_grad
+    corn_alb[..., 2] = (156.0 + n_tr * 7.0) * corn_grad
+    corn_h = np.broadcast_to(np.linspace(0.95, 0.40, work_bh, dtype=np.float32)[:, None], (work_bh, atlas_size)).copy()
+    _place_band_into_atlas(albedo, _clamp_u8(corn_alb), row3_y + 1 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(height, corn_h, row3_y + 1 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(rough, np.full((work_bh, atlas_size), 0.86, dtype=np.float32), row3_y + 1 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(metal, np.zeros((work_bh, atlas_size), dtype=np.float32), row3_y + 1 * band_h, band_h, trim_gutter)
 
-    # 3.2 trim_metal_canopy (dark painted corrugated kozyrek)
+    # 3.2 trim_metal_canopy (dark painted corrugated kozyrek / awning)
     rib_c = _trapezoidal_ribs(atlas_size, ribs=24)[None, :]
-    can_alb = np.zeros((inner_bh, atlas_size, 3), dtype=np.float32)
+    can_alb = np.zeros((work_bh, atlas_size, 3), dtype=np.float32)
     can_alb[..., 0] = 66.0 + rib_c * 14.0 + n_tr * 5.0
-    can_alb[..., 1] = 72.0 + rib_c * 14.0 + n_tr * 5.0
-    can_alb[..., 2] = 76.0 + rib_c * 14.0 + n_tr * 5.0
-    _place_band_into_atlas(albedo, _clamp_u8(can_alb), row3_y + 2 * band_h, band_h, gutter)
-    _place_band_into_atlas(height, 0.5 + np.broadcast_to(rib_c, (inner_bh, atlas_size)) * 0.4, row3_y + 2 * band_h, band_h, gutter)
-    _place_band_into_atlas(rough, np.full((inner_bh, atlas_size), 0.48, dtype=np.float32), row3_y + 2 * band_h, band_h, gutter)
-    _place_band_into_atlas(metal, np.full((inner_bh, atlas_size), 0.55, dtype=np.float32), row3_y + 2 * band_h, band_h, gutter)
+    can_alb[..., 1] = 74.0 + rib_c * 14.0 + n_tr * 5.0
+    can_alb[..., 2] = 78.0 + rib_c * 14.0 + n_tr * 5.0
+    _place_band_into_atlas(albedo, _clamp_u8(can_alb), row3_y + 2 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(height, 0.5 + np.broadcast_to(rib_c, (work_bh, atlas_size)) * 0.4, row3_y + 2 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(rough, np.full((work_bh, atlas_size), 0.48, dtype=np.float32), row3_y + 2 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(metal, np.full((work_bh, atlas_size), 0.45, dtype=np.float32), row3_y + 2 * band_h, band_h, trim_gutter)
 
     # 3.3 trim_porch_steps (3 horizontal concrete step treads)
-    step_y = np.linspace(0.0, 3.0, inner_bh, endpoint=False, dtype=np.float32)[:, None]
+    step_y = np.linspace(0.0, 3.0, work_bh, endpoint=False, dtype=np.float32)[:, None]
     sfy = step_y - np.floor(step_y)
-    step_shade = np.where(sfy < 0.25, 0.72, 0.96)
-    step_alb = np.zeros((inner_bh, atlas_size, 3), dtype=np.float32)
-    step_alb[..., 0] = (132.0 + n_tr * 10.0) * step_shade
-    step_alb[..., 1] = (130.0 + n_tr * 10.0) * step_shade
-    step_alb[..., 2] = (124.0 + n_tr * 9.0) * step_shade
-    _place_band_into_atlas(albedo, _clamp_u8(step_alb), row3_y + 3 * band_h, band_h, gutter)
-    _place_band_into_atlas(height, np.broadcast_to(step_shade, (inner_bh, atlas_size)).copy(), row3_y + 3 * band_h, band_h, gutter)
-    _place_band_into_atlas(rough, np.full((inner_bh, atlas_size), 0.88, dtype=np.float32), row3_y + 3 * band_h, band_h, gutter)
-    _place_band_into_atlas(metal, np.zeros((inner_bh, atlas_size), dtype=np.float32), row3_y + 3 * band_h, band_h, gutter)
+    step_shade = np.where(sfy < 0.25, 0.78, 0.98)
+    step_alb = np.zeros((work_bh, atlas_size, 3), dtype=np.float32)
+    step_alb[..., 0] = (140.0 + n_tr * 9.0) * step_shade
+    step_alb[..., 1] = (138.0 + n_tr * 9.0) * step_shade
+    step_alb[..., 2] = (132.0 + n_tr * 8.0) * step_shade
+    _place_band_into_atlas(albedo, _clamp_u8(step_alb), row3_y + 3 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(height, np.broadcast_to(step_shade, (work_bh, atlas_size)).copy(), row3_y + 3 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(rough, np.full((work_bh, atlas_size), 0.88, dtype=np.float32), row3_y + 3 * band_h, band_h, trim_gutter)
+    _place_band_into_atlas(metal, np.zeros((work_bh, atlas_size), dtype=np.float32), row3_y + 3 * band_h, band_h, trim_gutter)
 
-    # Note: discrete cells do not wrap across each other, while Row 3 wraps X
+    # Row 3 bottom half: 8 Cyrillic shop fascia signboards (4 cols x 2 rows)
+    sign_y0 = row3_y + 4 * band_h
+    sign_h = cell // 4
+    for idx, (skey, label, bg_rgb, fg_rgb, acc_rgb) in enumerate(SHOP_SIGN_SPECS):
+        scol = idx % 4
+        srow = idx // 4
+        sx0 = scol * cell
+        sy0 = sign_y0 + srow * sign_h
+        s_alb, s_h, s_r, s_m = _render_shop_sign_tile(
+            cell - 2 * gutter,
+            sign_h - 2 * gutter,
+            seed_key=skey,
+            label=label,
+            bg_rgb=bg_rgb,
+            fg_rgb=fg_rgb,
+            accent_rgb=acc_rgb,
+        )
+        _pad_rect_into_atlas(albedo, s_alb, sx0, sy0, cell, sign_h, gutter)
+        _pad_rect_into_atlas(height, s_h, sx0, sy0, cell, sign_h, gutter)
+        _pad_rect_into_atlas(rough, s_r, sx0, sy0, cell, sign_h, gutter)
+        _pad_rect_into_atlas(metal, s_m, sx0, sy0, cell, sign_h, gutter)
+
     normal = _height_to_normal(height, strength=2.3, wrap_x=True, wrap_y=False)
     return albedo, normal, _clamp_u8(np.clip(rough, 0.04, 0.98) * 255.0), _clamp_u8(np.clip(metal, 0.0, 1.0) * 255.0)
+
+
+def _synth_tinted_plaster(
+    size: int,
+    *,
+    seed_key: str,
+    base_rgb: tuple[float, float, float],
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    rng = _seeded_rng(seed_key)
+    coarse = _periodic_fbm(size, size, ((3, 3, 0.5), (6, 6, 0.3), (12, 12, 0.2)), rng)
+    trowel = _periodic_fbm(size, size, ((20, 20, 0.5), (48, 48, 0.5)), rng)
+    damp = _periodic_fbm(size, size, ((2, 12, 0.6), (5, 24, 0.4)), rng)
+    r = base_rgb[0] + coarse * 10.5 + trowel * 5.0 - np.clip(damp, 0.0, 1.0) * 14.0
+    g = base_rgb[1] + coarse * 9.5 + trowel * 4.5 - np.clip(damp, 0.0, 1.0) * 13.0
+    b = base_rgb[2] + coarse * 8.5 + trowel * 4.0 - np.clip(damp, 0.0, 1.0) * 11.0
+    albedo = np.stack((r, g, b), axis=-1)
+    height = coarse * 0.20 + trowel * 0.14
+    normal = _height_to_normal(height, strength=1.5)
+    rough = 0.87 + trowel * 0.05
+    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.65, 0.98) * 255.0)
+
+
+def _synth_tinted_panel(
+    size: int,
+    *,
+    seed_key: str,
+    base_rgb: tuple[float, float, float],
+    spandrel_rgb: tuple[float, float, float],
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    rng = _seeded_rng(seed_key)
+    yy = np.linspace(0.0, 2.0, size, endpoint=False, dtype=np.float32)[:, None]
+    xx = np.linspace(0.0, 2.0, size, endpoint=False, dtype=np.float32)[None, :]
+    py = np.floor(yy).astype(np.int32)
+    px = np.floor(xx).astype(np.int32)
+    fy = yy - py
+    fx = xx - px
+    seam = np.minimum(np.minimum(fy, 1.0 - fy), np.minimum(fx, 1.0 - fx))
+    seam_mask = np.clip(seam / 0.032, 0.0, 1.0)
+    panel_shift = rng.uniform(-9.0, 9.0, size=(2, 2)).astype(np.float32)[py % 2, px % 2]
+    is_span = (fy > 0.68).astype(np.float32)
+    coarse = _periodic_fbm(size, size, ((3, 3, 0.5), (8, 8, 0.35), (16, 16, 0.15)), rng)
+    agg = _periodic_fbm(size, size, ((32, 32, 0.5), (80, 80, 0.5)), rng)
+    shade = 0.52 + 0.48 * seam_mask
+    r = ((base_rgb[0] * (1.0 - is_span) + spandrel_rgb[0] * is_span) + panel_shift + coarse * 9.0 + agg * 6.0) * shade
+    g = ((base_rgb[1] * (1.0 - is_span) + spandrel_rgb[1] * is_span) + panel_shift + coarse * 9.0 + agg * 6.0) * shade
+    b = ((base_rgb[2] * (1.0 - is_span) + spandrel_rgb[2] * is_span) + panel_shift + coarse * 8.0 + agg * 6.0) * shade
+    albedo = np.stack((r, g, b), axis=-1)
+    height = seam_mask * 0.78 - is_span * 0.10 + agg * 0.12
+    normal = _height_to_normal(height, strength=2.4)
+    rough = 0.84 + agg * 0.06 - (1.0 - seam_mask) * 0.16
+    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.45, 0.97) * 255.0)
 
 
 def _synthesize_strips_atlas(
     atlas_size: int = DEFAULT_ATLAS_SIZE,
 ) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
-    """Synthesize ``bld_atlas_strips`` (8 seamless-U horizontal 1-storey facade strips)."""
+    """Synthesize ``bld_atlas_strips`` (16 seamless-U horizontal 1-storey Russian facade strips)."""
     albedo = np.zeros((atlas_size, atlas_size, 3), dtype=np.uint8)
     height = np.full((atlas_size, atlas_size), 0.75, dtype=np.float32)
     rough = np.full((atlas_size, atlas_size), 0.85, dtype=np.float32)
     metal = np.zeros((atlas_size, atlas_size), dtype=np.float32)
 
-    band_h = atlas_size // 8
-    gutter = max(1, (ATLAS_GUTTER_PX * atlas_size) // DEFAULT_ATLAS_SIZE)
-    inner_bh = band_h - 2 * gutter
-    bay_w = atlas_size // 4
+    n_strips = 16
+    gutter = max(1, (2 * atlas_size) // DEFAULT_ATLAS_SIZE)
+    base_band_h = atlas_size // n_strips
+    work_bh = max(64, base_band_h - 2 * gutter)
+    work_w = max(512, atlas_size)
+    bay_w = work_w // 4
 
-    # Prepare wall tile substrates sized to inner_bh (1 storey) and tiled horizontally
-    brick_kh_a, brick_kh_n, brick_kh_r = _synth_brick(inner_bh, seed_key="strip_kh", brick_rgb=(164.0, 126.0, 102.0), mortar_rgb=(172.0, 164.0, 148.0), variation=(12.0, 10.0, 8.0), soot_strength=0.12)
-    brick_in_a, _, brick_in_r = _synth_brick(inner_bh, seed_key="strip_in", brick_rgb=(132.0, 82.0, 68.0), mortar_rgb=(148.0, 140.0, 130.0), variation=(13.0, 8.0, 7.0), soot_strength=0.22)
-    brick_co_a, _, brick_co_r = _synth_brick(inner_bh, seed_key="strip_co", brick_rgb=(142.0, 92.0, 72.0), mortar_rgb=(156.0, 148.0, 136.0), variation=(12.0, 8.0, 6.0), soot_strength=0.10)
-    panel_a, _, panel_r = _synth_concrete_panel(inner_bh, "strip_panel")
-    plaster_a, _, plaster_r = _synth_plaster_civic(inner_bh, "strip_plaster")
-    wood_nat_a, _, wood_nat_r = _synth_wood_clapboard(inner_bh, seed_key="strip_wood_nat", base_rgb=(138.0, 110.0, 82.0), planks=10, paint_wear=0.05)
-    wood_sage_a, _, wood_sage_r = _synth_wood_clapboard(inner_bh, seed_key="strip_wood_sage", base_rgb=(104.0, 122.0, 98.0), planks=10, paint_wear=0.20)
+    # Prepare rich Central Russian wall substrates (brick, silicate, stalinka ochre, panels, sage/terracotta plaster, izbas)
+    brick_kh_a, _, brick_kh_r = _synth_brick(work_bh, seed_key="strip_kh", brick_rgb=(156.0, 102.0, 82.0), mortar_rgb=(174.0, 168.0, 156.0), variation=(13.0, 9.0, 7.0), soot_strength=0.11)
+    brick_sil_a, _, brick_sil_r = _synth_brick(work_bh, seed_key="strip_sil", brick_rgb=(184.0, 180.0, 168.0), mortar_rgb=(156.0, 154.0, 148.0), variation=(9.0, 9.0, 8.0), soot_strength=0.08)
+    brick_in_a, _, brick_in_r = _synth_brick(work_bh, seed_key="strip_in", brick_rgb=(132.0, 82.0, 68.0), mortar_rgb=(148.0, 140.0, 130.0), variation=(13.0, 8.0, 7.0), soot_strength=0.22)
+    brick_co_a, _, brick_co_r = _synth_brick(work_bh, seed_key="strip_co", brick_rgb=(142.0, 92.0, 72.0), mortar_rgb=(156.0, 148.0, 136.0), variation=(12.0, 8.0, 6.0), soot_strength=0.10)
+    stalinka_a, _, stalinka_r = _synth_tinted_plaster(work_bh, seed_key="strip_stalinka", base_rgb=(184.0, 154.0, 102.0))
+    panel_cool_a, _, panel_cool_r = _synth_tinted_panel(work_bh, seed_key="strip_panel_cool", base_rgb=(152.0, 160.0, 166.0), spandrel_rgb=(128.0, 138.0, 146.0))
+    panel_cream_a, _, panel_cream_r = _synth_tinted_panel(work_bh, seed_key="strip_panel_cream", base_rgb=(176.0, 168.0, 150.0), spandrel_rgb=(152.0, 140.0, 122.0))
+    sage_a, _, sage_r = _synth_tinted_plaster(work_bh, seed_key="strip_sage", base_rgb=(136.0, 158.0, 148.0))
+    terra_a, _, terra_r = _synth_tinted_plaster(work_bh, seed_key="strip_terra", base_rgb=(170.0, 124.0, 110.0))
+    plaster_a, _, plaster_r = _synth_plaster_civic(work_bh, "strip_plaster")
+    shop_stone_a, _, shop_stone_r = _synth_tinted_plaster(work_bh, seed_key="strip_shop_stone", base_rgb=(174.0, 170.0, 162.0))
+    wood_nat_a, _, wood_nat_r = _synth_wood_clapboard(work_bh, seed_key="strip_wood_nat", base_rgb=(138.0, 110.0, 82.0), planks=10, paint_wear=0.05)
+    wood_sage_a, _, wood_sage_r = _synth_wood_clapboard(work_bh, seed_key="strip_wood_sage", base_rgb=(104.0, 124.0, 100.0), planks=10, paint_wear=0.18)
+    wood_blue_a, _, wood_blue_r = _synth_wood_clapboard(work_bh, seed_key="strip_wood_blue", base_rgb=(106.0, 128.0, 146.0), planks=10, paint_wear=0.18)
+    wood_ochre_a, _, wood_ochre_r = _synth_wood_clapboard(work_bh, seed_key="strip_wood_ochre", base_rgb=(156.0, 132.0, 92.0), planks=10, paint_wear=0.18)
 
     def _tile_h(tile: NDArray[np.uint8]) -> NDArray[np.uint8]:
-        reps = math.ceil(atlas_size / tile.shape[1])
-        return np.tile(tile, (1, reps, 1) if tile.ndim == 3 else (1, reps))[:, :atlas_size]
+        reps = math.ceil(work_w / tile.shape[1])
+        return np.tile(tile, (1, reps, 1) if tile.ndim == 3 else (1, reps))[:, :work_w]
 
     strip_configs = (
         ("strip_khrushchevka_brick", brick_kh_a, brick_kh_r, "apt_wood"),
-        ("strip_brezhnevka_panel", panel_a, panel_r, "apt_pvc"),
+        ("strip_khrushchevka_silicate", brick_sil_a, brick_sil_r, "apt_pvc"),
+        ("strip_stalinka_ochre", stalinka_a, stalinka_r, "apt_wood"),
+        ("strip_brezhnevka_panel", panel_cool_a, panel_cool_r, "apt_pvc"),
+        ("strip_brezhnevka_cream", panel_cream_a, panel_cream_r, "apt_pvc"),
+        ("strip_plaster_sage", sage_a, sage_r, "apt_pvc"),
+        ("strip_plaster_terracotta", terra_a, terra_r, "apt_wood"),
         ("strip_industrial_brick", brick_in_a, brick_in_r, "industrial"),
         ("strip_civic_plaster", plaster_a, plaster_r, "apt_pvc"),
-        ("strip_commercial_shop", plaster_a, plaster_r, "storefront"),
+        ("strip_commercial_shop", shop_stone_a, shop_stone_r, "storefront"),
+        ("strip_commercial_shop_brick", brick_kh_a, brick_kh_r, "storefront_brick"),
         ("strip_izba_wood_white", wood_nat_a, wood_nat_r, "nalichnik_white"),
         ("strip_izba_painted_sage", wood_sage_a, wood_sage_r, "nalichnik_blue"),
+        ("strip_izba_painted_blue", wood_blue_a, wood_blue_r, "nalichnik_white"),
+        ("strip_izba_painted_ochre", wood_ochre_a, wood_ochre_r, "nalichnik_white"),
         ("strip_izba_brick_cottage", brick_co_a, brick_co_r, "apt_wood"),
     )
 
@@ -1650,68 +2003,65 @@ def _synthesize_strips_atlas(
     for idx, (sname, sub_a, sub_r, win_kind) in enumerate(strip_configs):
         band_a = _tile_h(sub_a).copy()
         band_r = _tile_h(sub_r).astype(np.float32) / 255.0
-        band_h_arr = np.full((inner_bh, atlas_size), 0.78, dtype=np.float32)
-        band_m = np.zeros((inner_bh, atlas_size), dtype=np.float32)
+        band_h_arr = np.full((work_bh, work_w), 0.78, dtype=np.float32)
+        band_m = np.zeros((work_bh, work_w), dtype=np.float32)
 
-        # Architectural storey depth: belt courses, panel seams, and civic pilasters
-        if sname == "strip_khrushchevka_brick":
-            # Pale silicate belt course under sills & upper lintel header
-            b0, b1 = int(inner_bh * 0.76), int(inner_bh * 0.88)
-            band_a[b0:b1, :, 0] = np.clip(band_a[b0:b1, :, 0].astype(np.float32) * 0.65 + 68.0, 0, 255).astype(np.uint8)
-            band_a[b0:b1, :, 1] = np.clip(band_a[b0:b1, :, 1].astype(np.float32) * 0.65 + 64.0, 0, 255).astype(np.uint8)
-            band_a[b0:b1, :, 2] = np.clip(band_a[b0:b1, :, 2].astype(np.float32) * 0.65 + 56.0, 0, 255).astype(np.uint8)
+        # Architectural storey details: belt courses, cornices, pilasters & storefront framing
+        if sname in {"strip_khrushchevka_brick", "strip_khrushchevka_silicate"}:
+            b0, b1 = int(work_bh * 0.78), int(work_bh * 0.88)
+            band_a[b0:b1, :, 0] = np.clip(band_a[b0:b1, :, 0].astype(np.float32) * 0.70 + 58.0, 0, 255).astype(np.uint8)
+            band_a[b0:b1, :, 1] = np.clip(band_a[b0:b1, :, 1].astype(np.float32) * 0.70 + 56.0, 0, 255).astype(np.uint8)
+            band_a[b0:b1, :, 2] = np.clip(band_a[b0:b1, :, 2].astype(np.float32) * 0.70 + 50.0, 0, 255).astype(np.uint8)
             band_h_arr[b0:b1, :] = 0.88
-        elif sname == "strip_brezhnevka_panel":
-            # Top floor slab cornice seam + subtle sage-taupe spandrel band under windows
-            sp0, sp1 = int(inner_bh * 0.76), inner_bh
-            band_a[sp0:sp1, :, 0] = np.clip(band_a[sp0:sp1, :, 0].astype(np.float32) * 0.86, 0, 255).astype(np.uint8)
-            band_a[sp0:sp1, :, 1] = np.clip(band_a[sp0:sp1, :, 1].astype(np.float32) * 0.88, 0, 255).astype(np.uint8)
-            band_a[sp0:sp1, :, 2] = np.clip(band_a[sp0:sp1, :, 2].astype(np.float32) * 0.85, 0, 255).astype(np.uint8)
-            band_a[: max(2, inner_bh // 24), :] = (92, 92, 90)
-            band_h_arr[: max(2, inner_bh // 24), :] = 0.35
-        elif sname == "strip_civic_plaster":
-            # Lighter cream cornice trim & bay pilasters for Russian civic/historic facades
-            c_h = max(3, int(inner_bh * 0.08))
-            band_a[:c_h, :] = (204, 196, 176)
+        elif sname in {"strip_stalinka_ochre", "strip_plaster_terracotta", "strip_plaster_sage", "strip_civic_plaster"}:
+            c_h = max(3, int(work_bh * 0.09))
+            band_a[:c_h, :] = (212, 206, 192)
             band_h_arr[:c_h, :] = 0.94
-            pil_w = max(4, bay_w // 10)
+            sill_b0, sill_b1 = int(work_bh * 0.80), int(work_bh * 0.87)
+            band_a[sill_b0:sill_b1, :] = (206, 200, 186)
+            band_h_arr[sill_b0:sill_b1, :] = 0.89
+            pil_w = max(4, bay_w // 11)
             for bay in range(4):
                 px0 = bay * bay_w
-                band_a[:, px0 : px0 + pil_w] = (198, 188, 166)
+                band_a[:, px0 : px0 + pil_w] = (204, 198, 184)
                 band_h_arr[:, px0 : px0 + pil_w] = 0.90
-        elif sname == "strip_commercial_shop":
-            # Darker weathered stone/granite ground-floor contrast band + top fascia cornice
-            band_a[:, :, 0] = np.clip(band_a[:, :, 0].astype(np.float32) * 0.46 + 14.0, 0, 255).astype(np.uint8)
-            band_a[:, :, 1] = np.clip(band_a[:, :, 1].astype(np.float32) * 0.48 + 14.0, 0, 255).astype(np.uint8)
-            band_a[:, :, 2] = np.clip(band_a[:, :, 2].astype(np.float32) * 0.50 + 16.0, 0, 255).astype(np.uint8)
-            c_h = max(3, int(inner_bh * 0.09))
-            band_a[:c_h, :] = (132, 128, 120)
+        elif sname in {"strip_brezhnevka_panel", "strip_brezhnevka_cream"}:
+            slab_h = max(2, work_bh // 22)
+            band_a[:slab_h, :] = (108, 110, 112)
+            band_h_arr[:slab_h, :] = 0.36
+        elif sname in {"strip_commercial_shop", "strip_commercial_shop_brick"}:
+            # Bright, inviting Russian street-level commercial storefront with light stone cornice & crisp piers
+            c_h = max(3, int(work_bh * 0.10))
+            band_a[:c_h, :] = (196, 192, 184)
             band_h_arr[:c_h, :] = 0.94
-            pil_w = max(5, bay_w // 8)
+            pil_w = max(5, bay_w // 10)
+            pier_col = (154, 152, 146) if sname == "strip_commercial_shop" else (142, 94, 78)
             for bay in range(4):
                 px0 = bay * bay_w
-                band_a[:, px0 : px0 + pil_w] = (78, 76, 72)
-                band_h_arr[:, px0 : px0 + pil_w] = 0.92
+                band_a[:, px0 : px0 + pil_w] = pier_col
+                band_h_arr[:, px0 : px0 + pil_w] = 0.91
 
-        win_w = int(bay_w * (0.72 if win_kind == "storefront" else 0.42))
-        win_h = int(inner_bh * (0.78 if win_kind in {"storefront", "industrial"} else 0.56))
+        is_sf = win_kind in {"storefront", "storefront_brick"}
+        win_w = int(bay_w * (0.76 if is_sf else 0.44))
+        win_h = int(work_bh * (0.78 if (is_sf or win_kind == "industrial") else 0.56))
         win_sz = min(win_w, win_h)
-        wy0 = int(inner_bh * (0.12 if win_kind == "storefront" else 0.20))
+        wy0 = int(work_bh * (0.12 if is_sf else 0.20))
 
         for bay in range(4):
             wx0 = bay * bay_w + (bay_w - win_sz) // 2
             c_style = curtains[(bay + idx) % len(curtains)]
             if win_kind == "apt_pvc":
-                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(210.0, 208.0, 204.0), surround_rgb=(150.0, 150.0, 146.0), sill_rgb=(162.0, 165.0, 168.0), panes_x=2, curtain_style=c_style)
+                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(214.0, 212.0, 208.0), surround_rgb=(162.0, 162.0, 158.0), sill_rgb=(172.0, 174.0, 176.0), panes_x=2, curtain_style=c_style)
             elif win_kind == "apt_wood":
-                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(194.0, 188.0, 174.0), surround_rgb=(168.0, 156.0, 138.0), sill_rgb=(150.0, 152.0, 154.0), panes_x=3, has_transom=True, curtain_style=c_style)
+                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(204.0, 198.0, 184.0), surround_rgb=(178.0, 168.0, 150.0), sill_rgb=(160.0, 162.0, 164.0), panes_x=3, has_transom=True, curtain_style=c_style)
             elif win_kind == "industrial":
                 wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(64.0, 66.0, 68.0), surround_rgb=(122.0, 62.0, 48.0), sill_rgb=(110.0, 108.0, 104.0), panes_x=3, arched=True, curtain_style="none")
-            elif win_kind == "storefront":
-                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(58.0, 62.0, 66.0), surround_rgb=(168.0, 158.0, 142.0), sill_rgb=(110.0, 110.0, 108.0), panes_x=3, curtain_style="blinds", storefront=True)
+            elif is_sf:
+                surr = (174.0, 170.0, 162.0) if win_kind == "storefront" else (152.0, 102.0, 84.0)
+                wa, wh, wr, wm = _render_window_tile(win_sz, seed_key=f"{sname}_{bay}", frame_rgb=(72.0, 76.0, 82.0), surround_rgb=surr, sill_rgb=(142.0, 142.0, 138.0), panes_x=3, curtain_style="shop_warm", storefront=True)
             elif win_kind == "nalichnik_white":
-                wa, wh, wr, wm = _render_nalichnik_tile(win_sz, seed_key=f"{sname}_{bay}", casing_rgb=(204.0, 200.0, 192.0), accent_rgb=(184.0, 180.0, 170.0), surround_rgb=(138.0, 110.0, 82.0))
-            else:  # nalichnik_blue
+                wa, wh, wr, wm = _render_nalichnik_tile(win_sz, seed_key=f"{sname}_{bay}", casing_rgb=(208.0, 204.0, 196.0), accent_rgb=(186.0, 182.0, 172.0), surround_rgb=(138.0, 110.0, 82.0))
+            else:
                 wa, wh, wr, wm = _render_nalichnik_tile(win_sz, seed_key=f"{sname}_{bay}", casing_rgb=(112.0, 144.0, 162.0), accent_rgb=(204.0, 202.0, 196.0), surround_rgb=(104.0, 122.0, 98.0))
 
             band_a[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = wa
@@ -1719,11 +2069,13 @@ def _synthesize_strips_atlas(
             band_r[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = wr
             band_m[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = wm
 
-        y0 = idx * band_h
-        _place_band_into_atlas(albedo, band_a, y0, band_h, gutter)
-        _place_band_into_atlas(height, band_h_arr, y0, band_h, gutter)
-        _place_band_into_atlas(rough, band_r, y0, band_h, gutter)
-        _place_band_into_atlas(metal, band_m, y0, band_h, gutter)
+        y0 = (idx * atlas_size) // n_strips
+        y1 = ((idx + 1) * atlas_size) // n_strips
+        band_h_dst = y1 - y0
+        _place_band_into_atlas(albedo, band_a, y0, band_h_dst, gutter)
+        _place_band_into_atlas(height, band_h_arr, y0, band_h_dst, gutter)
+        _place_band_into_atlas(rough, band_r, y0, band_h_dst, gutter)
+        _place_band_into_atlas(metal, band_m, y0, band_h_dst, gutter)
 
     normal = _height_to_normal(height, strength=2.2, wrap_x=True, wrap_y=False)
     return albedo, normal, _clamp_u8(np.clip(rough, 0.04, 0.98) * 255.0), _clamp_u8(np.clip(metal, 0.0, 1.0) * 255.0)
@@ -1733,27 +2085,25 @@ def _synthesize_fence_atlas(
     width: int = DEFAULT_FENCE_WIDTH,
     height_px: int = DEFAULT_FENCE_HEIGHT,
 ) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
-    """Synthesize ``bld_atlas_fence`` (8 seamless-U fence/gate bands + opacity cutout)."""
+    """Synthesize ``bld_atlas_fence`` (11 seamless-U Russian fence/gate bands + strict binary opacity)."""
     albedo = np.zeros((height_px, width, 3), dtype=np.uint8)
     height = np.full((height_px, width), 0.70, dtype=np.float32)
     rough = np.full((height_px, width), 0.80, dtype=np.float32)
     metal = np.zeros((height_px, width), dtype=np.float32)
     opacity = np.full((height_px, width), 255, dtype=np.uint8)
 
-    band_h = height_px // 8
-    gutter = max(1, (ATLAS_GUTTER_PX * height_px) // DEFAULT_FENCE_HEIGHT)
-    inner_bh = band_h - 2 * gutter
+    n_bands = 11
+    gutter = max(1, (3 * height_px) // DEFAULT_FENCE_HEIGHT)
 
-    def _picket_band(seed_key: str, picket_rgb: tuple[float, float, float], rail_rgb: tuple[float, float, float]) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+    def _picket_band(bh: int, seed_key: str, picket_rgb: tuple[float, float, float], rail_rgb: tuple[float, float, float]) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
         rng = _seeded_rng(seed_key)
-        grain = _periodic_fbm(inner_bh, width, ((4, 32, 0.5), (10, 96, 0.5)), rng)
+        grain = _periodic_fbm(bh, width, ((4, 32, 0.5), (10, 96, 0.5)), rng)
         pickets = 16
         xx = np.linspace(0.0, float(pickets), width, endpoint=False, dtype=np.float32)[None, :]
         pidx = np.floor(xx).astype(np.int32)
         fx = xx - pidx
-        yy = np.linspace(0.0, 1.0, inner_bh, dtype=np.float32)[:, None]
+        yy = np.linspace(0.0, 1.0, bh, dtype=np.float32)[:, None]
 
-        # Pointed picket top profile
         cx_dist = np.abs(fx - 0.5)
         is_picket_x = cx_dist < 0.34
         tip_y = 0.04 + (cx_dist / 0.34) * 0.08
@@ -1762,131 +2112,240 @@ def _synthesize_fence_atlas(
         solid = is_picket | is_rail
 
         jitter = rng.uniform(-8.0, 8.0, size=(pickets,)).astype(np.float32)[pidx % pickets]
-        alb = np.zeros((inner_bh, width, 3), dtype=np.float32)
+        alb = np.zeros((bh, width, 3), dtype=np.float32)
         alb[..., 0] = np.where(is_picket, picket_rgb[0] + jitter + grain * 9.0, rail_rgb[0] + grain * 6.0)
         alb[..., 1] = np.where(is_picket, picket_rgb[1] + jitter * 0.9 + grain * 8.0, rail_rgb[1] + grain * 5.5)
         alb[..., 2] = np.where(is_picket, picket_rgb[2] + jitter * 0.8 + grain * 7.0, rail_rgb[2] + grain * 5.0)
-        # Keep non-opaque pixels tinted cleanly so mipmap blending never darkens edges
         h_arr = np.where(is_picket, 0.85, np.where(is_rail, 0.55, 0.50)).astype(np.float32) + grain * 0.06
-        r_arr = np.full((inner_bh, width), 0.84, dtype=np.float32) + grain * 0.04
-        m_arr = np.zeros((inner_bh, width), dtype=np.float32)
+        r_arr = np.full((bh, width), 0.84, dtype=np.float32) + grain * 0.04
+        m_arr = np.zeros((bh, width), dtype=np.float32)
         op_arr = np.where(solid, 255, 0).astype(np.uint8)
         return _clamp_u8(alb), h_arr, r_arr, m_arr, op_arr
 
-    def _profnastil_band(seed_key: str, base_rgb: tuple[float, float, float], metal_val: float, rough_val: float) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+    def _profnastil_band(bh: int, seed_key: str, base_rgb: tuple[float, float, float], metal_val: float, rough_val: float) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
         rng = _seeded_rng(seed_key)
         rib = _trapezoidal_ribs(width, ribs=16)[None, :]
-        weath = _periodic_fbm(inner_bh, width, ((3, 6, 0.6), (10, 24, 0.4)), rng)
-        yy = np.linspace(0.0, 1.0, inner_bh, dtype=np.float32)[:, None]
+        weath = _periodic_fbm(bh, width, ((3, 6, 0.6), (10, 24, 0.4)), rng)
+        yy = np.linspace(0.0, 1.0, bh, dtype=np.float32)[:, None]
         splash = np.clip((yy - 0.82) / 0.18, 0.0, 1.0) * 0.25
         top_cap = (yy < 0.04)
 
-        alb = np.zeros((inner_bh, width, 3), dtype=np.float32)
+        alb = np.zeros((bh, width, 3), dtype=np.float32)
         hi = (rib - 0.5) * 16.0 + weath * 7.0
         alb[..., 0] = (base_rgb[0] + hi) * (1.0 - splash) + 88.0 * splash
         alb[..., 1] = (base_rgb[1] + hi) * (1.0 - splash) + 82.0 * splash
         alb[..., 2] = (base_rgb[2] + hi) * (1.0 - splash) + 72.0 * splash
-        alb[np.broadcast_to(top_cap, (inner_bh, width))] = (76.0, 80.0, 82.0)
+        alb[np.broadcast_to(top_cap, (bh, width))] = (76.0, 80.0, 82.0)
 
-        h_arr = np.broadcast_to(rib, (inner_bh, width)).copy() * 0.85 + 0.10
-        h_arr[np.broadcast_to(top_cap, (inner_bh, width))] = 0.98
-        r_arr = np.full((inner_bh, width), rough_val, dtype=np.float32) + splash * 0.35 + weath * 0.05
-        m_arr = np.full((inner_bh, width), metal_val, dtype=np.float32) * (1.0 - splash)
-        op_arr = np.full((inner_bh, width), 255, dtype=np.uint8)
+        h_arr = np.broadcast_to(rib, (bh, width)).copy() * 0.85 + 0.10
+        h_arr[np.broadcast_to(top_cap, (bh, width))] = 0.98
+        r_arr = np.full((bh, width), rough_val, dtype=np.float32) + splash * 0.35 + weath * 0.05
+        m_arr = np.full((bh, width), metal_val, dtype=np.float32) * (1.0 - splash)
+        op_arr = np.full((bh, width), 255, dtype=np.uint8)
         return _clamp_u8(alb), h_arr, r_arr, m_arr, op_arr
 
-    def _po2_concrete_band(seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
-        """Classic Soviet PO-2 precast diamond-waffle concrete fence slab (2 panels)."""
+    def _po2_concrete_band(bh: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+        """Iconic Soviet ПО-2 precast diamond-waffle concrete fence slab (2 crisp panels)."""
         rng = _seeded_rng(seed_key)
-        grain = _periodic_fbm(inner_bh, width, ((8, 16, 0.5), (28, 64, 0.5)), rng)
-        weath = _periodic_fbm(inner_bh, width, ((3, 6, 0.6), (7, 14, 0.4)), rng)
+        grain = _periodic_fbm(bh, width, ((8, 16, 0.5), (28, 64, 0.5)), rng)
+        weath = _periodic_fbm(bh, width, ((3, 6, 0.6), (7, 14, 0.4)), rng)
         xx = np.linspace(0.0, 2.0, width, endpoint=False, dtype=np.float32)[None, :]
         fx = xx - np.floor(xx)
-        yy = np.linspace(0.0, 1.0, inner_bh, dtype=np.float32)[:, None]
+        yy = np.linspace(0.0, 1.0, bh, dtype=np.float32)[:, None]
 
-        # Post + outer perimeter frame
-        in_panel = (fx > 0.06) & (fx < 0.94) & (yy > 0.09) & (yy < 0.89)
-        # 4x3 grid of pyramidal diamond reliefs inside each panel
-        dx = ((fx - 0.06) / 0.88) * 4.0
-        dy = ((yy - 0.09) / 0.80) * 3.0
-        ux = np.abs((dx - np.floor(dx)) - 0.5) * 2.0
-        uy = np.abs((dy - np.floor(dy)) - 0.5) * 2.0
-        pyramid = np.clip(1.0 - np.maximum(ux, uy), 0.0, 1.0)
-        relief = np.where(in_panel, 0.35 + 0.60 * pyramid, 0.88)
+        # Precast concrete side joints, outer frame border, and top coping ridge
+        is_joint = (fx < 0.015) | (fx > 0.985)
+        is_post = ((fx >= 0.015) & (fx < 0.055)) | ((fx > 0.945) & (fx <= 0.985))
+        in_panel = (fx >= 0.07) & (fx <= 0.93) & (yy >= 0.10) & (yy <= 0.88)
+        is_top_cap = yy < 0.055
 
-        damp = 1.0 - np.clip((yy - 0.78) / 0.22, 0.0, 1.0) * 0.20
-        base = (138.0 + (relief - 0.6) * 22.0 + grain * 8.0 + weath * 7.0) * damp
-        alb = np.stack((base + 1.0, base + 1.0, base - 2.0), axis=-1)
-        r_arr = np.full((inner_bh, width), 0.90, dtype=np.float32) + grain * 0.04
-        m_arr = np.zeros((inner_bh, width), dtype=np.float32)
-        op_arr = np.full((inner_bh, width), 255, dtype=np.uint8)
-        return _clamp_u8(alb), relief + grain * 0.05, r_arr, m_arr, op_arr
+        # Crisp Soviet ПО-2 5x4 faceted diamond-pyramid grid with directional bevel shading
+        dx = ((fx - 0.07) / 0.86) * 5.0
+        dy = ((yy - 0.10) / 0.78) * 4.0
+        lx = (dx - np.floor(dx)) - 0.5
+        ly = (dy - np.floor(dy)) - 0.5
+        ax = np.abs(lx) * 2.0
+        ay = np.abs(ly) * 2.0
+        # Flat-topped truncated pyramid bevel (iconic ПО-2 diamond waffle!)
+        pyramid = np.clip((1.0 - np.maximum(ax, ay)) * 1.45, 0.0, 1.0)
+        # Directional upper-left sun facet vs lower-right recessed shadow facet
+        facet_shade = np.where(ay > ax, np.where(ly < 0.0, 14.0, -16.0), np.where(lx < 0.0, 10.0, -12.0))
+        bevel_zone = (pyramid > 0.05) & (pyramid < 0.92)
+        dir_ao = np.where(in_panel & bevel_zone, facet_shade, 0.0)
+        crevice = np.where(in_panel & (pyramid <= 0.12), -24.0, 0.0)
 
-    def _gate_band(seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+        relief = np.where(is_joint, 0.12, np.where(in_panel, 0.25 + 0.70 * pyramid, 0.90))
+        relief = np.where(is_top_cap, 0.96, relief)
+
+        damp = 1.0 - np.clip((yy - 0.76) / 0.24, 0.0, 1.0) * 0.22
+        base = (146.0 + (relief - 0.55) * 26.0 + dir_ao + crevice + grain * 7.5 + weath * 7.0) * damp
+        base = np.where(is_joint, base * 0.55, np.where(is_post, base + 6.0, base))
+        alb = np.stack((base + 1.5, base + 1.0, base - 2.5), axis=-1)
+        r_arr = np.full((bh, width), 0.90, dtype=np.float32) + grain * 0.04
+        m_arr = np.zeros((bh, width), dtype=np.float32)
+        op_arr = np.full((bh, width), 255, dtype=np.uint8)
+        return _clamp_u8(alb), relief + grain * 0.04, r_arr, m_arr, op_arr
+
+    def _gate_band(bh: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
         """Double-leaf driveway gate (0..0.7) + pedestrian wicket (0.7..1.0)."""
         rng = _seeded_rng(seed_key)
         rib = _trapezoidal_ribs(width, ribs=18)[None, :]
-        weath = _periodic_fbm(inner_bh, width, ((4, 8, 0.5), (16, 32, 0.5)), rng)
+        weath = _periodic_fbm(bh, width, ((4, 8, 0.5), (16, 32, 0.5)), rng)
         xx = np.linspace(0.0, 1.0, width, endpoint=False, dtype=np.float32)[None, :]
-        yy = np.linspace(0.0, 1.0, inner_bh, dtype=np.float32)[:, None]
+        yy = np.linspace(0.0, 1.0, bh, dtype=np.float32)[:, None]
 
-        # Frame stiles & seams at 0.0, 0.35, 0.70, 0.98
         seam = (xx < 0.015) | (np.abs(xx - 0.35) < 0.012) | (np.abs(xx - 0.70) < 0.015) | (xx > 0.985)
         frame = seam | (yy < 0.06) | (yy > 0.94)
-        alb = np.zeros((inner_bh, width, 3), dtype=np.float32)
+        alb = np.zeros((bh, width, 3), dtype=np.float32)
         hi = (rib - 0.5) * 14.0 + weath * 6.0
         alb[..., 0] = np.where(frame, 62.0, 68.0 + hi)
         alb[..., 1] = np.where(frame, 66.0, 82.0 + hi)
         alb[..., 2] = np.where(frame, 64.0, 70.0 + hi)
         h_arr = np.where(frame, 0.92, 0.45 + rib * 0.38).astype(np.float32)
-        r_arr = np.full((inner_bh, width), 0.54, dtype=np.float32)
-        m_arr = np.full((inner_bh, width), 0.35, dtype=np.float32)
-        op_arr = np.full((inner_bh, width), 255, dtype=np.uint8)
+        r_arr = np.full((bh, width), 0.54, dtype=np.float32)
+        m_arr = np.full((bh, width), 0.35, dtype=np.float32)
+        op_arr = np.full((bh, width), 255, dtype=np.uint8)
         return _clamp_u8(alb), h_arr, r_arr, m_arr, op_arr
 
-    # Solid weathered wood band reusing clapboard/vertical boards
-    rng_ws = _seeded_rng("fence_wood_solid")
-    ws_xx = np.linspace(0.0, 14.0, width, endpoint=False, dtype=np.float32)[None, :]
-    ws_idx = np.floor(ws_xx).astype(np.int32)
-    ws_fx = ws_xx - ws_idx
-    ws_gap = np.clip(np.minimum(ws_fx, 1.0 - ws_fx) / 0.05, 0.0, 1.0)
-    ws_grain = _periodic_fbm(inner_bh, width, ((4, 32, 0.5), (12, 96, 0.5)), rng_ws)
-    ws_var = rng_ws.uniform(-10.0, 10.0, size=(14,)).astype(np.float32)[ws_idx % 14]
-    ws_shade = 0.58 + 0.42 * ws_gap
-    ws_alb = _clamp_u8(
-        np.stack(
-            (
-                (118.0 + ws_var + ws_grain * 10.0) * ws_shade,
-                (100.0 + ws_var * 0.9 + ws_grain * 9.0) * ws_shade,
-                (82.0 + ws_var * 0.8 + ws_grain * 8.0) * ws_shade,
-            ),
-            axis=-1,
+    def _wrought_picket_band(bh: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+        """Dark wrought-steel vertical picket railing (parks, schools, civic, stadiums)."""
+        rng = _seeded_rng(seed_key)
+        grit = _periodic_fbm(bh, width, ((4, 16, 0.5), (12, 48, 0.5)), rng)
+        xx = np.linspace(0.0, 1.0, width, endpoint=False, dtype=np.float32)[None, :]
+        yy = np.linspace(0.0, 1.0, bh, dtype=np.float32)[:, None]
+
+        # Vertical posts at x=0 and x=1 (periodic) + 14 crisp vertical steel pickets
+        is_post = (xx < 0.024) | (xx > 0.976)
+        px = (xx * 14.0) - np.floor(xx * 14.0)
+        pdist = np.abs(px - 0.5)
+        is_bar = (pdist < 0.13) & (yy >= 0.06) & (yy <= 0.90)
+        # Decorative spear finials at top of each bar
+        is_finial = (pdist < np.clip(0.24 * (yy - 0.01) / 0.07, 0.0, 0.24)) & (yy >= 0.01) & (yy < 0.09)
+        # Top, upper-frieze, and bottom horizontal steel rails
+        is_rail = (
+            ((yy >= 0.10) & (yy <= 0.145))
+            | ((yy >= 0.22) & (yy <= 0.26))
+            | ((yy >= 0.85) & (yy <= 0.90))
         )
+        # Decorative wrought-iron ring frieze between upper rails (7 circles across tile)
+        rx = ((xx * 7.0) - np.floor(xx * 7.0)) - 0.5
+        ry = (yy - 0.182) / 0.042
+        r_rad = np.sqrt((rx * 2.2) ** 2 + ry ** 2)
+        is_ring = (r_rad >= 0.58) & (r_rad <= 0.96) & (yy >= 0.13) & (yy <= 0.23)
+
+        solid = is_post | is_bar | is_finial | is_rail | is_ring
+        alb = np.zeros((bh, width, 3), dtype=np.float32)
+        alb[..., 0] = 48.0 + grit * 9.0 + np.where(is_post, 8.0, 0.0)
+        alb[..., 1] = 52.0 + grit * 9.0 + np.where(is_post, 8.0, 0.0)
+        alb[..., 2] = 56.0 + grit * 10.0 + np.where(is_post, 8.0, 0.0)
+        h_arr = np.where(is_post, 0.94, np.where(solid, 0.80, 0.45)).astype(np.float32)
+        r_arr = np.full((bh, width), 0.46, dtype=np.float32) + grit * 0.08
+        m_arr = np.full((bh, width), 0.55, dtype=np.float32)
+        op_arr = np.where(solid, 255, 0).astype(np.uint8)
+        return _clamp_u8(alb), h_arr, r_arr, m_arr, op_arr
+
+    def _yard_railing_band(bh: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+        """Low Russian tubular steel apartment-yard / lawn railing (0.75 m, dark green-grey)."""
+        rng = _seeded_rng(seed_key)
+        grit = _periodic_fbm(bh, width, ((4, 16, 0.5), (12, 48, 0.5)), rng)
+        xx = np.linspace(0.0, 1.0, width, endpoint=False, dtype=np.float32)[None, :]
+        yy = np.linspace(0.0, 1.0, bh, dtype=np.float32)[:, None]
+
+        # Sturdy end posts extending to bottom + top/bottom tubular frame rails
+        is_post = (xx < 0.030) | (xx > 0.970) | (np.abs(xx - 0.50) < 0.018)
+        is_rail = ((yy >= 0.08) & (yy <= 0.16)) | ((yy >= 0.78) & (yy <= 0.85))
+        # Classic Russian apartment-yard diagonal diamond/X tubular lattice inside each 1 m bay
+        bx = (xx * 2.0) - np.floor(xx * 2.0)
+        by = (yy - 0.12) / 0.70
+        in_bay = (yy >= 0.12) & (yy <= 0.82)
+        diag1 = np.abs(by - bx) < 0.095
+        diag2 = np.abs(by - (1.0 - bx)) < 0.095
+        mid_v = np.abs(bx - 0.50) < 0.032
+        solid = is_post | is_rail | (in_bay & (diag1 | diag2 | mid_v))
+
+        alb = np.zeros((bh, width, 3), dtype=np.float32)
+        # Authentic Russian municipal dark green-grey painted steel (ЖКХ palette)
+        alb[..., 0] = 56.0 + grit * 9.0
+        alb[..., 1] = 84.0 + grit * 10.0
+        alb[..., 2] = 66.0 + grit * 9.0
+        h_arr = np.where(is_post, 0.92, np.where(solid, 0.80, 0.45)).astype(np.float32)
+        r_arr = np.full((bh, width), 0.52, dtype=np.float32) + grit * 0.08
+        m_arr = np.full((bh, width), 0.35, dtype=np.float32)
+        op_arr = np.where(solid, 255, 0).astype(np.uint8)
+        return _clamp_u8(alb), h_arr, r_arr, m_arr, op_arr
+
+    def _hedge_band(bh: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+        """Dense clipped Russian urban privet hedge with organic top cutout."""
+        rng = _seeded_rng(seed_key)
+        leaf_big = _periodic_fbm(bh, width, ((6, 16, 0.5), (16, 48, 0.5)), rng)
+        leaf_fine = _periodic_fbm(bh, width, ((24, 64, 0.55), (48, 128, 0.45)), rng)
+        yy = np.linspace(0.0, 1.0, bh, dtype=np.float32)[:, None]
+        top_edge = 0.07 + 0.05 * np.clip(leaf_big[0:1, :] + 0.5, 0.0, 1.0)
+        solid = yy >= top_edge
+
+        shade = 0.72 + 0.28 * (1.0 - yy * 0.55)
+        r = (58.0 + leaf_big * 14.0 + leaf_fine * 12.0) * shade
+        g = (84.0 + leaf_big * 18.0 + leaf_fine * 15.0) * shade
+        b = (50.0 + leaf_big * 10.0 + leaf_fine * 9.0) * shade
+        alb = np.stack((r, g, b), axis=-1)
+        h_arr = 0.55 + leaf_big * 0.22 + leaf_fine * 0.18
+        r_arr = np.full((bh, width), 0.86, dtype=np.float32) + leaf_fine * 0.06
+        m_arr = np.zeros((bh, width), dtype=np.float32)
+        op_arr = np.where(solid, 255, 0).astype(np.uint8)
+        return _clamp_u8(alb), h_arr, r_arr, m_arr, op_arr
+
+    def _wood_solid_band(bh: int) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]:
+        rng_ws = _seeded_rng("fence_wood_solid")
+        ws_xx = np.linspace(0.0, 14.0, width, endpoint=False, dtype=np.float32)[None, :]
+        ws_idx = np.floor(ws_xx).astype(np.int32)
+        ws_fx = ws_xx - ws_idx
+        ws_gap = np.clip(np.minimum(ws_fx, 1.0 - ws_fx) / 0.05, 0.0, 1.0)
+        ws_grain = _periodic_fbm(bh, width, ((4, 32, 0.5), (12, 96, 0.5)), rng_ws)
+        ws_var = rng_ws.uniform(-10.0, 10.0, size=(14,)).astype(np.float32)[ws_idx % 14]
+        ws_shade = 0.58 + 0.42 * ws_gap
+        ws_alb = _clamp_u8(
+            np.stack(
+                (
+                    (118.0 + ws_var + ws_grain * 10.0) * ws_shade,
+                    (100.0 + ws_var * 0.9 + ws_grain * 9.0) * ws_shade,
+                    (82.0 + ws_var * 0.8 + ws_grain * 8.0) * ws_shade,
+                ),
+                axis=-1,
+            )
+        )
+        ws_h = ws_gap * 0.80 + ws_grain * 0.10
+        ws_r = np.full((bh, width), 0.86, dtype=np.float32)
+        ws_m = np.zeros((bh, width), dtype=np.float32)
+        ws_op = np.full((bh, width), 255, dtype=np.uint8)
+        return ws_alb, ws_h, ws_r, ws_m, ws_op
+
+    band_builders = (
+        lambda bh: _picket_band(bh, "fence_wood_picket", (128.0, 110.0, 90.0), (104.0, 88.0, 72.0)),
+        lambda bh: _picket_band(bh, "fence_wood_picket_painted", (108.0, 122.0, 104.0), (96.0, 106.0, 92.0)),
+        _wood_solid_band,
+        lambda bh: _profnastil_band(bh, "fence_profnastil_green", (60.0, 82.0, 63.0), 0.22, 0.50),
+        lambda bh: _profnastil_band(bh, "fence_profnastil_red", (104.0, 58.0, 52.0), 0.22, 0.50),
+        lambda bh: _profnastil_band(bh, "fence_profnastil_galv", (126.0, 130.0, 134.0), 0.78, 0.42),
+        lambda bh: _po2_concrete_band(bh, "fence_concrete_po2"),
+        lambda bh: _gate_band(bh, "fence_gate_wood_metal"),
+        lambda bh: _wrought_picket_band(bh, "fence_wrought_picket"),
+        lambda bh: _yard_railing_band(bh, "fence_yard_railing"),
+        lambda bh: _hedge_band(bh, "fence_hedge"),
     )
-    ws_h = ws_gap * 0.80 + ws_grain * 0.10
-    ws_r = np.full((inner_bh, width), 0.86, dtype=np.float32)
-    ws_m = np.zeros((inner_bh, width), dtype=np.float32)
-    ws_op = np.full((inner_bh, width), 255, dtype=np.uint8)
 
-    bands = (
-        _picket_band("fence_wood_picket", (128.0, 110.0, 90.0), (104.0, 88.0, 72.0)),
-        _picket_band("fence_wood_picket_painted", (108.0, 122.0, 104.0), (96.0, 106.0, 92.0)),
-        (ws_alb, ws_h, ws_r, ws_m, ws_op),
-        _profnastil_band("fence_profnastil_green", (60.0, 82.0, 63.0), 0.22, 0.50),
-        _profnastil_band("fence_profnastil_red", (104.0, 58.0, 52.0), 0.22, 0.50),
-        _profnastil_band("fence_profnastil_galv", (126.0, 130.0, 134.0), 0.78, 0.42),
-        _po2_concrete_band("fence_concrete_po2"),
-        _gate_band("fence_gate_wood_metal"),
-    )
+    for idx, fn in enumerate(band_builders):
+        y0 = (idx * height_px) // n_bands
+        y1 = ((idx + 1) * height_px) // n_bands
+        bh_dst = y1 - y0
+        inner_bh = max(4, bh_dst - 2 * gutter)
+        b_alb, b_h, b_r, b_m, b_op = fn(inner_bh)
+        _place_band_into_atlas(albedo, b_alb, y0, bh_dst, gutter)
+        _place_band_into_atlas(height, b_h, y0, bh_dst, gutter)
+        _place_band_into_atlas(rough, b_r, y0, bh_dst, gutter)
+        _place_band_into_atlas(metal, b_m, y0, bh_dst, gutter)
+        _place_band_into_atlas(opacity, b_op, y0, bh_dst, gutter)
 
-    for idx, (b_alb, b_h, b_r, b_m, b_op) in enumerate(bands):
-        y0 = idx * band_h
-        _place_band_into_atlas(albedo, b_alb, y0, band_h, gutter)
-        _place_band_into_atlas(height, b_h, y0, band_h, gutter)
-        _place_band_into_atlas(rough, b_r, y0, band_h, gutter)
-        _place_band_into_atlas(metal, b_m, y0, band_h, gutter)
-        _place_band_into_atlas(opacity, b_op, y0, band_h, gutter)
-
+    opacity = np.where(opacity >= 128, 255, 0).astype(np.uint8)
     normal = _height_to_normal(height, strength=2.3, wrap_x=True, wrap_y=False)
     return albedo, normal, _clamp_u8(np.clip(rough, 0.10, 0.98) * 255.0), _clamp_u8(np.clip(metal, 0.0, 1.0) * 255.0), opacity
 

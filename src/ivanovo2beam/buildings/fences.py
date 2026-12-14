@@ -43,14 +43,17 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: Default fence heights & atlas tiling dimensions matching ``bld_atlas_fence``.
 FENCE_SPECS: dict[str, tuple[float, float]] = {
     # style: (height_m, tile_width_m)
-    "fence_wood_picket": (1.45, 2.0),
-    "fence_wood_picket_painted": (1.45, 2.0),
+    "fence_wood_picket": (1.50, 2.0),
+    "fence_wood_picket_painted": (1.50, 2.0),
     "fence_wood_solid": (1.80, 2.5),
     "fence_profnastil_green": (2.00, 2.5),
     "fence_profnastil_red": (2.00, 2.5),
     "fence_profnastil_galv": (2.00, 2.5),
-    "fence_concrete_po2": (2.40, 4.0),
+    "fence_concrete_po2": (2.20, 4.0),
     "fence_gate_wood_metal": (1.90, 4.0),
+    "fence_wrought_picket": (1.50, 2.5),
+    "fence_yard_railing": (0.75, 2.0),
+    "fence_hedge": (1.35, 2.5),
 }
 
 
@@ -270,30 +273,341 @@ def _collect_building_context_from_osm(
     return (len(all_polys) > 0, res_polys, all_polys)
 
 
-def _resolve_osm_barrier_style(tags: Any, oid: int) -> tuple[str, float]:
-    """Map OSM ``barrier=*`` / ``fence_type=*`` / ``material=*`` tags to a fence style."""
+_INDUSTRIAL_LANDUSE = frozenset(
+    {
+        "industrial",
+        "garages",
+        "construction",
+        "depot",
+        "brownfield",
+        "quarry",
+        "railway",
+        "military",
+    }
+)
+
+_COMMERCIAL_LANDUSE = frozenset({"commercial", "retail"})
+
+_CIVIC_PARK_LEISURE = frozenset(
+    {
+        "park",
+        "stadium",
+        "pitch",
+        "playground",
+        "garden",
+        "sports_centre",
+        "recreation_ground",
+        "track",
+        "nature_reserve",
+    }
+)
+
+_CIVIC_AMENITY = frozenset(
+    {
+        "school",
+        "kindergarten",
+        "college",
+        "university",
+        "hospital",
+        "clinic",
+        "place_of_worship",
+        "theatre",
+        "community_centre",
+        "library",
+        "townhall",
+        "grave_yard",
+    }
+)
+
+_INDUSTRIAL_BUILDING = frozenset(
+    {
+        "industrial",
+        "factory",
+        "warehouse",
+        "hangar",
+        "garage",
+        "garages",
+        "carport",
+        "manufacture",
+        "mill",
+        "textile",
+        "works",
+        "service",
+        "transformer_tower",
+    }
+)
+
+_CIVIC_BUILDING = frozenset(
+    {
+        "school",
+        "kindergarten",
+        "college",
+        "university",
+        "hospital",
+        "clinic",
+        "civic",
+        "public",
+        "church",
+        "cathedral",
+        "chapel",
+        "monastery",
+        "stadium",
+        "sports_hall",
+        "theatre",
+        "museum",
+    }
+)
+
+_COMMERCIAL_BUILDING = frozenset(
+    {
+        "commercial",
+        "retail",
+        "supermarket",
+        "office",
+        "kiosk",
+        "pavilion",
+        "mall",
+    }
+)
+
+_APARTMENT_BUILDING = frozenset({"apartments", "dormitory", "hotel", "barracks"})
+
+#: Priority order when multiple context zones lie near an untagged OSM barrier.
+_CONTEXT_PRIORITY: dict[str, int] = {
+    "industrial": 5,
+    "civic_park": 4,
+    "apartments": 3,
+    "commercial": 2,
+    "private": 1,
+}
+
+
+def _collect_osm_fence_context(
+    osm: OsmData,
+    projection: RegionProjection,
+    clip_bounds: tuple[float, float, float, float] | None,
+    buildings: Sequence[BuildingFootprint] | None = None,
+) -> tuple[list[Polygon], list[Polygon], list[str]]:
+    """Collect building footprints and typed landuse/building context polygons in one pass.
+
+    Returns ``(all_building_polys, context_polys, context_kinds)`` for O(N log N)
+    STRtree lookups in :func:`extract_osm_barriers`.
+    """
+    all_bld_polys: list[Polygon] = []
+    ctx_polys: list[Polygon] = []
+    ctx_kinds: list[str] = []
+
+    if buildings is not None:
+        for b in buildings:
+            try:
+                p = Polygon(b.ring, b.holes)
+                if not p.is_valid:
+                    p = p.buffer(0)
+                if not isinstance(p, Polygon) or p.is_empty or p.area <= 0.0:
+                    continue
+            except Exception:
+                continue
+            all_bld_polys.append(p)
+            lu = (b.landuse_zone or "").strip().lower()
+            btag = (b.building_tag or b.klass or "yes").strip().lower()
+            if b.klass in {"industrial", "garage"} or btag in _INDUSTRIAL_BUILDING or lu in _INDUSTRIAL_LANDUSE:
+                kind = "industrial"
+            elif b.klass in {"school", "hospital", "church"} or btag in _CIVIC_BUILDING or (b.amenity or "").lower() in _CIVIC_AMENITY:
+                kind = "civic_park"
+            elif b.klass == "apartments" or btag in _APARTMENT_BUILDING or (b.levels >= 3.0 and b.area_m2 >= 200.0):
+                kind = "apartments"
+            elif b.klass == "commercial" or btag in _COMMERCIAL_BUILDING or bool(b.shop) or lu in _COMMERCIAL_LANDUSE:
+                kind = "commercial"
+            elif (
+                b.klass in {"house", "yes"}
+                and not b.part
+                and b.levels <= 3.0
+                and 20.0 <= b.area_m2 <= 420.0
+                and lu not in _NON_RESIDENTIAL_LANDUSE
+            ):
+                kind = "private"
+            else:
+                kind = "commercial" if b.area_m2 > 420.0 else "private"
+            ctx_polys.append(p)
+            ctx_kinds.append(kind)
+
+    for way in getattr(osm, "ways", ()) or ():
+        tags = way.tags
+        btag = (tags.get("building") or "").strip().lower()
+        lu = (tags.get("landuse") or "").strip().lower()
+        leisure = (tags.get("leisure") or "").strip().lower()
+        amenity = (tags.get("amenity") or "").strip().lower()
+        railway = (tags.get("railway") or "").strip().lower()
+        power = (tags.get("power") or "").strip().lower()
+        man_made = (tags.get("man_made") or "").strip().lower()
+
+        is_bld = bool(btag and btag != "no")
+        zone_kind: str | None = None
+        if lu in _INDUSTRIAL_LANDUSE or power in {"substation", "plant"} or man_made in {"works", "wastewater_plant"}:
+            zone_kind = "industrial"
+        elif leisure in _CIVIC_PARK_LEISURE or amenity in _CIVIC_AMENITY or lu in {"recreation_ground", "cemetery", "village_green"}:
+            zone_kind = "civic_park"
+        elif lu in _COMMERCIAL_LANDUSE:
+            zone_kind = "commercial"
+        elif lu in {"allotments", "farmyard"}:
+            zone_kind = "private"
+
+        is_rail_line = railway in {"rail", "yard", "siding", "industrial", "spur"}
+        if not is_bld and zone_kind is None and not is_rail_line:
+            continue
+        if buildings is not None and is_bld and zone_kind is None and not is_rail_line:
+            continue
+
+        coords = osm.way_coords(way)
+        if len(coords) < (2 if is_rail_line else 3):
+            continue
+        lons = np.asarray([c[0] for c in coords], dtype=np.float64)
+        lats = np.asarray([c[1] for c in coords], dtype=np.float64)
+        xs, ys = projection.geo_to_world_array(lons, lats)
+        pts = np.column_stack((xs, ys))
+        if clip_bounds is not None:
+            x0, y0, x1, y1 = clip_bounds
+            if (
+                float(pts[:, 0].max()) < x0 - 40.0
+                or float(pts[:, 0].min()) > x1 + 40.0
+                or float(pts[:, 1].max()) < y0 - 40.0
+                or float(pts[:, 1].min()) > y1 + 40.0
+            ):
+                continue
+
+        if is_rail_line and not way.is_closed:
+            try:
+                rl = LineString(pts)
+                if rl.length >= 4.0:
+                    rbuf = rl.buffer(14.0, cap_style="flat", join_style="mitre")
+                    if isinstance(rbuf, Polygon) and not rbuf.is_empty:
+                        ctx_polys.append(rbuf)
+                        ctx_kinds.append("industrial")
+            except Exception:
+                pass
+            continue
+
+        if len(coords) < 3:
+            continue
+        try:
+            poly = Polygon(pts)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if not isinstance(poly, Polygon) or poly.is_empty or poly.area < 12.0:
+                continue
+        except Exception:
+            continue
+
+        if is_bld and buildings is None:
+            all_bld_polys.append(poly)
+            levels_str = (tags.get("building:levels") or "").strip()
+            try:
+                levels = float(levels_str.split()[0]) if levels_str else 1.0
+            except Exception:
+                levels = 1.0
+            if btag in _INDUSTRIAL_BUILDING or lu in _INDUSTRIAL_LANDUSE:
+                b_kind = "industrial"
+            elif btag in _CIVIC_BUILDING or amenity in _CIVIC_AMENITY:
+                b_kind = "civic_park"
+            elif btag in _APARTMENT_BUILDING or (btag in {"residential", "yes"} and (levels >= 3.0 or poly.area > 420.0)):
+                b_kind = "apartments"
+            elif btag in _COMMERCIAL_BUILDING or bool(tags.get("shop")) or lu in _COMMERCIAL_LANDUSE:
+                b_kind = "commercial"
+            elif (btag in _RESIDENTIAL_OSM_TAGS and levels <= 3.0 and poly.area <= 420.0) or (
+                btag == "yes" and 20.0 <= poly.area <= 360.0 and levels <= 2.5
+            ):
+                b_kind = "private"
+            else:
+                b_kind = "commercial" if poly.area > 420.0 else "private"
+            ctx_polys.append(poly)
+            ctx_kinds.append(b_kind)
+        elif zone_kind is not None:
+            ctx_polys.append(poly)
+            ctx_kinds.append(zone_kind)
+
+    return all_bld_polys, ctx_polys, ctx_kinds
+
+
+def _resolve_osm_barrier_style(
+    tags: Any,
+    oid: int,
+    *,
+    context_kind: str | None = None,
+    near_road: bool = False,
+) -> tuple[str, float]:
+    """Map OSM ``barrier=*`` / ``fence_type=*`` / ``material=*`` + Russian landuse context to a fence style."""
     barrier = (tags.get("barrier") or "fence").strip().lower()
     ftype = (tags.get("fence_type") or "").strip().lower()
     mat = (tags.get("material") or tags.get("building:material") or "").strip().lower()
     colour = (tags.get("colour") or "").strip().lower()
 
     if barrier == "gate":
-        return ("fence_gate_wood_metal", 1.9)
+        return ("fence_gate_wood_metal", 1.90)
+    if barrier == "hedge":
+        return ("fence_hedge", 1.35)
+    if barrier == "retaining_wall":
+        return ("fence_concrete_po2", 1.40)
     if barrier == "wall" or mat in {"concrete", "brick", "stone", "masonry"} or ftype in {"concrete", "po2", "panel", "brick"}:
-        return ("fence_concrete_po2", 2.4)
+        return ("fence_concrete_po2", 2.20)
+    if ftype in {"railing", "bars", "metal_bars", "wrought_iron", "iron", "ornamental", "palisade"}:
+        if context_kind == "apartments":
+            return ("fence_yard_railing", 0.75)
+        return ("fence_wrought_picket", 1.50)
     if ftype in {"chain_link", "wire", "mesh"}:
-        return ("fence_profnastil_galv", 1.7)
+        if context_kind in {"civic_park", "commercial"}:
+            return ("fence_wrought_picket", 1.55)
+        return ("fence_profnastil_galv", 1.75)
     if mat in {"metal", "steel", "iron", "corrugated_metal"} or ftype in {"metal", "corrugated_metal", "profnastil", "sheet_metal"}:
         if "red" in colour or "brown" in colour:
-            return ("fence_profnastil_red", 2.0)
+            return ("fence_profnastil_red", 2.00)
         if "green" in colour:
-            return ("fence_profnastil_green", 2.0)
-        return ("fence_profnastil_galv" if oid % 2 == 0 else "fence_profnastil_green", 2.0)
+            return ("fence_profnastil_green", 2.00)
+        return ("fence_profnastil_galv" if oid % 2 == 0 else "fence_profnastil_green", 2.00)
     if ftype in {"picket", "split_rail"}:
-        return ("fence_wood_picket_painted" if oid % 2 == 0 else "fence_wood_picket", 1.45)
+        return ("fence_wood_picket_painted" if oid % 2 == 0 else "fence_wood_picket", 1.50)
     if mat in {"wood", "timber"} or ftype in {"wood", "plank", "board"}:
-        return ("fence_wood_solid", 1.8)
-    return ("fence_wood_picket" if oid % 3 == 0 else "fence_wood_solid", 1.6)
+        return ("fence_wood_solid", 1.80)
+
+    # Context-driven authentic Russian fence typology when OSM only specifies barrier=fence
+    u = deterministic_unit(oid, 211)
+    if context_kind == "industrial":
+        if u < 0.68:
+            return ("fence_concrete_po2", 2.20)
+        if u < 0.86:
+            return ("fence_profnastil_galv", 2.00)
+        return ("fence_profnastil_green", 2.00)
+    if context_kind == "civic_park":
+        return ("fence_wrought_picket", 1.50)
+    if context_kind == "apartments":
+        if u < 0.75:
+            return ("fence_yard_railing", 0.75)
+        return ("fence_wrought_picket", 1.40)
+    if context_kind == "commercial":
+        if u < 0.50:
+            return ("fence_wrought_picket", 1.50)
+        if u < 0.80:
+            return ("fence_profnastil_galv", 2.00)
+        return ("fence_concrete_po2", 2.20)
+    if context_kind == "private":
+        if u < 0.24:
+            return ("fence_wood_picket", 1.50)
+        if u < 0.46:
+            return ("fence_wood_picket_painted", 1.50)
+        if u < 0.68:
+            return ("fence_wood_solid", 1.75)
+        if u < 0.85:
+            return ("fence_profnastil_green", 1.80)
+        return ("fence_profnastil_red", 1.80)
+
+    if near_road:
+        return ("fence_yard_railing", 0.75) if u < 0.60 else ("fence_wrought_picket", 1.45)
+    if u < 0.30:
+        return ("fence_concrete_po2", 2.20)
+    if u < 0.55:
+        return ("fence_profnastil_galv", 1.95)
+    if u < 0.80:
+        return ("fence_wood_solid", 1.75)
+    return ("fence_wrought_picket", 1.50)
 
 
 def _clip_polyline_outside_keepout(
@@ -449,12 +763,15 @@ def extract_osm_barriers(
     junction_polys: Sequence[Any] | None = None,
     max_house_dist_m: float = 20.0,
 ) -> list[FenceSegment]:
-    """Extract explicit OSM ``barrier=fence|wall|hedge|gate`` ways tied to residential yards.
+    """Extract ALL valid OSM ``barrier=fence|wall|hedge|retaining_wall|gate`` ways across all landuses.
 
-    Filters out open-field/park barriers, retaining walls, zigzag fragments,
-    and segments intersecting paved carriageways or junctions.
+    Retains industrial, commercial, school, park, hospital, apartment-yard, garage,
+    railway, and private-sector barriers, assigning authentic Russian fence typologies
+    from explicit tags and nearby STRtree building/landuse context while clipping
+    strictly clear of drivable roads, junctions, and building footprints.
     """
-    keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=1.0, paved_extra_margin_m=1.5)
+    _ = max_house_dist_m  # preserved in signature for backward compatibility
+    road_keepout_geoms = build_road_keepout_geoms(roads, extra_margin_m=1.0, paved_extra_margin_m=1.5)
     if junction_polys:
         for jpoly in junction_polys:
             try:
@@ -462,47 +779,23 @@ def extract_osm_barriers(
                 if not jp.is_valid:
                     jp = jp.buffer(0)
                 if isinstance(jp, Polygon) and not jp.is_empty:
-                    keepout_geoms.append(jp.buffer(0.6))
+                    road_keepout_geoms.append(jp.buffer(0.6))
             except Exception:
                 continue
+    road_keepout_tree = STRtree(road_keepout_geoms) if road_keepout_geoms else None
 
-    has_buildings_ctx = False
-    res_polys: list[Polygon] = []
-    all_bld_polys: list[Polygon] = []
-    if buildings is not None:
-        has_buildings_ctx = True
-        for b in buildings:
-            p = Polygon(b.ring, b.holes)
-            if not p.is_valid:
-                p = p.buffer(0)
-            if not isinstance(p, Polygon) or p.is_empty or p.area <= 0:
-                continue
-            all_bld_polys.append(p)
-            if (
-                b.klass in {"house", "yes"}
-                and not b.part
-                and b.levels <= 3.0
-                and 25.0 <= b.area_m2 <= 420.0
-                and (b.landuse_zone or "").lower() not in _NON_RESIDENTIAL_LANDUSE
-            ):
-                res_polys.append(p)
-    else:
-        has_buildings_ctx, res_polys, all_bld_polys = _collect_building_context_from_osm(
-            osm, projection, clip_bounds
-        )
+    all_bld_polys, ctx_polys, ctx_kinds = _collect_osm_fence_context(
+        osm, projection, clip_bounds, buildings=buildings
+    )
+    bld_tree = STRtree(all_bld_polys) if all_bld_polys else None
+    ctx_tree = STRtree(ctx_polys) if ctx_polys else None
 
-    for bp in all_bld_polys:
-        keepout_geoms.append(bp.buffer(0.25))
-
-    keepout_tree = STRtree(keepout_geoms) if keepout_geoms else None
-    raw_segments: list[FenceSegment] = []
+    segments: list[FenceSegment] = []
+    _supported_barriers = {"fence", "wall", "hedge", "retaining_wall", "gate"}
 
     for way in osm.ways:
         barrier = (way.tags.get("barrier") or "").strip().lower()
-        if barrier not in {"fence", "wall", "hedge", "gate"}:
-            continue
-        # When building context exists, skip barriers explicitly inside non-residential landuse
-        if has_buildings_ctx and not res_polys:
+        if barrier not in _supported_barriers:
             continue
         coords = osm.way_coords(way)
         if len(coords) < 2:
@@ -513,25 +806,86 @@ def extract_osm_barriers(
         pts = np.column_stack((xs, ys))
         if clip_bounds is not None:
             x0, y0, x1, y1 = clip_bounds
-            if float(pts[:, 0].max()) < x0 or float(pts[:, 0].min()) > x1 or float(pts[:, 1].max()) < y0 or float(pts[:, 1].min()) > y1:
+            if (
+                float(pts[:, 0].max()) < x0
+                or float(pts[:, 0].min()) > x1
+                or float(pts[:, 1].max()) < y0
+                or float(pts[:, 1].min()) > y1
+            ):
                 continue
-        style, default_h = _resolve_osm_barrier_style(way.tags, way.id)
+
+        raw_line = LineString(pts)
+        if raw_line.is_empty or raw_line.length < (1.5 if barrier == "gate" else 2.5):
+            continue
+
+        # Fast STRtree context classification within 20 m bbox
+        context_kind: str | None = None
+        if ctx_tree is not None:
+            lminx, lminy, lmaxx, lmaxy = raw_line.bounds
+            search_box = box(lminx - 20.0, lminy - 20.0, lmaxx + 20.0, lmaxy + 20.0)
+            ctx_hits = ctx_tree.query(search_box)
+            if len(ctx_hits) > 0:
+                best_score: tuple[int, float] | None = None
+                for c_idx_raw in ctx_hits:
+                    c_idx = int(c_idx_raw)
+                    c_poly = ctx_polys[c_idx]
+                    d_c = float(c_poly.distance(raw_line))
+                    if d_c > 22.0:
+                        continue
+                    c_kind = ctx_kinds[c_idx]
+                    # Prefer enclosing/direct-contact zones first, then typology priority
+                    in_or_close = 1 if d_c <= 4.0 else 0
+                    score = (in_or_close * 10 + _CONTEXT_PRIORITY.get(c_kind, 0), -d_c)
+                    if best_score is None or score > best_score:
+                        best_score = score
+                        context_kind = c_kind
+
+        near_road = False
+        if context_kind is None and road_keepout_tree is not None:
+            lminx, lminy, lmaxx, lmaxy = raw_line.bounds
+            near_road = len(road_keepout_tree.query(box(lminx - 8.0, lminy - 8.0, lmaxx + 8.0, lmaxy + 8.0))) > 0
+
+        style, default_h = _resolve_osm_barrier_style(
+            way.tags, way.id, context_kind=context_kind, near_road=near_road
+        )
         try:
             h_str = way.tags.get("height")
             height_m = float(h_str.split()[0]) if h_str else default_h
-            height_m = float(np.clip(height_m, 0.8, 3.5))
+            height_m = float(np.clip(height_m, 0.55, 3.5))
         except Exception:
             height_m = default_h
 
-        for clipped in _clip_polyline_outside_keepout(
-            LineString(pts),
-            keepout_tree,
-            keepout_geoms,
-            min_length_m=1.8 if barrier == "gate" else 3.0,
-        ):
-            if barrier != "gate" and _is_zigzag_or_fragment(clipped, min_length_m=3.0):
+        # Clip cleanly against roads/junctions and only intersecting building footprints (O(log N))
+        geom: Any = raw_line
+        clip_blockers: list[Polygon] = []
+        if road_keepout_tree is not None:
+            for r_i in road_keepout_tree.query(raw_line):
+                clip_blockers.append(road_keepout_geoms[int(r_i)])
+        if bld_tree is not None:
+            lminx, lminy, lmaxx, lmaxy = raw_line.bounds
+            for b_i in bld_tree.query(box(lminx - 0.3, lminy - 0.3, lmaxx + 0.3, lmaxy + 0.3)):
+                bp = all_bld_polys[int(b_i)]
+                if bp.distance(raw_line) <= 0.20:
+                    clip_blockers.append(bp.buffer(0.18))
+        if clip_blockers:
+            try:
+                geom = raw_line.difference(unary_union(clip_blockers))
+            except Exception:
                 continue
-            raw_segments.append(
+
+        if geom.is_empty:
+            continue
+        min_seg_len = 1.5 if barrier == "gate" else 2.5
+        for part in getattr(geom, "geoms", [geom]):
+            if part.geom_type != "LineString" or part.length < min_seg_len:
+                continue
+            simplified = part.simplify(0.15, preserve_topology=True)
+            clipped = np.asarray(simplified.coords, dtype=np.float64)
+            if clipped.shape[0] < 2:
+                continue
+            if barrier != "gate" and _is_zigzag_or_fragment(clipped, min_length_m=min_seg_len):
+                continue
+            segments.append(
                 FenceSegment(
                     osm_id=way.id,
                     points=clipped,
@@ -547,17 +901,7 @@ def extract_osm_barriers(
                 )
             )
 
-    if not has_buildings_ctx:
-        return raw_segments
-    if not res_polys:
-        return []
-    return filter_valid_yard_fences(
-        raw_segments,
-        residential_polys=res_polys,
-        roads=None,
-        max_house_dist_m=max_house_dist_m,
-        min_length_m=3.0,
-    )
+    return segments
 
 
 def _oriented_plot_polygon(
@@ -1017,7 +1361,12 @@ def emit_fence_segment_geometry(
     _, tile_w = FENCE_SPECS.get(segment.style, (segment.height_m, 2.5))
     ox, oy = chunk_offset
     h = segment.height_m
-    skirt = 0.28
+    if segment.style in {"fence_yard_railing", "fence_wrought_picket"}:
+        skirt = 0.08
+    elif segment.style == "fence_hedge":
+        skirt = 0.16
+    else:
+        skirt = 0.26
     pts = segment.points
 
     # Subdivide long straight edges (> 16m) so fences hug terrain slopes cleanly
@@ -1098,8 +1447,14 @@ def emit_fence_segment_geometry(
             # bld_atlas_fence is doubleSided=True, so 1 quad (2 tris) renders cleanly from both sides
             builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, uvs=(uv00, uv10, uv11, uv01), material=material_name)
 
-            # Coarse Colmesh-1 wall for non-gate fences >= 2.0m
-            if col_builder is not None and not segment.has_gate and elen >= 2.0:
+            # Coarse Colmesh-1 wall for tall solid/structural fences (skip low 0.75 m lawn rails & soft hedges)
+            if (
+                col_builder is not None
+                and not segment.has_gate
+                and elen >= 2.0
+                and h >= 1.1
+                and segment.style != "fence_hedge"
+            ):
                 col_builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, material="colmesh")
 
     # Add gate posts only (fence texture already draws intermediate posts)

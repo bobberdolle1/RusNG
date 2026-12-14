@@ -92,6 +92,70 @@ _PRIVATE_FENCE_PALETTE: tuple[str, ...] = (
     "fence_profnastil_galv",
 )
 
+_SHOP_SIGN_REGIONS: tuple[str, ...] = (
+    "sign_shop_produkty",
+    "sign_shop_apteka",
+    "sign_shop_avtozapchasti",
+    "sign_shop_pekarnya",
+    "sign_shop_kafe",
+    "sign_shop_khoztovary",
+    "sign_shop_parikmakherskaya",
+    "sign_shop_odezhda",
+)
+
+_KHRUSHCHEVKA_BRICK_STRIPS: tuple[str, ...] = (
+    "strip_khrushchevka_brick",
+    "strip_khrushchevka_silicate",
+    "strip_stalinka_ochre",
+    "strip_plaster_terracotta",
+)
+
+_PANEL_APARTMENT_STRIPS: tuple[str, ...] = (
+    "strip_brezhnevka_panel",
+    "strip_brezhnevka_cream",
+    "strip_plaster_sage",
+)
+
+_COMMERCIAL_UPPER_STRIPS: tuple[str, ...] = (
+    "strip_civic_plaster",
+    "strip_stalinka_ochre",
+    "strip_plaster_sage",
+    "strip_khrushchevka_silicate",
+    "strip_plaster_terracotta",
+)
+
+_CIVIC_STRIPS: tuple[str, ...] = (
+    "strip_civic_plaster",
+    "strip_stalinka_ochre",
+    "strip_plaster_sage",
+    "strip_khrushchevka_silicate",
+)
+
+
+def _resolve_shop_sign_region(fp: BuildingFootprint, oid: int) -> str:
+    """Select an authentic non-trademarked Cyrillic fascia signboard region from OSM tags."""
+    shop = (fp.shop or "").strip().lower()
+    amenity = (fp.amenity or "").strip().lower()
+    name_l = (fp.name or "").strip().lower()
+
+    if amenity == "pharmacy" or shop in {"chemist", "pharmacy", "medical_supply"} or "аптек" in name_l:
+        return "sign_shop_apteka"
+    if shop in {"bakery", "pastry", "confectionery"} or "пекарн" in name_l or "хлеб" in name_l:
+        return "sign_shop_pekarnya"
+    if amenity in {"cafe", "restaurant", "fast_food", "bar", "pub"} or "кафе" in name_l or "столов" in name_l:
+        return "sign_shop_kafe"
+    if shop in {"car_parts", "tyres", "car_repair", "car", "motorcycle"} or "авто" in name_l:
+        return "sign_shop_avtozapchasti"
+    if shop in {"hardware", "doityourself", "houseware", "paint", "trade"} or "хоз" in name_l:
+        return "sign_shop_khoztovary"
+    if shop in {"hairdresser", "beauty", "cosmetics"} or "парикмах" in name_l or "салон" in name_l:
+        return "sign_shop_parikmakherskaya"
+    if shop in {"clothes", "shoes", "fabric", "tailor", "textiles", "boutique"} or "одежд" in name_l or "ткани" in name_l:
+        return "sign_shop_odezhda"
+    if shop in {"supermarket", "convenience", "grocery", "greengrocer", "butcher", "dairy", "beverages"} or "продукт" in name_l:
+        return "sign_shop_produkty"
+    return deterministic_choice(oid, _SHOP_SIGN_REGIONS, 167)
+
 
 def _splitmix64(value: int) -> int:
     """Deterministic 64-bit mixer independent of Python hash randomization."""
@@ -209,6 +273,8 @@ class BuildingGrammar:
     eaves_overhang_m: float
     fence_style: str | None
     has_private_yard: bool
+    ground_strip_region: str | None = None
+    shop_sign_region: str | None = None
     sources: dict[str, str] = field(default_factory=dict)
 
 
@@ -349,7 +415,7 @@ def classify_building_grammar(
     wall_rgb = parse_osm_colour(footprint.building_colour)
     roof_rgb = parse_osm_colour(footprint.roof_colour)
 
-    # 1. Wall material & LOD1 strip selection
+    # 1. Wall material & LOD1/LOD0 strip selection (rich Central Russian architectural variety)
     if typology == "izba_wood":
         if wall_rgb is not None:
             wall_mat = _wood_material_from_colour(wall_rgb)
@@ -357,7 +423,11 @@ def classify_building_grammar(
         else:
             wall_mat = deterministic_choice(oid, ("bld_wood_wall", "bld_wood_sage", "bld_wood_ochre", "bld_wood_blue"), 41)
             sources["wall_material"] = "heuristic:izba_palette"
-        strip_region = "strip_izba_painted_sage" if wall_mat in {"bld_wood_sage", "bld_wood_blue"} else "strip_izba_wood_white"
+        strip_region = {
+            "bld_wood_sage": "strip_izba_painted_sage",
+            "bld_wood_blue": "strip_izba_painted_blue",
+            "bld_wood_ochre": "strip_izba_painted_ochre",
+        }.get(wall_mat, "strip_izba_wood_white")
     elif typology == "house_brick":
         if mat_hint in {"plaster", "stucco"} or (wall_rgb is not None and min(wall_rgb) > 0.65):
             wall_mat = "bld_plaster_civic"
@@ -372,16 +442,28 @@ def classify_building_grammar(
         strip_region = "strip_izba_brick_cottage"
     elif typology == "khrushchevka_brick":
         wall_mat = "bld_brick_khrushchevka"
-        strip_region = "strip_khrushchevka_brick"
-        sources["wall_material"] = "heuristic:khrushchevka_brick"
+        if mat_hint in {"plaster", "stucco"}:
+            strip_region = deterministic_choice(oid, ("strip_stalinka_ochre", "strip_plaster_terracotta", "strip_plaster_sage"), 44)
+            sources["wall_material"] = "osm:material"
+        elif wall_rgb is not None and wall_rgb[0] > 0.72 and wall_rgb[1] > 0.68 and wall_rgb[2] > 0.60:
+            strip_region = "strip_khrushchevka_silicate"
+            sources["wall_material"] = "osm:building:colour"
+        else:
+            strip_region = deterministic_choice(oid, _KHRUSHCHEVKA_BRICK_STRIPS, 45)
+            sources["wall_material"] = "heuristic:khrushchevka_brick"
     elif typology == "khrushchevka_panel":
         wall_mat = "bld_concrete_panel"
-        strip_region = "strip_brezhnevka_panel"
+        strip_region = deterministic_choice(oid, _PANEL_APARTMENT_STRIPS, 46)
         sources["wall_material"] = "heuristic:khrushchevka_panel"
     elif typology == "brezhnevka_panel":
-        wall_mat = "bld_brick_khrushchevka" if mat_hint in {"brick", "red_brick"} else "bld_concrete_panel"
-        strip_region = "strip_brezhnevka_panel"
-        sources["wall_material"] = "osm:material" if mat_hint else "heuristic:brezhnevka_panel"
+        if mat_hint in {"brick", "red_brick"}:
+            wall_mat = "bld_brick_khrushchevka"
+            strip_region = deterministic_choice(oid, ("strip_khrushchevka_brick", "strip_khrushchevka_silicate"), 48)
+            sources["wall_material"] = "osm:material"
+        else:
+            wall_mat = "bld_concrete_panel"
+            strip_region = deterministic_choice(oid, _PANEL_APARTMENT_STRIPS, 49)
+            sources["wall_material"] = "heuristic:brezhnevka_panel"
     elif typology == "industrial_mill":
         wall_mat = "bld_brick_industrial"
         strip_region = "strip_industrial_brick"
@@ -392,18 +474,23 @@ def classify_building_grammar(
             ("bld_concrete_panel", "bld_brick_industrial", "bld_brick_khrushchevka"),
             47,
         )
-        strip_region = "strip_industrial_brick"
+        strip_region = deterministic_choice(
+            oid,
+            ("strip_industrial_brick", "strip_khrushchevka_silicate", "strip_brezhnevka_panel"),
+            50,
+        )
         sources["wall_material"] = "heuristic:warehouse"
     elif typology == "commercial_retail":
         if mat_hint in {"brick", "red_brick"}:
             wall_mat = "bld_brick_khrushchevka"
+            strip_region = deterministic_choice(oid, ("strip_khrushchevka_brick", "strip_khrushchevka_silicate"), 51)
         else:
             wall_mat = "bld_plaster_civic"
-        strip_region = "strip_commercial_shop"
+            strip_region = deterministic_choice(oid, _COMMERCIAL_UPPER_STRIPS, 52)
         sources["wall_material"] = "osm:material" if mat_hint else "heuristic:commercial_plaster"
     elif typology == "civic_soviet":
         wall_mat = "bld_brick_khrushchevka" if mat_hint in {"brick", "red_brick"} else "bld_plaster_civic"
-        strip_region = "strip_civic_plaster"
+        strip_region = deterministic_choice(oid, _CIVIC_STRIPS, 54)
         sources["wall_material"] = "osm:material" if mat_hint else "heuristic:civic_plaster"
     elif typology == "church":
         wall_mat = "bld_brick_industrial" if mat_hint in {"brick", "red_brick"} else "bld_plaster_civic"
@@ -411,7 +498,7 @@ def classify_building_grammar(
         sources["wall_material"] = "osm:material" if mat_hint else "heuristic:church_whitewash"
     elif typology == "garage":
         wall_mat = "bld_concrete_panel" if oid % 2 == 0 else "bld_brick_khrushchevka"
-        strip_region = "strip_industrial_brick"
+        strip_region = "strip_khrushchevka_silicate" if oid % 2 == 0 else "strip_industrial_brick"
         sources["wall_material"] = "heuristic:garage"
     else:  # shed
         wall_mat = "bld_wood_shed"
@@ -460,6 +547,9 @@ def classify_building_grammar(
     elif typology in {"izba_wood", "house_brick"}:
         roof_mat = deterministic_choice(oid, _HOUSE_ROOF_PALETTE, 73)
         sources["roof_material"] = "heuristic:house_roof_palette"
+    elif typology in {"khrushchevka_brick", "civic_soviet"} and roof_shape != "flat":
+        roof_mat = deterministic_choice(oid, ("bld_roof_metal", "bld_roof_slate", "bld_roof_metal_red", "bld_roof_metal_green"), 75)
+        sources["roof_material"] = "heuristic:pitched_urban_roof"
     elif typology in {"industrial_mill", "industrial_warehouse", "garage"}:
         roof_mat = "bld_roof_metal" if oid % 2 == 0 else "bld_roof_slate"
         sources["roof_material"] = "heuristic:industrial_metal"
@@ -490,22 +580,27 @@ def classify_building_grammar(
             roof_height_m = max(1.6, min(4.0, roof_height_m))
         sources["roof_height"] = "heuristic:footprint_pitch"
 
-    # 3. Storeys & facade rhythm
+    # 3. Storeys & facade rhythm (realistic Russian 0.35-0.65 m tsokol plinth heights)
     levels_int = max(1, int(round(footprint.levels)))
     if footprint.part and footprint.min_height_m > 0.0:
         plinth_height_m = 0.0
     elif typology in {"garage", "shed"}:
-        plinth_height_m = 0.25
+        plinth_height_m = 0.20
     elif typology in {"izba_wood", "house_brick"}:
-        plinth_height_m = 0.55
+        plinth_height_m = 0.40
+    elif typology in {"commercial_retail", "civic_soviet", "church"}:
+        plinth_height_m = 0.42
     elif typology == "brezhnevka_panel":
-        plinth_height_m = 1.15
+        plinth_height_m = 0.60
     else:
-        plinth_height_m = 0.75
+        plinth_height_m = 0.48
 
     storey_height_m = max(2.4, float(footprint.height_m) / float(levels_int))
 
-    is_ground_commercial = bool(footprint.shop or footprint.amenity in {"cafe", "restaurant", "bank", "pharmacy", "post_office"})
+    is_ground_commercial = bool(
+        footprint.shop
+        or footprint.amenity in {"cafe", "restaurant", "bank", "pharmacy", "post_office", "fast_food", "bar", "bakery", "clinic", "dentist"}
+    )
     if typology == "izba_wood":
         window_region = deterministic_choice(oid, _NALICHNIK_REGIONS, 79)
         trim_region = "trim_nalichnik_eaves"
@@ -607,14 +702,25 @@ def classify_building_grammar(
         has_nalichniki = False
         nalichnik_depth_m = 0.02
 
-    ground_window_region = (
-        "win_shop_storefront"
-        if (is_ground_commercial or typology == "commercial_retail")
+    # 4. Appendages (balconies, porches, canopies, parapets, chimneys, storefronts, fences)
+    is_apartment = typology in {"khrushchevka_brick", "khrushchevka_panel", "brezhnevka_panel"}
+    # Authentic Russian urban streetscape: ~45% of multi-storey apartment blocks host built-in ground-floor shops
+    has_builtin_urban_shop = (
+        is_apartment
+        and levels_int >= 3
+        and not footprint.part
+        and footprint.area_m2 >= 240.0
+        and deterministic_unit(oid, 163) < 0.45
+    )
+    has_ground_storefront = is_ground_commercial or typology == "commercial_retail" or has_builtin_urban_shop
+    ground_window_region = "win_shop_storefront" if has_ground_storefront else None
+    ground_strip_region = (
+        ("strip_commercial_shop_brick" if "brick" in strip_region else "strip_commercial_shop")
+        if has_ground_storefront
         else None
     )
+    shop_sign_region = _resolve_shop_sign_region(footprint, oid) if has_ground_storefront else None
 
-    # 4. Appendages (balconies, porches, canopies, parapets, chimneys, fences)
-    is_apartment = typology in {"khrushchevka_brick", "khrushchevka_panel", "brezhnevka_panel"}
     has_balconies = is_apartment and levels_int >= 3 and not footprint.part
     balcony_pattern = (
         ("loggia" if typology == "brezhnevka_panel" and oid % 2 == 0 else "alternating")
@@ -633,13 +739,16 @@ def classify_building_grammar(
         "industrial_warehouse",
     }
     parapet_height_m = 0.55 if is_apartment else (0.40 if has_parapet else 0.0)
-    has_rooftop_penthouse = typology == "brezhnevka_panel" and levels_int >= 6 and footprint.area_m2 >= 220.0
+    has_rooftop_penthouse = (
+        (typology == "brezhnevka_panel" and levels_int >= 6 and footprint.area_m2 >= 220.0)
+        or (is_apartment and levels_int >= 5 and footprint.area_m2 >= 300.0)
+    )
     has_chimney = (
         (typology in {"izba_wood", "house_brick"} and deterministic_unit(oid, 89) < 0.75)
         or (typology == "industrial_mill" and footprint.area_m2 >= 300.0)
     )
     has_pilasters = typology == "industrial_mill"
-    has_fascia = typology == "commercial_retail" or is_ground_commercial
+    has_fascia = has_ground_storefront
     eaves_overhang_m = (
         0.0
         if roof_shape == "flat"
@@ -707,6 +816,8 @@ def classify_building_grammar(
         eaves_overhang_m=eaves_overhang_m,
         fence_style=fence_style,
         has_private_yard=has_private_yard,
+        ground_strip_region=ground_strip_region,
+        shop_sign_region=shop_sign_region,
         sources=sources,
     )
     if overrides:

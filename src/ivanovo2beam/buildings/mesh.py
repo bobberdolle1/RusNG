@@ -50,7 +50,7 @@ _FALLBACK_TILE_SIZES: dict[str, tuple[float, float]] = {
     "bld_wood_ochre": (3.2, 2.4),
     "bld_wood_blue": (3.2, 2.4),
     "bld_wood_shed": (3.2, 2.4),
-    "bld_plinth_stone": (3.0, 1.2),
+    "bld_plinth_stone": (3.2, 2.0),
     "bld_courtyard_pad": (4.0, 4.0),
     "bld_roof_tar": (4.0, 4.0),
     "bld_roof_slate": (2.2, 2.2),
@@ -79,30 +79,53 @@ def _build_fallback_atlas() -> dict[str, tuple[float, float, float, float, bool]
             u1 = (c_idx + 1) * 0.25 - pad
             out[key] = (u0, v0, u1, v1, False)
 
-    # Row 3: 4 seamless-U horizontal trim strips inside bottom 0.0..0.25
+    # Row 3 top half: 4 seamless-U horizontal trim strips inside v 0.125..0.25 (64 px each)
+    pad_trim = 2.0 / 2048.0
     trims = ("trim_nalichnik_eaves", "trim_concrete_cornice", "trim_metal_canopy", "trim_porch_steps")
     for s_idx, key in enumerate(trims):
-        v1 = 0.25 - s_idx * 0.0625 - pad
-        v0 = 0.25 - (s_idx + 1) * 0.0625 + pad
+        v1 = 0.25 - s_idx * 0.03125 - pad_trim
+        v0 = 0.25 - (s_idx + 1) * 0.03125 + pad_trim
         out[key] = (0.0, v0, 1.0, v1, True)
 
-    # bld_atlas_strips: 8 seamless-U 1-storey bands top-to-bottom
+    # Row 3 bottom half: 8 Cyrillic shop fascia signboards (4 cols x 2 rows inside v 0.0..0.125)
+    shop_signs = (
+        ("sign_shop_produkty", "sign_shop_apteka", "sign_shop_avtozapchasti", "sign_shop_pekarnya"),
+        ("sign_shop_kafe", "sign_shop_khoztovary", "sign_shop_parikmakherskaya", "sign_shop_odezhda"),
+    )
+    for sr_idx, row_keys in enumerate(shop_signs):
+        v1 = 0.125 - sr_idx * 0.0625 - pad
+        v0 = 0.125 - (sr_idx + 1) * 0.0625 + pad
+        for c_idx, key in enumerate(row_keys):
+            u0 = c_idx * 0.25 + pad
+            u1 = (c_idx + 1) * 0.25 - pad
+            out[key] = (u0, v0, u1, v1, False)
+
+    # bld_atlas_strips: 16 seamless-U 1-storey bands top-to-bottom
     strips = (
         "strip_khrushchevka_brick",
+        "strip_khrushchevka_silicate",
+        "strip_stalinka_ochre",
         "strip_brezhnevka_panel",
+        "strip_brezhnevka_cream",
+        "strip_plaster_sage",
+        "strip_plaster_terracotta",
         "strip_industrial_brick",
         "strip_civic_plaster",
         "strip_commercial_shop",
+        "strip_commercial_shop_brick",
         "strip_izba_wood_white",
         "strip_izba_painted_sage",
+        "strip_izba_painted_blue",
+        "strip_izba_painted_ochre",
         "strip_izba_brick_cottage",
     )
+    n_strips = len(strips)
     for idx, key in enumerate(strips):
-        v1 = 1.0 - idx * 0.125 - pad
-        v0 = 1.0 - (idx + 1) * 0.125 + pad
+        v1 = 1.0 - idx / n_strips - pad_trim
+        v0 = 1.0 - (idx + 1) / n_strips + pad_trim
         out[key] = (0.0, v0, 1.0, v1, True)
 
-    # bld_atlas_fence: 8 seamless-U fence/gate bands top-to-bottom
+    # bld_atlas_fence: 11 seamless-U Russian fence/gate bands top-to-bottom
     fences = (
         "fence_wood_picket",
         "fence_wood_picket_painted",
@@ -112,10 +135,15 @@ def _build_fallback_atlas() -> dict[str, tuple[float, float, float, float, bool]
         "fence_profnastil_galv",
         "fence_concrete_po2",
         "fence_gate_wood_metal",
+        "fence_wrought_picket",
+        "fence_yard_railing",
+        "fence_hedge",
     )
+    n_fences = len(fences)
+    pad_fence = 3.0 / 2048.0
     for idx, key in enumerate(fences):
-        v1 = 1.0 - idx * 0.125 - pad
-        v0 = 1.0 - (idx + 1) * 0.125 + pad
+        v1 = 1.0 - idx / n_fences - pad_fence
+        v0 = 1.0 - (idx + 1) / n_fences + pad_fence
         out[key] = (0.0, v0, 1.0, v1, True)
 
     return out
@@ -1094,6 +1122,18 @@ def _emit_nalichnik_frame(
     )
 
 
+_SHOP_SIGN_CYCLE: tuple[str, ...] = (
+    "sign_shop_produkty",
+    "sign_shop_apteka",
+    "sign_shop_avtozapchasti",
+    "sign_shop_pekarnya",
+    "sign_shop_kafe",
+    "sign_shop_khoztovary",
+    "sign_shop_parikmakherskaya",
+    "sign_shop_odezhda",
+)
+
+
 def _emit_porch_kryltso(
     builder: MeshBuilder,
     origin: tuple[float, float],
@@ -1105,21 +1145,29 @@ def _emit_porch_kryltso(
     z_floor: float,
     z_door_top: float,
     wall_material: str,
+    z_ground_base: float | None = None,
 ) -> None:
-    """Emit a Russian covered porch (``крыльцо``) with steps, posts, and pitched canopy."""
+    """Emit a ground-anchored Russian covered porch (``крыльцо``) with steps, posts, and canopy."""
     ps0 = os0 - 0.35
     ps1 = os1 + 0.35
     depth = 1.15
-    step_z = max(z_floor - 0.35, z_floor * 0.5)
-    # Landing + step
+    z_base = min(z_floor - 0.55, z_ground_base) if z_ground_base is not None else (z_floor - 0.55)
+    step1_z = z_floor - 0.18
+    step2_z = z_floor - 0.36
+    # Solid grounded landing + two terraced descending steps extending to z_base (never floating!)
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=ps0, s1=ps1, d0=0.0, d1=depth, z0=z_floor - 0.55, z1=z_floor + 0.04,
+        s0=ps0, s1=ps1, d0=0.0, d1=depth, z0=z_base, z1=z_floor + 0.04,
+        material="bld_plinth_stone", tile_w=2.0, tile_h=1.8,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0 + 0.12, s1=ps1 - 0.12, d0=depth, d1=depth + 0.36, z0=z_base, z1=step1_z,
         material="bld_atlas_facade", atlas_region="trim_porch_steps", tile_w=2.0,
     )
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=ps0 + 0.15, s1=ps1 - 0.15, d0=depth, d1=depth + 0.42, z0=z_floor - 0.55, z1=step_z,
+        s0=ps0 + 0.22, s1=ps1 - 0.22, d0=depth + 0.36, d1=depth + 0.70, z0=z_base, z1=step2_z,
         material="bld_atlas_facade", atlas_region="trim_porch_steps", tile_w=2.0,
     )
     # Front support posts
@@ -1152,27 +1200,35 @@ def _emit_canopy_kozyrek(
     os1: float,
     z_floor: float,
     z_door_top: float,
+    z_ground_base: float | None = None,
 ) -> None:
-    """Emit a Soviet/modern entrance canopy (``козырёк``), side piers, and concrete step."""
+    """Emit a ground-anchored Soviet/modern entrance canopy (``козырёк``), cheek walls, and concrete stoop."""
     ps0 = os0 - 0.40
     ps1 = os1 + 0.40
-    # Concrete threshold step
+    z_base = min(z_floor - 0.50, z_ground_base) if z_ground_base is not None else (z_floor - 0.50)
+    # Solid grounded concrete threshold stoop extending down to z_base (zero mid-air gap on slopes!)
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=ps0, s1=ps1, d0=0.0, d1=0.95, z0=z_floor - 0.50, z1=z_floor + 0.03,
+        s0=ps0, s1=ps1, d0=0.0, d1=0.95, z0=z_base, z1=z_floor + 0.03,
+        material="bld_plinth_stone", tile_w=2.0, tile_h=1.8,
+    )
+    # Lower front entry step descending cleanly toward ground
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=ps0 + 0.12, s1=ps1 - 0.12, d0=0.95, d1=1.32, z0=z_base, z1=z_floor - 0.16,
         material="bld_atlas_facade", atlas_region="trim_porch_steps", tile_w=2.0,
     )
     # Compact side cheek walls / piers grounding the canopy
     cz = z_door_top + 0.12
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=ps0, s1=ps0 + 0.08, d0=0.0, d1=0.88, z0=z_floor + 0.03, z1=cz,
-        material="bld_plinth_stone", tile_w=1.5, tile_h=1.2,
+        s0=ps0, s1=ps0 + 0.09, d0=0.0, d1=0.88, z0=z_floor + 0.03, z1=cz,
+        material="bld_plinth_stone", tile_w=1.8, tile_h=1.8,
     )
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=ps1 - 0.08, s1=ps1, d0=0.0, d1=0.88, z0=z_floor + 0.03, z1=cz,
-        material="bld_plinth_stone", tile_w=1.5, tile_h=1.2,
+        s0=ps1 - 0.09, s1=ps1, d0=0.0, d1=0.88, z0=z_floor + 0.03, z1=cz,
+        material="bld_plinth_stone", tile_w=1.8, tile_h=1.8,
     )
     # Projecting metal/concrete canopy slab
     _emit_oriented_prism(
@@ -1180,6 +1236,116 @@ def _emit_canopy_kozyrek(
         s0=ps0 - 0.05, s1=ps1 + 0.05, d0=0.0, d1=1.08, z0=cz, z1=cz + 0.15,
         material="bld_atlas_facade", atlas_region="trim_metal_canopy", tile_w=2.0,
     )
+
+
+#: Semantic alias matching external callers expecting ``_emit_canopy_entrance``.
+_emit_canopy_entrance = _emit_canopy_kozyrek
+
+
+def _emit_shop_fascia_and_awning(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    edge_len: float,
+    z_ground: float,
+    z_top: float,
+    primary_sign_region: str,
+) -> None:
+    """Emit crisp Cyrillic shop fascia signboard(s) + subtle projecting awning over ground-floor storefronts."""
+    if edge_len < 4.0 or (z_top - z_ground) < 2.2:
+        return
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def pt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
+    # Position fascia cleanly at the top of the ground storey (just under the 2nd-floor slab)
+    sign_h = min(0.74, max(0.50, (z_top - z_ground) * 0.24))
+    z_sign_top = z_top - 0.05
+    z_sign_bot = z_sign_top - sign_h
+    if z_sign_bot < z_ground + 1.85:
+        z_sign_bot = z_ground + 1.85
+        z_sign_top = min(z_top, z_sign_bot + 0.55)
+    if z_sign_top <= z_sign_bot + 0.30:
+        return
+
+    # Subtle continuous upper storefront cornice trim across the frontage
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=0.25, s1=edge_len - 0.25, d0=0.0, d1=0.07, z0=z_sign_top - 0.06, z1=z_sign_top + 0.04,
+        material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
+    )
+
+    # Emit 1 signboard on compact fronts, or 2 varied Russian shop signs on long street facades (>= 18 m)
+    if edge_len >= 18.0:
+        try:
+            p_idx = _SHOP_SIGN_CYCLE.index(primary_sign_region)
+        except ValueError:
+            p_idx = 0
+        second_sign = _SHOP_SIGN_CYCLE[(p_idx + 3) % len(_SHOP_SIGN_CYCLE)]
+        sign_w = min(4.2, max(2.6, edge_len * 0.20))
+        slots = [
+            (edge_len * 0.28 - 0.5 * sign_w, edge_len * 0.28 + 0.5 * sign_w, primary_sign_region),
+            (edge_len * 0.72 - 0.5 * sign_w, edge_len * 0.72 + 0.5 * sign_w, second_sign),
+        ]
+    else:
+        sign_w = min(3.8, max(2.2, edge_len * 0.48))
+        slots = [(0.5 * (edge_len - sign_w), 0.5 * (edge_len + sign_w), primary_sign_region)]
+
+    for s0_raw, s1_raw, reg_key in slots:
+        s0 = max(0.35, s0_raw)
+        s1 = min(edge_len - 0.35, s1_raw)
+        if s1 - s0 < 1.8:
+            continue
+        # Signboard backing box (sits +0.12 m proud of wall)
+        d_sign = 0.12
+        uv_front = (
+            map_atlas_uv_safe(reg_key, 0.0, 0.0),
+            map_atlas_uv_safe(reg_key, 1.0, 0.0),
+            map_atlas_uv_safe(reg_key, 1.0, 1.0),
+            map_atlas_uv_safe(reg_key, 0.0, 1.0),
+        )
+        uv_trim = (
+            map_atlas_uv_safe("trim_metal_canopy", 0.0, 0.0),
+            map_atlas_uv_safe("trim_metal_canopy", 1.0, 0.0),
+            map_atlas_uv_safe("trim_metal_canopy", 1.0, 1.0),
+            map_atlas_uv_safe("trim_metal_canopy", 0.0, 1.0),
+        )
+        # Front Cyrillic signboard face
+        builder.add_quad(
+            pt(s0, d_sign, z_sign_bot),
+            pt(s1, d_sign, z_sign_bot),
+            pt(s1, d_sign, z_sign_top),
+            pt(s0, d_sign, z_sign_top),
+            uvs=uv_front,
+            material="bld_atlas_facade",
+        )
+        # Compact side/top/bottom casing of signboard box
+        builder.add_quad(pt(s1, d_sign, z_sign_bot), pt(s1, 0.0, z_sign_bot), pt(s1, 0.0, z_sign_top), pt(s1, d_sign, z_sign_top), uvs=uv_trim, material="bld_atlas_facade")
+        builder.add_quad(pt(s0, 0.0, z_sign_bot), pt(s0, d_sign, z_sign_bot), pt(s0, d_sign, z_sign_top), pt(s0, 0.0, z_sign_top), uvs=uv_trim, material="bld_atlas_facade")
+        builder.add_quad(pt(s0, 0.0, z_sign_top), pt(s1, 0.0, z_sign_top), pt(s1, d_sign, z_sign_top), pt(s0, d_sign, z_sign_top), uvs=uv_trim, material="bld_atlas_facade")
+
+        # Subtle sloped projecting shop awning directly below the signboard
+        aw_d = 0.58
+        aw_z_wall = z_sign_bot - 0.02
+        aw_z_lip = aw_z_wall - 0.18
+        aw_s0 = max(0.25, s0 - 0.25)
+        aw_s1 = min(edge_len - 0.25, s1 + 0.25)
+        span_aw = max(0.5, (aw_s1 - aw_s0) / 2.0)
+        uv_aw = (
+            map_atlas_uv_safe("trim_metal_canopy", 0.0, 0.0),
+            map_atlas_uv_safe("trim_metal_canopy", span_aw, 0.0),
+            map_atlas_uv_safe("trim_metal_canopy", span_aw, 1.0),
+            map_atlas_uv_safe("trim_metal_canopy", 0.0, 1.0),
+        )
+        # Sloped upper awning deck + front valance lip + underside
+        builder.add_quad(pt(aw_s0, aw_d, aw_z_lip), pt(aw_s1, aw_d, aw_z_lip), pt(aw_s1, 0.0, aw_z_wall), pt(aw_s0, 0.0, aw_z_wall), uvs=uv_aw, material="bld_atlas_facade")
+        builder.add_quad(pt(aw_s0, 0.0, aw_z_wall - 0.05), pt(aw_s1, 0.0, aw_z_wall - 0.05), pt(aw_s1, aw_d, aw_z_lip - 0.06), pt(aw_s0, aw_d, aw_z_lip - 0.06), uvs=uv_aw, material="bld_atlas_facade")
+        builder.add_quad(pt(aw_s0, aw_d, aw_z_lip - 0.08), pt(aw_s1, aw_d, aw_z_lip - 0.08), pt(aw_s1, aw_d, aw_z_lip), pt(aw_s0, aw_d, aw_z_lip), uvs=uv_aw, material="bld_atlas_facade")
 
 
 def _emit_balcony(
@@ -1329,6 +1495,7 @@ def build_procedural_building_mesh(
     lod: int = 0,
     blocked_edges: set[int] | None = None,
     entrance_points_local: Sequence[tuple[float, float, str]] = (),
+    ground_z_fn: Callable[[float, float], float] | None = None,
 ) -> Mesh:
     """Build an expressive procedural Russian building mesh for ``lod`` in ``{0, 1, 2}``.
 
@@ -1399,6 +1566,16 @@ def build_procedural_building_mesh(
             candidates.sort()
             entrance_edges.add(candidates[0][2])
 
+    back = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
+
+    aligned_ground_z: Callable[[float, float], float] | None = None
+    if ground_z_fn is not None:
+        def _sample_aligned(ax: float, ay: float) -> float:
+            wx, wy = back @ np.array([ax, ay], dtype=np.float64)
+            return float(ground_z_fn(float(wx) + centre_x, float(wy) + centre_y))
+
+        aligned_ground_z = _sample_aligned
+
     builder = MeshBuilder()
     _build_procedural_body(
         builder,
@@ -1411,10 +1588,10 @@ def build_procedural_building_mesh(
         lod=lod,
         blocked_edges=blocked,
         entrance_edges=entrance_edges,
+        ground_z_fn=aligned_ground_z,
     )
     mesh = builder.build()
 
-    back = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
     rotated_positions = []
     for x, y, z in mesh.positions:
         wx, wy = back @ np.array([x, y], dtype=np.float64)
@@ -1444,6 +1621,7 @@ def _build_procedural_body(
     lod: int,
     blocked_edges: set[int],
     entrance_edges: set[int],
+    ground_z_fn: Callable[[float, float], float] | None = None,
 ) -> None:
     """Build LOD0/LOD1/LOD2 Russian architectural geometry in the ridge-aligned frame."""
     # Collapse material diversity on LOD1 and LOD2 so chunks stay <= 20 draw batches
@@ -1534,17 +1712,19 @@ def _build_procedural_body(
             nx, ny = ty, -tx
             origin = (x0, y0)
             edge_blocked = i in blocked_edges
-            is_ent_edge = i in entrance_edges
+            is_ground_volume = min_height_m <= 0.5
+            is_ent_edge = is_ground_volume and (i in entrance_edges)
 
             # Emit continuous base wall quad(s) first (zero wall-splitting bloat!)
             if use_strip_walls and elen >= 2.2 and upper_h >= 1.9:
                 u0 = s_edge_accum / 12.0
                 u1 = (s_edge_accum + elen) / 12.0
+                gf_strip = getattr(grammar, "ground_strip_region", None) or "strip_commercial_shop"
                 for s_idx in range(levels_0):
                     zb = z_plinth + s_idx * sh_0
                     zt = z_plinth + (s_idx + 1) * sh_0
                     s_reg = (
-                        "strip_commercial_shop"
+                        gf_strip
                         if (s_idx == 0 and (grammar.ground_window_region or grammar.typology == "commercial_retail"))
                         else grammar.strip_region
                     )
@@ -1593,24 +1773,42 @@ def _build_procedural_body(
                     bs1 = (b_idx + 1) * bw
                     if s_idx == 0 and b_idx in ent_bays:
                         dw = min(2.6 if grammar.typology == "garage" else (1.30 if is_apt else 1.05), bw - 0.30)
-                        dh = min(2.25, (zt - zb) - 0.22)
+                        dh = min(2.25, (zt - zb) - 0.18)
+                        # Sample local ground Z at the entrance edge midpoint so porches/canopies NEVER float!
+                        s_mid = 0.5 * (bs0 + bs1)
+                        ent_x = x0 + tx * s_mid
+                        ent_y = y0 + ty * s_mid
+                        if ground_z_fn is not None and min_height_m <= 0.1:
+                            sampled_gz = float(ground_z_fn(ent_x, ent_y))
+                            clamped_gz = max(z_skirt + 0.30, min(min_height_m + 0.45, sampled_gz))
+                            step_rise = 0.28 if grammar.has_porch else 0.12
+                            door_floor_z = min(zb + 0.08, clamped_gz + step_rise)
+                            porch_ground_base = min(clamped_gz - 0.75, z_skirt)
+                        else:
+                            # Anchor threshold near footprint ground level and ground step pedestal all the way to z_skirt
+                            step_rise = min(plinth_h, 0.32 if grammar.has_porch else 0.18)
+                            door_floor_z = min_height_m + step_rise
+                            porch_ground_base = z_skirt
+                        door_top_lim = max(door_floor_z + dh + 0.16, zt)
                         os0, os1, oz0, oz1 = _emit_proud_window_box(
                             builder, origin, (tx, ty), (nx, ny),
-                            s0=bs0, s1=bs1, z0=zb - 0.05, z1=zt,
-                            open_w=dw, open_h=dh, sill_offset_z=0.05,
+                            s0=bs0, s1=bs1, z0=door_floor_z - 0.04, z1=door_top_lim,
+                            open_w=dw, open_h=dh, sill_offset_z=0.04,
                             opening_region=grammar.door_region, has_nalichniki=False,
                         )
                         if not edge_blocked and os1 > os0:
                             if grammar.has_porch:
                                 _emit_porch_kryltso(
                                     builder, origin, (tx, ty), (nx, ny),
-                                    os0=os0, os1=os1, z_floor=oz0, z_door_top=oz1,
+                                    os0=os0, os1=os1, z_floor=door_floor_z, z_door_top=oz1,
                                     wall_material=wall_mat,
+                                    z_ground_base=porch_ground_base,
                                 )
                             elif grammar.has_canopy:
                                 _emit_canopy_kozyrek(
                                     builder, origin, (tx, ty), (nx, ny),
-                                    os0=os0, os1=os1, z_floor=oz0, z_door_top=oz1,
+                                    os0=os0, os1=os1, z_floor=door_floor_z, z_door_top=oz1,
+                                    z_ground_base=porch_ground_base,
                                 )
                     elif s_idx >= 1 and b_idx in ent_bays and is_apt and not edge_blocked:
                         _emit_proud_window_box(
@@ -1620,12 +1818,17 @@ def _build_procedural_body(
                             sill_offset_z=0.30, opening_region=grammar.stairwell_region, has_nalichniki=False,
                         )
                     elif not use_strip_walls and bw >= grammar.window_width_m + 0.30 and (zt - zb) >= grammar.window_height_m + 0.30:
+                        win_reg = (
+                            grammar.ground_window_region
+                            if (s_idx == 0 and grammar.ground_window_region)
+                            else grammar.window_region
+                        )
                         _emit_proud_window_box(
                             builder, origin, (tx, ty), (nx, ny),
                             s0=bs0, s1=bs1, z0=zb, z1=zt,
                             open_w=grammar.window_width_m, open_h=grammar.window_height_m,
-                            sill_offset_z=grammar.window_sill_m,
-                            opening_region=grammar.window_region,
+                            sill_offset_z=(0.45 if (s_idx == 0 and grammar.ground_window_region) else grammar.window_sill_m),
+                            opening_region=win_reg,
                             has_nalichniki=(grammar.has_nalichniki and not edge_blocked),
                             trim_region=grammar.trim_region,
                         )
@@ -1650,14 +1853,33 @@ def _build_procedural_body(
                         s0=ps - 0.16, s1=ps + 0.16, d0=0.0, d1=0.12, z0=z_plinth, z1=z_eave,
                         material=wall_mat, tile_w=tile_w, tile_h=tile_h,
                     )
-            # Ground-floor commercial fascia signboard / storefront contrast cornice
-            if (grammar.has_fascia or (grammar.ground_window_region and levels_0 >= 2)) and not edge_blocked and elen >= 4.0:
+            # Ground-floor commercial storefronts: colorful Cyrillic fascia signboard(s) + projecting awning
+            if is_ground_volume and (grammar.has_fascia or (grammar.ground_window_region and levels_0 >= 2)) and not edge_blocked and elen >= 4.0:
                 fz1 = min(z_eave, z_plinth + sh_0)
-                _emit_oriented_prism(
-                    builder, origin, (tx, ty), (nx, ny),
-                    s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.08, z0=max(z_plinth + 1.8, fz1 - 0.40), z1=fz1,
-                    material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
-                )
+                sign_reg = getattr(grammar, "shop_sign_region", None)
+                if sign_reg and (is_ent_edge or grammar.typology == "commercial_retail" or elen >= 10.0):
+                    # Vary sign index slightly per long facade edge on large commercial/apartment blocks
+                    if not is_ent_edge and sign_reg in _SHOP_SIGN_CYCLE:
+                        s_i = (_SHOP_SIGN_CYCLE.index(sign_reg) + i) % len(_SHOP_SIGN_CYCLE)
+                        edge_sign = _SHOP_SIGN_CYCLE[s_i]
+                    else:
+                        edge_sign = sign_reg
+                    _emit_shop_fascia_and_awning(
+                        builder,
+                        origin,
+                        (tx, ty),
+                        (nx, ny),
+                        edge_len=elen,
+                        z_ground=z_plinth,
+                        z_top=fz1,
+                        primary_sign_region=edge_sign,
+                    )
+                else:
+                    _emit_oriented_prism(
+                        builder, origin, (tx, ty), (nx, ny),
+                        s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.08, z0=max(z_plinth + 1.8, fz1 - 0.40), z1=fz1,
+                        material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
+                    )
             s_edge_accum += elen
 
     # Inner courtyard walls
@@ -1712,7 +1934,11 @@ def _build_procedural_body(
                         builder.add_roof_triangles(
                             cap_poly, lambda _x, _y: pz1, material="bld_plinth_stone", up=True, tile_size_m=2.0,
                         )
-        if lod == 0 and (grammar.has_rooftop_penthouse or is_multistory_urban):
+        if lod == 0 and (
+            grammar.has_rooftop_penthouse
+            or is_multistory_urban
+            or (grammar.levels >= 2 and polygon.area >= 180.0 and grammar.typology in {"commercial_retail", "civic_soviet"})
+        ):
             _emit_rooftop_superstructures(
                 builder,
                 polygon,
