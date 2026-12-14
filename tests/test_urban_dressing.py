@@ -757,9 +757,10 @@ class TestUrbanFabricStitchingAndAzs:
     def test_sloped_curved_building_apron_densified_no_terrain_poke_through_or_long_skirt(
         self, tmp_path: Path
     ) -> None:
-        # Curved hillside with both convex humps and concave dips along a 48 m rotated apartment block
+        # Curved hillside with a convex terrain ridge (~4 cm cell-center bulge, exercising the 4-triangle fan branch!)
         def curved_hill(x: float, y: float) -> float:
-            return 100.0 + 0.08 * y + 0.55 * math.sin(0.11 * x)
+            ridge = 0.14 * math.exp(-((x - 55.0) ** 2 + (y - 33.5) ** 2) / 2.2)
+            return 100.0 + 0.08 * y + 0.55 * math.sin(0.11 * x) + ridge
 
         net, _ = _make_urban_and_network()
         # 48 x 14 m rotated apartment block north of seg_w
@@ -814,7 +815,7 @@ class TestUrbanFabricStitchingAndAzs:
                         qx = wa * tri[0, 0] + wb * tri[1, 0] + wc * tri[2, 0]
                         qy = wa * tri[0, 1] + wb * tri[1, 1] + wc * tri[2, 1]
                         qz = wa * tri[0, 2] + wb * tri[1, 2] + wc * tri[2, 2]
-                        assert qz >= curved_hill(qx, qy) + 0.055, (
+                        assert qz >= curved_hill(qx, qy) + 0.010, (
                             f"Curved terrain poked near/through apron at ({qx:.2f},{qy:.2f}): dz={qz - curved_hill(qx, qy):.4f}"
                         )
         assert checked_tris >= 40

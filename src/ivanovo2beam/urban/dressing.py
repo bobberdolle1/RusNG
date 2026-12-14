@@ -1969,10 +1969,10 @@ def _emit_polygon_apron(
             # Conform over convex 1 m terrain ridges with a 4-triangle fan so grass never pokes through
             qm = (xm, ym, zm)
             um, vm = xm / tile_size_m, ym / tile_size_m
-            target.mesh.add_triangle(q0, q1, qm, uvs=((u0, v0), (u1, v0), (um, vm)), material=material)
-            target.mesh.add_triangle(q1, q2, qm, uvs=((u1, v0), (u1, v1), (um, vm)), material=material)
-            target.mesh.add_triangle(q2, q3, qm, uvs=((u1, v1), (u0, v1), (um, vm)), material=material)
-            target.mesh.add_triangle(q3, q0, qm, uvs=((u0, v1), (u0, v0), (um, vm)), material=material)
+            target.mesh.add_triangle(q0, q1, qm, uv0=(u0, v0), uv1=(u1, v0), uv2=(um, vm), material=material)
+            target.mesh.add_triangle(q1, q2, qm, uv0=(u1, v0), uv1=(u1, v1), uv2=(um, vm), material=material)
+            target.mesh.add_triangle(q2, q3, qm, uv0=(u1, v1), uv1=(u0, v1), uv2=(um, vm), material=material)
+            target.mesh.add_triangle(q3, q0, qm, uv0=(u0, v1), uv1=(u0, v0), uv2=(um, vm), material=material)
         else:
             uvs = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
             target.add_quad(q0, q1, q2, q3, uvs=uvs, material=material)
