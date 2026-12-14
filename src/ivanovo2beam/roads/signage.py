@@ -1976,14 +1976,33 @@ def _sample_polyline_at(pts: np.ndarray, cum: np.ndarray, dist_m: float) -> tupl
     return (ax + t * dx, ay + t * dy, dx / slen, dy / slen)
 
 
+def _sample_polyline_smoothed_at(
+    pts: np.ndarray,
+    cum: np.ndarray,
+    dist_m: float,
+    window_m: float = 8.0,
+) -> tuple[float, float, float, float]:
+    """Return ``(x, y, tx, ty)`` with tangent smoothed over ``±window_m`` so signs align cleanly on curves."""
+    px, py, raw_tx, raw_ty = _sample_polyline_at(pts, cum, dist_m)
+    total_len = float(cum[-1])
+    x0, y0, _, _ = _sample_polyline_at(pts, cum, max(0.0, dist_m - window_m))
+    x1, y1, _, _ = _sample_polyline_at(pts, cum, min(total_len, dist_m + window_m))
+    dx, dy = x1 - x0, y1 - y0
+    slen = math.hypot(dx, dy)
+    if slen > 1e-4:
+        return (px, py, dx / slen, dy / slen)
+    return (px, py, raw_tx, raw_ty)
+
+
 def _sign_yaw_for_travel(tx: float, ty: float) -> float:
     return math.atan2(-tx, ty)
 
 
 def _yaw_to_rot_matrix(yaw_rad: float) -> list[float]:
+    """Convert CCW world-XY yaw (radians) to BeamNG row-vector ``rotationMatrix``."""
     c = round(math.cos(yaw_rad), 6)
     s = round(math.sin(yaw_rad), 6)
-    return [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]
+    return [c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0]
 
 
 def _speed_to_gost_code(speed_kph: float) -> str:
@@ -2126,7 +2145,7 @@ def plan_gost_signage(
         spd_prov = seg.provenance.get("speed_limit_kph")
         is_explicit_spd = spd_prov is not None and spd_prov.confidence == ConfidenceLevel.EXPLICIT
         if total_len >= 28.0 and (is_explicit_spd or seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value}):
-            sx, sy, tx, ty = _sample_polyline_at(seg.points_xy, cum, min(18.0, total_len * 0.25))
+            sx, sy, tx, ty = _sample_polyline_smoothed_at(seg.points_xy, cum, min(18.0, total_len * 0.25))
             px, py = _side_offset_xy(sx, sy, tx, ty, seg.half_width_m, 0.35, has_sidewalk=has_sw)
             gcode = _speed_to_gost_code(seg.speed_limit_kph)
             planned.append(
@@ -2147,7 +2166,7 @@ def plan_gost_signage(
                 )
             )
             if not seg.oneway and total_len >= 160.0 and seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value}:
-                sx2, sy2, tx2, ty2 = _sample_polyline_at(seg.points_xy, cum, total_len - 18.0)
+                sx2, sy2, tx2, ty2 = _sample_polyline_smoothed_at(seg.points_xy, cum, total_len - 18.0)
                 px2, py2 = _side_offset_xy(sx2, sy2, -tx2, -ty2, seg.half_width_m, 0.35, has_sidewalk=has_sw)
                 planned.append(
                     PlannedSign(
@@ -2544,10 +2563,10 @@ def _plan_junction_signs(
         # Incoming approach signs
         if app.lanes_in > 0:
             has_sw = _segment_has_sidewalk(seg, sidewalk_seg_ids)
-            tx, ty = -app.dir_xy[0], -app.dir_xy[1]
             dist_back = min(12.0, total_len * 0.35)
             s_pos = (total_len - dist_back) if app.at_end else dist_back
-            sx, sy, _, _ = _sample_polyline_at(seg.points_xy, cum, s_pos)
+            sx, sy, stx, sty = _sample_polyline_smoothed_at(seg.points_xy, cum, s_pos)
+            tx, ty = (stx, sty) if app.at_end else (-stx, -sty)
             px, py = _side_offset_xy(sx, sy, tx, ty, seg.half_width_m, 0.45, has_sidewalk=has_sw)
 
             if junc.kind == JunctionKind.ROUNDABOUT.value and not seg.roundabout:
@@ -2601,7 +2620,11 @@ def _plan_junction_signs(
                             anchor_xy=(sx, sy),
                         )
                     )
-                elif app.control == "main" and seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value}:
+                elif app.control == "main" and seg.role in {
+                    RoadRole.HIGHWAY.value,
+                    RoadRole.ARTERIAL.value,
+                    RoadRole.COLLECTOR.value,
+                }:
                     planned.append(
                         PlannedSign(
                             sign_id=next_id("main"),
@@ -2640,8 +2663,9 @@ def _plan_junction_signs(
             if app.lanes_in >= 2 and any(ln.turn_provenance and ln.turn_provenance.confidence == ConfidenceLevel.EXPLICIT for ln in seg.lanes):
                 s_515 = (total_len - min(24.0, total_len * 0.55)) if app.at_end else min(24.0, total_len * 0.55)
                 if abs(s_515 - s_pos) >= 6.0:
-                    sx5, sy5, _, _ = _sample_polyline_at(seg.points_xy, cum, s_515)
-                    px5, py5 = _side_offset_xy(sx5, sy5, tx, ty, seg.half_width_m, 0.58, has_sidewalk=has_sw)
+                    sx5, sy5, stx5, sty5 = _sample_polyline_smoothed_at(seg.points_xy, cum, s_515)
+                    tx5, ty5 = (stx5, sty5) if app.at_end else (-stx5, -sty5)
+                    px5, py5 = _side_offset_xy(sx5, sy5, tx5, ty5, seg.half_width_m, 0.58, has_sidewalk=has_sw)
                     planned.append(
                         PlannedSign(
                             sign_id=next_id("ldir"),
@@ -2649,7 +2673,7 @@ def _plan_junction_signs(
                             category="special",
                             segment_id=seg.segment_id,
                             xy=(px5, py5),
-                            travel_xy=(tx, ty),
+                            travel_xy=(tx5, ty5),
                             side="right",
                             plate_half_width_m=0.58,
                             confidence=ConfidenceLevel.EXPLICIT.value,
@@ -2660,16 +2684,18 @@ def _plan_junction_signs(
                     )
 
             # P5 Directional sign (6.10.1 intercity blue or 6.10.2 urban white)
-            if seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value} and total_len >= 35.0:
+            min_dir_len = 25.0 if seg.in_settlement else 35.0
+            if seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value} and total_len >= min_dir_len:
                 dir_board = _build_junction_directional_board(junc, app, seg, network_ir, settlement_dists)
                 if dir_board is not None:
                     s_dir = (total_len - min(34.0, total_len * 0.72)) if app.at_end else min(34.0, total_len * 0.72)
-                    sdx, sdy, _, _ = _sample_polyline_at(seg.points_xy, cum, s_dir)
+                    sdx, sdy, stxd, styd = _sample_polyline_smoothed_at(seg.points_xy, cum, s_dir)
+                    txd, tyd = (stxd, styd) if app.at_end else (-stxd, -styd)
                     pxd, pyd = _side_offset_xy(
                         sdx,
                         sdy,
-                        tx,
-                        ty,
+                        txd,
+                        tyd,
                         seg.half_width_m,
                         dir_board.width_m * 0.5,
                         extra_clearance_m=0.85,
@@ -2682,7 +2708,7 @@ def _plan_junction_signs(
                             category="directional",
                             segment_id=seg.segment_id,
                             xy=(pxd, pyd),
-                            travel_xy=(tx, ty),
+                            travel_xy=(txd, tyd),
                             side="right",
                             plate_half_width_m=dir_board.width_m * 0.5,
                             board=dir_board,

@@ -90,6 +90,8 @@ __all__ = [
     "MAX_COLMESH_TRIS",
     "MIN_ALL_RED_S",
     "MIN_CROSSWALK_MARGIN_M",
+    "MIN_PEDESTRIAN_POLE_SPACING_M",
+    "MIN_PED_TO_VEHICLE_POLE_SPACING_M",
     "MIN_PEDESTRIAN_TRAJECTORY_CLEARANCE_M",
     "ApproachControlIR",
     "CrosswalkGeometryIR",
@@ -158,8 +160,10 @@ MAT_SIGNAL_POLE = "rusng_signal_pole_galv"
 MAT_SIGNAL_BACKBOARD = "rusng_signal_backboard"
 MAT_SIGNAL_LENSES = "rusng_signal_lenses"
 
-#: Minimum center-to-center spacing (m) between placed P.1 pedestrian poles.
-MIN_PEDESTRIAN_POLE_SPACING_M = 6.0
+#: Minimum center-to-center spacing (m) between placed P.1 pedestrian poles (global across level).
+MIN_PEDESTRIAN_POLE_SPACING_M = 10.0
+#: Minimum center-to-center spacing (m) between a P.1 pedestrian pole and any T.1 vehicle pole.
+MIN_PED_TO_VEHICLE_POLE_SPACING_M = 2.5
 
 # 4x2 palette atlas UV rects (in OpenGL/COLLADA UV space where V=1 is top of PNG).
 def _lens_atlas_uv(col: int, row: int) -> tuple[float, float, float, float]:
@@ -1029,6 +1033,36 @@ def _append_box(
         submesh.triangles.append((verts[0], verts[2], verts[3]))
 
 
+def _append_backboard_box(
+    mesh: SignalMeshData,
+    front_submesh: SignalSubmesh,
+    back_submesh: SignalSubmesh,
+    cx: float,
+    cy: float,
+    cz: float,
+    hx: float,
+    hy: float,
+    hz: float,
+) -> None:
+    """Append a backboard slab whose front ``-Y`` face uses ``front_submesh`` and rear/sides use ``back_submesh``."""
+    x0, x1 = cx - hx, cx + hx
+    y0, y1 = cy - hy, cy + hy
+    z0, z1 = cz - hz, cz + hz
+    faces = (
+        (((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)), (0.0, -1.0, 0.0), front_submesh),  # -Y front border
+        (((x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)), (0.0, 1.0, 0.0), back_submesh),   # +Y rear
+        (((x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)), (-1.0, 0.0, 0.0), back_submesh),  # -X left edge
+        (((x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)), (1.0, 0.0, 0.0), back_submesh),   # +X right edge
+        (((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)), (0.0, 0.0, 1.0), back_submesh),   # +Z top edge
+        (((x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0)), (0.0, 0.0, -1.0), back_submesh),  # -Z bottom edge
+    )
+    uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+    for corners, norm, target_sm in faces:
+        verts = [_add_vertex(mesh, c, norm, u) for c, u in zip(corners, uvs, strict=True)]
+        target_sm.triangles.append((verts[0], verts[1], verts[2]))
+        target_sm.triangles.append((verts[0], verts[2], verts[3]))
+
+
 def _append_prism_z(
     mesh: SignalMeshData,
     submesh: SignalSubmesh,
@@ -1303,12 +1337,23 @@ def build_signal_mesh(signal_type: str, mount_style: str) -> SignalMeshData:
         extra_submeshes.append(right_sm)
 
     if has_backboard:
-        # Mandatory GOST Р 52289-2019 white rectangular contrast backboard screen
+        # Mandatory GOST Р 52289-2019 contrast backboard screen:
+        # white border on -Y front face ONLY; rear (+Y) and side edges use matte galvanized metal.
         min_x = head_x - head_hx - (sec_w if has_left else 0.0) - 0.10
         max_x = head_x + head_hx + (sec_w if has_right else 0.0) + 0.10
         bb_cx = 0.5 * (min_x + max_x)
         bb_hx = 0.5 * (max_x - min_x)
-        _append_box(mesh, backboard_sm, bb_cx, head_cy + head_hy + 0.02, head_cz, bb_hx, 0.015, head_hz + 0.10)
+        _append_backboard_box(
+            mesh,
+            backboard_sm,
+            pole_sm,
+            bb_cx,
+            head_cy + head_hy + 0.02,
+            head_cz,
+            bb_hx,
+            0.015,
+            head_hz + 0.10,
+        )
 
     mesh.lod0_submeshes.extend([pole_sm, housing_sm, red_sm, yel_sm, grn_sm])
     mesh.lod0_submeshes.extend(extra_submeshes)
@@ -1635,10 +1680,10 @@ def emit_signal_materials(level_dir: Path, level_id: str) -> Path:
             MAT_SIGNAL_HOUSING, base_color=[0.11, 0.11, 0.12, 1.0], metallic=0.10, roughness=0.68
         ),
         MAT_SIGNAL_POLE: _pbr(
-            MAT_SIGNAL_POLE, base_color=[0.74, 0.77, 0.80, 1.0], metallic=0.82, roughness=0.38
+            MAT_SIGNAL_POLE, base_color=[0.48, 0.49, 0.51, 1.0], metallic=0.45, roughness=0.62
         ),
         MAT_SIGNAL_BACKBOARD: _pbr(
-            MAT_SIGNAL_BACKBOARD, base_color=[0.94, 0.94, 0.94, 1.0], metallic=0.05, roughness=0.45
+            MAT_SIGNAL_BACKBOARD, base_color=[0.90, 0.90, 0.90, 1.0], metallic=0.0, roughness=0.68
         ),
         MAT_SIGNAL_LENSES: {
             "name": MAT_SIGNAL_LENSES,
@@ -1817,6 +1862,9 @@ def build_signal_controller_plan(model: IntersectionModelIR) -> SignalController
     allowed_mans = [m for m in model.maneuvers if m.allowed]
     conflict_map = model.conflict_matrix
     app_by_seg = {a.segment_id: a for a in model.approaches}
+    mans_by_seg: dict[str, list[ManeuverIR]] = {}
+    for man in allowed_mans:
+        mans_by_seg.setdefault(man.from_segment_id, []).append(man)
 
     # Partition maneuvers into atomic signal-head units (from_segment_id, channel).
     # Un-arrowed T.1 approaches (and all non-pocketed maneuvers on arrowed approaches)
@@ -1833,11 +1881,13 @@ def build_signal_controller_plan(model: IntersectionModelIR) -> SignalController
         (seg_id, ch, sorted(mans, key=lambda m: m.maneuver_id))
         for (seg_id, ch), mans in units_by_key.items()
     ]
+    # Keep each segment's main & arrow units contiguous in phase order so BeamNG whole-approach
+    # signals never split into non-contiguous double-green fragments across a cycle.
     unassigned_units.sort(
         key=lambda item: (
-            channel_order.get(item[1], 9),
             round(app_by_seg[item[0]].bearing_deg, 1) if item[0] in app_by_seg else 0.0,
             item[0],
+            channel_order.get(item[1], 9),
         )
     )
 
@@ -1852,14 +1902,22 @@ def build_signal_controller_plan(model: IntersectionModelIR) -> SignalController
     while unassigned_units:
         seed_seg, seed_ch, seed_mans = unassigned_units.pop(0)
         grp = list(seed_mans)
+        grp_segs = {seed_seg}
         seed_app = app_by_seg.get(seed_seg)
         seed_is_arrow = seed_ch != "main"
         remaining: list[tuple[str, str, list[ManeuverIR]]] = []
 
         # Fold compatible opposing (~180 deg) atomic units of matching head kind (main vs arrow)
-        # only when EVERY maneuver in the candidate unit is conflict-free with grp.
+        # only when BOTH unit maneuvers AND whole-approach maneuver sets are conflict-free so
+        # native BeamNG 0.40 whole-approach signals.json exports with zero unsupportedSchemes.
         for cand_seg, cand_ch, cand_mans in unassigned_units:
             if _unit_conflicts_with_group(cand_mans, grp):
+                remaining.append((cand_seg, cand_ch, cand_mans))
+                continue
+            if cand_seg not in grp_segs and any(
+                _find_conflicting_maneuver_pair(cand_seg, g_seg, mans_by_seg, conflict_map) is not None
+                for g_seg in grp_segs
+            ):
                 remaining.append((cand_seg, cand_ch, cand_mans))
                 continue
             cand_app = app_by_seg.get(cand_seg)
@@ -1868,6 +1926,7 @@ def build_signal_controller_plan(model: IntersectionModelIR) -> SignalController
                 ang_diff = abs(((cand_app.bearing_deg - seed_app.bearing_deg + 180.0) % 360.0) - 180.0)
                 if abs(180.0 - ang_diff) <= 45.0:
                     grp.extend(cand_mans)
+                    grp_segs.add(cand_seg)
                     continue
             remaining.append((cand_seg, cand_ch, cand_mans))
 
@@ -1913,10 +1972,14 @@ def build_signal_controller_plan(model: IntersectionModelIR) -> SignalController
                     if app is not None and any(pk.turn_kind == "right" for pk in app.turn_pockets):
                         arrows.append("right")
 
-            # Attach only crosswalks guaranteed conflict-free with all maneuvers in grp
+            # Attach each crosswalk at most once to the first phase guaranteed whole-approach
+            # conflict-free against ALL allowed maneuvers of every active approach in grp.
             safe_peds: list[str] = []
+            grp_all_mans = [m for sid in grp_seg_ids for m in mans_by_seg.get(sid, ())]
             for cw in model.crosswalks:
-                if not any(_crosswalk_conflicts_with_maneuver(cw, m) for m in grp):
+                if cw.crossing_id in covered_peds:
+                    continue
+                if not any(_crosswalk_conflicts_with_maneuver(cw, m) for m in grp_all_mans):
                     safe_peds.append(cw.crossing_id)
                     covered_peds.add(cw.crossing_id)
 
@@ -2198,9 +2261,26 @@ def place_traffic_signals(
             continue
         accepted_models.append(candidate)
 
+    # Global across the entire level so dual carriageways & adjacent controllers never cluster P.1 poles.
+    placed_ped_xy: list[tuple[float, float]] = []
+    placed_veh_xy: list[tuple[float, float]] = []
+    min_ped_sq = MIN_PEDESTRIAN_POLE_SPACING_M * MIN_PEDESTRIAN_POLE_SPACING_M
+    min_ped_veh_sq = MIN_PED_TO_VEHICLE_POLE_SPACING_M * MIN_PED_TO_VEHICLE_POLE_SPACING_M
+
+    def _ped_clear_of_peds(cx: float, cy: float) -> bool:
+        return all((cx - ex) ** 2 + (cy - ey) ** 2 >= min_ped_sq for ex, ey in placed_ped_xy)
+
+    def _ped_clear_of_veh(cx: float, cy: float) -> bool:
+        return all((cx - vx) ** 2 + (cy - vy) ** 2 >= min_ped_veh_sq for vx, vy in placed_veh_xy)
+
+    model_plans: list[tuple[IntersectionModelIR, SignalControllerPlan]] = []
+
+    # Pass 1: build controller plans and place all vehicle T.1 signals globally first so P.1 poles
+    # never displace vehicle signals and always keep >= MIN_PED_TO_VEHICLE_POLE_SPACING_M globally.
     for model in accepted_models:
         plan = build_signal_controller_plan(model)
         controllers.append(plan)
+        model_plans.append((model, plan))
 
         # Vehicle signals on each incoming approach
         for app in model.approaches:
@@ -2243,6 +2323,7 @@ def place_traffic_signals(
                 continue
 
             px, py = pos
+            placed_veh_xy.append((px, py))
             pz = float(elevation_sampler(px, py)) if elevation_sampler is not None else model.z
             yaw_rad = math.atan2(-tx, ty)
             shape = _shape_path(sig_type, mount_style)
@@ -2283,12 +2364,31 @@ def place_traffic_signals(
                 )
             )
 
-        # Pedestrian П.1 heads at signalized crosswalks (dedupe within 6 m)
-        placed_ped_xy: list[tuple[float, float]] = []
-        min_ped_sq = MIN_PEDESTRIAN_POLE_SPACING_M * MIN_PEDESTRIAN_POLE_SPACING_M
+    # Pass 2: Pedestrian П.1 heads at signalized crosswalks: global >= 10 m P.1 spacing,
+    # >= 2.5 m clearance from ALL placed T.1 vehicle poles, and <= 1 clean P.1 per intersection corner.
+    for model, plan in model_plans:
+        ref_ang = (
+            math.atan2(model.approaches[0].dir_xy[1], model.approaches[0].dir_xy[0])
+            if model.approaches
+            else 0.0
+        )
+        used_corner_sectors: set[int] = set()
+        cap_corners = len(model.approaches) >= 3
+
+        def _corner_sector(cx: float, cy: float) -> int | None:
+            if not cap_corners:
+                return None
+            if math.hypot(cx - model.xy[0], cy - model.xy[1]) > 28.0:
+                return None
+            ang = math.atan2(cy - model.xy[1], cx - model.xy[0])
+            rel = (ang - ref_ang) % (2.0 * math.pi)
+            return int(rel // (0.5 * math.pi)) % 4
 
         def _ped_clear_of_existing(cx: float, cy: float) -> bool:
-            return all((cx - ex) ** 2 + (cy - ey) ** 2 >= min_ped_sq for ex, ey in placed_ped_xy)
+            if not _ped_clear_of_peds(cx, cy) or not _ped_clear_of_veh(cx, cy):
+                return False
+            sec = _corner_sector(cx, cy)
+            return sec is None or sec not in used_corner_sectors
 
         for cw in model.crosswalks:
             seg = network.get_segment(cw.segment_id)
@@ -2305,9 +2405,12 @@ def place_traffic_signals(
                 base_x = cw.xy[0] + sign * cross_lx * (half_w + 1.0)
                 base_y = cw.xy[1] + sign * cross_ly * (half_w + 1.0)
                 ped_id = f"ped_{model.node_id}_{cw.crossing_id}_{side_tag}"
-                if not _ped_clear_of_existing(base_x, base_y):
+                base_sec = _corner_sector(base_x, base_y)
+                if not _ped_clear_of_peds(base_x, base_y) or (
+                    base_sec is not None and base_sec in used_corner_sectors
+                ):
                     skipped.append(
-                        f"{ped_id}: deduplicated within {MIN_PEDESTRIAN_POLE_SPACING_M:.1f}m of existing P.1"
+                        f"{ped_id}: deduplicated within {MIN_PEDESTRIAN_POLE_SPACING_M:.1f}m or corner cap"
                     )
                     continue
                 pos = _try_place_near(
@@ -2325,10 +2428,16 @@ def place_traffic_signals(
                     candidate_filter=_ped_clear_of_existing,
                 )
                 if pos is None:
-                    skipped.append(f"{ped_id}: blocked or within {MIN_PEDESTRIAN_POLE_SPACING_M:.1f}m of existing P.1")
+                    skipped.append(
+                        f"{ped_id}: blocked or within {MIN_PEDESTRIAN_POLE_SPACING_M:.1f}m / "
+                        f"{MIN_PED_TO_VEHICLE_POLE_SPACING_M:.1f}m of existing signal"
+                    )
                     continue
                 px, py = pos
                 placed_ped_xy.append((px, py))
+                placed_sec = _corner_sector(px, py)
+                if placed_sec is not None:
+                    used_corner_sectors.add(placed_sec)
                 pz = float(elevation_sampler(px, py)) if elevation_sampler is not None else model.z
                 # Mesh front faces -Y; to face (face_x, face_y), travel vector is (-face_x, -face_y)
                 yaw_rad = math.atan2(face_x, -face_y)
@@ -2396,15 +2505,13 @@ def _phase_spec_for_count(n_phases: int) -> tuple[float, float, float, float, fl
 
 
 def _stagger_offsets_for_count(n_phases: int) -> tuple[int, ...]:
-    """Return deterministic ``startTime`` offsets (seconds) to distribute sequence transitions."""
+    """Return deterministic ``startTime`` offsets (seconds) keeping total native sequences ``<= 12``."""
     if n_phases <= 2:
-        return (0, 11, 22)
+        return (0, 12)
     if n_phases == 3:
-        return (0, 11, 22, 33)
+        return (0, 16)
     if n_phases == 4:
         return (0, 14, 28, 42)
-    if n_phases == 5:
-        return (0, 23)
     return (0,)
 
 
@@ -3179,6 +3286,24 @@ def export_beamng_traffic_signals(
                         "startDisabled": False,
                     }
                 )
+
+    # Prune unreferenced base controllers per phase slot (keeping at least 1 timing anchor per slot)
+    # so signals.json stays lean like stock west_coast_usa while preserving exact sequence durations.
+    used_cids = {int(inst["controllerId"]) for inst in veh_native_instances} | {
+        int(inst["controllerId"]) for inst in ped_native_instances
+    }
+    kept_cids: set[int] = set(used_cids)
+    for seq in native_sequences:
+        for ph in seq["phases"]:
+            cids = [int(c) for c in ph["controllerIds"]]
+            active = [c for c in cids if c in used_cids]
+            if active:
+                ph["controllerIds"] = active
+                kept_cids.update(active)
+            elif cids:
+                ph["controllerIds"] = [cids[0]]
+                kept_cids.add(cids[0])
+    native_controllers = [c for c in native_controllers if int(c["id"]) in kept_cids]
 
     native_signals_doc = {
         "controllers": native_controllers,

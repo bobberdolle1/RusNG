@@ -112,6 +112,23 @@ class TestTransformsAndGeometry:
         assert dsf_heading_deg_to_beamng_yaw_rad(0.0) == pytest.approx(0.0)
         assert dsf_heading_deg_to_beamng_yaw_rad(90.0) == pytest.approx(-math.pi / 2.0)
 
+    def test_yaw_to_rot_matrix_beamng_row_vector_convention(self) -> None:
+        from ivanovo2beam.assets.ir import yaw_to_rot_matrix
+
+        # BeamNG applies rotationMatrix via row-vector multiplication: v_world = v_local * M.
+        # Local +X = (1, 0, 0) -> (M[0], M[1]), local -Y = (0, -1, 0) -> (-M[3], -M[4]).
+        for deg in (0.0, 35.0, 90.0, -90.0, 135.0, -135.0, 180.0):
+            yaw = math.radians(deg)
+            m = yaw_to_rot_matrix(yaw)
+            assert m == pytest.approx(
+                [math.cos(yaw), math.sin(yaw), 0.0, -math.sin(yaw), math.cos(yaw), 0.0, 0.0, 0.0, 1.0],
+                abs=1e-5,
+            )
+            # Row-vector rotation of local +X = (cos(yaw), sin(yaw))
+            assert math.atan2(m[1], m[0]) == pytest.approx(math.atan2(math.sin(yaw), math.cos(yaw)), abs=1e-5)
+            # Row-vector rotation of local -Y = (sin(yaw), -cos(yaw))
+            assert (-m[3], -m[4]) == pytest.approx((math.sin(yaw), -math.cos(yaw)), abs=1e-5)
+
     def test_watertight_colmesh_proxy_hull_and_boxes(self) -> None:
         ir = parse_xplane_obj8(FIXTURES_DIR / "pilot_pavilion.obj", asset_id="pav")
         hull = build_collision_proxy(ir, mode="proxy_hull", max_triangles=64)
@@ -381,9 +398,9 @@ class TestGeoPinnedManifestSuppressionAndProvenance:
         pav_obj = next(o for o in objs if o["name"] == "pilot_pavilion")
         assert pav_obj["collisionType"] == "Collision Mesh"
         assert pav_obj["meshCulling"] is True
-        # Verify rotation matrix matches ~35 deg CCW alignment
+        # Verify rotation matrix matches ~35 deg CCW alignment under BeamNG row-vector convention (v * M)
         rot_m = pav_obj["rotationMatrix"]
-        placed_yaw = math.atan2(rot_m[3], rot_m[0])
+        placed_yaw = math.atan2(rot_m[1], rot_m[0])
         assert abs(math.sin(placed_yaw - ang)) < 0.05
 
         # Verify day + _LIT emissive material in main.materials.json v1.5

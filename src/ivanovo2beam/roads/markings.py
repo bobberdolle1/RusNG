@@ -46,10 +46,13 @@ __all__ = [
     "CENTER_LINE_RENDER_PRIORITY",
     "DECAL_ROAD_DETAIL",
     "EDGE_LINE_RENDER_PRIORITY",
+    "LONGITUDINAL_MARKING_DECAL_BIAS",
     "MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M",
     "MAX_BRIDGE_SEGMENT_LENGTH_M",
     "MAX_SEGMENT_BBOX_SPAN_M",
     "MAX_SEGMENT_LENGTH_M",
+    "MIN_ARROW_SEGMENT_LENGTH_M",
+    "TRANSVERSE_MARKING_DECAL_BIAS",
     "TRANSVERSE_MARKING_RENDER_PRIORITY",
     "LongitudinalMarkingSpec",
     "generate_bus_lane_decals",
@@ -68,6 +71,12 @@ __all__ = [
 EDGE_LINE_RENDER_PRIORITY = 1
 CENTER_LINE_RENDER_PRIORITY = 2
 TRANSVERSE_MARKING_RENDER_PRIORITY = 3
+
+#: Stratified decalBias above road surfaces (0.014..0.026) and wear overlays (0.029) so markings never Z-fight.
+LONGITUDINAL_MARKING_DECAL_BIAS = 0.034
+TRANSVERSE_MARKING_DECAL_BIAS = 0.040
+#: Minimum road segment length (m) eligible for 1.18 lane-turn arrows (suppresses noisy short-stub arrows).
+MIN_ARROW_SEGMENT_LENGTH_M = 25.0
 
 MAX_SEGMENT_LENGTH_M = 1500.0
 MAX_BRIDGE_SEGMENT_LENGTH_M = 120.0
@@ -314,6 +323,7 @@ def _make_marking_decal(
     oneway: bool = False,
     improved_spline: bool | None = None,
     distance_fade: tuple[float, float] = (115.0, 35.0),
+    decal_bias: float | None = None,
 ) -> dict[str, Any]:
     """Build a standard BeamNG ``DecalRoad`` dictionary for any GOST marking."""
     if isinstance(width_m, (int, float)):
@@ -340,11 +350,20 @@ def _make_marking_decal(
         distance_fade=distance_fade,
         start_end_fade=(0.0, 0.0),
     )
+    eff_bias = (
+        float(decal_bias)
+        if decal_bias is not None
+        else (
+            TRANSVERSE_MARKING_DECAL_BIAS
+            if int(render_priority) >= TRANSVERSE_MARKING_RENDER_PRIORITY
+            else LONGITUDINAL_MARKING_DECAL_BIAS
+        )
+    )
     obj["name"] = key
     obj["detail"] = DECAL_ROAD_DETAIL
     obj["startTangent"] = 0
     obj["endTangent"] = 0
-    obj["decalBias"] = 0.005
+    obj["decalBias"] = eff_bias
     obj["autoJunction"] = False
     obj["autoLanes"] = False
     obj["oneWay"] = bool(oneway)
@@ -805,7 +824,7 @@ def generate_lane_arrow_decals(
     ignored_ids: frozenset[int] | set[int] | None = None,
 ) -> list[dict[str, Any]]:
     """Emit GOST ``1.18`` lane-turn arrow ``DecalRoad`` stencils aligned to lane travel."""
-    if _is_suppressed_segment(segment_ir) or segment_ir.length_m < 18.0:
+    if _is_suppressed_segment(segment_ir) or segment_ir.length_m < MIN_ARROW_SEGMENT_LENGTH_M:
         return []
 
     from ivanovo2beam.roads.build import MIN_BRIDGE_NODES, _compute_polyline_normals, finalize_decal_nodes_3d
@@ -814,7 +833,7 @@ def generate_lane_arrow_decals(
     if pts.shape[0] < 2:
         return []
     _, local_len = _polyline_cum_len_xy(pts)
-    if local_len < 12.0:
+    if local_len < 15.0:
         return []
 
     win_s0 = float(s_window_m[0]) if s_window_m is not None else 0.0
@@ -851,6 +870,8 @@ def generate_lane_arrow_decals(
         if lane.direction not in {LaneDirection.FORWARD.value, LaneDirection.BACKWARD.value}:
             continue
         is_fwd = lane.direction == LaneDirection.FORWARD.value
+        if segment_ir.oneway and not is_fwd:
+            continue
         if is_fwd and not has_end_junction:
             continue
         if not is_fwd and not has_start_junction:
@@ -869,7 +890,13 @@ def generate_lane_arrow_decals(
         resolved = resolve_arrow_material(lane.turn_allowances)
         if resolved is None:
             continue
-        _, mat_name = resolved
+        arrow_kind, mat_name = resolved
+        # Suppress inferred cross-curb/wrong-edge arrows (e.g. left-only in rightmost lane or right-only in leftmost lane)
+        if not is_explicit and n_dir_lanes >= 2:
+            if arrow_kind == "left" and lane.direction_index == n_dir_lanes - 1:
+                continue
+            if arrow_kind == "right" and lane.direction_index == 0:
+                continue
 
         base_setback = min(max(10.0, setback_m), segment_ir.length_m * 0.35)
         eff_setback = _barrier_setback(is_fwd, base_setback)
@@ -882,7 +909,7 @@ def generate_lane_arrow_decals(
 
         s_lo = min(s_tail, s_tip)
         s_hi = max(s_tail, s_tip)
-        if s_lo < win_s0 + 1.0 or s_hi > win_s1 - 1.0:
+        if s_lo < max(3.0, win_s0 + 1.0) or s_hi > min(segment_ir.length_m - 3.0, win_s1 - 1.0):
             continue
 
         sub = slice_polyline_by_arc_length(
@@ -895,6 +922,10 @@ def generate_lane_arrow_decals(
             continue
 
         lane_off = _lane_center_offset(segment_ir, lane)
+        arrow_w = max(0.9, min(1.8, lane.width_m * 0.55))
+        # Never place an arrow whose lateral extent spills outside the carriageway onto a curb
+        if abs(lane_off) + arrow_w * 0.45 > segment_ir.half_width_m + 0.05:
+            continue
         sub_normals = _compute_polyline_normals(sub)
         # Note: if reversed (backward lane), sub's left-normal is opposite to forward left-normal,
         # so project onto forward left-normal via sign = 1 if is_fwd else -1!
@@ -906,7 +937,6 @@ def generate_lane_arrow_decals(
                 sub[:, 2] + z_delta,
             )
         )
-        arrow_w = max(0.9, min(1.8, lane.width_m * 0.55))
 
         clean_arrow = finalize_decal_nodes_3d(
             arrow_pts,
@@ -916,6 +946,24 @@ def generate_lane_arrow_decals(
             min_arc_len_m=1.0,
         )
         if clean_arrow.shape[0] < 2:
+            continue
+        # Verify offset arrow stays aligned forward along travel chord (never folded backwards or skewed into curbs)
+        c_dx = float(sub[-1, 0] - sub[0, 0])
+        c_dy = float(sub[-1, 1] - sub[0, 1])
+        c_len = math.hypot(c_dx, c_dy)
+        a_dx = float(clean_arrow[-1, 0] - clean_arrow[0, 0])
+        a_dy = float(clean_arrow[-1, 1] - clean_arrow[0, 1])
+        a_len = math.hypot(a_dx, a_dy)
+        if c_len <= 1e-3 or a_len < 0.65 * arrow_len or a_len > 1.35 * arrow_len:
+            continue
+        if (a_dx * c_dx + a_dy * c_dy) / (a_len * c_len) < 0.85:
+            continue
+        # Verify all arrow vertices stay laterally inside the carriageway half-width
+        max_lat_allow = segment_ir.half_width_m - arrow_w * 0.40 + 0.08
+        if any(
+            _project_xy_arc_length(sub[:, :2], float(pt[0]), float(pt[1]))[1] > max_lat_allow
+            for pt in (clean_arrow[0], clean_arrow[-1])
+        ):
             continue
         if _stencil_hits_obstacle(
             clean_arrow,
@@ -1330,6 +1378,7 @@ def generate_island_decals(
             bridge=bridge,
             improved_spline=False,
             distance_fade=(130.0, 40.0),
+            decal_bias=TRANSVERSE_MARKING_DECAL_BIAS,
         ),
     ]
 
@@ -1355,8 +1404,12 @@ def match_segment_irs_for_piece(
         s0, d0 = _project_xy_arc_length(seg.points_xy, float(pts[0, 0]), float(pts[0, 1]))
         s1, d1 = _project_xy_arc_length(seg.points_xy, float(pts[-1, 0]), float(pts[-1, 1]))
         tol = max(8.0, seg.width_m)
-        if d0 <= tol and d1 <= tol and s1 > s0 + 0.5:
-            return [(seg, pts, (s0, s1))]
+        if d0 <= tol and d1 <= tol:
+            if s1 > s0 + 0.5:
+                return [(seg, pts, (s0, s1))]
+            if s0 > s1 + 0.5:
+                # Reversed piece relative to canonical seg.points_xy (e.g. unreversed oneway=-1)
+                return [(seg, pts[::-1].copy(), (s1, s0))]
         return [(seg, pts, (0.0, min(seg.length_m, obj_len)))]
 
     matched: list[tuple[RoadSegmentIR, np.ndarray, tuple[float, float]]] = []
@@ -1365,9 +1418,12 @@ def match_segment_irs_for_piece(
             continue
         obj_s0, d0 = _project_xy_arc_length(pts[:, :2], float(seg.points_xy[0, 0]), float(seg.points_xy[0, 1]))
         obj_s1, d1 = _project_xy_arc_length(pts[:, :2], float(seg.points_xy[-1, 0]), float(seg.points_xy[-1, 1]))
-        if obj_s1 <= obj_s0 + 1.0:
+        if abs(obj_s1 - obj_s0) <= 1.0:
             continue
-        mid_s = 0.5 * (obj_s0 + obj_s1)
+        reversed_piece = obj_s1 < obj_s0
+        lo_s = min(obj_s0, obj_s1)
+        hi_s = max(obj_s0, obj_s1)
+        mid_s = 0.5 * (lo_s + hi_s)
         mid_pt = slice_polyline_by_arc_length(pts, max(0.0, mid_s - 0.1), min(obj_len, mid_s + 0.1))
         if mid_pt.shape[0] == 0:
             continue
@@ -1375,7 +1431,7 @@ def match_segment_irs_for_piece(
         tol = max(6.0, seg.width_m)
         if d_mid > tol and min(d0, d1) > tol:
             continue
-        sub_pts = slice_polyline_by_arc_length(pts, obj_s0, obj_s1)
+        sub_pts = slice_polyline_by_arc_length(pts, lo_s, hi_s, reverse=reversed_piece)
         if sub_pts.shape[0] < 2:
             continue
         seg_s0, _ = _project_xy_arc_length(seg.points_xy, float(sub_pts[0, 0]), float(sub_pts[0, 1]))
