@@ -119,16 +119,33 @@ class TestAtlasContract:
             "trim_concrete_cornice",
             "trim_metal_canopy",
             "trim_porch_steps",
-            # Seamless-U LOD1 facade strips (8)
+            # Cyrillic ground-floor shop fascia signboards (8)
+            "sign_shop_produkty",
+            "sign_shop_apteka",
+            "sign_shop_avtozapchasti",
+            "sign_shop_pekarnya",
+            "sign_shop_kafe",
+            "sign_shop_khoztovary",
+            "sign_shop_parikmakherskaya",
+            "sign_shop_odezhda",
+            # Seamless-U LOD0/LOD1 Russian facade strips (16)
             "strip_khrushchevka_brick",
+            "strip_khrushchevka_silicate",
+            "strip_stalinka_ochre",
             "strip_brezhnevka_panel",
+            "strip_brezhnevka_cream",
+            "strip_plaster_sage",
+            "strip_plaster_terracotta",
             "strip_industrial_brick",
             "strip_civic_plaster",
             "strip_commercial_shop",
+            "strip_commercial_shop_brick",
             "strip_izba_wood_white",
             "strip_izba_painted_sage",
+            "strip_izba_painted_blue",
+            "strip_izba_painted_ochre",
             "strip_izba_brick_cottage",
-            # Seamless-U fence & gate bands (8)
+            # Seamless-U Russian fence & gate bands (11)
             "fence_wood_picket",
             "fence_wood_picket_painted",
             "fence_wood_solid",
@@ -137,6 +154,9 @@ class TestAtlasContract:
             "fence_profnastil_galv",
             "fence_concrete_po2",
             "fence_gate_wood_metal",
+            "fence_wrought_picket",
+            "fence_yard_railing",
+            "fence_hedge",
         }
         assert set(ATLAS_REGIONS) == expected
 
@@ -323,3 +343,52 @@ class TestMaterialsJsonAndTextureSynthesis:
         assert _decode_png(shapes / "t_bld_atlas_strips_b.color.png").shape == (2048, 2048, 3)
         assert _decode_png(shapes / "t_bld_atlas_fence_b.color.png").shape == (2048, 1024, 3)
         assert _decode_png(shapes / "t_bld_brick_industrial_b.color.png").shape == (512, 512, 3)
+
+    def test_softened_plinth_po2_diamonds_open_fence_cutouts_and_cyrillic_shop_signs(self, tmp_path: Path) -> None:
+        shapes = tmp_path / "russian_city_tex"
+        write_building_textures(shapes, tex_size=128, atlas_size=512)
+
+        # 1. Softened weathered concrete plaster plinth (not heavy dark prison blocks)
+        plinth = _decode_png(shapes / "t_bld_plinth_stone_b.color.png").astype(np.float32)
+        assert 105.0 <= float(np.mean(plinth)) <= 165.0
+        x_seam = float(np.mean(np.abs(plinth[:, 0] - plinth[:, -1])))
+        assert x_seam < 20.0
+
+        # 2. Fence bands: PO-2 is solid with faceted diamond contrast; wrought/yard/hedge have binary cutout gaps
+        fence_alb = _decode_png(shapes / "t_bld_atlas_fence_b.color.png").astype(np.float32)
+        fence_o = _decode_png(shapes / "t_bld_atlas_fence_o.data.png")
+        fh = fence_o.shape[0]
+
+        def _band_slice(key: str) -> tuple[int, int]:
+            reg = get_atlas_region(key)
+            # v=0 is bottom of texture, v=1 is top (row 0)
+            r0 = max(0, int(round((1.0 - reg.v1) * fh)))
+            r1 = min(fh, int(round((1.0 - reg.v0) * fh)))
+            return r0, r1
+
+        po2_r0, po2_r1 = _band_slice("fence_concrete_po2")
+        po2_patch = fence_alb[po2_r0:po2_r1]
+        assert float(np.std(po2_patch)) > 10.0  # crisp faceted diamond-panel shading
+        assert int(np.min(fence_o[po2_r0:po2_r1])) == 255  # solid concrete slab
+
+        for open_key in ("fence_wrought_picket", "fence_yard_railing", "fence_hedge"):
+            r0, r1 = _band_slice(open_key)
+            sub_o = fence_o[r0:r1]
+            assert np.all((sub_o == 0) | (sub_o == 255)), open_key
+            frac_solid = float(np.mean(sub_o == 255))
+            assert 0.15 < frac_solid < 0.92, f"{open_key} cutout fraction out of range: {frac_solid:.3f}"
+
+        # 3. Cyrillic shop fascia signboards have distinct colorful palettes & crisp text contrast
+        fac_alb = _decode_png(shapes / "t_bld_atlas_facade_b.color.png").astype(np.float32)
+        aw = fac_alb.shape[1]
+        ah = fac_alb.shape[0]
+        sign_means: list[tuple[float, float, float]] = []
+        for skey in ("sign_shop_produkty", "sign_shop_apteka", "sign_shop_avtozapchasti", "sign_shop_pekarnya"):
+            reg = get_atlas_region(skey)
+            c0, c1 = int(round(reg.u0 * aw)), int(round(reg.u1 * aw))
+            r0, r1 = int(round((1.0 - reg.v1) * ah)), int(round((1.0 - reg.v0) * ah))
+            patch = fac_alb[r0:r1, c0:c1]
+            assert float(np.std(patch)) > 18.0, f"{skey} lacks crisp lettering/border contrast"
+            sign_means.append(tuple(float(np.mean(patch[..., ch])) for ch in range(3)))
+        # Ensure palettes differ meaningfully between shops (e.g. green Apteka vs red Produkty vs blue Avtozapchasti)
+        assert abs(sign_means[0][0] - sign_means[1][0]) > 25.0 or abs(sign_means[1][1] - sign_means[2][1]) > 25.0

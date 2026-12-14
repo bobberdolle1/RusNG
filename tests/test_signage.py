@@ -1132,4 +1132,48 @@ class TestSignageBatchingWindingAndReadability:
         # Wide 6.10.2 board NEVER falls back onto the middle of the sidewalk
         assert not any(ps.gost_code == "6.10.2" and 3.5 + 0.20 <= abs(ps.y) <= 3.5 + 2.25 for ps in placed_fb)
 
+    def test_unchunked_sign_rotation_matrix_matches_row_vector_convention(self, tmp_path: Path) -> None:
+        from ivanovo2beam.roads.signage import _sign_yaw_for_travel, _yaw_to_rot_matrix
+
+        for tx, ty in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+            yaw = _sign_yaw_for_travel(tx, ty)
+            rm = _yaw_to_rot_matrix(yaw)
+            # Under BeamNG row-vector multiplication v_world = v_local * M, local -Y = (-rm[3], -rm[4])
+            front_xy = (-rm[3], -rm[4])
+            assert front_xy == pytest.approx((-tx, -ty), abs=1e-5)
+
+        # Also verify urban 28 m arterial block populates 6.10.2 white directional sign
+        seg_in = _make_seg(
+            "short_urb_in", 20, 1, 2, np.array([[-28.0, 0.0], [0.0, 0.0]]),
+            role=RoadRole.ARTERIAL.value, highway="secondary", width_m=7.0, speed_kph=60.0,
+            in_settlement=True, settlement_name="Иваново", street_name="ул. Лежневская",
+        )
+        seg_out = _make_seg(
+            "short_urb_out", 21, 2, 3, np.array([[0.0, 0.0], [100.0, 0.0]]),
+            role=RoadRole.ARTERIAL.value, highway="secondary", width_m=7.0, speed_kph=60.0,
+            in_settlement=True, settlement_name="Иваново", street_name="пр. Ленина",
+        )
+        seg_side = _make_seg(
+            "short_urb_side", 22, 2, 4, np.array([[0.0, 0.0], [0.0, 80.0]]),
+            role=RoadRole.COLLECTOR.value, highway="tertiary", width_m=6.5, speed_kph=60.0,
+            in_settlement=True, settlement_name="Иваново", street_name="ул. 8 Марта",
+        )
+        junc = JunctionIR(
+            junction_id="j_short_urb", node_id=2, xy=(0.0, 0.0), z=0.0, kind=JunctionKind.T_JUNCTION.value,
+            approaches=(
+                JunctionApproachIR("short_urb_in", 20, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "secondary", 1, 1, 7.0, 60, "main"),
+                JunctionApproachIR("short_urb_out", 21, False, 90.0, (1.0, 0.0), RoadRole.ARTERIAL.value, "secondary", 1, 1, 7.0, 60, "main"),
+                JunctionApproachIR("short_urb_side", 22, False, 0.0, (0.0, 1.0), RoadRole.COLLECTOR.value, "tertiary", 1, 1, 6.5, 60, "yield"),
+            ),
+            maneuvers=(), turn_restrictions=(), conflict_pairs=(), stop_lines=(), crosswalks=(), islands=(), signalized=False, signal_groups=(),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_in, seg_out, seg_side), junctions=(junc,),
+            crosswalks=(), bus_stops=(), level_crossings=(), settlements=(), rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        plans = plan_gost_signage(ir)
+        assert any(p.gost_code == "6.10.2" and p.segment_id == "short_urb_in" for p in plans)
+
+
 

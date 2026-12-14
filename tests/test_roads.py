@@ -640,7 +640,7 @@ class TestAITrafficAndNavgraph:
         obj = road_to_decal_object(road, "test_level", ground_z=np.array([15.0, 15.0]))
         assert obj is not None
         assert obj["overObjects"] is True
-        assert obj["decalBias"] == 0.002
+        assert obj["decalBias"] == pytest.approx(0.008)
         assert obj["autoJunction"] is False
         # Node elevations must be lifted by bridge drape height for clean overObjects projection
         for node in obj["nodes"]:
@@ -743,7 +743,7 @@ class TestRoadSplittingAndMarkings:
         assert "m_line_white_discontinue" in materials
         assert {m["renderPriority"] for m in markings} == {1, 2}
         assert all(m["textureLength"] == pytest.approx(6.4) for m in markings)
-        assert all(m["decalBias"] == pytest.approx(0.005) for m in markings)
+        assert all(m["decalBias"] == pytest.approx(0.034) for m in markings)
 
         # Clipped 8m from both ends: length must be 100 - 16 = 84m
         for m in markings:
@@ -1281,7 +1281,7 @@ class TestGoldenSectorRoadOverhaul:
         assert b_objs[0]["overObjects"] is True
         assert b_objs[0]["improvedSpline"] is False
         assert b_objs[0]["breakAngle"] == pytest.approx(0.5)
-        assert b_objs[0]["decalBias"] == pytest.approx(0.002)
+        assert b_objs[0]["decalBias"] == pytest.approx(0.008)
         b_nodes = b_objs[0]["nodes"]
         assert 3 <= len(b_nodes) < 25
         assert b_nodes[0][0] == pytest.approx(7974.53, abs=1e-4)
@@ -1306,7 +1306,7 @@ class TestGoldenSectorRoadOverhaul:
             assert m["overObjects"] is True
             assert m["improvedSpline"] is False
             assert m["breakAngle"] == pytest.approx(0.5)
-            assert m["decalBias"] == pytest.approx(0.005)
+            assert m["decalBias"] == pytest.approx(0.014)
             assert 3 <= len(m["nodes"]) <= 26
             for a, b in itertools.pairwise(m["nodes"]):
                 step = math.hypot(b[0] - a[0], b[1] - a[1])
@@ -1371,8 +1371,8 @@ class TestGoldenSectorRoadOverhaul:
         # Main road keeps its centerline unbroken past x=100 gore
         main_center = [o for k, o in by_name.items() if k.startswith("way911_mark_1")]
         assert len(main_center) == 1
-        # Ground road gets tight decalBias and edge_grass has zero alphaRef/translucentZWrite
-        assert by_name["way911"]["decalBias"] == pytest.approx(0.0015)
+        # Ground road gets zero-poke-through stratified decalBias
+        assert by_name["way911"]["decalBias"] == pytest.approx(0.0245)
 
     def test_four_way_crossing_minor_track_never_cuts_highway_centerline(self) -> None:
         from ivanovo2beam.roads.build import build_carriageway_index
@@ -1835,6 +1835,157 @@ class TestStreetSurfaceSpatialCoherence:
         assert roads[21].surface_provenance == "coherent_inferred"
         assert roads[31].surface == "asphalt"
         assert roads[31].surface_provenance == "osm_tag"
+
+
+class TestZeroPokeThroughDecalBiasWearAndDensification:
+    def _make_road(self, osm_id: int, highway: str, pts: np.ndarray, **overrides) -> Road:
+        base = {
+            "osm_id": osm_id,
+            "highway": highway,
+            "points": pts,
+            "width_m": 10.0,
+            "lanes": 2,
+            "surface": "asphalt",
+            "oneway": False,
+            "bridge": False,
+            "tunnel": False,
+            "layer": 0,
+            "name": "Test Street",
+            "maxspeed_kph": 60.0,
+            "priority": 60,
+            "drivable": True,
+            "material_key": "Asphalt",
+            "decal_material": "road_asphalt_2lane",
+        }
+        base.update(overrides)
+        return Road(**base)
+
+    def test_stratified_decal_bias_stack_eliminates_poke_through(self) -> None:
+        from ivanovo2beam.roads.build import (
+            BRIDGE_MARKING_DECAL_BIAS,
+            BRIDGE_SURFACE_DECAL_BIAS,
+            EDGE_GRASS_DECAL_BIAS,
+            LONGITUDINAL_MARKING_DECAL_BIAS,
+            WEAR_OVERLAY_DECAL_BIAS,
+            generate_edge_decals,
+            generate_wear_decals,
+            surface_decal_bias_for,
+        )
+
+        pts = np.array([[0.0, 0.0], [80.0, 0.0]], dtype=np.float64)
+        tiers = [
+            "path",
+            "track",
+            "service",
+            "living_street",
+            "residential",
+            "unclassified",
+            "tertiary_link",
+            "tertiary",
+            "secondary_link",
+            "secondary",
+            "primary_link",
+            "primary",
+            "trunk",
+            "motorway",
+        ]
+        biases = [surface_decal_bias_for(self._make_road(i + 1, hw, pts)) for i, hw in enumerate(tiers)]
+        # Strictly increasing from minor (0.014..0.018) to arterial (0.020..0.026)
+        assert biases[0] == pytest.approx(0.014)
+        assert biases[4] == pytest.approx(0.018)
+        assert biases[5] == pytest.approx(0.020)
+        assert biases[-1] == pytest.approx(0.026)
+        for a, b in itertools.pairwise(biases):
+            assert a < b
+
+        # Edge blend < minor < arterial < wear < longitudinal marking
+        pri = self._make_road(500, "primary", pts)
+        pts_3d = np.array([[0.0, 0.0, 100.0], [80.0, 0.0, 100.0]], dtype=np.float64)
+        edges = generate_edge_decals(pri, "lvl", pts_3d)
+        wears = generate_wear_decals(pri, "lvl", pts_3d)
+        marks = generate_lane_markings(pri, "lvl", pts_3d, is_start_junction=False, is_end_junction=False)
+        assert edges and wears and marks
+        assert all(e["decalBias"] == pytest.approx(EDGE_GRASS_DECAL_BIAS) for e in edges)
+        assert all(w["decalBias"] == pytest.approx(WEAR_OVERLAY_DECAL_BIAS) for w in wears)
+        assert all(m["decalBias"] == pytest.approx(LONGITUDINAL_MARKING_DECAL_BIAS) for m in marks)
+        assert EDGE_GRASS_DECAL_BIAS < biases[0] < biases[-1] < WEAR_OVERLAY_DECAL_BIAS < LONGITUDINAL_MARKING_DECAL_BIAS
+
+        # Bridge deck surface & bridge marking stay safe and ordered
+        br = self._make_road(501, "primary", pts, bridge=True, layer=1)
+        assert surface_decal_bias_for(br) == pytest.approx(BRIDGE_SURFACE_DECAL_BIAS)
+        assert BRIDGE_SURFACE_DECAL_BIAS < BRIDGE_MARKING_DECAL_BIAS
+
+    def test_sloped_urban_road_keeps_dense_nodes_within_6m(self) -> None:
+        from types import SimpleNamespace
+
+        # 60 m road climbing a 4% slope (2.4 m vertical rise over 60 m)
+        xs = np.arange(32, dtype=np.float64) * 4.0
+        elev = np.broadcast_to(100.0 + 0.04 * xs[None, :], (16, 32)).copy()
+        build = SimpleNamespace(elevations=elev, origin_x=0.0, origin_y=0.0, cell_size_m=4.0)
+
+        sloped = self._make_road(601, "primary", np.array([[10.0, 20.0], [70.0, 20.0]], dtype=np.float64))
+        objs = road_to_decal_objects(sloped, "test_level", terrain_build=build, max_node_spacing_m=6.0)
+        assert len(objs) == 1
+        nodes = objs[0]["nodes"]
+        assert len(nodes) >= 11
+        for a, b in itertools.pairwise(nodes):
+            assert math.hypot(b[0] - a[0], b[1] - a[1]) <= 6.01
+
+    def test_wear_overlay_generated_for_major_paved_roads_only(self) -> None:
+        from types import SimpleNamespace
+
+        from ivanovo2beam.beamng.level import SceneTree
+        from ivanovo2beam.roads.build import (
+            WEAR_OVERLAY_DECAL_BIAS,
+            WEAR_OVERLAY_MATERIAL,
+            WEAR_OVERLAY_RENDER_PRIORITY,
+            add_network_to_scene,
+        )
+
+        elev = np.full((12, 12), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=50.0)
+        tree = SceneTree(level_id="test_level")
+
+        roads = [
+            self._make_road(701, "trunk", np.array([[0.0, 0.0], [100.0, 0.0]])),
+            self._make_road(702, "secondary", np.array([[0.0, 40.0], [100.0, 40.0]])),
+            self._make_road(703, "residential", np.array([[0.0, 80.0], [100.0, 80.0]])),
+            self._make_road(704, "primary", np.array([[0.0, 120.0], [100.0, 120.0]]), bridge=True, layer=1),
+            self._make_road(
+                705,
+                "track",
+                np.array([[0.0, 160.0], [100.0, 160.0]]),
+                surface="gravel",
+                material_key="Gravel",
+                decal_material="m_dirt_road_gravels",
+            ),
+        ]
+        add_network_to_scene(tree, roads, build, include_props=False)
+        objs = tree.objects[("level_objects", "road_network")]
+        wears = [o for o in objs if "_wear" in str(o.get("name", ""))]
+        wear_names = {str(o["name"]) for o in wears}
+        assert any(n.startswith("way701_wear") for n in wear_names)
+        assert any(n.startswith("way702_wear") for n in wear_names)
+        assert not any(n.startswith("way703_wear") for n in wear_names)
+        assert not any(n.startswith("way704_wear") for n in wear_names)
+        assert not any(n.startswith("way705_wear") for n in wear_names)
+        for w in wears:
+            assert w["material"] == WEAR_OVERLAY_MATERIAL
+            assert w["renderPriority"] == WEAR_OVERLAY_RENDER_PRIORITY
+            assert w["decalBias"] == pytest.approx(WEAR_OVERLAY_DECAL_BIAS)
+            assert w["distanceFade"] == [120.0, 35.0]
+            assert w["overObjects"] is False
+            assert w["drivability"] == pytest.approx(0.0)
+
+    def test_shoulder_material_for_paved_vs_unpaved(self) -> None:
+        from ivanovo2beam.roads.network import shoulder_material_for
+
+        for mat in ("Asphalt", "Asphalt_worn", "Concrete"):
+            assert shoulder_material_for(mat, urban=False) == "Grass"
+            assert shoulder_material_for(mat, urban=True) == "UrbanTurf"
+        assert shoulder_material_for("Dirt") == "Dirt"
+        assert shoulder_material_for("Gravel") == "Gravel"
+
 
 
 

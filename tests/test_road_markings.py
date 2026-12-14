@@ -24,6 +24,8 @@ from ivanovo2beam.roads.build import (
 from ivanovo2beam.roads.markings import (
     CENTER_LINE_RENDER_PRIORITY,
     EDGE_LINE_RENDER_PRIORITY,
+    LONGITUDINAL_MARKING_DECAL_BIAS,
+    TRANSVERSE_MARKING_DECAL_BIAS,
     TRANSVERSE_MARKING_RENDER_PRIORITY,
     generate_bus_lane_decals,
     generate_crosswalk_decal,
@@ -32,6 +34,7 @@ from ivanovo2beam.roads.markings import (
     generate_lane_arrow_decals,
     generate_segment_gost_markings,
     generate_stop_line_decal,
+    match_segment_irs_for_piece,
     resolve_arrow_material,
 )
 from ivanovo2beam.roads.materials import (
@@ -210,11 +213,16 @@ class TestGostMaterialsAndTextures:
         pids = [m["persistentId"] for m in mats.values()]
         assert len(set(pids)) == len(pids)
 
-        # Double solid 1.3 must be white, never yellow
+        # Double solid 1.3 must be white, never yellow, and all marking materials matte (roughnessFactor >= 0.85)
         double_mat = mats["m_line_white_double"]
         assert double_mat["Stages"][0]["baseColorMap"].startswith("/levels/test_level/art/road/")
         assert double_mat["Stages"][0]["baseColorFactor"][0] > 0.85
         assert double_mat["Stages"][0]["baseColorFactor"][2] > 0.85
+        for key in required:
+            s0 = mats[key]["Stages"][0]
+            assert s0.get("roughnessFactor", 0.0) >= 0.85, f"{key} missing matte roughnessFactor >= 0.85"
+            assert s0.get("metallicFactor", 1.0) == 0.0, f"{key} should be non-metallic road paint"
+            assert "roughnessMap" not in s0, f"{key} roughnessMap can pull roughness below 0.85"
 
     def test_write_road_materials_synthesizes_deterministic_gost_pngs(self, tmp_path) -> None:
         dir_a = tmp_path / "run_a"
@@ -248,25 +256,27 @@ class TestGostMaterialsAndTextures:
         assert dbl_o[:, 58:70].mean() < 5
         assert dbl_o[:, 90:108].mean() > 150
 
-        # 1.11 forward vs backward orientation
+        # 1.11 forward vs backward orientation under BeamNG mirrored U-axis
+        # (u=0 / PNG left = right-of-travel = forward lane side; u=1 / PNG right = left-of-travel = backward lane side)
         fwd_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_11_forward_o.png"))
         bwd_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_11_backward_o.png"))
-        assert fwd_o[:, 96].min() > 150  # continuous solid on right half
-        assert fwd_o[:, 30].min() < 10  # dashed gaps on left half
-        assert bwd_o[:, 30].min() > 150  # continuous solid on left half
-        assert bwd_o[:, 96].min() < 10  # dashed gaps on right half
+        assert fwd_o[:, 30].min() > 150  # continuous solid on PNG left (world right / forward side)
+        assert fwd_o[:, 96].min() < 10   # dashed gaps on PNG right (world left / backward side)
+        assert bwd_o[:, 96].min() > 150  # continuous solid on PNG right (world left / backward side)
+        assert bwd_o[:, 30].min() < 10   # dashed gaps on PNG left (world right / forward side)
 
         # 1.14 bicolour zebra contains yellow background band
         bi_b = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_14_zebra_bicolour_b.png"))
         yellow_mask = (bi_b[:, :, 0] > 180) & (bi_b[:, :, 1] > 130) & (bi_b[:, :, 2] < 80)
         assert yellow_mask.sum() > 200
 
-        # 1.18 left vs right arrow asymmetry
+        # 1.18 left vs right arrow asymmetry under BeamNG mirrored U-axis
+        # (world left -> u=1 / PNG right; world right -> u=0 / PNG left)
         left_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_18_left_o.png"))
         right_o = np.asarray(Image.open(dir_a / "art" / "road" / "t_gost_1_18_right_o.png"))
         w = left_o.shape[1]
-        assert left_o[:, : w // 2].sum() > left_o[:, w // 2 :].sum()
-        assert right_o[:, w // 2 :].sum() > right_o[:, : w // 2].sum()
+        assert left_o[:, w // 2 :].sum() > left_o[:, : w // 2].sum()
+        assert right_o[:, : w // 2].sum() > right_o[:, w // 2 :].sum()
 
 
 class TestLongitudinalGostMarkings:
@@ -468,7 +478,7 @@ class TestSuppressionSplitsAndBridges:
             assert obj["overObjects"] is True
             assert obj["improvedSpline"] is False
             assert obj["breakAngle"] == pytest.approx(0.5)
-            assert obj["decalBias"] == pytest.approx(0.005)
+            assert obj["decalBias"] == pytest.approx(LONGITUDINAL_MARKING_DECAL_BIAS)
             ns = obj["nodes"]
             assert len(ns) >= 3
             arc_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in itertools.pairwise(ns))
@@ -507,10 +517,12 @@ class TestTransverseAndJunctionMarkings:
         assert stop_obj["nodes"][0][3] == pytest.approx(0.40)
         assert stop_obj["improvedSpline"] is False
         assert stop_obj["renderPriority"] == TRANSVERSE_MARKING_RENDER_PRIORITY
+        assert stop_obj["decalBias"] == pytest.approx(TRANSVERSE_MARKING_DECAL_BIAS)
 
         assert yield_obj["material"] == "m_marking_yield_triangles"
         assert yield_obj["nodes"][0][3] == pytest.approx(0.50)
         assert yield_obj["improvedSpline"] is False
+        assert yield_obj["decalBias"] == pytest.approx(TRANSVERSE_MARKING_DECAL_BIAS)
 
     def test_crosswalk_1_14_1_white_and_1_14_2_bicolour_selection(self) -> None:
         seg_urban = _make_seg_ir(width_m=8.0, role=RoadRole.URBAN_STREET.value, speed_limit_kph=60.0)
@@ -980,7 +992,8 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
         assert straight_o[int(sh * 0.12), sw // 2] > 150  # tip near top
         assert straight_o[int(sh * 0.85), sw // 2] > 150  # tail near bottom
 
-        # 1.18 left/right & straight_left/straight_right: branch in TOP half, left at x<w/2, right at x>w/2
+        # 1.18 left/right & straight_left/straight_right under BeamNG's mirrored U-axis:
+        # world LEFT -> PNG right (x > 2w/3); world RIGHT -> PNG left (x < w/3)
         for stem, side_is_left in (
             ("t_gost_1_18_left_o.png", True),
             ("t_gost_1_18_right_o.png", False),
@@ -993,11 +1006,11 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
             bot_half = arr[h // 2 :, :]
             # Turn branch extends laterally into outer third in top half, NOT in bottom stem half
             if side_is_left:
-                assert top_half[:, : w // 3].sum() > bot_half[:, : w // 3].sum() + 5000
-                assert top_half[:, : w // 3].sum() > top_half[:, (2 * w) // 3 :].sum()
-            else:
                 assert top_half[:, (2 * w) // 3 :].sum() > bot_half[:, (2 * w) // 3 :].sum() + 5000
                 assert top_half[:, (2 * w) // 3 :].sum() > top_half[:, : w // 3].sum()
+            else:
+                assert top_half[:, : w // 3].sum() > bot_half[:, : w // 3].sum() + 5000
+                assert top_half[:, : w // 3].sum() > top_half[:, (2 * w) // 3 :].sum()
 
         # 1.23.1 Cyrillic 'А': upright (two separated feet at bottom, single narrow apex at top)
         bus_a = np.asarray(Image.open(tex_dir / "t_gost_1_23_1_bus_a_o.png"))
@@ -1007,10 +1020,11 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
         assert bus_a[int(bh * 0.84), int(bw * 0.74)] > 150
         assert bus_a[int(bh * 0.84), bw // 2] < 10
 
-        # 1.13 yield triangles: bases at u=1 (x -> w, junction side), tips at u=0 (x -> 0, approaching driver)
+        # 1.13 yield triangles under BeamNG mirrored U-axis:
+        # bases at u=0 (x -> 0, PNG left = junction side), tips at u=1 (x -> w, PNG right = approaching driver)
         yld = np.asarray(Image.open(tex_dir / "t_gost_1_13_yield_o.png"))
         yh, yw = yld.shape
-        assert (yld[:, int(yw * 0.90)] > 100).sum() > (yld[:, int(yw * 0.12)] > 100).sum() * 3
+        assert (yld[:, int(yw * 0.10)] > 100).sum() > (yld[:, int(yw * 0.88)] > 100).sum() * 3
 
     def test_oneway_negative_one_and_twoway_backward_lane_alignment_and_stopline(self) -> None:
         proj = SimpleNamespace(
@@ -1174,5 +1188,64 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
             islands=(blocking_island,),
         )
         assert arrows_with_isl == []
+
+    def test_short_segment_suppresses_arrows_and_reversed_piece_aligns_forward(self) -> None:
+        # Segments shorter than 25 m must never emit noisy turn arrows
+        short_pts = np.array([[0.0, 0.0], [22.0, 0.0]], dtype=np.float64)
+        exp_prov = _prov(ConfidenceLevel.EXPLICIT, "turn:lanes")
+        lanes = (
+            LaneSpec(0, 0, "forward", ("left",), 60.0, 3.5, False, True, exp_prov, turn_provenance=exp_prov),
+            LaneSpec(1, 1, "forward", ("through", "right"), 60.0, 3.5, True, False, exp_prov, turn_provenance=exp_prov),
+        )
+        short_seg = _make_seg_ir(
+            pts_xy=short_pts,
+            lanes_forward=2,
+            lanes_backward=0,
+            oneway=True,
+            width_m=7.0,
+            speed_limit_kph=60.0,
+            lanes=lanes,
+        )
+        assert generate_lane_arrow_decals(short_seg, "lvl", has_start_junction=True, has_end_junction=True) == []
+
+        # Reversed obj_nodes passed into match_segment_irs_for_piece must normalize forward so arrows point +X
+        long_pts = np.array([[0.0, 0.0], [80.0, 0.0]], dtype=np.float64)
+        long_seg = _make_seg_ir(
+            segment_id="way_ow_rev",
+            osm_way_id=955,
+            pts_xy=long_pts,
+            lanes_forward=2,
+            lanes_backward=0,
+            oneway=True,
+            width_m=7.0,
+            speed_limit_kph=60.0,
+            lanes=lanes,
+            marking_zones=(MarkingZone(0.0, 80.0, "1.5", "lane_divider", lane_boundary_index=0),),
+        )
+        rev_obj_nodes = np.array([[80.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float64)
+        matched = match_segment_irs_for_piece(rev_obj_nodes, [long_seg])
+        assert len(matched) == 1
+        seg_m, pts_m, s_win = matched[0]
+        assert pts_m[0, 0] == pytest.approx(0.0)
+        assert pts_m[-1, 0] == pytest.approx(80.0)
+        assert s_win == pytest.approx((0.0, 80.0))
+
+        decals = generate_segment_gost_markings(
+            seg_m,
+            "lvl",
+            pts_m,
+            s_window_m=s_win,
+            include_arrows=True,
+            has_end_junction_approach=True,
+        )
+        arrow_objs = [d for d in decals if "_arrow_" in d["name"]]
+        line_objs = [d for d in decals if "_mark_" in d["name"]]
+        assert len(arrow_objs) == 2
+        assert len(line_objs) >= 1
+        for ao in arrow_objs:
+            assert ao["nodes"][-1][0] > ao["nodes"][0][0]
+            assert ao["decalBias"] == pytest.approx(TRANSVERSE_MARKING_DECAL_BIAS)
+        for lo in line_objs:
+            assert lo["decalBias"] == pytest.approx(LONGITUDINAL_MARKING_DECAL_BIAS)
 
 

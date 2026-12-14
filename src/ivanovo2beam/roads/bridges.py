@@ -63,7 +63,7 @@ GUARDRAIL_STEEL_TEXTURES: dict[str, str] = {
 #: Bridge slab parameters (in metres)
 #: Coupled vertical curve, skirt, and end-lip constants adapted from MapNG
 #: (https://github.com/nikkiluzader/mapng), MIT License.
-SLAB_EXTRA_WIDTH_M = 1.8
+SLAB_EXTRA_WIDTH_M = 2.4
 SLAB_THICKNESS_M = 0.65
 TOP_SKIRT_M = 0.15
 GIRDER_DEPTH_M = 1.0
@@ -71,6 +71,8 @@ GIRDER_WIDTH_M = 0.5
 GUARDRAIL_HEIGHT_M = 0.85
 GUARDRAIL_WIDTH_M = 0.35
 CURB_HEIGHT_M = 0.42
+PORTAL_CURB_TAPER_M = 1.5
+PORTAL_CURB_END_HEIGHT_M = 0.06
 POST_SPACING_M = 2.5
 PIER_SPACING_M = 25.0
 PIER_THICKNESS_M = 1.6
@@ -799,16 +801,29 @@ def _populate_bridge_geometry(
                     (0.0, gs0), (gw_uv, gs0), (gw_uv, gs1), (0.0, gs1),
                 )
 
-    # 2. Guardrails / Parapets: weathered concrete curb (0..0.42m) + galvanized steel railing (0.42..0.85m)
+    # 2. Guardrails / Parapets: weathered concrete curb (tapered 0.06..0.42m at portals)
+    #    + galvanized steel railing (0.42..0.85m, set back cleanly from portal lips).
     gh = GUARDRAIL_HEIGHT_M
     ch = CURB_HEIGHT_M
     gw = GUARDRAIL_WIDTH_M
     cum_lens = np.concatenate(([0.0], np.cumsum(raw_seg_lens)))
     total_len = float(cum_lens[-1])
+    taper_len = min(PORTAL_CURB_TAPER_M, total_len * 0.25)
+
+    def _curb_height_at(arc_s: float) -> float:
+        if taper_len <= 1e-4:
+            return ch
+        d_end = min(arc_s, max(0.0, total_len - arc_s))
+        if d_end >= taper_len:
+            return ch
+        frac = max(0.0, min(1.0, d_end / taper_len))
+        return PORTAL_CURB_END_HEIGHT_M + (ch - PORTAL_CURB_END_HEIGHT_M) * frac
 
     cum_s = 0.0
     for i in range(n - 1):
         ds = float(raw_seg_lens[i])
+        s_a = float(cum_lens[i])
+        s_b = float(cum_lens[i + 1])
         s0, s1 = cum_s * 0.25, (cum_s + ds) * 0.25
         cum_s += ds
         nx0, ny0 = float(normals[i, 0]), float(normals[i, 1])
@@ -816,18 +831,21 @@ def _populate_bridge_geometry(
         px0, py0, z0 = float(pts[i, 0]), float(pts[i, 1]), float(deck_z[i])
         px1, py1, z1 = float(pts[i + 1, 0]), float(pts[i + 1, 1]), float(deck_z[i + 1])
 
-        # Concrete barrier curbs (0..0.42m) with metric UVs
-        cz = ch * 0.25
+        # Concrete barrier curbs with smooth portal taper so entering vehicles never hit a blunt wall
+        ch0 = _curb_height_at(s_a)
+        ch1 = _curb_height_at(s_b)
+        cz0 = ch0 * 0.25
+        cz1 = ch1 * 0.25
         cw = gw * 0.25
         if not suppress_left_parapet:
             l_out_bot0 = (px0 - deck_half * nx0, py0 - deck_half * ny0, z0)
-            l_out_top0 = (px0 - deck_half * nx0, py0 - deck_half * ny0, z0 + ch)
-            l_in_top0 = (px0 - (deck_half - gw) * nx0, py0 - (deck_half - gw) * ny0, z0 + ch)
+            l_out_top0 = (px0 - deck_half * nx0, py0 - deck_half * ny0, z0 + ch0)
+            l_in_top0 = (px0 - (deck_half - gw) * nx0, py0 - (deck_half - gw) * ny0, z0 + ch0)
             l_in_bot0 = (px0 - (deck_half - gw) * nx0, py0 - (deck_half - gw) * ny0, z0)
 
             l_out_bot1 = (px1 - deck_half * nx1, py1 - deck_half * ny1, z1)
-            l_out_top1 = (px1 - deck_half * nx1, py1 - deck_half * ny1, z1 + ch)
-            l_in_top1 = (px1 - (deck_half - gw) * nx1, py1 - (deck_half - gw) * ny1, z1 + ch)
+            l_out_top1 = (px1 - deck_half * nx1, py1 - deck_half * ny1, z1 + ch1)
+            l_in_top1 = (px1 - (deck_half - gw) * nx1, py1 - (deck_half - gw) * ny1, z1 + ch1)
             l_in_bot1 = (px1 - (deck_half - gw) * nx1, py1 - (deck_half - gw) * ny1, z1)
 
             struct_geom.add_quad(
@@ -839,25 +857,25 @@ def _populate_bridge_geometry(
             struct_geom.add_quad(
                 l_in_top0, l_in_top1, l_in_bot1, l_in_bot0,
                 _quad_face_normal(l_in_top0, l_in_top1, l_in_bot1, (nx0, ny0, 0.0)),
-                (s0, cz), (s1, cz), (s1, 0.0), (s0, 0.0),
+                (s0, cz0), (s1, cz1), (s1, 0.0), (s0, 0.0),
                 material=BRIDGE_PARAPET_MATERIAL,
             )
             struct_geom.add_quad(
                 l_out_bot0, l_out_bot1, l_out_top1, l_out_top0,
                 _quad_face_normal(l_out_bot0, l_out_bot1, l_out_top1, (-nx0, -ny0, 0.0)),
-                (s0, 0.0), (s1, 0.0), (s1, cz), (s0, cz),
+                (s0, 0.0), (s1, 0.0), (s1, cz1), (s0, cz0),
                 material=BRIDGE_PARAPET_MATERIAL,
             )
 
         if not suppress_right_parapet:
             r_in_bot0 = (px0 + (deck_half - gw) * nx0, py0 + (deck_half - gw) * ny0, z0)
-            r_in_top0 = (px0 + (deck_half - gw) * nx0, py0 + (deck_half - gw) * ny0, z0 + ch)
-            r_out_top0 = (px0 + deck_half * nx0, py0 + deck_half * ny0, z0 + ch)
+            r_in_top0 = (px0 + (deck_half - gw) * nx0, py0 + (deck_half - gw) * ny0, z0 + ch0)
+            r_out_top0 = (px0 + deck_half * nx0, py0 + deck_half * ny0, z0 + ch0)
             r_out_bot0 = (px0 + deck_half * nx0, py0 + deck_half * ny0, z0)
 
             r_in_bot1 = (px1 + (deck_half - gw) * nx1, py1 + (deck_half - gw) * ny1, z1)
-            r_in_top1 = (px1 + (deck_half - gw) * nx1, py1 + (deck_half - gw) * ny1, z1 + ch)
-            r_out_top1 = (px1 + deck_half * nx1, py1 + deck_half * ny1, z1 + ch)
+            r_in_top1 = (px1 + (deck_half - gw) * nx1, py1 + (deck_half - gw) * ny1, z1 + ch1)
+            r_out_top1 = (px1 + deck_half * nx1, py1 + deck_half * ny1, z1 + ch1)
             r_out_bot1 = (px1 + deck_half * nx1, py1 + deck_half * ny1, z1)
 
             struct_geom.add_quad(
@@ -869,40 +887,66 @@ def _populate_bridge_geometry(
             struct_geom.add_quad(
                 r_in_bot0, r_in_bot1, r_in_top1, r_in_top0,
                 _quad_face_normal(r_in_bot0, r_in_bot1, r_in_top1, (-nx0, -ny0, 0.0)),
-                (s0, 0.0), (s1, 0.0), (s1, cz), (s0, cz),
+                (s0, 0.0), (s1, 0.0), (s1, cz1), (s0, cz0),
                 material=BRIDGE_PARAPET_MATERIAL,
             )
             struct_geom.add_quad(
                 r_out_top0, r_out_top1, r_out_bot1, r_out_bot0,
                 _quad_face_normal(r_out_top0, r_out_top1, r_out_bot1, (nx0, ny0, 0.0)),
-                (s0, cz), (s1, cz), (s1, 0.0), (s0, 0.0),
+                (s0, cz0), (s1, cz1), (s1, 0.0), (s0, 0.0),
                 material=BRIDGE_PARAPET_MATERIAL,
             )
 
-        # Steel top & mid horizontal rails (0.54..0.62m and 0.75..0.85m)
-        r_in_d = deck_half - gw * 0.65
-        r_out_d = deck_half - gw * 0.25
-        for side_sign in (-1.0, 1.0):
-            if (side_sign < 0.0 and suppress_left_parapet) or (side_sign > 0.0 and suppress_right_parapet):
-                continue
-            for rail_z0, rail_z1 in ((0.54, 0.62), (0.75, gh)):
-                p0_o_b = (px0 + side_sign * r_out_d * nx0, py0 + side_sign * r_out_d * ny0, z0 + rail_z0)
-                p0_i_b = (px0 + side_sign * r_in_d * nx0, py0 + side_sign * r_in_d * ny0, z0 + rail_z0)
-                p0_i_t = (px0 + side_sign * r_in_d * nx0, py0 + side_sign * r_in_d * ny0, z0 + rail_z1)
-                p0_o_t = (px0 + side_sign * r_out_d * nx0, py0 + side_sign * r_out_d * ny0, z0 + rail_z1)
-                p1_o_b = (px1 + side_sign * r_out_d * nx1, py1 + side_sign * r_out_d * ny1, z1 + rail_z0)
-                p1_i_b = (px1 + side_sign * r_in_d * nx1, py1 + side_sign * r_in_d * ny1, z1 + rail_z0)
-                p1_i_t = (px1 + side_sign * r_in_d * nx1, py1 + side_sign * r_in_d * ny1, z1 + rail_z1)
-                p1_o_t = (px1 + side_sign * r_out_d * nx1, py1 + side_sign * r_out_d * ny1, z1 + rail_z1)
-                if side_sign < 0.0:
-                    struct_geom.add_box(p0_o_b, p1_o_b, p1_i_b, p0_i_b, p0_o_t, p1_o_t, p1_i_t, p0_i_t, material=BRIDGE_STEEL_MATERIAL, uv_scale=0.5)
-                else:
-                    struct_geom.add_box(p0_i_b, p1_i_b, p1_o_b, p0_o_b, p0_i_t, p1_i_t, p1_o_t, p0_o_t, material=BRIDGE_STEEL_MATERIAL, uv_scale=0.5)
+        # Steel top & mid horizontal rails (0.54..0.62m and 0.75..0.85m), inset cleanly past portal taper
+        rail_inset = min(0.5, total_len * 0.15)
+        seg_a = max(s_a, rail_inset)
+        seg_b = min(s_b, total_len - rail_inset)
+        if seg_b - seg_a > 0.05 and ds > 1e-6:
+            ta = (seg_a - s_a) / ds
+            tb = (seg_b - s_a) / ds
+            rpx0 = px0 + ta * (px1 - px0)
+            rpy0 = py0 + ta * (py1 - py0)
+            rz0 = z0 + ta * (z1 - z0)
+            rnx0 = nx0 + ta * (nx1 - nx0)
+            rny0 = ny0 + ta * (ny1 - ny0)
+            rn0_l = math.hypot(rnx0, rny0) or 1.0
+            rnx0 /= rn0_l
+            rny0 /= rn0_l
 
-    # Vertical steel guardrail posts spaced every POST_SPACING_M
+            rpx1 = px0 + tb * (px1 - px0)
+            rpy1 = py0 + tb * (py1 - py0)
+            rz1 = z0 + tb * (z1 - z0)
+            rnx1 = nx0 + tb * (nx1 - nx0)
+            rny1 = ny0 + tb * (ny1 - ny0)
+            rn1_l = math.hypot(rnx1, rny1) or 1.0
+            rnx1 /= rn1_l
+            rny1 /= rn1_l
+
+            r_in_d = deck_half - gw * 0.65
+            r_out_d = deck_half - gw * 0.25
+            for side_sign in (-1.0, 1.0):
+                if (side_sign < 0.0 and suppress_left_parapet) or (side_sign > 0.0 and suppress_right_parapet):
+                    continue
+                for rail_z0, rail_z1 in ((0.54, 0.62), (0.75, gh)):
+                    p0_o_b = (rpx0 + side_sign * r_out_d * rnx0, rpy0 + side_sign * r_out_d * rny0, rz0 + rail_z0)
+                    p0_i_b = (rpx0 + side_sign * r_in_d * rnx0, rpy0 + side_sign * r_in_d * rny0, rz0 + rail_z0)
+                    p0_i_t = (rpx0 + side_sign * r_in_d * rnx0, rpy0 + side_sign * r_in_d * rny0, rz0 + rail_z1)
+                    p0_o_t = (rpx0 + side_sign * r_out_d * rnx0, rpy0 + side_sign * r_out_d * rny0, rz0 + rail_z1)
+                    p1_o_b = (rpx1 + side_sign * r_out_d * rnx1, rpy1 + side_sign * r_out_d * rny1, rz1 + rail_z0)
+                    p1_i_b = (rpx1 + side_sign * r_in_d * rnx1, rpy1 + side_sign * r_in_d * rny1, rz1 + rail_z0)
+                    p1_i_t = (rpx1 + side_sign * r_in_d * rnx1, rpy1 + side_sign * r_in_d * rny1, rz1 + rail_z1)
+                    p1_o_t = (rpx1 + side_sign * r_out_d * rnx1, rpy1 + side_sign * r_out_d * rny1, rz1 + rail_z1)
+                    if side_sign < 0.0:
+                        struct_geom.add_box(p0_o_b, p1_o_b, p1_i_b, p0_i_b, p0_o_t, p1_o_t, p1_i_t, p0_i_t, material=BRIDGE_STEEL_MATERIAL, uv_scale=0.5)
+                    else:
+                        struct_geom.add_box(p0_i_b, p1_i_b, p1_o_b, p0_o_b, p0_i_t, p1_i_t, p1_o_t, p0_o_t, material=BRIDGE_STEEL_MATERIAL, uv_scale=0.5)
+
+    # Vertical steel guardrail posts spaced every POST_SPACING_M (inset past portal ends)
     if total_len > 0.5 and (not suppress_left_parapet or not suppress_right_parapet):
-        n_posts = max(2, round(total_len / POST_SPACING_M) + 1)
-        post_dists = np.linspace(0.25, max(0.25, total_len - 0.25), n_posts)
+        post_inset = min(0.65, total_len * 0.25)
+        usable_len = max(0.0, total_len - 2.0 * post_inset)
+        n_posts = max(2, round(usable_len / POST_SPACING_M) + 1)
+        post_dists = np.linspace(post_inset, max(post_inset, total_len - post_inset), n_posts)
         post_c_off = deck_half - gw * 0.45
         post_hw = 0.06
         post_hl = 0.07
@@ -916,12 +960,13 @@ def _populate_bridge_geometry(
             pz = float(deck_z[pidx] + pt_t * (deck_z[pidx + 1] - deck_z[pidx]))
             tx, ty = float(seg_tangents[pidx, 0]), float(seg_tangents[pidx, 1])
             nx, ny = float(normals[pidx, 0]), float(normals[pidx, 1])
+            post_base_h = max(0.04, _curb_height_at(float(pd)) - 0.02)
             for side_sign in (-1.0, 1.0):
                 if (side_sign < 0.0 and suppress_left_parapet) or (side_sign > 0.0 and suppress_right_parapet):
                     continue
                 cx_p = px + side_sign * post_c_off * nx
                 cy_p = py + side_sign * post_c_off * ny
-                zb = pz + ch - 0.02
+                zb = pz + post_base_h
                 zt = pz + gh
                 c000 = (cx_p - post_hl * tx - post_hw * nx, cy_p - post_hl * ty - post_hw * ny, zb)
                 c100 = (cx_p + post_hl * tx - post_hw * nx, cy_p + post_hl * ty - post_hw * ny, zb)
@@ -933,13 +978,15 @@ def _populate_bridge_geometry(
                 c011 = (c010[0], c010[1], zt)
                 struct_geom.add_box(c000, c100, c110, c010, c001, c101, c111, c011, material=BRIDGE_STEEL_MATERIAL, uv_scale=0.5)
 
-    # Curb end caps
+    # Curb end caps (matching tapered portal end height)
+    ch_start = _curb_height_at(0.0)
+    ch_end = _curb_height_at(total_len)
     nx0, ny0 = float(normals[0, 0]), float(normals[0, 1])
     px0, py0, z0 = float(pts[0, 0]), float(pts[0, 1]), float(deck_z[0])
     if not suppress_left_parapet:
         struct_geom.add_quad(
-            (px0 - deck_half * nx0, py0 - deck_half * ny0, z0 + ch),
-            (px0 - (deck_half - gw) * nx0, py0 - (deck_half - gw) * ny0, z0 + ch),
+            (px0 - deck_half * nx0, py0 - deck_half * ny0, z0 + ch_start),
+            (px0 - (deck_half - gw) * nx0, py0 - (deck_half - gw) * ny0, z0 + ch_start),
             (px0 - (deck_half - gw) * nx0, py0 - (deck_half - gw) * ny0, z0),
             (px0 - deck_half * nx0, py0 - deck_half * ny0, z0),
             (-float(t0[0]), -float(t0[1]), 0.0),
@@ -947,8 +994,8 @@ def _populate_bridge_geometry(
         )
     if not suppress_right_parapet:
         struct_geom.add_quad(
-            (px0 + (deck_half - gw) * nx0, py0 + (deck_half - gw) * ny0, z0 + ch),
-            (px0 + deck_half * nx0, py0 + deck_half * ny0, z0 + ch),
+            (px0 + (deck_half - gw) * nx0, py0 + (deck_half - gw) * ny0, z0 + ch_start),
+            (px0 + deck_half * nx0, py0 + deck_half * ny0, z0 + ch_start),
             (px0 + deck_half * nx0, py0 + deck_half * ny0, z0),
             (px0 + (deck_half - gw) * nx0, py0 + (deck_half - gw) * ny0, z0),
             (-float(t0[0]), -float(t0[1]), 0.0),
@@ -959,19 +1006,19 @@ def _populate_bridge_geometry(
     px1, py1, z1 = float(pts[-1, 0]), float(pts[-1, 1]), float(deck_z[-1])
     if not suppress_left_parapet:
         struct_geom.add_quad(
-            (px1 - deck_half * nx1, py1 - deck_half * ny1, z1 + ch),
+            (px1 - deck_half * nx1, py1 - deck_half * ny1, z1 + ch_end),
             (px1 - deck_half * nx1, py1 - deck_half * ny1, z1),
             (px1 - (deck_half - gw) * nx1, py1 - (deck_half - gw) * ny1, z1),
-            (px1 - (deck_half - gw) * nx1, py1 - (deck_half - gw) * ny1, z1 + ch),
+            (px1 - (deck_half - gw) * nx1, py1 - (deck_half - gw) * ny1, z1 + ch_end),
             (float(t_end[0]), float(t_end[1]), 0.0),
             material=BRIDGE_PARAPET_MATERIAL,
         )
     if not suppress_right_parapet:
         struct_geom.add_quad(
-            (px1 + (deck_half - gw) * nx1, py1 + (deck_half - gw) * ny1, z1 + ch),
+            (px1 + (deck_half - gw) * nx1, py1 + (deck_half - gw) * ny1, z1 + ch_end),
             (px1 + (deck_half - gw) * nx1, py1 + (deck_half - gw) * ny1, z1),
             (px1 + deck_half * nx1, py1 + deck_half * ny1, z1),
-            (px1 + deck_half * nx1, py1 + deck_half * ny1, z1 + ch),
+            (px1 + deck_half * nx1, py1 + deck_half * ny1, z1 + ch_end),
             (float(t_end[0]), float(t_end[1]), 0.0),
             material=BRIDGE_PARAPET_MATERIAL,
         )
@@ -1015,14 +1062,15 @@ def _populate_bridge_geometry(
         lx_out = px - END_LIP_M * tx
         ly_out = py - END_LIP_M * ty
 
-        l000 = (lx_out - w_half * nx, ly_out - w_half * ny, lip_bot1)
-        l100 = (px - w_half * nx, py - w_half * ny, lip_bot0)
-        l110 = (px + w_half * nx, py + w_half * ny, lip_bot0)
-        l010 = (lx_out + w_half * nx, ly_out + w_half * ny, lip_bot1)
-        l001 = (lx_out - w_half * nx, ly_out - w_half * ny, lip_top1)
-        l101 = (px - w_half * nx, py - w_half * ny, lip_top0)
-        l111 = (px + w_half * nx, py + w_half * ny, lip_top0)
-        l011 = (lx_out + w_half * nx, ly_out + w_half * ny, lip_top1)
+        lip_w_half = max(float(road.half_width_m) + 0.4, w_half - GUARDRAIL_WIDTH_M)
+        l000 = (lx_out - lip_w_half * nx, ly_out - lip_w_half * ny, lip_bot1)
+        l100 = (px - lip_w_half * nx, py - lip_w_half * ny, lip_bot0)
+        l110 = (px + lip_w_half * nx, py + lip_w_half * ny, lip_bot0)
+        l010 = (lx_out + lip_w_half * nx, ly_out + lip_w_half * ny, lip_bot1)
+        l001 = (lx_out - lip_w_half * nx, ly_out - lip_w_half * ny, lip_top1)
+        l101 = (px - lip_w_half * nx, py - lip_w_half * ny, lip_top0)
+        l111 = (px + lip_w_half * nx, py + lip_w_half * ny, lip_top0)
+        l011 = (lx_out + lip_w_half * nx, ly_out + lip_w_half * ny, lip_top1)
         struct_geom.add_box(l000, l100, l110, l010, l001, l101, l111, l011)
 
     add_abutment(
@@ -1542,18 +1590,240 @@ def export_bridge_bundle(
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class BridgePortalTrimResult:
+    """Result of trimming bridge portals clear of crossing ground carriageways."""
+
+    road: Road
+    start_trimmed_m: float = 0.0
+    end_trimmed_m: float = 0.0
+    start_crossing_z: float | None = None
+    end_crossing_z: float | None = None
+    start_crossing_priority: int | None = None
+    end_crossing_priority: int | None = None
+
+
+def _slice_polyline_xy_arc(pts: np.ndarray, s0: float, s1: float) -> np.ndarray:
+    """Extract a 2D sub-polyline over arc-length ``[s0, s1]``."""
+    diffs = np.diff(pts[:, :2], axis=0)
+    lens = np.hypot(diffs[:, 0], diffs[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(lens)))
+    total = float(cum[-1])
+    if total <= 1e-6:
+        return pts.copy()
+    a = max(0.0, min(float(s0), total))
+    b = max(0.0, min(float(s1), total))
+    if b - a <= 1e-3:
+        return pts.copy()
+
+    def _interp(target_s: float) -> tuple[float, float]:
+        idx = max(0, min(int(np.searchsorted(cum, target_s, side="right") - 1), len(lens) - 1))
+        slen = float(lens[idx])
+        t = 0.0 if slen <= 1e-9 else (target_s - float(cum[idx])) / slen
+        return (
+            float(pts[idx, 0] + t * (pts[idx + 1, 0] - pts[idx, 0])),
+            float(pts[idx, 1] + t * (pts[idx + 1, 1] - pts[idx, 1])),
+        )
+
+    out: list[tuple[float, float]] = [_interp(a)]
+    for i in range(pts.shape[0]):
+        sv = float(cum[i])
+        if a + 1e-4 < sv < b - 1e-4:
+            out.append((float(pts[i, 0]), float(pts[i, 1])))
+    out.append(_interp(b))
+    return np.asarray(out, dtype=np.float64)
+
+
+def trim_bridge_portal_clearance(
+    road: Road,
+    ground_corridors: Sequence[RoadCorridor],
+    *,
+    ground_sampler: Callable[[float, float], float] | None = None,
+    extra_clearance_m: float = 1.2,
+    min_remaining_len_m: float = 6.0,
+    max_collinear_dot: float = 0.78,
+    max_z_diff_m: float = 3.0,
+) -> BridgePortalTrimResult:
+    """Trim bridge portals back clear of crossing/T-junction ground carriageways.
+
+    In OSM, elevated parking ramps and side bridges (such as ``way464659359`` on
+    ``ul. 8 Marta``) share their terminal nodes directly on a perpendicular
+    arterial centerline. Without trimming, the bridge deck, concrete curbs, and
+    steel guardrails extend inside the crossing road's drivable lanes.
+
+    Walks inward from each portal along the bridge polyline until BOTH outer
+    deck/parapet corners clear every non-collinear crossing ground corridor by
+    ``corridor.half_width_m + extra_clearance_m``, leaving grade-separated
+    overpasses (``|dz| > max_z_diff_m``) and collinear river-bridge approaches
+    (``|dot| >= max_collinear_dot``) untouched.
+    """
+    from dataclasses import replace
+
+    pts = np.asarray(road.points, dtype=np.float64)
+    if not getattr(road, "bridge", False) or pts.shape[0] < 2 or not ground_corridors:
+        return BridgePortalTrimResult(road=road)
+
+    diffs = np.diff(pts[:, :2], axis=0)
+    lens = np.hypot(diffs[:, 0], diffs[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(lens)))
+    total_len = float(cum[-1])
+    if total_len <= min_remaining_len_m + 0.5:
+        return BridgePortalTrimResult(road=road)
+
+    deck_half = 0.5 * (float(road.width_m) + SLAB_EXTRA_WIDTH_M)
+    own_key = f"way{road.osm_id}"
+
+    def _point_and_frame_at(s_val: float) -> tuple[float, float, float, float, float, float]:
+        s_clamped = max(0.0, min(total_len, s_val))
+        idx = max(0, min(int(np.searchsorted(cum, s_clamped, side="right") - 1), len(lens) - 1))
+        slen = float(lens[idx])
+        t = 0.0 if slen <= 1e-9 else (s_clamped - float(cum[idx])) / slen
+        px = float(pts[idx, 0] + t * (pts[idx + 1, 0] - pts[idx, 0]))
+        py = float(pts[idx, 1] + t * (pts[idx + 1, 1] - pts[idx, 1]))
+        tx = float(diffs[idx, 0]) / max(1e-9, slen)
+        ty = float(diffs[idx, 1]) / max(1e-9, slen)
+        return px, py, tx, ty, -ty, tx
+
+    def _dist_to_corridor(
+        wx: float,
+        wy: float,
+        c: RoadCorridor,
+    ) -> tuple[float, float, float, float | None]:
+        opts = c.points
+        p0 = opts[:-1, :2]
+        p1 = opts[1:, :2]
+        seg = p1 - p0
+        l2 = seg[:, 0] ** 2 + seg[:, 1] ** 2
+        safe_l2 = np.where(l2 > 1e-9, l2, 1.0)
+        proj_t = np.clip(((wx - p0[:, 0]) * seg[:, 0] + (wy - p0[:, 1]) * seg[:, 1]) / safe_l2, 0.0, 1.0)
+        proj_t = np.where(l2 > 1e-9, proj_t, 0.0)
+        dx = p0[:, 0] + proj_t * seg[:, 0] - wx
+        dy = p0[:, 1] + proj_t * seg[:, 1] - wy
+        d2 = dx * dx + dy * dy
+        j = int(np.argmin(d2))
+        dist = math.sqrt(float(d2[j]))
+        seg_len = math.sqrt(float(l2[j])) if float(l2[j]) > 1e-9 else 1.0
+        cux = float(seg[j, 0]) / seg_len
+        cuy = float(seg[j, 1]) / seg_len
+        cz = (
+            float(c.surface_z[j] + proj_t[j] * (c.surface_z[j + 1] - c.surface_z[j]))
+            if c.surface_z is not None and c.surface_z.size == opts.shape[0]
+            else None
+        )
+        return dist, cux, cuy, cz
+
+    max_probe = min(24.0, total_len - min_remaining_len_m)
+    portal_results: list[tuple[float, float | None, int | None]] = []
+
+    for is_end in (False, True):
+        s_portal = total_len if is_end else 0.0
+        px0, py0, tx0, ty0, _, _ = _point_and_frame_at(s_portal)
+        in_tx, in_ty = (-tx0, -ty0) if is_end else (tx0, ty0)
+        portal_ground_z = ground_sampler(px0, py0) if ground_sampler is not None else None
+
+        best_trim = 0.0
+        best_cz: float | None = None
+        best_prio: int | None = None
+
+        for c in ground_corridors:
+            if not c.grade_terrain or c.points.shape[0] < 2:
+                continue
+            if c.key == own_key or c.key.startswith("ramp_"):
+                continue
+            search_pad = float(c.half_width_m) + deck_half + extra_clearance_m + 2.0
+            cpts = c.points
+            if (
+                px0 < float(cpts[:, 0].min()) - search_pad
+                or px0 > float(cpts[:, 0].max()) + search_pad
+                or py0 < float(cpts[:, 1].min()) - search_pad
+                or py0 > float(cpts[:, 1].max()) + search_pad
+            ):
+                continue
+
+            d0, cux, cuy, cz = _dist_to_corridor(px0, py0, c)
+            if d0 > float(c.half_width_m) + extra_clearance_m + deck_half:
+                continue
+            # Require the bridge portal to actually intrude near/inside the crossing corridor,
+            # or meet a crossing corridor of comparable/higher class.
+            if d0 > float(c.half_width_m) + 1.0 and int(c.priority) < int(road.priority):
+                continue
+            if abs(in_tx * cux + in_ty * cuy) >= max_collinear_dot:
+                continue
+            if portal_ground_z is not None and cz is not None and abs(portal_ground_z - cz) > max_z_diff_m:
+                continue
+
+            req_dist = float(c.half_width_m) + extra_clearance_m
+            # Check whether the untrimmed portal (center or either outer parapet corner) intrudes
+            _, _, _, _, nx0, ny0 = _point_and_frame_at(s_portal)
+            min_corner_d0 = min(
+                d0,
+                _dist_to_corridor(px0 - deck_half * nx0, py0 - deck_half * ny0, c)[0],
+                _dist_to_corridor(px0 + deck_half * nx0, py0 + deck_half * ny0, c)[0],
+            )
+            if min_corner_d0 >= req_dist:
+                continue
+
+            # Walk inward along the bridge in 0.5 m steps until center AND both outer parapet corners clear req_dist
+            step = 0.5
+            needed = 0.0
+            d_walk = step
+            while d_walk <= max_probe + 1e-6:
+                s_cand = (total_len - d_walk) if is_end else d_walk
+                cx, cy, _, _, nx, ny = _point_and_frame_at(s_cand)
+                min_d = min(
+                    _dist_to_corridor(cx, cy, c)[0],
+                    _dist_to_corridor(cx - deck_half * nx, cy - deck_half * ny, c)[0],
+                    _dist_to_corridor(cx + deck_half * nx, cy + deck_half * ny, c)[0],
+                )
+                needed = d_walk
+                if min_d >= req_dist:
+                    break
+                d_walk += step
+
+            if needed > best_trim:
+                best_trim = needed
+                best_cz = cz
+                best_prio = int(c.priority)
+
+        portal_results.append((best_trim, best_cz, best_prio))
+
+    start_trim, start_cz, start_prio = portal_results[0]
+    end_trim, end_cz, end_prio = portal_results[1]
+    if start_trim <= 0.0 and end_trim <= 0.0:
+        return BridgePortalTrimResult(road=road)
+
+    max_total_trim = max(0.0, total_len - min_remaining_len_m)
+    if start_trim + end_trim > max_total_trim:
+        scale = max_total_trim / max(1e-6, start_trim + end_trim)
+        start_trim *= scale
+        end_trim *= scale
+
+    trimmed_pts = _slice_polyline_xy_arc(pts, start_trim, total_len - end_trim)
+    return BridgePortalTrimResult(
+        road=replace(road, points=trimmed_pts),
+        start_trimmed_m=float(start_trim),
+        end_trimmed_m=float(end_trim),
+        start_crossing_z=start_cz,
+        end_crossing_z=end_cz,
+        start_crossing_priority=start_prio,
+        end_crossing_priority=end_prio,
+    )
+
+
 def detect_twin_bridge_suppressed_sides(bridge_roads: Sequence[Road]) -> dict[int, tuple[bool, bool]]:
     """Detect parallel/overlapping twin bridges and mark interior sides for parapet suppression.
 
     Dual-carriageway bridges separated laterally by less than the sum of their
     deck half-widths would otherwise place concrete curbs and steel guardrails
-    inside the neighboring deck's traffic lanes.
+    inside the neighboring deck's traffic lanes. Samples multiple longitudinal
+    stations along each span so staggered or converging twin bridges are caught.
     """
     suppressed: dict[int, tuple[bool, bool]] = {}
     items = [r for r in bridge_roads if getattr(r, "bridge", False) and r.points.shape[0] >= 2]
     if len(items) < 2:
         return suppressed
 
+    sample_fracs = (0.15, 0.35, 0.50, 0.65, 0.85)
     for r in items:
         pts = r.points
         diffs = np.diff(pts, axis=0)
@@ -1562,16 +1832,19 @@ def detect_twin_bridge_suppressed_sides(bridge_roads: Sequence[Road]) -> dict[in
         total = float(cum[-1])
         if total < 1.0:
             continue
-        mid_d = 0.5 * total
-        idx = max(0, min(int(np.searchsorted(cum, mid_d, side="right") - 1), len(lens) - 1))
-        slen = float(lens[idx])
-        t = 0.0 if slen <= 1e-6 else (mid_d - float(cum[idx])) / slen
-        mx = float(pts[idx, 0] + t * (pts[idx + 1, 0] - pts[idx, 0]))
-        my = float(pts[idx, 1] + t * (pts[idx + 1, 1] - pts[idx, 1]))
-        tx = float(diffs[idx, 0]) / max(1e-6, slen)
-        ty = float(diffs[idx, 1]) / max(1e-6, slen)
-        nx, ny = -ty, tx
         r_deck_half = 0.5 * (float(r.width_m) + SLAB_EXTRA_WIDTH_M)
+
+        stations: list[tuple[float, float, float, float, float, float]] = []
+        for frac in sample_fracs:
+            d_s = frac * total
+            idx = max(0, min(int(np.searchsorted(cum, d_s, side="right") - 1), len(lens) - 1))
+            slen = float(lens[idx])
+            t = 0.0 if slen <= 1e-6 else (d_s - float(cum[idx])) / slen
+            mx = float(pts[idx, 0] + t * (pts[idx + 1, 0] - pts[idx, 0]))
+            my = float(pts[idx, 1] + t * (pts[idx + 1, 1] - pts[idx, 1]))
+            tx = float(diffs[idx, 0]) / max(1e-6, slen)
+            ty = float(diffs[idx, 1]) / max(1e-6, slen)
+            stations.append((mx, my, tx, ty, -ty, tx))
 
         sup_l = False
         sup_r = False
@@ -1581,39 +1854,36 @@ def detect_twin_bridge_suppressed_sides(bridge_roads: Sequence[Road]) -> dict[in
             o_pts = other.points
             o_half = 0.5 * (float(other.width_m) + SLAB_EXTRA_WIDTH_M)
             margin = o_half + r_deck_half + 1.0
-            if (
-                mx < float(o_pts[:, 0].min()) - margin
-                or mx > float(o_pts[:, 0].max()) + margin
-                or my < float(o_pts[:, 1].min()) - margin
-                or my > float(o_pts[:, 1].max()) + margin
-            ):
-                continue
+            ox0, oy0 = float(o_pts[:, 0].min()) - margin, float(o_pts[:, 1].min()) - margin
+            ox1, oy1 = float(o_pts[:, 0].max()) + margin, float(o_pts[:, 1].max()) + margin
             p0 = o_pts[:-1]
             p1 = o_pts[1:]
             seg = p1 - p0
             l2 = seg[:, 0] ** 2 + seg[:, 1] ** 2
             safe_l2 = np.where(l2 > 1e-9, l2, 1.0)
-            proj_t = np.clip(((mx - p0[:, 0]) * seg[:, 0] + (my - p0[:, 1]) * seg[:, 1]) / safe_l2, 0.0, 1.0)
-            cx = p0[:, 0] + proj_t * seg[:, 0]
-            cy = p0[:, 1] + proj_t * seg[:, 1]
-            d2 = (cx - mx) ** 2 + (cy - my) ** 2
-            best_i = int(np.argmin(d2))
-            center_dist = math.sqrt(float(d2[best_i]))
-            if center_dist > r_deck_half + o_half + 0.35:
-                continue
-            o_len = math.sqrt(float(l2[best_i]))
-            if o_len <= 1e-6:
-                continue
-            otx = float(seg[best_i, 0]) / o_len
-            oty = float(seg[best_i, 1]) / o_len
-            if abs(tx * otx + ty * oty) < 0.7:
-                continue
-            # Side offset of other bridge center relative to r's left normal (+n = right? wait normals in _populate are [-ty, tx], so +n is LEFT!)
-            side_proj = (float(cx[best_i]) - mx) * nx + (float(cy[best_i]) - my) * ny
-            if side_proj < 0.0:
-                sup_l = True
-            elif side_proj > 0.0:
-                sup_r = True
+            for mx, my, tx, ty, nx, ny in stations:
+                if mx < ox0 or mx > ox1 or my < oy0 or my > oy1:
+                    continue
+                proj_t = np.clip(((mx - p0[:, 0]) * seg[:, 0] + (my - p0[:, 1]) * seg[:, 1]) / safe_l2, 0.0, 1.0)
+                cx = p0[:, 0] + proj_t * seg[:, 0]
+                cy = p0[:, 1] + proj_t * seg[:, 1]
+                d2 = (cx - mx) ** 2 + (cy - my) ** 2
+                best_i = int(np.argmin(d2))
+                center_dist = math.sqrt(float(d2[best_i]))
+                if center_dist > r_deck_half + o_half + 0.35:
+                    continue
+                o_len = math.sqrt(float(l2[best_i]))
+                if o_len <= 1e-6:
+                    continue
+                otx = float(seg[best_i, 0]) / o_len
+                oty = float(seg[best_i, 1]) / o_len
+                if abs(tx * otx + ty * oty) < 0.7:
+                    continue
+                side_proj = (float(cx[best_i]) - mx) * nx + (float(cy[best_i]) - my) * ny
+                if side_proj < 0.0:
+                    sup_l = True
+                elif side_proj > 0.0:
+                    sup_r = True
         if sup_l or sup_r:
             suppressed[r.osm_id] = (sup_l, sup_r)
     return suppressed
@@ -1684,6 +1954,7 @@ def create_bridgehead_ramps(
     eliminating any vertical barrier or collision step at bridge entrances.
     """
     from ivanovo2beam.roads.build import corridor_half_width_for
+    from ivanovo2beam.roads.network import shoulder_material_for
     from ivanovo2beam.terrain.builder import RoadCorridor
 
     pts = road.points
@@ -1693,11 +1964,7 @@ def create_bridgehead_ramps(
     corridors: list[RoadCorridor] = []
     half_w = road.half_width_m
     corridor_half = corridor_half_width_for(road, settings)
-    shoulder_material_key = (
-        "Grass"
-        if road.material_key in {"Asphalt", "Asphalt_worn", "Concrete"}
-        else ("Dirt" if road.material_key == "Dirt" else "Gravel")
-    )
+    shoulder_material_key = shoulder_material_for(road.material_key)
 
     def _ramp_length(pt: np.ndarray, u_dir: np.ndarray, z_pin: float, explicit_len: float | None) -> float:
         if explicit_len is not None:

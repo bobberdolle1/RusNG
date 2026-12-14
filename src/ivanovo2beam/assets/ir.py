@@ -134,10 +134,10 @@ def quat_y_up_to_z_up(q: Sequence[float]) -> tuple[float, float, float, float]:
 
 
 def yaw_to_rot_matrix(yaw_rad: float) -> list[float]:
-    """Convert a CCW world-XY yaw (radians) to BeamNG's ``rotationMatrix``."""
+    """Convert a CCW world-XY yaw (radians) to BeamNG's row-vector ``rotationMatrix``."""
     c = round(math.cos(yaw_rad), 6)
     s = round(math.sin(yaw_rad), 6)
-    return [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]
+    return [c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0]
 
 
 def dsf_heading_deg_to_beamng_yaw_rad(heading_cw_deg: float) -> float:

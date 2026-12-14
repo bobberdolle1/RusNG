@@ -98,7 +98,7 @@ class RoadCorridor:
     surface_z: NDArray[np.float64] | None = None
     grade_terrain: bool = True
     material_key: str = "Asphalt"
-    shoulder_material_key: str = "Gravel"
+    shoulder_material_key: str = "Grass"
     key: str = ""
 
     def __post_init__(self) -> None:
@@ -658,8 +658,13 @@ def grade_corridors(
         priority_weight = 1.0 + max(0, corridor.priority) / 100.0
 
         material_idx = material_index.get(corridor.material_key, 0)
-        shoulder_idx = material_index.get(corridor.shoulder_material_key, material_idx)
         is_paved_surface = corridor.material_key in {"Asphalt", "Asphalt_worn", "Concrete"}
+        eff_shoulder_key = (
+            "Grass"
+            if (is_paved_surface and corridor.shoulder_material_key in {"Gravel", "Dirt", ""})
+            else corridor.shoulder_material_key
+        )
+        shoulder_idx = material_index.get(eff_shoulder_key, material_idx)
         if cell_size_m <= 1.5:
             paint_inset = min(0.22, 0.22 * cell_size_m) if (is_paved_surface and half_width >= 2.0) else 0.0
             cw_radius = max(0.5, half_width - paint_inset)
@@ -669,12 +674,13 @@ def grade_corridors(
                 else half_width
             )
         else:
-            # On >= 2.0 m grids (e.g. 2.0 m, 4.0 m), tighten carriageway padding beyond
-            # half_width_m to min(1.2, 0.30 * cell_size_m) so dark Asphalt terrain never
-            # protrudes jaggedly 3 m beyond sidewalks into urban lawns/aprons while keeping
-            # ASPHALT groundmodel under the DecalRoad.
-            cw_pad = min(1.2, 0.30 * cell_size_m) if is_paved_surface else 0.0
-            cw_radius = min(blend_half, half_width + cw_pad) if corridor_half > half_width else half_width
+            # On >= 2.0 m grids (e.g. 2.0 m, 4.0 m), tighten carriageway paint to
+            # half_width_m (cw_pad = 0.0, with a minimal 0.52 * cell_size_m centerline
+            # core floor for narrow streets) so diagonal 4 m triangles never poke outside
+            # curbs/sidewalks into lawns, while keeping flat terrain elevation across
+            # half_width_m + 1.0 m and ASPHALT physics via DecalRoad + core cells.
+            core_floor = min(blend_half, 0.52 * cell_size_m) if is_paved_surface else half_width
+            cw_radius = max(half_width, core_floor) if corridor_half > half_width else half_width
             eff_flat_floor = (
                 min(blend_half, max(half_width + 1.0, cw_radius))
                 if (is_paved_surface and blend_half > half_width)
@@ -779,7 +785,7 @@ def grade_corridors(
 
             # Let paved roads meet Grass/Meadow/UrbanTurf cleanly without high-contrast 4 m Gravel
             # zipper teeth; only explicit unpaved gravel/dirt shoulder roads paint Gravel/Dirt.
-            if corridor.shoulder_material_key == "Grass":
+            if eff_shoulder_key in {"Grass", "UrbanTurf"}:
                 sh_pad = max(2.4, cell_size_m * 1.15)
                 sh_reach = min(corridor_half, max(cw_radius + max(1.5, cell_size_m * 0.5), half_width + sh_pad))
             else:
@@ -832,13 +838,15 @@ def grade_corridors(
         shoulder = shoulder_mask & blended & ~carriageway
         layers[carriageway] = owner_material[carriageway]
         idx_grass = material_index.get("Grass")
+        idx_urban = material_index.get("UrbanTurf")
         turf_keep_ids = [
             material_index[k]
             for k in ("Grass", "Meadow", "DryGrass", "UrbanTurf")
             if k in material_index
         ]
-        if idx_grass is not None and turf_keep_ids:
-            preserve_turf = (owner_shoulder == idx_grass) & np.isin(layers, turf_keep_ids)
+        soft_shoulder_ids = [i for i in (idx_grass, idx_urban) if i is not None]
+        if soft_shoulder_ids and turf_keep_ids:
+            preserve_turf = np.isin(owner_shoulder, soft_shoulder_ids) & np.isin(layers, turf_keep_ids)
             paint_sh = shoulder & ~preserve_turf
             layers[paint_sh] = owner_shoulder[paint_sh]
         else:
@@ -2104,10 +2112,20 @@ def paint_landcover(
 
         assert noise_macro is not None and noise_detail is not None
         if is_hardscape:
-            # Buffer building-sized footprints (<= 25,000 m^2) by ~10 m for courtyard/parking aprons
-            # and blend weathered Concrete / Asphalt_worn / Asphalt across hardscape lots.
-            apron_r = max(1, round(10.0 / cell_size_m))
-            apron_mask = _morph_mask(footprint_mask, apron_r, erode=False) if footprint_mask.any() else np.zeros((n, n), dtype=bool)
+            # On fine grids (<= 2.0 m), buffer building-sized footprints (<= 25,000 m^2)
+            # by ~10 m for courtyard/parking aprons. On coarse > 2.0 m grids (e.g. 4.0 m),
+            # skip outward 10 m concrete/asphalt_worn dilation so jagged 4 m checkerboard
+            # triangles never protrude into green urban courtyards (3D urban_dressing renders
+            # exact aprons/drives cleanly above UrbanTurf).
+            if cell_size_m <= 2.0:
+                apron_r = max(1, round(10.0 / cell_size_m))
+                apron_mask = (
+                    _morph_mask(footprint_mask, apron_r, erode=False)
+                    if footprint_mask.any()
+                    else np.zeros((n, n), dtype=bool)
+                )
+            else:
+                apron_mask = footprint_mask
             hardscape_mask = zone_mask | apron_mask
             idx_worn = material_index.get("Asphalt_worn", mat_idx)
             idx_asphalt = material_index.get("Asphalt", idx_worn)
@@ -2116,7 +2134,7 @@ def paint_landcover(
             if apron_only.any():
                 chosen_hs = np.where(apron_only & (noise_detail < 0.45), idx_worn, chosen_hs)
                 chosen_hs = np.where(apron_only & (noise_detail >= 0.80), idx_asphalt, chosen_hs)
-            if footprint_mask.any():
+            if footprint_mask.any() and cell_size_m <= 2.0:
                 chosen_hs = np.where(footprint_mask & (noise_detail >= 0.78), idx_worn, chosen_hs)
             layers[hardscape_mask] = chosen_hs[hardscape_mask]
             total_painted += int(hardscape_mask.sum())
@@ -2471,11 +2489,20 @@ def stamp_urban_hardscape_layers(
     concrete_polygons: Sequence[Any] = (),
     asphalt_polygons: Sequence[Any] = (),
 ) -> int:
-    """Stamp emitted urban sidewalks/walkways as ``Concrete`` and aprons/driveways as ``Asphalt_worn``.
+    """Stamp emitted urban sidewalks/plazas and aprons/driveways onto terrain layers.
 
     Existing ``Asphalt`` carriageway cells are never overwritten.
-    ``concrete_polygons`` are padded by ``max(0.35, 0.35 * cell_size_m)`` so
-    sidewalk edges suppress adjacent grass/GroundCover bleed.
+    - On fine grids (``cell_size_m < 2.0``, e.g. ``1.0 m``): ``concrete_polygons``
+      are padded by ``max(0.35, 0.35 * cell_size_m)`` so sidewalk edges suppress
+      adjacent grass/GroundCover bleed, and ``asphalt_polygons`` stamp ``Asphalt_worn``.
+    - On coarse grids (``cell_size_m >= 2.0``, e.g. ``4.0 m``): narrow strips such
+      as sidewalks and courtyard drives (``area < 400 m^2`` or eroded to empty at
+      ``-0.55 * cell_size_m``) are NOT painted with high-contrast ``Concrete`` or
+      ``Asphalt_worn`` (which would protrude as jagged 4 m sawtooth triangles outside
+      the 3D ``urban_dressing`` meshes); instead tall pasture cells underneath them
+      are calmed to short ``UrbanTurf`` while only deeply interior cells of large
+      paved plazas/lots (``area >= 400 m^2`` eroded inward by ``0.55 * cell_size_m``)
+      receive ``Concrete`` / ``Asphalt_worn``.
     """
     if layers.ndim != 2 or layers.size == 0 or cell_size_m <= 0:
         return 0
@@ -2483,7 +2510,8 @@ def stamp_urban_hardscape_layers(
     idx_concrete = material_index.get("Concrete")
     idx_asphalt_worn = material_index.get("Asphalt_worn", material_index.get("Asphalt"))
     idx_asphalt = material_index.get("Asphalt")
-    if idx_concrete is None and idx_asphalt_worn is None:
+    idx_urban_turf = material_index.get("UrbanTurf")
+    if idx_concrete is None and idx_asphalt_worn is None and idx_urban_turf is None:
         return 0
 
     ny, nx = layers.shape
@@ -2493,7 +2521,12 @@ def stamp_urban_hardscape_layers(
         (layers == idx_asphalt) if idx_asphalt is not None else np.zeros((ny, nx), dtype=bool)
     )
 
-    def _rasterize_polys(polys: Sequence[Any], pad_m: float) -> NDArray[np.bool_]:
+    def _rasterize_polys(
+        polys: Sequence[Any],
+        buffer_m: float,
+        *,
+        min_area_m2: float = 0.0,
+    ) -> NDArray[np.bool_]:
         mask = np.zeros((ny, nx), dtype=bool)
         for shape in polys:
             if shape is None or (hasattr(shape, "is_empty") and shape.is_empty):
@@ -2510,8 +2543,10 @@ def stamp_urban_hardscape_layers(
                 poly = _to_shapely_polygon(shape)
             if poly is None or poly.is_empty:
                 continue
-            if pad_m > 0.0:
-                poly = poly.buffer(pad_m)
+            if min_area_m2 > 0.0 and float(poly.area) < min_area_m2:
+                continue
+            if buffer_m != 0.0:
+                poly = poly.buffer(buffer_m)
                 if poly.is_empty:
                     continue
             min_x, min_y, max_x, max_y = poly.bounds
@@ -2530,6 +2565,50 @@ def stamp_urban_hardscape_layers(
         return mask
 
     stamped = np.zeros((ny, nx), dtype=bool)
+    if float(cell_size_m) >= 2.0:
+        # Coarse grid: prevent 4 m sawtooth Concrete/Asphalt_worn/Gravel triangles
+        # protruding outside 3D sidewalks and courtyard drives into green lawns.
+        inset_m = -0.55 * float(cell_size_m)
+        min_plaza_area_m2 = 400.0
+        tall_pasture_ids = [
+            material_index[k]
+            for k in ("Grass", "Meadow", "DryGrass", "Field", "ForestFloor")
+            if k in material_index
+        ]
+        if idx_urban_turf is not None and tall_pasture_ids:
+            all_polys = list(asphalt_polygons) + list(concrete_polygons)
+            if all_polys:
+                # Pad by 0.55 * cell so narrow strips (2 m sidewalks, 3.6 m drives)
+                # that sit between 4 m grid lines still calm tall pasture -> UrbanTurf.
+                turf_calmed = (
+                    _rasterize_polys(all_polys, 0.55 * float(cell_size_m))
+                    & ~carriageway_mask
+                    & np.isin(layers, tall_pasture_ids)
+                )
+                if turf_calmed.any():
+                    layers[turf_calmed] = idx_urban_turf
+                    stamped |= turf_calmed
+
+        if asphalt_polygons and idx_asphalt_worn is not None:
+            asphalt_interior = (
+                _rasterize_polys(asphalt_polygons, inset_m, min_area_m2=min_plaza_area_m2)
+                & ~carriageway_mask
+            )
+            if asphalt_interior.any():
+                layers[asphalt_interior] = idx_asphalt_worn
+                stamped |= asphalt_interior
+
+        if concrete_polygons and idx_concrete is not None:
+            concrete_interior = (
+                _rasterize_polys(concrete_polygons, inset_m, min_area_m2=min_plaza_area_m2)
+                & ~carriageway_mask
+            )
+            if concrete_interior.any():
+                layers[concrete_interior] = idx_concrete
+                stamped |= concrete_interior
+
+        return int(stamped.sum())
+
     if asphalt_polygons and idx_asphalt_worn is not None:
         asphalt_mask = _rasterize_polys(asphalt_polygons, 0.0) & ~carriageway_mask
         if asphalt_mask.any():
@@ -2843,7 +2922,11 @@ def build_terrain(
 
     if bridge_roads:
         from ivanovo2beam.config import RoadSettings
-        from ivanovo2beam.roads.bridges import create_bridgehead_ramps, solve_coupled_bridge_profile
+        from ivanovo2beam.roads.bridges import (
+            create_bridgehead_ramps,
+            solve_coupled_bridge_profile,
+            trim_bridge_portal_clearance,
+        )
 
         r_settings = road_settings if road_settings is not None else RoadSettings()
         # Index ground-road endpoint elevations so bridge portals match smoothed approach grades
@@ -2984,41 +3067,88 @@ def build_terrain(
                         best_z = float(ob_z[end_i])
             return best_z
 
+        ground_corridors_for_trim = [
+            c for c in prepared if c.grade_terrain and not c.key.startswith("ramp_")
+        ]
         for br in bridge_roads:
             if not getattr(br, "bridge", False) or br.points.shape[0] < 2:
                 continue
-            k0 = (round(float(br.points[0, 0]) * 2.0), round(float(br.points[0, 1]) * 2.0))
-            k1 = (round(float(br.points[-1, 0]) * 2.0), round(float(br.points[-1, 1]) * 2.0))
-            ez0 = ground_end_z[k0][0] if k0 in ground_end_z else _fallback_surface_z(float(br.points[0, 0]), float(br.points[0, 1]))
-            ez1 = ground_end_z[k1][0] if k1 in ground_end_z else _fallback_surface_z(float(br.points[-1, 0]), float(br.points[-1, 1]))
-            sib0 = _sibling_bridge_portal_z(float(br.points[0, 0]), float(br.points[0, 1]), br.osm_id)
-            sib1 = _sibling_bridge_portal_z(float(br.points[-1, 0]), float(br.points[-1, 1]), br.osm_id)
+            trim_res = trim_bridge_portal_clearance(
+                br,
+                ground_corridors_for_trim,
+                ground_sampler=_dem_world,
+            )
+            br_eff = trim_res.road
+            k0 = (round(float(br_eff.points[0, 0]) * 2.0), round(float(br_eff.points[0, 1]) * 2.0))
+            k1 = (round(float(br_eff.points[-1, 0]) * 2.0), round(float(br_eff.points[-1, 1]) * 2.0))
+            if trim_res.start_trimmed_m > 0.0 and trim_res.start_crossing_z is not None:
+                ez0: float | None = trim_res.start_crossing_z
+            else:
+                ez0 = (
+                    ground_end_z[k0][0]
+                    if k0 in ground_end_z
+                    else _fallback_surface_z(float(br_eff.points[0, 0]), float(br_eff.points[0, 1]))
+                )
+            if trim_res.end_trimmed_m > 0.0 and trim_res.end_crossing_z is not None:
+                ez1: float | None = trim_res.end_crossing_z
+            else:
+                ez1 = (
+                    ground_end_z[k1][0]
+                    if k1 in ground_end_z
+                    else _fallback_surface_z(float(br_eff.points[-1, 0]), float(br_eff.points[-1, 1]))
+                )
+            sib0 = _sibling_bridge_portal_z(float(br_eff.points[0, 0]), float(br_eff.points[0, 1]), br.osm_id)
+            sib1 = _sibling_bridge_portal_z(float(br_eff.points[-1, 0]), float(br_eff.points[-1, 1]), br.osm_id)
             if sib0 is not None and (ez0 is None or abs(sib0 - ez0) <= 1.0):
                 ez0 = sib0
             if sib1 is not None and (ez1 is None or abs(sib1 - ez1) <= 1.0):
                 ez1 = sib1
             b_pts, b_z = solve_coupled_bridge_profile(
-                br,
+                br_eff,
                 ground_sampler=_dem_world,
                 water_network=water_network,
                 approach_end_z=(ez0, ez1),
             )
             bridge_profiles[br.osm_id] = (b_pts, b_z)
             bridge_spans.append((b_pts, float(br.half_width_m) + 0.6))
-            far_z0 = _blend_approach_end(k0, float(b_z[0]))
-            far_z1 = _blend_approach_end(k1, float(b_z[-1]))
+            far_z0 = (
+                trim_res.start_crossing_z
+                if trim_res.start_trimmed_m > 0.0
+                else _blend_approach_end(k0, float(b_z[0]))
+            )
+            far_z1 = (
+                trim_res.end_crossing_z
+                if trim_res.end_trimmed_m > 0.0
+                else _blend_approach_end(k1, float(b_z[-1]))
+            )
             from dataclasses import replace as _dc_replace
 
-            br_solved = _dc_replace(br, points=b_pts)
+            br_solved = _dc_replace(br_eff, points=b_pts)
             # When a bridge portal already matches its graded approach road within 0.25 m,
             # emit a compact 14 m abutment apron aligned with the road's grade instead of an
             # 80 m straight-line ramp that could drift off curved approaches and sag-dent roads.
             coupled0 = ez0 is not None and abs(float(b_z[0]) - float(ez0)) <= 0.25
             coupled1 = ez1 is not None and abs(float(b_z[-1]) - float(ez1)) <= 0.25
-            len0 = 14.0 if coupled0 else None
-            len1 = 14.0 if coupled1 else None
-            prio0 = int(br.priority) if coupled0 else None
-            prio1 = int(br.priority) if coupled1 else None
+            if trim_res.start_trimmed_m > 0.0:
+                len0: float | None = min(max(4.0, trim_res.start_trimmed_m), 10.0)
+                prio0: int | None = (
+                    min(int(br.priority), int(trim_res.start_crossing_priority) - 5)
+                    if trim_res.start_crossing_priority is not None
+                    else int(br.priority)
+                )
+            else:
+                len0 = 14.0 if coupled0 else None
+                prio0 = int(br.priority) if coupled0 else None
+            if trim_res.end_trimmed_m > 0.0:
+                len1: float | None = min(max(4.0, trim_res.end_trimmed_m), 10.0)
+                prio1: int | None = (
+                    min(int(br.priority), int(trim_res.end_crossing_priority) - 5)
+                    if trim_res.end_crossing_priority is not None
+                    else int(br.priority)
+                )
+            else:
+                len1 = 14.0 if coupled1 else None
+                prio1 = int(br.priority) if coupled1 else None
             slope0: float | None = None
             slope1: float | None = None
 
@@ -3063,6 +3193,13 @@ def build_terrain(
 
     if prepared:
         report(0.65, "carving road corridors into the terrain")
+        idx_urban = material_index.get("UrbanTurf")
+        idx_grass = material_index.get("Grass")
+        urban_zone_before = (
+            _morph_mask(layers == idx_urban, max(1, round(8.0 / cell_size_m)), erode=False)
+            if (idx_urban is not None and (layers == idx_urban).any() and cell_size_m <= 8.0)
+            else None
+        )
         graded_cells, grade_stats = grade_corridors(
             elevations,
             layers,
@@ -3073,6 +3210,12 @@ def build_terrain(
             cell_size_m=cell_size_m,
             min_blend_skirt_m=15.0,
         )
+        # Keep paved urban road shoulders on short UrbanTurf instead of tall rural Grass
+        # where grade_corridors repainted shoulders inside already-grounded urban blocks.
+        if urban_zone_before is not None and idx_urban is not None and idx_grass is not None:
+            urban_grass_shoulders = urban_zone_before & (layers == idx_grass)
+            if urban_grass_shoulders.any():
+                layers[urban_grass_shoulders] = idx_urban
         stats.update(grade_stats)
         stats["road_corridors"] = len(prepared)
 

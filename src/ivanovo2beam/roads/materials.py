@@ -248,19 +248,23 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "persistentId": stable_uuid(level_id, "Material", "m_line_white"),
             "Stages": [
                 {
-                    # Stage 0: solid white line texture (matches ECA line_white exactly)
+                    # Stage 0: solid white line texture (matte road paint; roughnessFactor >= 0.85 prevents blue sky glare)
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
-                    "baseColorFactor": [0.992156923, 0.992156923, 0.992156923, 0.8],
+                    "baseColorFactor": [0.96, 0.96, 0.95, 0.82],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white/t_line_white_b.color.dds",
+                    "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
                     "opacityFactor": 0.699999988,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white/t_line_white_o.data.dds",
-                    "roughnessMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_r.data.dds",
+                    "roughnessFactor": 0.90,
+                    "specular": [0.04, 0.04, 0.04, 1.0],
                 },
                 {
                     # Stage 1: detail stripe used by ECA - required for proper mask (alphaRef 255)
-                    "baseColorFactor": [0.992156923, 0.992156923, 0.992156923, 0.699999988],
+                    "baseColorFactor": [0.96, 0.96, 0.95, 0.699999988],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/AsphaltRoad_variation_01_d.dds",
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.90,
                 },
                 {},
                 {},
@@ -283,19 +287,23 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "persistentId": stable_uuid(level_id, "Material", "m_line_white_discontinue"),
             "Stages": [
                 {
-                    # Stage 0: dashed white line (matches ECA line_white_discontinue exactly)
+                    # Stage 0: dashed white line (matte road paint; roughnessFactor >= 0.85 prevents blue sky glare)
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_ao.data.dds",
-                    "baseColorFactor": [0.992156923, 0.992156923, 0.992156923, 0.8],
+                    "baseColorFactor": [0.96, 0.96, 0.95, 0.82],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_b.color.dds",
+                    "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_nm.normal.dds",
                     "opacityFactor": 0.699999988,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_o.data.dds",
-                    "roughnessMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_r.data.dds",
+                    "roughnessFactor": 0.90,
+                    "specular": [0.04, 0.04, 0.04, 1.0],
                 },
                 {
                     # Stage 1: detail stripe for dash pattern mask (alphaRef 255)
-                    "baseColorFactor": [0.992156923, 0.992156923, 0.992156923, 0.699999988],
+                    "baseColorFactor": [0.96, 0.96, 0.95, 0.699999988],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/AsphaltRoad_variation_01_d.dds",
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.90,
                 },
                 {},
                 {},
@@ -321,14 +329,18 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
                     "baseColorFactor": [0.941176534, 0.792156935, 0.274509817, 0.9],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white/t_line_white_b.color.dds",
+                    "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
                     "opacityFactor": 0.699999988,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white/t_line_white_o.data.dds",
-                    "roughnessMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_r.data.dds",
+                    "roughnessFactor": 0.90,
+                    "specular": [0.04, 0.04, 0.04, 1.0],
                 },
                 {
-                    "baseColorFactor": [0.992156923, 0.992156923, 0.992156923, 0.699999988],
+                    "baseColorFactor": [0.96, 0.96, 0.95, 0.699999988],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/AsphaltRoad_variation_01_d.dds",
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.90,
                 },
                 {},
                 {},
@@ -354,14 +366,18 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_ao.data.dds",
                     "baseColorFactor": [0.941176534, 0.792156935, 0.274509817, 0.9],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_b.color.dds",
+                    "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_nm.normal.dds",
                     "opacityFactor": 0.699999988,
                     "opacityMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_o.data.dds",
-                    "roughnessMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_r.data.dds",
+                    "roughnessFactor": 0.90,
+                    "specular": [0.04, 0.04, 0.04, 1.0],
                 },
                 {
-                    "baseColorFactor": [0.992156923, 0.992156923, 0.992156923, 0.699999988],
+                    "baseColorFactor": [0.96, 0.96, 0.95, 0.699999988],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/AsphaltRoad_variation_01_d.dds",
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.90,
                 },
                 {},
                 {},
@@ -441,10 +457,12 @@ def _build_gost_marking_material(
                 "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
                 "baseColorFactor": [0.95, 0.95, 0.94, 0.92],
                 "baseColorMap": f"{tex_root}/{tex_stem}_b.png",
+                "metallicFactor": 0.0,
                 "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
                 "opacityFactor": 0.85,
                 "opacityMap": f"{tex_root}/{tex_stem}_o.png",
-                "roughnessMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_r.data.dds",
+                "roughnessFactor": 0.90,
+                "specular": [0.04, 0.04, 0.04, 1.0],
             },
             {},
             {},
@@ -514,12 +532,14 @@ def _draw_arrow_polys(
     h: int,
     kind: str,
 ) -> None:
-    """Draw GOST 1.18 arrow silhouette aligned with BeamNG DecalRoad UV.
+    """Draw GOST 1.18 arrow silhouette aligned with verified BeamNG DecalRoad UV.
 
-    In BeamNG ``DecalRoad``, ``nodes[0] -> nodes[1]`` maps bottom-to-top on
-    the PNG (``y = h`` at ``nodes[0]`` -> ``y = 0`` at ``nodes[1]``), while the
-    lateral U-axis maps left-of-travel to ``x < 0.5 * w`` and right-of-travel
-    to ``x > 0.5 * w``.
+    Empirically verified on live BeamNG 0.40.6.0 ``DecalRoad`` rendering:
+    - Longitudinal V-axis: ``nodes[0] -> nodes[1]`` maps bottom-to-top on the PNG
+      (``y = h`` at ``nodes[0]`` -> ``y = 0`` at ``nodes[1]``).
+    - Lateral U-axis is MIRRORED relative to viewer travel: ``u = 0`` (PNG left,
+      ``x < 0.5 * w``) maps to the **RIGHT** side of travel, and ``u = 1`` (PNG
+      right, ``x > 0.5 * w``) maps to the **LEFT** side of travel.
     """
     cx = w * 0.50
     hw_stem = w * 0.085
@@ -543,8 +563,9 @@ def _draw_arrow_polys(
     for side in ("left", "right"):
         if side not in kind:
             continue
-        sgn = -1.0 if side == "left" else 1.0
-        # Turn branch curving forward (upward toward y=0) & outward toward x=0 (left) or x=w (right)
+        # Mirrored U-axis: world left -> u=1 (+x, PNG right); world right -> u=0 (-x, PNG left).
+        sgn = 1.0 if side == "left" else -1.0
+        # Turn branch curving forward (upward toward y=0) & outward in mirrored U space
         tip_x = cx + sgn * w * 0.42
         tip_y = h * 0.34 if "straight" in kind else h * 0.24
         neck_x = cx + sgn * w * 0.23
@@ -592,8 +613,10 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
         w, h = 128, 256
         rgb_img, mask_img, _, dm = _new_canvas(w, h)
         sw, sh = w * 2, h * 2
-        solid_box = (int(sw * 0.60), int(sw * 0.92)) if tex_stem.endswith("forward") else (int(sw * 0.08), int(sw * 0.40))
-        dash_box = (int(sw * 0.08), int(sw * 0.40)) if tex_stem.endswith("forward") else (int(sw * 0.60), int(sw * 0.92))
+        # Mirrored U-axis: forward traffic drives on right-of-travel -> u=0 (PNG left 0.08..0.40);
+        # backward traffic drives on left-of-travel -> u=1 (PNG right 0.60..0.92).
+        solid_box = (int(sw * 0.08), int(sw * 0.40)) if tex_stem.endswith("forward") else (int(sw * 0.60), int(sw * 0.92))
+        dash_box = (int(sw * 0.60), int(sw * 0.92)) if tex_stem.endswith("forward") else (int(sw * 0.08), int(sw * 0.40))
         dm.rectangle([solid_box[0], 0, solid_box[1], sh], fill=255)
         dm.rectangle([dash_box[0], int(sh * 0.05), dash_box[1], int(sh * 0.40)], fill=255)
         dm.rectangle([dash_box[0], int(sh * 0.55), dash_box[1], int(sh * 0.90)], fill=255)
@@ -606,14 +629,17 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
         w, h = 128, 128
         rgb_img, mask_img, _, dm = _new_canvas(w, h)
         sw, sh = w * 2, h * 2
-        # Triangles point toward u=0 (approaching vehicles) with bases at u=1 (junction)
+        # Transverse yield ribbon runs right-of-heading -> left-of-heading (T_ribbon = left_normal).
+        # Under BeamNG's mirrored U-axis, u=0 (PNG left) = RIGHT of T_ribbon = +heading (junction side),
+        # and u=1 (PNG right) = LEFT of T_ribbon = -heading (approaching driver side).
+        # GOST 1.13 triangles must point back at approaching drivers: bases at u=0 (x=0.06*sw), tips at u=1 (x=0.94*sw).
         for y0, y1 in ((0.06, 0.44), (0.56, 0.94)):
             ym = 0.5 * (y0 + y1)
             dm.polygon(
                 [
-                    (int(sw * 0.94), int(sh * y0)),
-                    (int(sw * 0.94), int(sh * y1)),
-                    (int(sw * 0.06), int(sh * ym)),
+                    (int(sw * 0.06), int(sh * y0)),
+                    (int(sw * 0.06), int(sh * y1)),
+                    (int(sw * 0.94), int(sh * ym)),
                 ],
                 fill=255,
             )
@@ -650,7 +676,7 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
         w, h = 128, 256
         rgb_img, mask_img, _, dm = _new_canvas(w, h)
         sw, sh = w * 2, h * 2
-        # Bold Cyrillic 'А' upright for approaching driver:
+        # Bold horizontally-symmetric Cyrillic 'А' (invariant under BeamNG mirrored U-axis), upright for approaching driver:
         # BeamNG maps nodes[0] (near driver) -> bottom (y=0.88*sh), nodes[1] (ahead) -> top (y=0.12*sh)
         dm.polygon(
             [

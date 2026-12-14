@@ -1284,3 +1284,98 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         assert dae_a == dae_b
         assert b"bld_brick_industrial" in dae_a
 
+    def test_realistic_plinth_heights_and_rich_facade_strip_variety(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+
+        samples = [
+            BuildingFootprint(5001, rectangle(10.0, 8.0), "house", 3.8, 1.0, "", 80.0, "default"),
+            BuildingFootprint(5002, rectangle(36.0, 14.0), "apartments", 15.0, 5.0, "", 504.0, "levels"),
+            BuildingFootprint(5003, rectangle(40.0, 14.0), "apartments", 27.0, 9.0, "", 560.0, "levels"),
+            BuildingFootprint(5004, rectangle(20.0, 14.0), "commercial", 7.2, 2.0, "", 280.0, "levels", shop="bakery"),
+            BuildingFootprint(5005, rectangle(24.0, 14.0), "school", 11.0, 3.0, "", 336.0, "levels"),
+            BuildingFootprint(5006, rectangle(6.0, 4.0), "garage", 2.8, 1.0, "", 24.0, "default"),
+        ]
+        for fp in samples:
+            gram = classify_building_grammar(fp)
+            if gram.typology == "garage":
+                assert 0.15 <= gram.plinth_height_m <= 0.30
+            else:
+                assert 0.35 <= gram.plinth_height_m <= 0.65, f"{gram.typology}: {gram.plinth_height_m}"
+
+        # Across many urban apartments & houses, expanded Russian strip catalog yields diverse facades
+        apts = [
+            BuildingFootprint(5100 + i, rectangle(36.0, 14.0), "apartments", 15.0, 5.0, "", 504.0, "levels")
+            for i in range(18)
+        ]
+        apt_grams = [classify_building_grammar(a) for a in apts]
+        assert len({g.strip_region for g in apt_grams}) >= 4
+        # Built-in ground-floor Cyrillic shopfronts appear on a realistic subset of multi-story urban apartments
+        apt_with_shops = [g for g in apt_grams if g.shop_sign_region is not None]
+        assert 3 <= len(apt_with_shops) <= 15
+
+    def test_ground_anchored_porch_canopy_never_floats_on_slopes_or_elevated_parts(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        ring = rectangle(12.0, 8.0)
+        house_fp = BuildingFootprint(5201, ring, "house", 3.8, 1.0, "", 96.0, "default", material="wood")
+        house_gram = classify_building_grammar(house_fp)
+        assert house_gram.has_porch
+
+        # 1) With ground_z_fn sloping down to -1.6 m at the entrance edge, porch extends solidly below -1.6 m
+        m_slope = build_procedural_building_mesh(
+            ring, grammar=house_gram, height_m=3.8, skirt_depth_m=3.0, lod=0,
+            ground_z_fn=lambda _x, _y: -1.6,
+        )
+        # Porch projects outward beyond footprint bounds (outside [-6..6] x [-4..4])
+        porch_verts = [v for v in m_slope.positions if abs(v[0]) > 6.05 or abs(v[1]) > 4.05]
+        assert porch_verts, "Expected projecting porch geometry"
+        assert min(v[2] for v in porch_verts) <= -2.2, "Porch foundation must reach below local downhill ground"
+
+        # 2) Without ground_z_fn (export.py path), porch/canopy stoop still extends down to -skirt_depth_m
+        apt_ring = rectangle(28.0, 14.0)
+        apt_fp = BuildingFootprint(5202, apt_ring, "apartments", 15.0, 5.0, "", 392.0, "levels")
+        apt_gram = classify_building_grammar(apt_fp)
+        assert apt_gram.has_canopy
+        m_apt = build_procedural_building_mesh(apt_ring, grammar=apt_gram, height_m=15.0, skirt_depth_m=3.2, lod=0)
+        canopy_verts = [v for v in m_apt.positions if abs(v[0]) > 14.05 or abs(v[1]) > 7.05]
+        assert canopy_verts
+        assert min(v[2] for v in canopy_verts) <= -3.0, "Canopy stoop must anchor down to z_skirt on slopes"
+
+        # 3) Elevated building:part (min_height_m=3.5) must NOT emit a floating porch or canopy
+        m_elev = build_procedural_building_mesh(
+            ring, grammar=house_gram, height_m=3.8, min_height_m=3.5, skirt_depth_m=0.5, lod=0
+        )
+        # No projecting porch beyond eaves overhang (~0.35 m); porch depth is 1.15+ m
+        far_proj = [v for v in m_elev.positions if abs(v[0]) > 6.6 or abs(v[1]) > 4.6]
+        assert not far_proj, "Elevated building:part must not emit floating ground-level porch"
+
+    def test_commercial_storefront_cyrillic_fascia_awning_and_flat_rooftop_vents(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.materials import get_atlas_region
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        ring = rectangle(22.0, 12.0)  # 264 m2, 2F commercial with explicit pharmacy tag
+        fp = BuildingFootprint(
+            5301, ring, "commercial", 7.2, 2.0, "Аптека", 264.0, "levels", shop="pharmacy", roof_shape="flat"
+        )
+        gram = classify_building_grammar(fp)
+        assert gram.shop_sign_region == "sign_shop_apteka"
+
+        m_open = build_procedural_building_mesh(ring, grammar=gram, height_m=7.2, lod=0)
+        m_blocked = build_procedural_building_mesh(
+            ring, grammar=gram, height_m=7.2, lod=0, blocked_edges={0, 1, 2, 3}
+        )
+        # Unblocked storefront emits projecting Cyrillic fascia + awning (more triangles & facade-atlas UVs in sign band)
+        assert m_open.triangle_count > m_blocked.triangle_count
+        sign_reg = get_atlas_region("sign_shop_apteka")
+        in_sign_uv = [
+            uv for uv in m_open.uvs
+            if sign_reg.u0 - 1e-4 <= uv[0] <= sign_reg.u1 + 1e-4 and sign_reg.v0 - 1e-4 <= uv[1] <= sign_reg.v1 + 1e-4
+        ]
+        assert len(in_sign_uv) >= 4, "Expected Cyrillic shop fascia UVs mapped into sign_shop_apteka"
+        # Flat-roof 2F commercial block >= 180 m2 also emits rooftop vent shafts rising above eave
+        assert m_open.bounds_z()[1] > 7.2 + 0.75
+        assert "bld_roof_metal" in set(m_open.unique_materials())
+
+

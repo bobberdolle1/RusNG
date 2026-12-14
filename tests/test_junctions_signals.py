@@ -20,8 +20,12 @@ from ivanovo2beam.roads.junctions import (
     DEFAULT_RED_YELLOW_S,
     DEFAULT_YELLOW_S,
     MAX_COLMESH_TRIS,
+    MAT_SIGNAL_BACKBOARD,
+    MAT_SIGNAL_POLE,
     MIN_ALL_RED_S,
     MIN_CROSSWALK_MARGIN_M,
+    MIN_PEDESTRIAN_POLE_SPACING_M,
+    MIN_PED_TO_VEHICLE_POLE_SPACING_M,
     SignalConflictError,
     SignalControllerPlan,
     SignalPhaseState,
@@ -570,9 +574,9 @@ class TestSignalMeshesCantileverAndPlacement:
         assert any(s.junction_id == "junc_902" for s in report.placed_signals)
         assert any("ctrl_901" in reason for reason in report.skipped_reasons)
 
-    def test_p1_deduplication_within_6m_and_rotated_minus_y_facing(self, projection, tmp_path: Path) -> None:
-        # Four-way signalized junction with narrow 4m arms + crosswalks on all 4 arms
-        # so adjacent corner P.1 poles would land < 6m apart without deduplication.
+    def test_p1_deduplication_within_10m_and_rotated_minus_y_facing(self, projection, tmp_path: Path) -> None:
+        # Four-way signalized junction with narrow 6m arms + crosswalks on all 4 arms
+        # so adjacent corner P.1 poles would land < 10m apart without deduplication.
         ways = [
             ([(-60.0, 0.0), (-6.0, 0.0), (0.0, 0.0)], {"highway": "secondary", "lanes": "2", "width": "6.0"}, 1001, [None, 1011, 1000]),
             ([(0.0, 0.0), (6.0, 0.0), (60.0, 0.0)], {"highway": "secondary", "lanes": "2", "width": "6.0"}, 1002, [1000, 1012, None]),
@@ -592,18 +596,31 @@ class TestSignalMeshesCantileverAndPlacement:
         report = place_traffic_signals(network, models, level_dir=tmp_path, level_id="ped_test")
 
         ped_sigs = [s for s in report.placed_signals if s.signal_type == "P.1"]
+        veh_sigs = [s for s in report.placed_signals if s.signal_type != "P.1"]
         assert len(ped_sigs) >= 2
-        # Verify zero P.1 pairs are stacked closer than 6.0 m
+        assert len(ped_sigs) <= 4
+        # Verify zero P.1 pairs are stacked closer than MIN_PEDESTRIAN_POLE_SPACING_M (10.0 m)
         for i in range(len(ped_sigs)):
             for j in range(i + 1, len(ped_sigs)):
                 d = math.hypot(ped_sigs[i].x - ped_sigs[j].x, ped_sigs[i].y - ped_sigs[j].y)
-                assert d >= 6.0 - 1e-6, f"Stacked P.1 poles {ped_sigs[i].signal_id} & {ped_sigs[j].signal_id} at d={d:.2f}m"
+                assert d >= MIN_PEDESTRIAN_POLE_SPACING_M - 1e-6, (
+                    f"Stacked P.1 poles {ped_sigs[i].signal_id} & {ped_sigs[j].signal_id} at d={d:.2f}m"
+                )
+        # Verify every P.1 pole stays >= 2.5 m from every T.1 vehicle pole
+        for ps in ped_sigs:
+            for vs in veh_sigs:
+                d_pv = math.hypot(ps.x - vs.x, ps.y - vs.y)
+                assert d_pv >= MIN_PED_TO_VEHICLE_POLE_SPACING_M - 1e-6, (
+                    f"P.1 {ps.signal_id} too close to T.1 {vs.signal_id}: d={d_pv:.2f}m"
+                )
 
-        # Verify rotated local -Y front faces oncoming drivers (vehicle) and across crosswalk (P.1)
+        # Verify rotated local -Y front and -X cantilever arm under BeamNG row-vector v_local * M:
+        # local -Y = (0, -1, 0) * M = (-rm[3], -rm[4])
+        # local -X = (-1, 0, 0) * M = (-rm[0], -rm[1])
         for sig in report.placed_signals:
             rm = sig.tsstatic["rotationMatrix"]
-            # Local -Y rotated by rm = (-rm[1], -rm[4])
-            front_xy = (-rm[1], -rm[4])
+            front_xy = (-rm[3], -rm[4])
+            arm_xy = (-rm[0], -rm[1])
             assert math.hypot(front_xy[0], front_xy[1]) == pytest.approx(1.0, abs=1e-4)
             if sig.signal_type == "P.1":
                 # Front must match P.1 crosswalk-facing dir_xy and point across road toward cw center
@@ -616,3 +633,118 @@ class TestSignalMeshesCantileverAndPlacement:
                 assert front_xy[0] * sig.dir_xy[0] + front_xy[1] * sig.dir_xy[1] > 0.99
                 to_junc = (-sig.x, -sig.y)
                 assert front_xy[0] * to_junc[0] + front_xy[1] * to_junc[1] < 0.0
+                # Local -X cantilever arm must point LEFT of travel (inward over roadway)
+                tx, ty = -sig.dir_xy[0], -sig.dir_xy[1]
+                assert arm_xy[0] * (-ty) + arm_xy[1] * tx > 0.99
+
+    def test_signal_rotation_matrix_row_vector_cardinals_and_diagonals(self) -> None:
+        from ivanovo2beam.roads.props import yaw_to_rot_matrix
+
+        s2 = math.sqrt(0.5)
+        cases = [
+            ("N", (0.0, 1.0)),
+            ("S", (0.0, -1.0)),
+            ("E", (1.0, 0.0)),
+            ("W", (-1.0, 0.0)),
+            ("NE", (s2, s2)),
+            ("NW", (-s2, s2)),
+        ]
+        for label, (tx, ty) in cases:
+            yaw = math.atan2(-tx, ty)
+            rm = yaw_to_rot_matrix(yaw)
+            # Row-vector v_world = v_local * M
+            front_xy = (-rm[3], -rm[4])  # (0, -1, 0) * M
+            arm_xy = (-rm[0], -rm[1])    # (-1, 0, 0) * M
+            assert front_xy == pytest.approx((-tx, -ty), abs=1e-5), f"{label} front wrong: {front_xy}"
+            assert arm_xy == pytest.approx((-ty, tx), abs=1e-5), f"{label} arm wrong: {arm_xy}"
+
+        # Explicit Ivanovo eastbound regression (sig_506236214): tx=+1, ty=0 -> front West (-1,0), arm North (0,+1)
+        rm_e = yaw_to_rot_matrix(math.atan2(-1.0, 0.0))
+        assert rm_e == pytest.approx([0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], abs=1e-6)
+
+    def test_backboard_front_only_white_and_rear_galvanized(self, tmp_path: Path) -> None:
+        emit_signal_assets(tmp_path, "bb_test")
+        mat_doc = json.loads((tmp_path / "art" / "shapes" / "signals" / "main.materials.json").read_text(encoding="utf-8"))
+        pole_s0 = mat_doc[MAT_SIGNAL_POLE]["Stages"][0]
+        # Matte galvanized metal ~#7a7e82
+        assert 0.42 <= pole_s0["baseColorFactor"][0] <= 0.55
+        assert pole_s0["roughnessFactor"] >= 0.55
+
+        for sig_type in ("T.1.l", "T.1.p", "T.1.lp"):
+            mesh = build_signal_mesh(sig_type, "cantilever")
+            bb_sm = next(sm for sm in mesh.lod0_submeshes if sm.material_name == MAT_SIGNAL_BACKBOARD)
+            # Only the front -Y border face (2 tris) uses white MAT_SIGNAL_BACKBOARD
+            assert len(bb_sm.triangles) == 2
+            for tri in bb_sm.triangles:
+                for _, ni, _ in tri:
+                    assert mesh.normals[ni] == (0.0, -1.0, 0.0)
+            # Rear +Y face of the backboard is on pole_sm (MAT_SIGNAL_POLE)
+            pole_sm = next(sm for sm in mesh.lod0_submeshes if sm.material_name == MAT_SIGNAL_POLE)
+            assert any(
+                mesh.normals[ni] == (0.0, 1.0, 0.0)
+                for tri in pole_sm.triangles
+                for _, ni, _ in tri
+            )
+
+    def test_global_p1_dedup_across_dual_carriageway_and_zero_unsupported_schemes(
+        self, projection, tmp_path: Path
+    ) -> None:
+        from ivanovo2beam.roads.junctions import verify_native_signals_export
+
+        # Two signalized 4-way intersections 20 m apart (dual carriageway) with crosswalks on all arms,
+        # plus opposing T.1.l / T.1.lp approaches to verify global P.1 dedup & 0 unsupportedSchemes.
+        ways = [
+            # Westbound carriageway y = +10
+            ([(-80.0, 10.0), (-8.0, 10.0), (0.0, 10.0)], {"highway": "primary", "lanes:forward": "2", "lanes:backward": "1", "turn:lanes:forward": "left|through;right"}, 2001, [None, 2101, 2000]),
+            ([(0.0, 10.0), (8.0, 10.0), (80.0, 10.0)], {"highway": "primary", "lanes:forward": "2", "lanes:backward": "1", "turn:lanes:forward": "left|through;right"}, 2002, [2000, 2102, None]),
+            # Eastbound carriageway y = -10 (20 m south)
+            ([(-80.0, -10.0), (-8.0, -10.0), (0.0, -10.0)], {"highway": "primary", "lanes:forward": "3", "lanes:backward": "1", "turn:lanes:forward": "left|through|right"}, 2003, [None, 2103, 2010]),
+            ([(0.0, -10.0), (8.0, -10.0), (80.0, -10.0)], {"highway": "primary", "lanes": "2"}, 2004, [2010, 2104, None]),
+            # Cross street x = 0 connecting both nodes
+            ([(0.0, -80.0), (0.0, -16.0), (0.0, -10.0)], {"highway": "secondary", "lanes": "2"}, 2005, [None, 2105, 2010]),
+            ([(0.0, -10.0), (0.0, 0.0), (0.0, 10.0)], {"highway": "secondary", "lanes": "2"}, 2006, [2010, 2106, 2000]),
+            ([(0.0, 10.0), (0.0, 16.0), (0.0, 80.0)], {"highway": "secondary", "lanes": "2"}, 2007, [2000, 2107, None]),
+        ]
+        tagged_nodes = [
+            (2000, (0.0, 10.0), {"highway": "traffic_signals"}),
+            (2010, (0.0, -10.0), {"highway": "traffic_signals"}),
+            (2101, (-8.0, 10.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (2102, (8.0, 10.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (2103, (-8.0, -10.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (2104, (8.0, -10.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (2105, (0.0, -16.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (2106, (0.0, 0.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+            (2107, (0.0, 16.0), {"highway": "crossing", "crossing": "traffic_signals"}),
+        ]
+        osm = _build_osm(projection, ways=ways, tagged_nodes=tagged_nodes)
+        network = build_road_network_ir(osm, projection, RoadSettings())
+        models = build_intersection_models(network)
+        report = place_traffic_signals(network, models, level_dir=tmp_path, level_id="dual_cw")
+
+        ped_sigs = [s for s in report.placed_signals if s.signal_type == "P.1"]
+        veh_sigs = [s for s in report.placed_signals if s.signal_type != "P.1"]
+        assert len(report.controllers) == 2
+        assert len(ped_sigs) >= 2
+        # Globally across BOTH intersections: zero P.1 pairs < 10.0 m, zero clusters >= 3 within 10 m
+        for i in range(len(ped_sigs)):
+            neighbors_10m = [
+                j
+                for j in range(len(ped_sigs))
+                if math.hypot(ped_sigs[i].x - ped_sigs[j].x, ped_sigs[i].y - ped_sigs[j].y) < 10.0 - 1e-6
+            ]
+            assert len(neighbors_10m) == 1
+        # Globally across BOTH intersections: every P.1 >= 2.5 m from every T.1 vehicle pole
+        for ps in ped_sigs:
+            for vs in veh_sigs:
+                assert math.hypot(ps.x - vs.x, ps.y - vs.y) >= MIN_PED_TO_VEHICLE_POLE_SPACING_M - 1e-6
+
+        _, iface_path = export_beamng_traffic_signals(
+            report.controllers, report.placed_signals, models, tmp_path, level_id="dual_cw"
+        )
+        iface_doc = json.loads(iface_path.read_text(encoding="utf-8"))
+        assert iface_doc["unsupportedSchemes"] == []
+        native_doc = json.loads((tmp_path / "signals.json").read_text(encoding="utf-8"))
+        assert len(native_doc["sequences"]) <= 12
+        summary = verify_native_signals_export(native_doc, report.placed_signals, models)
+        assert summary["vehicle_conflicts"] == 0
+        assert summary["pedestrian_conflicts"] == 0

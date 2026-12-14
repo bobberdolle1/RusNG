@@ -119,11 +119,11 @@ class TestRoadsideProps:
         assert BUS_STOP_SIGN in shapes
         assert counts["spot_lights"] >= 1
 
-        # Bus stop rotation opens toward road (+Y inward = (-cos, -sin) -> cos=0, sin=-1)
+        # Bus stop rotation opens toward road (+Y inward): under BeamNG row-vector v_local * M,
+        # local -X = (-1, 0, 0) * M = (-rm[0], -rm[1]) must point north (+Y) toward road centerline y=0.
         bus_obj = next(o for o in objs if o.get("shapeName") == BUS_STOP_SHELTER)
         rm = bus_obj["rotationMatrix"]
-        # Local -X = (-rm[0], -rm[3]) must point north (+Y) toward road centerline y=0
-        assert -rm[3] > 0.9
+        assert -rm[1] > 0.9
 
         # W-beam guardrail materials & DAE files exist under level_dir
         mat_file = tmp_path / "art" / "shapes" / "road_props" / "main.materials.json"
@@ -444,4 +444,126 @@ class TestRoadsideProps:
             for j in range(i + 1, len(spots)):
                 d = math.hypot(sp["position"][0] - spots[j]["position"][0], sp["position"][1] - spots[j]["position"][1])
                 assert d >= STREETLIGHT_SPOT_SPACING_M - 1e-3
+
+    def test_streetlight_smoothing_consistent_twoway_side_median_rejection_and_wire_safety(self, tmp_path: Path) -> None:
+        from ivanovo2beam.roads.build import build_carriageway_index
+        from ivanovo2beam.roads.props import _resolve_pole_orientation
+        from ivanovo2beam.roads.semantics import (
+            ConfidenceLevel,
+            LaneDirection,
+            LaneSpec,
+            RoadNetworkIR,
+            RoadRole,
+            RoadSegmentIR,
+            RuleProvenance,
+            SpatialReservationIndex,
+        )
+
+        prov = RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test")
+
+        # 1. Two-way road split into an Eastbound-digitized way (0..180) and Westbound-digitized way (360..180):
+        #    poles must stay consistently on the SAME (south) side instead of jumping across the road.
+        pts_a = np.array([[0.0, 0.0], [180.0, 0.0]], dtype=np.float64)
+        pts_b = np.array([[360.0, 0.0], [180.0, 0.0]], dtype=np.float64)
+        # 2. Dual carriageway with a narrow 4 m median (roads at y=100 & y=111, half_w=3.5 -> gap 4.0 m)
+        #    plus an intersecting cross street at x=120 along y=200 road to test wire crossing suppression.
+        pts_dc_s = np.array([[0.0, 100.0], [240.0, 100.0]], dtype=np.float64)
+        pts_dc_n = np.array([[240.0, 111.0], [0.0, 111.0]], dtype=np.float64)
+        # 3. Road with a sharp 60-deg bend (y=220) to verify overhead wires skip spans turning > 28 deg
+        #    and intersecting side street at x=90 to verify wires never cross carriageways.
+        pts_bend = np.array([[0.0, 220.0], [100.0, 220.0], [160.0, 220.0], [210.0, 310.0]], dtype=np.float64)
+        pts_cross = np.array([[85.0, 180.0], [85.0, 260.0]], dtype=np.float64)
+
+        roads = [
+            _road(801, pts_a, highway="primary", name="пр. Ленина", width_m=8.0, oneway=False),
+            _road(802, pts_b, highway="primary", name="пр. Ленина", width_m=8.0, oneway=False),
+            _road(803, pts_dc_s, highway="primary", name="бул. Кокуй", width_m=7.0, oneway=True),
+            _road(804, pts_dc_n, highway="primary", name="бул. Кокуй", width_m=7.0, oneway=True),
+            _road(805, pts_bend, highway="secondary", name="ул. Станкостроителей", width_m=8.0, oneway=False),
+            _road(806, pts_cross, highway="tertiary", name="пер. Поперечный", width_m=7.0, oneway=False),
+        ]
+        # Build minimal IR so chunking runs cleanly
+        segs = tuple(
+            RoadSegmentIR(
+                f"s_{r.osm_id}", r.osm_id, r.osm_id * 10, r.osm_id * 10 + 1, (r.osm_id * 10, r.osm_id * 10 + 1),
+                r.points, None, float(np.hypot(np.diff(r.points[:, 0]), np.diff(r.points[:, 1])).sum()),
+                r.highway, RoadRole.ARTERIAL.value, "asphalt", True, True, False, False, 0, r.oneway, False, False,
+                r.width_m, 1, 0 if r.oneway else 1,
+                (LaneSpec(0, 0, LaneDirection.FORWARD.value, ("through",), 60.0, 4.0, False, False, prov),),
+                60.0, (), (), True, "Иваново", "city", "", r.name, r.priority,
+            )
+            for r in roads
+        )
+        ir = RoadNetworkIR(
+            segments=segs, junctions=(), adjacency={}, settlements=(),
+            crosswalks=(), bus_stops=(), level_crossings=(), rules=(), turn_restrictions=(), urban=None,
+        )
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=20.0)
+        tree = SceneTree(level_id="smooth_lvl")
+
+        counts = add_roadside_props_to_scene(
+            tree,
+            roads,
+            build,
+            level_dir=tmp_path,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=True,
+        )
+        assert counts["poles"] >= 8
+        objs = tree.objects[ROAD_PROPS_GROUP]
+        spots = [o for o in objs if o.get("class") == "SpotLight"]
+
+        # 1. Both halves of two-way pr. Lenina (y=0) must keep spotlights on the SOUTH side (y < 0),
+        #    even on the reversed Westbound-digitized half x in [180..360]!
+        lenina_spots = [sp for sp in spots if -15.0 < sp["position"][1] < 15.0]
+        assert any(sp["position"][0] < 180.0 for sp in lenina_spots)
+        assert any(sp["position"][0] > 180.0 for sp in lenina_spots)
+        assert all(sp["position"][1] < 0.0 for sp in lenina_spots)
+
+        # 2. Dual carriageway (y=100 & y=111): ZERO poles/lamps inside narrow median [103.5..107.5];
+        #    outer curbs sit at y < 100 (leaning north) and y > 111 (leaning south).
+        dc_spots = [sp for sp in spots if 90.0 < sp["position"][1] < 122.0]
+        assert dc_spots
+        assert all(not (103.5 <= sp["position"][1] <= 107.5) for sp in dc_spots)
+
+        # 3. Verify NO wire vertex crosses the intersecting street at x=85 (half_w=3.5 -> x in [81.5..88.5])
+        ns = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
+        for o in objs:
+            if "rusng_pole_chunk_" not in o.get("shapeName", ""):
+                continue
+            rel = o["shapeName"].split("/smooth_lvl/", 1)[1]
+            root = ET.parse(tmp_path / rel).getroot()
+            # Check lamp heads & verify Colmesh never falls in narrow median
+            col_fa = root.find(".//c:geometry[3]//c:source[1]/c:float_array", ns)
+            assert col_fa is not None and col_fa.text
+            cx, cy, cz = o["position"]
+            cvals = [float(v) for v in col_fa.text.split()]
+            for k in range(0, len(cvals), 3):
+                wy = cy + cvals[k + 1]
+                assert not (103.6 <= wy <= 107.4), f"Pole colmesh placed inside narrow median at y={wy:.2f}"
+            # Check overhead wire vertices (z between 104.5 and 107.6) do not cross x in [82.0..88.0] near y=214
+            l0_fa = root.find(".//c:geometry[1]//c:source[1]/c:float_array", ns)
+            assert l0_fa is not None and l0_fa.text
+            l0vals = [float(v) for v in l0_fa.text.split()]
+            for k in range(0, len(l0vals), 3):
+                wx, wy, wz = cx + l0vals[k], cy + l0vals[k + 1], cz + l0vals[k + 2]
+                if 104.5 < wz < 107.6 and 205.0 < wy < 235.0:
+                    assert not (82.0 <= wx <= 88.0), f"Wire crossed intersecting road at ({wx:.2f}, {wy:.2f})"
+
+        # 4. Streetlight next to a higher-priority primary road snaps inward toward the primary centerline
+        #    (even if placed by a lower-priority secondary ramp merging nearby), and rejects median slivers.
+        r_main = _road(901, np.array([[0.0, 0.0], [200.0, 0.0]]), highway="primary", width_m=10.0)
+        r_side = _road(902, np.array([[0.0, -20.0], [200.0, -20.0]]), highway="secondary", width_m=7.0)
+        cidx = build_carriageway_index([r_main, r_side])
+        # Pole at (100, -7.2): 2.2 m south of primary curb (y=-5.0), far from secondary (y=-16.5) -> snaps north (+Y)
+        snapped = _resolve_pole_orientation(100.0, -7.2, 0.0, -1.0, r_side, cidx, is_lit=True)
+        assert snapped is not None
+        assert snapped[1] > 0.99
+        # Narrow median sliver between two parallel primary carriageways (y=0 & y=12, half_w=4 -> gap 4 m) -> rejected
+        r_p1 = _road(903, np.array([[0.0, 0.0], [200.0, 0.0]]), highway="primary", width_m=8.0)
+        r_p2 = _road(904, np.array([[0.0, 12.0], [200.0, 12.0]]), highway="primary", width_m=8.0)
+        cidx_med = build_carriageway_index([r_p1, r_p2])
+        assert _resolve_pole_orientation(100.0, 6.0, 0.0, -1.0, r_p1, cidx_med, is_lit=True) is None
 

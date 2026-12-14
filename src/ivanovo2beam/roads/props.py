@@ -93,13 +93,38 @@ _GUARDRAIL_HIGHWAYS = frozenset({"motorway", "motorway_link", "trunk", "trunk_li
 _SIGNED_HIGHWAYS = frozenset(
     {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link", "tertiary"}
 )
+_POLE_HIGHWAY_PRIORITY: dict[str, int] = {
+    "motorway": 100,
+    "trunk": 95,
+    "primary": 90,
+    "motorway_link": 82,
+    "trunk_link": 80,
+    "primary_link": 78,
+    "secondary": 75,
+    "secondary_link": 68,
+    "tertiary": 60,
+    "tertiary_link": 55,
+    "unclassified": 45,
+    "residential": 40,
+    "living_street": 25,
+    "service": 20,
+}
+_POLE_SMOOTH_WINDOW_M = 8.0
+_MAX_WIRE_TURN_DEG = 28.0
+_MAX_WIRE_TURN_COS = math.cos(math.radians(_MAX_WIRE_TURN_DEG))
 
 
 def yaw_to_rot_matrix(yaw_rad: float) -> list[float]:
-    """Convert a CCW world-XY yaw angle (radians) to a BeamNG 3x3 rotation matrix."""
+    """Convert a CCW world-XY yaw angle (radians) to a BeamNG 3x3 ``rotationMatrix``.
+
+    Torque3D/BeamNG applies ``rotationMatrix`` via row-vector multiplication
+    (``v_world = v_local * M``), so a right-handed CCW rotation by ``+yaw_rad``
+    around ``+Z`` maps ``(lx, ly) -> (c*lx - s*ly, s*lx + c*ly)`` using
+    ``[c, s, 0, -s, c, 0, 0, 0, 1]``.
+    """
     c = round(math.cos(yaw_rad), 6)
     s = round(math.sin(yaw_rad), 6)
-    return [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]
+    return [c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0]
 
 
 def _sign_yaw_for_travel(tx: float, ty: float) -> float:
@@ -256,6 +281,131 @@ def _sample_polyline_at(pts: np.ndarray, cum: np.ndarray, dist_m: float) -> tupl
     if seg_len <= 1e-6:
         return (ax, ay, 1.0, 0.0)
     return (ax + t * dx, ay + t * dy, dx / seg_len, dy / seg_len)
+
+
+def _sample_polyline_smoothed_at(
+    pts: np.ndarray,
+    cum: np.ndarray,
+    dist_m: float,
+    window_m: float = _POLE_SMOOTH_WINDOW_M,
+) -> tuple[float, float, float, float]:
+    """Return ``(x, y, tx, ty)`` with tangent smoothed over ``[d - window_m, d + window_m]``."""
+    px, py, raw_tx, raw_ty = _sample_polyline_at(pts, cum, dist_m)
+    total_len = float(cum[-1])
+    d_lo = max(0.0, dist_m - window_m)
+    d_hi = min(total_len, dist_m + window_m)
+    x0, y0, _, _ = _sample_polyline_at(pts, cum, d_lo)
+    x1, y1, _, _ = _sample_polyline_at(pts, cum, d_hi)
+    dx, dy = x1 - x0, y1 - y0
+    slen = math.hypot(dx, dy)
+    if slen > 1e-4:
+        return (px, py, dx / slen, dy / slen)
+    return (px, py, raw_tx, raw_ty)
+
+
+def _canonical_pole_side_sign(pts: np.ndarray, *, oneway: bool) -> float:
+    """Return ``+1.0`` or ``-1.0`` so two-way roads keep poles on a consistent side despite OSM way flips."""
+    if oneway or pts.shape[0] < 2:
+        return 1.0
+    cdx = float(pts[-1, 0] - pts[0, 0])
+    cdy = float(pts[-1, 1] - pts[0, 1])
+    if abs(cdx) >= abs(cdy):
+        return 1.0 if cdx >= 0.0 else -1.0
+    return 1.0 if cdy >= 0.0 else -1.0
+
+
+def _resolve_pole_orientation(
+    sx: float,
+    sy: float,
+    default_in_x: float,
+    default_in_y: float,
+    road: Road,
+    carriageway_index: CarriagewayIndex,
+    *,
+    is_lit: bool,
+) -> tuple[float, float] | None:
+    """Resolve inward arm direction toward nearest highest-priority road and reject narrow medians/slivers.
+
+    Returns ``(in_x, in_y)`` unit vector or ``None`` if the pole sits in a narrow median/sliver
+    between parallel carriageways or its luminaire arm would overhang another carriageway.
+    """
+    cell_size = carriageway_index.cell_size_m
+    gx0 = math.floor(sx / cell_size)
+    gy0 = math.floor(sy / cell_size)
+    span = max(1, math.ceil(16.0 / cell_size))
+
+    # Best closest hit per distinct owner_id within half_w + 6.0 m
+    by_owner: dict[int, tuple[Any, float, float, float, float, int]] = {}
+    seen_si: set[int] = set()
+    for dx_cell in range(-span, span + 1):
+        for dy_cell in range(-span, span + 1):
+            for si in carriageway_index.grid.get((gx0 + dx_cell, gy0 + dy_cell), ()):
+                if si in seen_si:
+                    continue
+                seen_si.add(si)
+                seg = carriageway_index.segments[si]
+                dx = seg.bx - seg.ax
+                dy = seg.by - seg.ay
+                len2 = dx * dx + dy * dy
+                t = max(0.0, min(1.0, ((sx - seg.ax) * dx + (sy - seg.ay) * dy) / len2)) if len2 > 0.0 else 0.0
+                cx = seg.ax + t * dx
+                cy = seg.ay + t * dy
+                vx, vy = cx - sx, cy - sy
+                dist = math.hypot(vx, vy)
+                if dist <= 1e-4 or dist > seg.half_width + 6.0:
+                    continue
+                edge_dist = dist - seg.half_width
+                prio = _POLE_HIGHWAY_PRIORITY.get(seg.highway, max(10, 100 - int(seg.render_priority) * 3))
+                prev = by_owner.get(seg.owner_id)
+                if prev is None or edge_dist < prev[2]:
+                    by_owner[seg.owner_id] = (seg, dist, edge_dist, vx / dist, vy / dist, prio)
+
+    if not by_owner:
+        return (default_in_x, default_in_y)
+
+    adjacent = list(by_owner.values())
+    # Reject poles squeezed into narrow medians/slivers between two roughly parallel carriageways
+    for i in range(len(adjacent)):
+        seg_a, _, edge_a, ixa, iya, _ = adjacent[i]
+        for j in range(i + 1, len(adjacent)):
+            seg_b, _, edge_b, ixb, iyb, _ = adjacent[j]
+            parallel = abs(seg_a.ux * seg_b.ux + seg_a.uy * seg_b.uy) >= 0.75
+            opposite_sides = (ixa * ixb + iya * iyb) < -0.50
+            if parallel and opposite_sides and edge_a < 4.5 and edge_b < 4.5:
+                return None
+
+    # Pick highest-priority road within half_w + 6 m (breaking ties by closest curb edge)
+    adjacent.sort(key=lambda item: (-item[5], item[2]))
+    best_seg, _, best_edge_dist, best_ix, best_iy, _ = adjacent[0]
+
+    if best_seg.owner_id == road.osm_id:
+        if (default_in_x * best_ix + default_in_y * best_iy) >= 0.45:
+            in_x, in_y = default_in_x, default_in_y
+        else:
+            in_x, in_y = best_ix, best_iy
+    else:
+        # Snap inward arm toward the higher-priority (or closer equal-priority) carriageway
+        if is_lit and best_edge_dist > 4.2:
+            return None
+        in_x, in_y = best_ix, best_iy
+
+    if is_lit:
+        # Verify the 2.06 m luminaire cantilever arm never overhangs a different carriageway
+        for reach in (1.15, 2.06):
+            ax_pt = sx + in_x * reach
+            ay_pt = sy + in_y * reach
+            for seg, _, _, _, _, _ in adjacent:
+                if seg.owner_id == best_seg.owner_id:
+                    continue
+                dx = seg.bx - seg.ax
+                dy = seg.by - seg.ay
+                len2 = dx * dx + dy * dy
+                t = max(0.0, min(1.0, ((ax_pt - seg.ax) * dx + (ay_pt - seg.ay) * dy) / len2)) if len2 > 0.0 else 0.0
+                d_arm = math.hypot(seg.ax + t * dx - ax_pt, seg.ay + t * dy - ay_pt)
+                if d_arm < seg.half_width + 0.15:
+                    return None
+
+    return (in_x, in_y)
 
 
 def _collision_type_for_shape(shape_name: str) -> str:
@@ -2038,15 +2188,31 @@ def add_roadside_props_to_scene(
         pole_shape = POLE_LIGHT_SINGLE if is_lit else POLE_WOOD_OLD
         pole_off = road.half_width_m + (1.65 if is_lit else 2.1)
         z_embed = 0.15 if is_lit else 0.05
+        side_sign = _canonical_pole_side_sign(pts, oneway=road.oneway)
         d = 22.0
-        prev_pole: tuple[str, float, float, float, float, tuple[int, int]] | None = None
+        prev_pole: tuple[str, float, float, float, float, tuple[int, int], float, float] | None = None
         while d <= total_len - 22.0:
-            px, py, tx, ty = _sample_polyline_at(pts, cum, d)
-            sx = px + ty * pole_off
-            sy = py - tx * pole_off
+            px, py, tx, ty = _sample_polyline_smoothed_at(pts, cum, d, window_m=_POLE_SMOOTH_WINDOW_M)
+            out_x = side_sign * ty
+            out_y = -side_sign * tx
+            sx = px + out_x * pole_off
+            sy = py + out_y * pole_off
             if _is_prop_clear_of_all_roads(sx, sy, idx, margin_m=1.2):
+                resolved_in = _resolve_pole_orientation(
+                    sx,
+                    sy,
+                    -out_x,
+                    -out_y,
+                    road,
+                    idx,
+                    is_lit=is_lit,
+                )
+                if resolved_in is None:
+                    d += spacing
+                    continue
+                in_x, in_y = resolved_in
                 gz = _sample_z(sx, sy, build) - z_embed
-                yaw = _inward_x_pos_yaw(-ty, tx)
+                yaw = _inward_x_pos_yaw(in_x, in_y)
                 if use_chunking:
                     if _reserve_prop(pole_cat, f"pole_{road.osm_id}", sx, sy, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
                         ck = (math.floor(sx / chunk_size_m), math.floor(sy / chunk_size_m))
@@ -2071,37 +2237,50 @@ def add_roadside_props_to_scene(
                                 )
                                 counts["spot_lights"] += 1
                         if prev_pole is not None:
-                            p_cat, p_sx, p_sy, p_gz, p_yaw, p_ck = prev_pole
+                            p_cat, p_sx, p_sy, p_gz, p_yaw, p_ck, p_tx, p_ty = prev_pole
                             span_dist = math.hypot(sx - p_sx, sy - p_sy)
                             if (
                                 p_cat == pole_cat
                                 and 4.0 <= span_dist <= 65.0
                                 and abs(gz - p_gz) <= 12.0
                             ):
-                                wire_offsets = ((-0.50, 7.19), (0.0, 7.19), (0.50, 7.19)) if pole_cat == "pole_wood" else ((0.0, 7.45),)
-                                sag_nom = min(1.15, 0.014 * span_dist)
-                                safe_sag = sag_nom
-                                span_safe = True
-                                attach_z = wire_offsets[0][1]
-                                for t in (0.25, 0.5, 0.75):
-                                    mx = p_sx + (sx - p_sx) * t
-                                    my = p_sy + (sy - p_sy) * t
-                                    zg = _sample_z(mx, my, build, fallback=min(p_gz, gz))
-                                    z_lin = (p_gz + attach_z) + ((gz + attach_z) - (p_gz + attach_z)) * t
-                                    clearance = z_lin - (zg + 4.8)
-                                    if clearance < 0.0:
-                                        span_safe = False
-                                        break
-                                    max_sag_t = clearance / max(4.0 * t * (1.0 - t), 1e-6)
-                                    safe_sag = min(safe_sag, max_sag_t)
-                                if span_safe:
-                                    c_p, s_p = math.cos(p_yaw), math.sin(p_yaw)
-                                    c_c, s_c = math.cos(yaw), math.sin(yaw)
-                                    for ly, lz in wire_offsets:
-                                        p0 = (p_sx - s_p * ly, p_sy + c_p * ly, p_gz + lz)
-                                        p1 = (sx - s_c * ly, sy + c_c * ly, gz + lz)
-                                        wire_chunks.setdefault(p_ck, []).append((p0, p1, safe_sag))
-                        prev_pole = (pole_cat, sx, sy, gz, yaw, ck)
+                                span_ux = (sx - p_sx) / span_dist
+                                span_uy = (sy - p_sy) / span_dist
+                                angle_ok = (
+                                    (span_ux * tx + span_uy * ty) >= _MAX_WIRE_TURN_COS
+                                    and (span_ux * p_tx + span_uy * p_ty) >= _MAX_WIRE_TURN_COS
+                                )
+                                clear_ok = angle_ok and _segment_clear_of_all_roads(
+                                    (p_sx, p_sy),
+                                    (sx, sy),
+                                    idx,
+                                    margin_m=0.25,
+                                )
+                                if clear_ok:
+                                    wire_offsets = ((-0.50, 7.19), (0.0, 7.19), (0.50, 7.19)) if pole_cat == "pole_wood" else ((0.0, 7.45),)
+                                    sag_nom = min(1.15, 0.014 * span_dist)
+                                    safe_sag = sag_nom
+                                    span_safe = True
+                                    attach_z = wire_offsets[0][1]
+                                    for t in (0.25, 0.5, 0.75):
+                                        mx = p_sx + (sx - p_sx) * t
+                                        my = p_sy + (sy - p_sy) * t
+                                        zg = _sample_z(mx, my, build, fallback=min(p_gz, gz))
+                                        z_lin = (p_gz + attach_z) + ((gz + attach_z) - (p_gz + attach_z)) * t
+                                        clearance = z_lin - (zg + 4.8)
+                                        if clearance < 0.0:
+                                            span_safe = False
+                                            break
+                                        max_sag_t = clearance / max(4.0 * t * (1.0 - t), 1e-6)
+                                        safe_sag = min(safe_sag, max_sag_t)
+                                    if span_safe:
+                                        c_p, s_p = math.cos(p_yaw), math.sin(p_yaw)
+                                        c_c, s_c = math.cos(yaw), math.sin(yaw)
+                                        for ly, lz in wire_offsets:
+                                            p0 = (p_sx - s_p * ly, p_sy + c_p * ly, p_gz + lz)
+                                            p1 = (sx - s_c * ly, sy + c_c * ly, gz + lz)
+                                            wire_chunks.setdefault(p_ck, []).append((p0, p1, safe_sag))
+                        prev_pole = (pole_cat, sx, sy, gz, yaw, ck, tx, ty)
                 elif _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
                     counts["poles"] += 1
                     if pole_cat == "pole_lit":

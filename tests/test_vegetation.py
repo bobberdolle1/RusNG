@@ -579,6 +579,7 @@ class TestForestExport:
             level_dir=tmp_path,
             roads=[track, trunk],
             max_trees=250,
+            include_shelterbelts=False,
         )
         assert stats.total_trees == 250
         for json_file in (tmp_path / "forest").glob("*.forest4.json"):
@@ -617,6 +618,7 @@ class TestForestExport:
             level_dir=tmp_path,
             roads=[highway],
             max_trees=500,
+            include_shelterbelts=False,
         )
         assert stats.total_trees == 500
         mega_count = 0
@@ -1382,7 +1384,7 @@ class TestGroundCoverAndMultiTierForest:
         from ivanovo2beam.config import REPO_ROOT, ProjectConfig
 
         cfg = ProjectConfig.load(REPO_ROOT / "configs" / "ivanovo_shuya_v2.yaml")
-        assert cfg.vegetation_max_trees == 240000
+        assert cfg.vegetation_max_trees == 320000
         assert cfg.level is not None
         assert cfg.level.time_of_day == pytest.approx(0.24)
 
@@ -1492,12 +1494,15 @@ class TestGroundCoverAndMultiTierForest:
             for line in json_file.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
                     continue
-                x, y, _ = json.loads(line)["pos"]
+                item = json.loads(line)
+                x, y, _ = item["pos"]
+                is_bush = "bush" in str(item.get("type", ""))
                 # Never on Concrete sidewalk or Asphalt road
                 col = round((x - build.origin_x) / build.cell_size_m)
                 row = round((y - build.origin_y) / build.cell_size_m)
                 assert int(build.layers[row, col]) == 0
-                assert abs(y - 200.0) >= 4.0 + 3.2 - 0.01
+                min_curb = 1.8 if is_bush else 2.6
+                assert abs(y - 200.0) >= 4.0 + min_curb - 0.01
                 if 185.0 <= y <= 215.0:
                     ave_count += 1
                 if 215.0 <= y <= 260.0:
@@ -1706,12 +1711,16 @@ class TestGroundCoverAndMultiTierForest:
             for line in json_file.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
                     continue
-                x, y, _ = json.loads(line)["pos"]
+                item = json.loads(line)
+                x, y, _ = item["pos"]
+                is_bush = "bush" in str(item.get("type", ""))
+                min_curb = 1.8 if is_bush else 2.6
                 # Outside road carriageway + clearance
-                assert abs(y - 200.0) >= 4.0 + 3.2 - 1e-6 or (abs(x - 150.0) < 0.1 and False)
-                assert abs(x - 200.0) >= 4.0 + 3.2 - 1e-6
-                # Outside building (+2m)
-                assert not (248.0 < x < 282.0 and 248.0 < y < 282.0)
+                assert abs(y - 200.0) >= 4.0 + min_curb - 1e-6 or (abs(x - 150.0) < 0.1 and False)
+                assert abs(x - 200.0) >= 4.0 + min_curb - 1e-6
+                # Outside building (+3.2m trees, +2.0m bushes)
+                b_pad = 2.0 if is_bush else 3.2
+                assert not (250.0 - b_pad < x < 280.0 + b_pad and 250.0 - b_pad < y < 280.0 + b_pad)
                 # Outside pond (+2m)
                 assert not (98.0 < x < 142.0 and 258.0 < y < 302.0)
                 # Outside NE corner sight triangle [(200,200),(216,200),(200,216)]
@@ -1754,9 +1763,319 @@ class TestGroundCoverAndMultiTierForest:
             for line in json_file.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
                     continue
-                _, y, _ = json.loads(line)["pos"]
+                item = json.loads(line)
+                _, y, _ = item["pos"]
+                is_bush = "bush" in str(item.get("type", ""))
+                min_curb = 1.8 if is_bush else 2.6
                 # Nothing placed in the tight 4m median strip between r1 and r2
                 assert not (200.0 <= y <= 210.0)
-                # Clear of both curbs (>= 3.0 + 3.2 = 6.2m)
-                assert abs(y - 200.0) >= 6.2 - 1e-6
-                assert abs(y - 210.0) >= 6.2 - 1e-6
+                # Clear of both curbs (>= 3.0 + 2.6m trees / >= 3.0 + 1.8m bushes)
+                assert abs(y - 200.0) >= 3.0 + min_curb - 1e-6
+                assert abs(y - 210.0) >= 3.0 + min_curb - 1e-6
+
+
+class TestUrbanCanopyInfillAndShelterbelts:
+    @dataclass
+    class _Road:
+        points: list[tuple[float, float]]
+        width_m: float = 8.0
+        highway: str = "residential"
+        osm_id: int = 1
+
+    @dataclass
+    class _Rail:
+        points: list[tuple[float, float]]
+        osm_id: int = 1
+
+    def test_urban_broad_canopy_and_courtyard_species_ratios(self) -> None:
+        from ivanovo2beam.vegetation.forest import (
+            COURTYARD_SPECIES_DISTRIBUTION,
+            URBAN_BOULEVARD_SPECIES_DISTRIBUTION,
+            _DEFAULT_MIN_URBAN_SHARE,
+        )
+
+        assert _DEFAULT_MIN_URBAN_SHARE == pytest.approx(0.35)
+        all_known = set(SPECIES_DATA) | set(LINKED_SPECIES_DATA)
+        assert "tree_oak_large_a" in LINKED_SPECIES_DATA
+
+        # Urban boulevard mix: ~70% broad oak/beech canopy, ~20% tall birch/aspen, ~10% understory bushes
+        b_total = sum(w for _, w in URBAN_BOULEVARD_SPECIES_DISTRIBUTION)
+        assert b_total == pytest.approx(1.0)
+        for sp, _ in URBAN_BOULEVARD_SPECIES_DISTRIBUTION:
+            assert sp in all_known
+        b_broad = sum(
+            w
+            for sp, w in URBAN_BOULEVARD_SPECIES_DISTRIBUTION
+            if ("oak" in sp or "beech" in sp) and "bush" not in sp
+        )
+        b_aspen = sum(
+            w
+            for sp, w in URBAN_BOULEVARD_SPECIES_DISTRIBUTION
+            if "aspen" in sp and "bush" not in sp
+        )
+        b_bush = sum(w for sp, w in URBAN_BOULEVARD_SPECIES_DISTRIBUTION if "bush" in sp)
+        assert b_broad == pytest.approx(0.70, abs=0.03)
+        assert b_aspen == pytest.approx(0.20, abs=0.03)
+        assert b_bush == pytest.approx(0.10, abs=0.03)
+
+        # Courtyard mix: ~60% broad leafy trees + ~40% dense shrubs/bushes
+        c_total = sum(w for _, w in COURTYARD_SPECIES_DISTRIBUTION)
+        assert c_total == pytest.approx(1.0)
+        for sp, _ in COURTYARD_SPECIES_DISTRIBUTION:
+            assert sp in all_known
+        c_trees = sum(w for sp, w in COURTYARD_SPECIES_DISTRIBUTION if "bush" not in sp)
+        c_bushes = sum(w for sp, w in COURTYARD_SPECIES_DISTRIBUTION if "bush" in sp)
+        assert c_trees == pytest.approx(0.60, abs=0.03)
+        assert c_bushes == pytest.approx(0.40, abs=0.03)
+
+    def test_synthetic_urban_block_density_species_and_zero_hardscape_overlap(
+        self, tmp_path: Path
+    ) -> None:
+        from shapely.geometry import LineString, Point, Polygon, box
+
+        # Simulate coarse 4.0 m terrain grid (like ivanovo_shuya_v2) with Concrete/Asphalt/Asphalt_worn
+        # stamped across street corridors & courtyard edges (previously caused 80%+ false rejections!).
+        n = 256  # 1024 m x 1024 m at 4.0 m cell_size
+        layers = np.zeros((n, n), dtype=np.uint8)
+        materials = ["Grass", "Asphalt", "Asphalt_worn", "Concrete", "Water"]
+        # Stamp coarse 4 m road/sidewalk/courtyard cells heavily across the 400x400 m city block
+        layers[45:155, 45:155] = 3  # Concrete across entire urban block!
+        # Put a real Water terrain patch at [50..60, 50..60] (x,y in 200..240)
+        layers[50:60, 50:60] = 4
+
+        class _CoarseUrbanBuild:
+            def __init__(self) -> None:
+                self.elevations = np.full((n, n), 120.0, dtype=np.float32)
+                self.layers = layers
+                self.materials = materials
+                self.origin_x = 0.0
+                self.origin_y = 0.0
+                self.cell_size_m = 4.0
+
+        build = _CoarseUrbanBuild()
+
+        # 400 x 400 m (16 ha) city core: [200..600] x [200..600]
+        roads = [
+            self._Road(points=[(180.0, 220.0), (620.0, 220.0)], width_m=10.0, highway="secondary", osm_id=11),
+            self._Road(points=[(180.0, 400.0), (620.0, 400.0)], width_m=10.0, highway="residential", osm_id=12),
+            self._Road(points=[(180.0, 580.0), (620.0, 580.0)], width_m=10.0, highway="secondary", osm_id=13),
+            self._Road(points=[(220.0, 180.0), (220.0, 620.0)], width_m=10.0, highway="secondary", osm_id=14),
+            self._Road(points=[(400.0, 180.0), (400.0, 620.0)], width_m=8.0, highway="residential", osm_id=15),
+            self._Road(points=[(580.0, 180.0), (580.0, 620.0)], width_m=10.0, highway="secondary", osm_id=16),
+        ]
+        # Sidewalks, courtyard driveways, and an AZS apron
+        hardscape_geoms = [
+            box(228.0, 405.2, 572.0, 407.4),   # north sidewalk along y=400 street
+            box(228.0, 392.6, 572.0, 394.8),   # south sidewalk along y=400 street
+            box(280.0, 440.0, 310.0, 465.0),   # courtyard driveway / apron
+            box(460.0, 260.0, 505.0, 290.0),   # AZS forecourt
+        ]
+        crosswalks = [(310.0, 400.0), (490.0, 400.0)]
+
+        buildings: list[BuildingFootprint] = []
+        bld_id = 1000
+        # 12 multi-story apartment blocks across the 4 quadrants
+        apt_positions = [
+            (255.0, 260.0, 45.0, 14.0),
+            (325.0, 290.0, 45.0, 14.0),
+            (255.0, 340.0, 45.0, 14.0),
+            (430.0, 315.0, 50.0, 14.0),
+            (510.0, 345.0, 45.0, 14.0),
+            (250.0, 430.0, 22.0, 45.0),
+            (330.0, 485.0, 45.0, 14.0),
+            (260.0, 525.0, 45.0, 14.0),
+            (435.0, 435.0, 50.0, 14.0),
+            (510.0, 465.0, 45.0, 14.0),
+            (440.0, 520.0, 50.0, 14.0),
+            (515.0, 530.0, 40.0, 14.0),
+        ]
+        for bx, by, bw, bh in apt_positions:
+            buildings.append(
+                BuildingFootprint(
+                    osm_id=bld_id,
+                    ring=rectangle(bw, bh, bx, by),
+                    klass="apartments",
+                    height_m=15.0,
+                    levels=5.0,
+                    name="",
+                    area_m2=bw * bh,
+                    height_source="default",
+                )
+            )
+            bld_id += 1
+
+        _, stats = export_vegetation(
+            [],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=roads,
+            buildings=buildings,
+            crosswalks=crosswalks,
+            urban_hardscape_geoms=hardscape_geoms,
+            max_trees=5000,
+            beamng_dir=False,
+            include_groundcover=False,
+            include_shelterbelts=False,
+        )
+
+        # Count placed stems inside the 400 x 400 m (16 ha) city block
+        road_lines = [(LineString(r.points), r.width_m * 0.5) for r in roads]
+        bld_polys = [Polygon(b.ring) for b in buildings]
+        in_core = 0
+        broad_trees = 0
+        aspen_trees = 0
+        bushes = 0
+
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                px, py = float(item["pos"][0]), float(item["pos"][1])
+                sp = str(item["type"])
+                is_bush = "bush" in sp
+                pt = Point(px, py)
+
+                # Zero overlap with Water terrain cells
+                col = round(px / 4.0)
+                row = round(py / 4.0)
+                assert int(layers[row, col]) != 4
+
+                # Zero overlap with hardscape (>= 0.9 m)
+                for hs in hardscape_geoms:
+                    assert pt.distance(hs) >= 0.9 - 1e-6
+
+                # Zero overlap with roads (>= 2.6 m trees, >= 1.8 m bushes from curb)
+                req_road = 1.8 if is_bush else 2.6
+                for rl, hw in road_lines:
+                    assert pt.distance(rl) >= hw + req_road - 1e-6
+
+                # Zero overlap with buildings (>= 3.2 m trees, >= 1.6 m bushes)
+                req_bld = 1.6 if is_bush else 3.2
+                for bp in bld_polys:
+                    assert pt.distance(bp) >= req_bld - 1e-6
+
+                # Zero overlap with crosswalk sightlines (>= 6.0 m)
+                for cx, cy in crosswalks:
+                    assert pt.distance(Point(cx, cy)) >= 6.0 - 1e-6
+
+                if 200.0 <= px <= 600.0 and 200.0 <= py <= 600.0:
+                    in_core += 1
+                    if is_bush:
+                        bushes += 1
+                    elif "oak" in sp or "beech" in sp:
+                        broad_trees += 1
+                    elif "aspen" in sp:
+                        aspen_trees += 1
+
+        density_per_ha = in_core / 16.0
+        assert density_per_ha >= 30.0, f"Expected >= 30 stems/ha on 4m urban block, got {density_per_ha:.1f}"
+        assert stats.urban_infill_trees_placed > 0
+        total_urban_trees = broad_trees + aspen_trees
+        assert total_urban_trees > 0
+        assert broad_trees / total_urban_trees >= 0.65
+        assert aspen_trees / total_urban_trees <= 0.35
+        assert bushes / in_core >= 0.15
+
+    def test_rural_highway_shelterbelts_multi_row_with_clearings(self, tmp_path: Path) -> None:
+        from shapely.geometry import Point, Polygon
+
+        build = _MockBuild(size=1024)  # 2048 m x 2048 m at cell_size=2.0
+        # 1800 m rural trunk highway (like R152) along y = 400 m
+        highway = self._Road(
+            points=[(100.0, 400.0), (1900.0, 400.0)],
+            width_m=10.0,
+            highway="trunk",
+            osm_id=501,
+        )
+        # 1200 m rural railway along y = 1200 m
+        railway = self._Rail(points=[(200.0, 1200.0), (1400.0, 1200.0)], osm_id=601)
+        # Small village cluster near x = 100..220 m (shelterbelt must stay rural >= 65m from houses)
+        village_house = BuildingFootprint(
+            osm_id=701,
+            ring=rectangle(12.0, 10.0, 150.0, 425.0),
+            klass="house",
+            height_m=5.0,
+            levels=1.0,
+            name="",
+            area_m2=120.0,
+            height_source="default",
+        )
+        # Plowed farmland beside highway x in [900..1150], y in [408..550] (must receive 0 stems)
+        farmland = VegetationArea(
+            osm_id=901,
+            ring=rectangle(250.0, 142.0, 900.0, 408.0),
+            kind="farmland",
+            area_m2=250.0 * 142.0,
+        )
+        farm_poly = Polygon(farmland.ring)
+
+        _, stats = export_vegetation(
+            [farmland],
+            build,
+            level_id="lvl",
+            level_dir=tmp_path,
+            roads=[highway],
+            railways=[railway],
+            buildings=[village_house],
+            max_trees=4000,
+            beamng_dir=False,
+            include_groundcover=False,
+        )
+
+        assert stats.shelterbelt_trees_placed >= 120
+
+        north_xs: list[float] = []
+        south_xs: list[float] = []
+        edge_row = 0
+        deep_row = 0
+        rail_count = 0
+        hwy_bushes = 0
+        hwy_trees = 0
+
+        for json_file in (tmp_path / "forest").glob("*.forest4.json"):
+            for line in json_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                item = json.loads(line)
+                px, py = float(item["pos"][0]), float(item["pos"][1])
+                sp = str(item["type"])
+                # Never inside farmland
+                assert not farm_poly.contains(Point(px, py))
+
+                # Highway corridor (excluding village vicinity x < 300)
+                if px >= 300.0 and abs(py - 400.0) < 60.0:
+                    dist_edge = abs(py - 400.0) - 5.0  # half_w = 5.0
+                    assert dist_edge >= 8.5 - 1e-6
+                    assert dist_edge <= 27.0
+                    if py > 400.0:
+                        north_xs.append(px)
+                    else:
+                        south_xs.append(px)
+                    if dist_edge < 14.0:
+                        edge_row += 1
+                    else:
+                        deep_row += 1
+                    if "bush" in sp:
+                        hwy_bushes += 1
+                    else:
+                        hwy_trees += 1
+
+                if abs(py - 1200.0) < 40.0:
+                    assert abs(py - 1200.0) >= 4.0 - 1e-6
+                    rail_count += 1
+
+        # Both sides populated, multi-row depth (near edge + deeper canopy), trees + shrubs, railway belt
+        assert len(north_xs) >= 30
+        assert len(south_xs) >= 30
+        assert edge_row >= 15
+        assert deep_row >= 25
+        assert hwy_trees >= 30
+        assert hwy_bushes >= 15
+        assert rail_count >= 20
+
+        # Verify organic periodic scenic clearings exist (>= 60 m gap along south side unaffected by farmland)
+        south_xs.sort()
+        max_gap = max(south_xs[i + 1] - south_xs[i] for i in range(len(south_xs) - 1))
+        assert max_gap >= 60.0, f"Expected scenic clearing >= 60 m, max gap was {max_gap:.1f} m"

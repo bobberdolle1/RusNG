@@ -166,13 +166,13 @@ _URBAN_SPECS: tuple[UrbanMaterialSpec, ...] = (
     ),
     UrbanMaterialSpec(
         key="urb_ped_guardrail",
-        title="Russian municipal steel & bench timber (пешеходные ограждения, урны, скамейки)",
+        title="Shared urban street-life, AZS, shelter & markings atlas (steel, glass, timber, AZS palettes, totems, signs)",
         ground_type="METAL",
         texture_stem="t_urb_ped_guardrail",
         tile_width_m=1.0,
         tile_height_m=1.0,
-        normal_strength=0.35,
-        roughness_factor=0.62,
+        normal_strength=0.38,
+        roughness_factor=1.0,
     ),
 )
 
@@ -203,6 +203,9 @@ class UrbanDressingStats:
     benches: int = 0
     trash_bins: int = 0
     yard_bollards: int = 0
+    parking_stall_lines: int = 0
+    waste_enclosures: int = 0
+    citylight_frames: int = 0
     lod0_triangles: int = 0
     lod1_triangles: int = 0
     colmesh_triangles: int = 0
@@ -233,6 +236,9 @@ class UrbanDressingStats:
             "benches": self.benches,
             "trash_bins": self.trash_bins,
             "yard_bollards": self.yard_bollards,
+            "parking_stall_lines": self.parking_stall_lines,
+            "waste_enclosures": self.waste_enclosures,
+            "citylight_frames": self.citylight_frames,
             "lod0_triangles": self.lod0_triangles,
             "lod1_triangles": self.lod1_triangles,
             "colmesh_triangles": self.colmesh_triangles,
@@ -358,37 +364,337 @@ def _synth_delineator_c1(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8
     return _clamp_u8(alb), normal, _clamp_u8(np.clip(rough, 0.12, 0.96) * 255.0)
 
 
+#: Four vivid, clean, non-trademarked Russian АЗС color palettes.
+#: Each tuple: ``(primary_rgb, accent_rgb, stripe_rgb, bollard_key)``.
+_AZS_PALETTES: tuple[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], str], ...] = (
+    # 0: Red-White
+    ((188.0, 44.0, 42.0), (236.0, 234.0, 228.0), (146.0, 32.0, 32.0), "bollard_red"),
+    # 1: Blue-Cyan-White
+    ((38.0, 86.0, 162.0), (48.0, 158.0, 194.0), (236.0, 238.0, 240.0), "bollard_yellow"),
+    # 2: Green-Yellow-White
+    ((40.0, 126.0, 68.0), (218.0, 178.0, 48.0), (236.0, 236.0, 228.0), "bollard_yellow"),
+    # 3: Orange-White
+    ((208.0, 102.0, 36.0), (236.0, 234.0, 228.0), (62.0, 68.0, 74.0), "bollard_red"),
+)
+
+
+def _build_urban_atlas_regions() -> dict[str, tuple[float, float, float, float]]:
+    """OpenGL bottom-origin V UV rectangles ``(u0, v0, u1, v1)`` inside ``urb_ped_guardrail``."""
+    pad = 4.0 / 1024.0
+    pad_band = 3.0 / 1024.0
+    regs: dict[str, tuple[float, float, float, float]] = {}
+
+    # Row 0 (top 0..256, v 0.75..1.0): 4 AZS Cyrillic price totem boards
+    for idx in range(4):
+        regs[f"azs_totem_{idx}"] = (idx * 0.25 + pad, 0.75 + pad, (idx + 1) * 0.25 - pad, 1.0 - pad)
+
+    # Row 1 (256..512, v 0.50..0.75): Bus schedule, AZS lit soffit, 2 city-light civic posters
+    for idx, key in enumerate(("bus_schedule", "azs_soffit", "citylight_a", "citylight_b")):
+        regs[key] = (idx * 0.25 + pad, 0.50 + pad, (idx + 1) * 0.25 - pad, 0.75 - pad)
+
+    # Row 2 (512..768, v 0.25..0.50): 4 full-width vivid AZS fascia/trim bands (64 px each at 1024)
+    for idx in range(4):
+        v1 = 0.50 - idx * 0.0625 - pad_band
+        v0 = 0.50 - (idx + 1) * 0.0625 + pad_band
+        regs[f"azs_band_{idx}"] = (pad, v0, 1.0 - pad, v1)
+
+    # Row 3a (768..896, v 0.125..0.250): steel, glass, wood, white_stripe
+    for idx, key in enumerate(("steel", "glass", "wood", "white_stripe")):
+        regs[key] = (idx * 0.25 + pad, 0.125 + pad, (idx + 1) * 0.25 - pad, 0.250 - pad)
+
+    # Row 3b (896..1024, v 0.000..0.125): bollard_red, bollard_yellow, shelter_accent, waste_metal
+    for idx, key in enumerate(("bollard_red", "bollard_yellow", "shelter_accent", "waste_metal")):
+        regs[key] = (idx * 0.25 + pad, 0.000 + pad, (idx + 1) * 0.25 - pad, 0.125 - pad)
+
+    return regs
+
+
+_URBAN_ATLAS_REGIONS: dict[str, tuple[float, float, float, float]] = _build_urban_atlas_regions()
+
+
+def _urban_atlas_uv(region_key: str) -> tuple[float, float, float, float]:
+    """Return OpenGL UV rect ``(u0, v0, u1, v1)`` inside the shared ``urb_ped_guardrail`` atlas."""
+    return _URBAN_ATLAS_REGIONS[region_key]
+
+
+def _load_urban_cyrillic_font(size_px: int, *, bold: bool = True) -> Any:
+    """Load a crisp Cyrillic TrueType font for AZS price totems, bus schedules & posters."""
+    from ivanovo2beam.roads._raster import ImageFont
+
+    candidates = (
+        (
+            r"C:\Windows\Fonts\arialbd.ttf",
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\tahomabd.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        )
+        if bold
+        else (
+            r"C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+            r"C:\Windows\Fonts\tahoma.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        )
+    )
+    for fpath in candidates:
+        if Path(fpath).is_file():
+            try:
+                return ImageFont.truetype(fpath, size=max(9, int(size_px)))
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _paste_clamped(dst: NDArray[Any], src: NDArray[Any], x0: int, y0: int, w: int, h: int, gutter: int) -> None:
+    """Copy ``src`` (sized ``(h-2g, w-2g)``) into ``dst[y0:y0+h, x0:x0+w]`` with gutter clamping."""
+    ih = max(1, h - 2 * gutter)
+    iw = max(1, w - 2 * gutter)
+    if src.shape[0] != ih or src.shape[1] != iw:
+        from ivanovo2beam.buildings.materials import _resize_bilinear
+
+        src = _resize_bilinear(src, ih, iw)
+    dst[y0 + gutter : y0 + gutter + ih, x0 + gutter : x0 + gutter + iw] = src
+    for g in range(gutter):
+        dst[y0 + g, x0 + gutter : x0 + gutter + iw] = src[0]
+        dst[y0 + h - 1 - g, x0 + gutter : x0 + gutter + iw] = src[-1]
+    for g in range(gutter):
+        dst[y0 : y0 + h, x0 + g] = dst[y0 : y0 + h, x0 + gutter]
+        dst[y0 : y0 + h, x0 + w - 1 - g] = dst[y0 : y0 + h, x0 + gutter + iw - 1]
+
+
 def _synth_ped_guardrail(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
-    """Three-band municipal atlas: steel (v<=0.44), tempered glass/display (0.44..0.56), bench timber (v>0.56)."""
-    rng = _seeded_rng("urb_ped_guardrail")
-    grit = _periodic_fbm(size, size, ((8, 8, 0.5), (24, 24, 0.5)), rng)
-    grain = _periodic_fbm(size, size, ((4, 32, 0.6), (8, 64, 0.4)), rng)
-    yy = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
-    is_wood = yy < 0.44
-    is_glass = (yy >= 0.44) & (yy < 0.56)
+    """Shared compact urban atlas: AZS palettes & Cyrillic price totems, lit soffit, bus schedule, city-lights, white stripes, steel/glass/timber."""
+    from ivanovo2beam.roads._raster import Image, ImageDraw
 
-    alb = np.zeros((size, size, 3), dtype=np.float32)
-    alb[..., 0] = 84.0 + grit * 14.0
-    alb[..., 1] = 88.0 + grit * 14.0
-    alb[..., 2] = 94.0 + grit * 15.0
+    atlas_sz = max(256, min(1024, int(size) * 4))
+    cell = atlas_sz // 4
+    gutter = max(1, (4 * atlas_sz) // 1024)
+    inner = cell - 2 * gutter
 
-    wood_r = 128.0 + grain * 24.0
-    wood_g = 90.0 + grain * 18.0
-    wood_b = 56.0 + grain * 14.0
-    mask_wood = np.broadcast_to(is_wood, (size, size))
-    mask_glass = np.broadcast_to(is_glass, (size, size))
-    alb[..., 0] = np.where(mask_wood, wood_r, np.where(mask_glass, 98.0 + grit * 6.0, alb[..., 0]))
-    alb[..., 1] = np.where(mask_wood, wood_g, np.where(mask_glass, 126.0 + grit * 7.0, alb[..., 1]))
-    alb[..., 2] = np.where(mask_wood, wood_b, np.where(mask_glass, 142.0 + grit * 8.0, alb[..., 2]))
+    alb = np.full((atlas_sz, atlas_sz, 3), 86, dtype=np.uint8)
+    height = np.full((atlas_sz, atlas_sz), 0.55, dtype=np.float32)
+    rough = np.full((atlas_sz, atlas_sz), 0.55, dtype=np.float32)
 
-    height = np.where(mask_wood, 0.50 + grain * 0.20, np.where(mask_glass, 0.52, 0.50 + grit * 0.12))
-    normal = _height_to_normal(height, strength=1.4, wrap_x=True, wrap_y=False)
-    rough = np.where(
-        mask_wood,
-        np.clip(0.74 + grain * 0.14, 0.50, 0.94),
-        np.where(mask_glass, 0.14, np.clip(0.56 + grit * 0.14, 0.35, 0.85)),
-    ) * 255.0
-    return _clamp_u8(alb), normal, _clamp_u8(rough)
+    rng = _seeded_rng("urb_ped_guardrail_atlas")
+
+    # Helper to draw crisp text centered or left/right aligned on PIL RGB canvas
+    def _draw_text_center(draw: Any, cx_t: float, cy_t: float, txt: str, font: Any, fill: tuple[int, int, int]) -> None:
+        bb = draw.textbbox((0, 0), txt, font=font)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        draw.text((cx_t - tw * 0.5 - bb[0], cy_t - th * 0.5 - bb[1]), txt, font=font, fill=fill)
+
+    # --- Row 0: 4 AZS Cyrillic Price Totem Boards (АЗС + АИ-92 54.90 / АИ-95 59.80 / АИ-98 72.50 / ДТ 66.40) ---
+    work_c = max(inner, 192)
+    price_rows = (
+        ("АИ-92", "54.90", (110, 224, 134)),
+        ("АИ-95", "59.80", (110, 224, 134)),
+        ("АИ-98", "72.50", (236, 196, 92)),
+        ("ДТ", "66.40", (236, 196, 92)),
+    )
+    f_hdr = _load_urban_cyrillic_font(max(14, int(work_c * 0.16)), bold=True)
+    f_lbl = _load_urban_cyrillic_font(max(11, int(work_c * 0.095)), bold=True)
+    f_prc = _load_urban_cyrillic_font(max(11, int(work_c * 0.105)), bold=True)
+
+    for idx, (pri_rgb, acc_rgb, str_rgb, _bkey) in enumerate(_AZS_PALETTES):
+        img = Image.new("RGB", (work_c, work_c), (int(pri_rgb[0]), int(pri_rgb[1]), int(pri_rgb[2])))
+        dr = ImageDraw.Draw(img)
+        # Side trim + header stripe
+        pad_x = max(6, work_c // 18)
+        hdr_h = int(work_c * 0.25)
+        dr.rectangle((0, hdr_h, work_c, hdr_h + max(4, work_c // 28)), fill=(int(acc_rgb[0]), int(acc_rgb[1]), int(acc_rgb[2])))
+        dr.rectangle((0, int(work_c * 0.90), work_c, work_c), fill=(int(str_rgb[0]), int(str_rgb[1]), int(str_rgb[2])))
+        _draw_text_center(dr, work_c * 0.5, hdr_h * 0.48, "АЗС", f_hdr, (242, 242, 236))
+
+        # Dark charcoal LED price panel
+        py0 = hdr_h + max(8, work_c // 18)
+        py1 = int(work_c * 0.87)
+        dr.rectangle((pad_x, py0, work_c - pad_x, py1), fill=(26, 30, 34), outline=(170, 174, 178), width=2)
+
+        row_h = (py1 - py0 - 8) / 4.0
+        for r_i, (fuel_lbl, price_str, led_rgb) in enumerate(price_rows):
+            ry = py0 + 4 + r_i * row_h
+            # Subtle separator line between fuel rows
+            if r_i > 0:
+                dr.line(((pad_x + 6, int(ry)), (work_c - pad_x - 6, int(ry))), fill=(56, 60, 66), width=1)
+            # Fuel grade badge on left + crisp glowing price digits on right
+            dr.text((pad_x + 8, int(ry + row_h * 0.20)), fuel_lbl, font=f_lbl, fill=(228, 228, 222))
+            bb = dr.textbbox((0, 0), price_str, font=f_prc)
+            pw = bb[2] - bb[0]
+            dr.text((work_c - pad_x - 8 - pw - bb[0], int(ry + row_h * 0.16)), price_str, font=f_prc, fill=led_rgb)
+
+        t_alb = np.asarray(img, dtype=np.uint8)
+        t_h = np.full((work_c, work_c), 0.72, dtype=np.float32)
+        t_h[py0:py1, pad_x : work_c - pad_x] = 0.52
+        t_r = np.full((work_c, work_c), 0.34, dtype=np.float32)
+        t_r[py0:py1, pad_x : work_c - pad_x] = 0.18
+        _paste_clamped(alb, t_alb, idx * cell, 0, cell, cell, gutter)
+        _paste_clamped(height, t_h, idx * cell, 0, cell, cell, gutter)
+        _paste_clamped(rough, t_r, idx * cell, 0, cell, cell, gutter)
+
+    # --- Row 1, Col 0: Bus stop route schedule board (АВТОБУС / РАСПИСАНИЕ) ---
+    bs_img = Image.new("RGB", (work_c, work_c), (226, 228, 224))
+    bs_dr = ImageDraw.Draw(bs_img)
+    bs_hdr = int(work_c * 0.24)
+    bs_dr.rectangle((0, 0, work_c, bs_hdr), fill=(36, 86, 148))
+    bs_dr.rectangle((0, bs_hdr, work_c, bs_hdr + 5), fill=(216, 174, 52))
+    f_bs_h = _load_urban_cyrillic_font(max(12, int(work_c * 0.115)), bold=True)
+    f_bs_s = _load_urban_cyrillic_font(max(10, int(work_c * 0.082)), bold=True)
+    f_bs_n = _load_urban_cyrillic_font(max(10, int(work_c * 0.092)), bold=True)
+    _draw_text_center(bs_dr, work_c * 0.5, bs_hdr * 0.5, "АВТОБУС", f_bs_h, (242, 244, 246))
+    _draw_text_center(bs_dr, work_c * 0.5, bs_hdr + int(work_c * 0.095), "РАСПИСАНИЕ", f_bs_s, (42, 48, 56))
+    # Route badges + timetable grid lines
+    routes = ("7", "14", "29", "35")
+    for r_i, r_num in enumerate(routes):
+        rx0 = 10 + r_i * ((work_c - 20) // 4)
+        rx1 = rx0 + ((work_c - 28) // 4)
+        ry0 = int(work_c * 0.42)
+        ry1 = int(work_c * 0.56)
+        bs_dr.rectangle((rx0, ry0, rx1, ry1), fill=(42, 96, 158))
+        _draw_text_center(bs_dr, 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1), r_num, f_bs_n, (242, 244, 246))
+    for k_ln in range(5):
+        ly = int(work_c * (0.62 + k_ln * 0.072))
+        bs_dr.line(((12, ly), (work_c - 12, ly)), fill=(128, 134, 140), width=2)
+    bs_dr.rectangle((2, 2, work_c - 3, work_c - 3), outline=(56, 62, 68), width=3)
+    _paste_clamped(alb, np.asarray(bs_img, dtype=np.uint8), 0 * cell, cell, cell, cell, gutter)
+    _paste_clamped(height, np.full((work_c, work_c), 0.72, dtype=np.float32), 0 * cell, cell, cell, cell, gutter)
+    _paste_clamped(rough, np.full((work_c, work_c), 0.28, dtype=np.float32), 0 * cell, cell, cell, cell, gutter)
+
+    # --- Row 1, Col 1: Warm Illuminated AZS Canopy Soffit Panel ---
+    sof_alb = np.full((work_c, work_c, 3), (206.0, 208.0, 208.0), dtype=np.float32)
+    sof_h = np.full((work_c, work_c), 0.65, dtype=np.float32)
+    sof_r = np.full((work_c, work_c), 0.48, dtype=np.float32)
+    # Crisp ceiling panel ribs
+    xx_s = np.linspace(0.0, 12.0, work_c, endpoint=False, dtype=np.float32)[None, :]
+    rib_s = np.where((xx_s - np.floor(xx_s)) < 0.12, -16.0, 0.0)
+    sof_alb += rib_s[..., None]
+    sof_h += np.where((xx_s - np.floor(xx_s)) < 0.12, -0.15, 0.0)
+    # 2x2 warm-white recessed LED canopy luminaire fixtures
+    for lx_f in (0.26, 0.74):
+        for ly_f in (0.28, 0.72):
+            x0l, x1l = int(work_c * (lx_f - 0.13)), int(work_c * (lx_f + 0.13))
+            y0l, y1l = int(work_c * (ly_f - 0.10)), int(work_c * (ly_f + 0.10))
+            sof_alb[y0l:y1l, x0l:x1l] = (248.0, 242.0, 220.0)
+            sof_h[y0l:y1l, x0l:x1l] = 0.85
+            sof_r[y0l:y1l, x0l:x1l] = 0.18
+    _paste_clamped(alb, _clamp_u8(sof_alb), 1 * cell, cell, cell, cell, gutter)
+    _paste_clamped(height, sof_h, 1 * cell, cell, cell, cell, gutter)
+    _paste_clamped(rough, sof_r, 1 * cell, cell, cell, cell, gutter)
+
+    # --- Row 1, Col 2 & 3: Clean Civic Russian City-Light Posters (Non-Trademarked) ---
+    poster_specs = (
+        (2, (46, 74, 114), (228, 224, 212), (196, 154, 78), "ИВАНОВО", "ГОРОД", "ТЕКСТИЛЯ"),
+        (3, (64, 96, 92), (234, 226, 206), (194, 116, 68), "АФИША", "ТЕАТР И", "КУЛЬТУРА"),
+    )
+    f_p1 = _load_urban_cyrillic_font(max(12, int(work_c * 0.125)), bold=True)
+    f_p2 = _load_urban_cyrillic_font(max(10, int(work_c * 0.092)), bold=True)
+    for col_p, bg_c, fg_c, acc_c, l1, l2, l3 in poster_specs:
+        p_img = Image.new("RGB", (work_c, work_c), bg_c)
+        p_dr = ImageDraw.Draw(p_img)
+        p_dr.rectangle((10, 10, work_c - 10, work_c - 10), outline=fg_c, width=3)
+        p_dr.rectangle((18, int(work_c * 0.36), work_c - 18, int(work_c * 0.44)), fill=acc_c)
+        p_dr.rectangle((18, int(work_c * 0.78), work_c - 18, int(work_c * 0.86)), fill=acc_c)
+        _draw_text_center(p_dr, work_c * 0.5, work_c * 0.22, l1, f_p1, fg_c)
+        _draw_text_center(p_dr, work_c * 0.5, work_c * 0.56, l2, f_p2, fg_c)
+        _draw_text_center(p_dr, work_c * 0.5, work_c * 0.69, l3, f_p2, fg_c)
+        _paste_clamped(alb, np.asarray(p_img, dtype=np.uint8), col_p * cell, cell, cell, cell, gutter)
+        _paste_clamped(height, np.full((work_c, work_c), 0.70, dtype=np.float32), col_p * cell, cell, cell, cell, gutter)
+        _paste_clamped(rough, np.full((work_c, work_c), 0.22, dtype=np.float32), col_p * cell, cell, cell, cell, gutter)
+
+    # --- Row 2: 4 Vivid AZS Horizontal Fascia / Trim Bands (each cell // 4 tall) ---
+    band_h = cell // 4
+    band_g = max(1, (3 * atlas_sz) // 1024)
+    row2_y = 2 * cell
+    bh_in = max(8, band_h - 2 * band_g)
+    bw_in = max(16, atlas_sz - 2 * gutter)
+    b_grit = _periodic_fbm(bh_in, bw_in, ((4, 16, 0.5), (12, 48, 0.5)), rng)
+    yy_b = np.linspace(0.0, 1.0, bh_in, dtype=np.float32)[:, None]
+    for idx, (pri_rgb, acc_rgb, str_rgb, _bkey) in enumerate(_AZS_PALETTES):
+        b_alb = np.zeros((bh_in, bw_in, 3), dtype=np.float32)
+        b_alb[..., 0] = pri_rgb[0] + b_grit * 5.0
+        b_alb[..., 1] = pri_rgb[1] + b_grit * 5.0
+        b_alb[..., 2] = pri_rgb[2] + b_grit * 5.0
+        # Crisp white/accent mid-lower fascia band + top silver cap
+        m_acc = np.broadcast_to((yy_b >= 0.58) & (yy_b <= 0.84), (bh_in, bw_in))
+        m_str = np.broadcast_to(yy_b > 0.84, (bh_in, bw_in))
+        m_top = np.broadcast_to(yy_b < 0.12, (bh_in, bw_in))
+        b_alb[m_acc] = acc_rgb
+        b_alb[m_str] = str_rgb
+        b_alb[m_top] = (214.0, 216.0, 218.0)
+        b_h = np.where(m_acc | m_top, 0.78, 0.68).astype(np.float32)
+        b_r = np.full((bh_in, bw_in), 0.34, dtype=np.float32) + b_grit * 0.04
+        _paste_clamped(alb, _clamp_u8(b_alb), 0, row2_y + idx * band_h, atlas_sz, band_h, band_g)
+        _paste_clamped(height, b_h, 0, row2_y + idx * band_h, atlas_sz, band_h, band_g)
+        _paste_clamped(rough, b_r, 0, row2_y + idx * band_h, atlas_sz, band_h, band_g)
+
+    # --- Row 3a & 3b: 8 Compact Material & Accent Swatches (cell x cell//2 each) ---
+    sw_h = cell // 2
+    sw_ih = max(8, sw_h - 2 * gutter)
+    sw_iw = max(8, cell - 2 * gutter)
+    grit_sw = _periodic_fbm(sw_ih, sw_iw, ((6, 12, 0.5), (18, 36, 0.5)), rng)
+    grain_sw = _periodic_fbm(sw_ih, sw_iw, ((4, 32, 0.6), (8, 64, 0.4)), rng)
+    yy_sw = np.linspace(0.0, 1.0, sw_ih, dtype=np.float32)[:, None]
+
+    # 3a.0 steel
+    st_alb = np.stack((82.0 + grit_sw * 12.0, 86.0 + grit_sw * 12.0, 92.0 + grit_sw * 13.0), axis=-1)
+    _paste_clamped(alb, _clamp_u8(st_alb), 0 * cell, 3 * cell, cell, sw_h, gutter)
+    _paste_clamped(height, 0.55 + grit_sw * 0.12, 0 * cell, 3 * cell, cell, sw_h, gutter)
+    _paste_clamped(rough, np.clip(0.50 + grit_sw * 0.10, 0.34, 0.78), 0 * cell, 3 * cell, cell, sw_h, gutter)
+
+    # 3a.1 glass
+    gl_grad = 1.08 - 0.22 * yy_sw
+    gl_alb = np.stack((92.0 * gl_grad + grit_sw * 5.0, 124.0 * gl_grad + grit_sw * 6.0, 144.0 * gl_grad + grit_sw * 7.0), axis=-1)
+    _paste_clamped(alb, _clamp_u8(gl_alb), 1 * cell, 3 * cell, cell, sw_h, gutter)
+    _paste_clamped(height, np.full((sw_ih, sw_iw), 0.52, dtype=np.float32), 1 * cell, 3 * cell, cell, sw_h, gutter)
+    _paste_clamped(rough, np.full((sw_ih, sw_iw), 0.12, dtype=np.float32), 1 * cell, 3 * cell, cell, sw_h, gutter)
+
+    # 3a.2 wood (bench timber)
+    wd_alb = np.stack((132.0 + grain_sw * 22.0, 92.0 + grain_sw * 16.0, 56.0 + grain_sw * 12.0), axis=-1)
+    _paste_clamped(alb, _clamp_u8(wd_alb), 2 * cell, 3 * cell, cell, sw_h, gutter)
+    _paste_clamped(height, 0.52 + grain_sw * 0.20, 2 * cell, 3 * cell, cell, sw_h, gutter)
+    _paste_clamped(rough, np.clip(0.74 + grain_sw * 0.10, 0.55, 0.92), 2 * cell, 3 * cell, cell, sw_h, gutter)
+
+    # 3a.3 white_stripe (thermoplastic road/parking marking white)
+    ws_alb = np.stack((230.0 + grit_sw * 7.0, 228.0 + grit_sw * 7.0, 222.0 + grit_sw * 6.0), axis=-1)
+    _paste_clamped(alb, _clamp_u8(ws_alb), 3 * cell, 3 * cell, cell, sw_h, gutter)
+    _paste_clamped(height, 0.62 + grit_sw * 0.10, 3 * cell, 3 * cell, cell, sw_h, gutter)
+    _paste_clamped(rough, np.clip(0.78 + grit_sw * 0.06, 0.65, 0.92), 3 * cell, 3 * cell, cell, sw_h, gutter)
+
+    # 3b.0 bollard_red (vivid safety red steel with reflective white collar near top)
+    br_alb = np.stack((192.0 + grit_sw * 7.0, 46.0 + grit_sw * 5.0, 42.0 + grit_sw * 5.0), axis=-1)
+    collar = np.broadcast_to((yy_sw >= 0.16) & (yy_sw <= 0.32), (sw_ih, sw_iw))
+    br_alb[collar] = (232.0, 232.0, 228.0)
+    _paste_clamped(alb, _clamp_u8(br_alb), 0 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+    _paste_clamped(height, np.where(collar, 0.72, 0.64).astype(np.float32), 0 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+    _paste_clamped(rough, np.where(collar, 0.22, 0.42).astype(np.float32), 0 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+
+    # 3b.1 bollard_yellow (vivid safety yellow steel with dark/white hazard collar)
+    by_alb = np.stack((216.0 + grit_sw * 7.0, 174.0 + grit_sw * 6.0, 42.0 + grit_sw * 5.0), axis=-1)
+    by_alb[collar] = (42.0, 44.0, 48.0)
+    _paste_clamped(alb, _clamp_u8(by_alb), 1 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+    _paste_clamped(height, np.where(collar, 0.72, 0.64).astype(np.float32), 1 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+    _paste_clamped(rough, np.where(collar, 0.34, 0.42).astype(np.float32), 1 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+
+    # 3b.2 shelter_accent (municipal Russian transit blue-cyan fascia trim with crisp white highlight)
+    sa_alb = np.stack((38.0 + grit_sw * 6.0, 114.0 + grit_sw * 7.0, 168.0 + grit_sw * 8.0), axis=-1)
+    sa_stripe = np.broadcast_to((yy_sw >= 0.68) & (yy_sw <= 0.84), (sw_ih, sw_iw))
+    sa_alb[sa_stripe] = (232.0, 234.0, 236.0)
+    _paste_clamped(alb, _clamp_u8(sa_alb), 2 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+    _paste_clamped(height, np.full((sw_ih, sw_iw), 0.70, dtype=np.float32), 2 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+    _paste_clamped(rough, np.full((sw_ih, sw_iw), 0.36, dtype=np.float32), 2 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+
+    # 3b.3 waste_metal (muted dark-green corrugated municipal enclosure steel)
+    xx_w = np.linspace(0.0, 10.0, sw_iw, endpoint=False, dtype=np.float32)[None, :]
+    rib_w = (0.5 + 0.5 * np.sin(xx_w * 2.0 * math.pi)) * 14.0
+    wm_alb = np.stack((58.0 + rib_w + grit_sw * 6.0, 86.0 + rib_w + grit_sw * 7.0, 64.0 + rib_w + grit_sw * 6.0), axis=-1)
+    _paste_clamped(alb, _clamp_u8(wm_alb), 3 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+    _paste_clamped(height, 0.50 + np.broadcast_to(rib_w / 28.0, (sw_ih, sw_iw)), 3 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+    _paste_clamped(rough, np.full((sw_ih, sw_iw), 0.54, dtype=np.float32), 3 * cell, 3 * cell + sw_h, cell, sw_h, gutter)
+
+    normal = _height_to_normal(height, strength=1.5, wrap_x=False, wrap_y=False)
+    return alb, normal, _clamp_u8(np.clip(rough, 0.10, 0.96) * 255.0)
 
 
 def write_urban_textures(shapes_dir: Path, *, tex_size: int = 256) -> list[Path]:
@@ -748,6 +1054,8 @@ def _emit_curb_run(
     curb_offset_m: float = 0.20,
     taper_start: bool = False,
     taper_end: bool = False,
+    strict_cw_tree: STRtree | None = None,
+    strict_cw_geoms: Sequence[Polygon] = (),
 ) -> int:
     """Emit a beveled precast concrete curb + 0.25 m concrete gutter apron (detail60, detail18, Colmesh-1)."""
     dense, h_curbs = _densify_curb_with_ramps(
@@ -783,8 +1091,20 @@ def _emit_curb_run(
         wy = float(dense[i, 1] + norms[i, 1] * off)
         return (wx - ox, wy - oy, gzs[i] + dz)
 
-    # End caps so curb ends are watertight
+    def _in_strict_cw(wx: float, wy: float) -> bool:
+        if strict_cw_tree is None or not strict_cw_geoms:
+            return False
+        pt_w = Point(wx, wy)
+        return any(strict_cw_geoms[int(ci)].contains(pt_w) for ci in strict_cw_tree.query(pt_w))
+
+    # End caps so curb ends are watertight (skip cap if endpoint falls inside a crossing carriageway)
     for cap_i, flip in ((0, True), (n - 1, False)):
+        cx_c = float(dense[cap_i, 0] + norms[cap_i, 0] * off_bev)
+        cy_c = float(dense[cap_i, 1] + norms[cap_i, 1] * off_bev)
+        in_x = float(dense[cap_i, 0] + norms[cap_i, 0] * off_in)
+        in_y = float(dense[cap_i, 1] + norms[cap_i, 1] * off_in)
+        if _in_strict_cw(cx_c, cy_c) or _in_strict_cw(in_x, in_y):
+            continue
         h_c = h_curbs[cap_i]
         a = _pt(cap_i, off_in, -skirt)
         b = _pt(cap_i, off_out, -skirt)
@@ -799,10 +1119,25 @@ def _emit_curb_run(
             lod0.add_quad(a, b, c, e, material="urb_curb_concrete")
             lod0.mesh.add_triangle(e, c, d, material="urb_curb_concrete")
 
+    emitted_any = False
     for i in range(n - 1):
         elen = math.hypot(float(dense[i + 1, 0] - dense[i, 0]), float(dense[i + 1, 1] - dense[i, 1]))
         if elen < 0.05:
             continue
+        # Guard against dual-carriageway / angled-crossing curb & Colmesh-1 carriageway intrusion
+        if strict_cw_tree is not None and strict_cw_geoms:
+            w_in0 = (float(dense[i, 0] + norms[i, 0] * off_in), float(dense[i, 1] + norms[i, 1] * off_in))
+            w_in1 = (float(dense[i + 1, 0] + norms[i + 1, 0] * off_in), float(dense[i + 1, 1] + norms[i + 1, 1] * off_in))
+            w_bv0 = (float(dense[i, 0] + norms[i, 0] * off_bev), float(dense[i, 1] + norms[i, 1] * off_bev))
+            w_bv1 = (float(dense[i + 1, 0] + norms[i + 1, 0] * off_bev), float(dense[i + 1, 1] + norms[i + 1, 1] * off_bev))
+            seg_line = LineString([w_bv0, w_bv1])
+            seg_in_line = LineString([w_in0, w_in1])
+            if any(
+                strict_cw_geoms[int(ci)].intersects(seg_line) or strict_cw_geoms[int(ci)].intersects(seg_in_line)
+                for ci in strict_cw_tree.query(seg_line.buffer(0.20))
+            ):
+                s_acc += elen
+                continue
         u0 = s_acc / tw
         u1 = (s_acc + elen) / tw
         s_acc += elen
@@ -836,8 +1171,9 @@ def _emit_curb_run(
 
         # Colmesh-1: single beveled curb ramp collider (halves curb colmesh tris)
         _strip(in_f0, in_f1, bv_t1, bv_t0, 0.0, 1.0, col, "colmesh")
+        emitted_any = True
 
-    return 1
+    return 1 if emitted_any else 0
 
 
 def _record_hardscape(stats: UrbanDressingStats | None, geom: Any, material: str) -> None:
@@ -1523,8 +1859,10 @@ def _emit_bus_shelter(
     gz = ground_z(sh_cx, sh_cy) + 0.145
     lx, ly = sh_cx - ox, sh_cy - oy
 
-    steel_uv = (0.0, 0.0, 1.0, 0.44)
-    glass_uv = (0.0, 0.465, 1.0, 0.535)
+    steel_uv = _urban_atlas_uv("steel")
+    glass_uv = _urban_atlas_uv("glass")
+    accent_uv = _urban_atlas_uv("shelter_accent")
+    sched_uv = _urban_atlas_uv("bus_schedule")
 
     # 4 steel columns with Colmesh-1 on columns only
     for sx in (-1.70, 1.70):
@@ -1534,14 +1872,32 @@ def _emit_bus_shelter(
             _append_oriented_box(lod0, cx=cx_c, cy=cy_c, z0=gz - 0.18, z1=gz + 2.24, hl=0.04, hw=0.04, tx=sh_tx, ty=sh_ty, material="urb_ped_guardrail", uv_rect=steel_uv)
             _append_oriented_box(col, cx=cx_c, cy=cy_c, z0=gz - 0.18, z1=gz + 2.24, hl=0.04, hw=0.04, tx=sh_tx, ty=sh_ty, material="colmesh")
 
-    # Steel canopy roof (LOD0 + LOD1, no Colmesh)
-    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 2.24, z1=gz + 2.35, hl=1.88, hw=0.76, tx=sh_tx, ty=sh_ty, material="urb_ped_guardrail", uv_rect=steel_uv, include_bottom=True)
+    # Steel canopy roof + municipal Russian transit blue-cyan accent fascia trim (LOD0 + LOD1, no Colmesh)
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 2.24, z1=gz + 2.34, hl=1.88, hw=0.76, tx=sh_tx, ty=sh_ty, material="urb_ped_guardrail", uv_rect=steel_uv, include_bottom=True)
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 2.27, z1=gz + 2.36, hl=1.90, hw=0.78, tx=sh_tx, ty=sh_ty, material="urb_ped_guardrail", uv_rect=accent_uv)
     _append_oriented_box(lod1, cx=lx, cy=ly, z0=gz + 2.22, z1=gz + 2.36, hl=1.88, hw=0.76, tx=sh_tx, ty=sh_ty, material="urb_curb_concrete", include_bottom=True)
 
     # Tempered glass rear & side windbreak panels (LOD0 only, no Colmesh)
     _append_oriented_box(lod0, cx=lx + 0.60 * ox_n, cy=ly + 0.60 * oy_n, z0=gz + 0.24, z1=gz + 2.18, hl=1.64, hw=0.015, tx=sh_tx, ty=sh_ty, material="urb_ped_guardrail", uv_rect=glass_uv)
     for sx in (-1.70, 1.70):
         _append_oriented_box(lod0, cx=lx + sx * sh_tx + 0.02 * ox_n, cy=ly + sx * sh_ty + 0.02 * oy_n, z0=gz + 0.24, z1=gz + 2.18, hl=0.015, hw=0.54, tx=sh_tx, ty=sh_ty, material="urb_ped_guardrail", uv_rect=glass_uv)
+
+    # Cyrillic route schedule board mounted cleanly inside rear glass facing waiting passengers (LOD0 only, no Colmesh)
+    sb_cx = lx - 0.92 * sh_tx + 0.56 * ox_n
+    sb_cy = ly - 0.92 * sh_ty + 0.56 * oy_n
+    _append_oriented_box(lod0, cx=sb_cx, cy=sb_cy, z0=gz + 1.02, z1=gz + 1.96, hl=0.35, hw=0.02, tx=sh_tx, ty=sh_ty, material="urb_ped_guardrail", uv_rect=steel_uv)
+    _append_double_sided_panel(
+        lod0,
+        cx=sb_cx - 0.025 * ox_n,
+        cy=sb_cy - 0.025 * oy_n,
+        z0=gz + 1.05,
+        z1=gz + 1.93,
+        hl=0.32,
+        tx=sh_tx,
+        ty=sh_ty,
+        material="urb_ped_guardrail",
+        uv_rect=sched_uv,
+    )
 
     # Bench inside shelter (backrest toward +ox_n rear glass, facing road) + trash urn beside shelter
     bx = sh_cx - ox_n * 0.08
@@ -1731,11 +2087,13 @@ def _append_oriented_box(
     tx: float,
     ty: float,
     material: str,
-    uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 0.45),
+    uv_rect: tuple[float, float, float, float] | None = None,
     include_bottom: bool = False,
 ) -> None:
     """Append an oriented rectangular prism along ``(tx, ty)`` to ``target``."""
     nx, ny = -ty, tx
+    if uv_rect is None:
+        uv_rect = _urban_atlas_uv("steel") if material == "urb_ped_guardrail" else (0.0, 0.0, 1.0, 1.0)
 
     def _p(sx: float, sy: float, z: float) -> tuple[float, float, float]:
         return (cx + sx * tx + sy * nx, cy + sx * ty + sy * ny, z)
@@ -1754,6 +2112,178 @@ def _append_oriented_box(
         target.add_quad(p0, p1, p2, p3, uvs=uv, material=material)
     if include_bottom:
         target.add_quad(b01, b11, b10, b00, uvs=uv, material=material)
+
+
+def _append_double_sided_panel(
+    target: MeshBuilder,
+    *,
+    cx: float,
+    cy: float,
+    z0: float,
+    z1: float,
+    hl: float,
+    tx: float,
+    ty: float,
+    material: str,
+    uv_rect: tuple[float, float, float, float],
+) -> None:
+    """Emit a crisp upright double-sided signage/poster quad along ``(tx, ty)``."""
+    b0 = (cx - hl * tx, cy - hl * ty, z0)
+    b1 = (cx + hl * tx, cy + hl * ty, z0)
+    t1 = (cx + hl * tx, cy + hl * ty, z1)
+    t0 = (cx - hl * tx, cy - hl * ty, z1)
+    u0, v0, u1, v1 = uv_rect
+    uv_f = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+    target.add_quad(b0, b1, t1, t0, uvs=uv_f, material=material)
+    target.add_quad(b1, b0, t0, t1, uvs=uv_f, material=material)
+
+
+def _emit_ground_stripe(
+    builders: _ChunkBuilders,
+    *,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    width_m: float,
+    ground_z: Callable[[float, float], float],
+    lift_m: float = 0.080,
+) -> None:
+    """Emit a crisp flat white thermoplastic marking stripe hugging local ground."""
+    dx, dy = x1 - x0, y1 - y0
+    slen = math.hypot(dx, dy)
+    if slen < 0.25:
+        return
+    nx, ny = (-dy / slen) * (0.5 * width_m), (dx / slen) * (0.5 * width_m)
+    mx, my = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+    ckey = builders.key_for(mx, my)
+    ox, oy = builders.offset_for(ckey)
+    lod0, _, _ = builders.get(ckey)
+
+    gz0 = ground_z(x0, y0) + lift_m
+    gz1 = ground_z(x1, y1) + lift_m
+    p0 = (x0 - nx - ox, y0 - ny - oy, gz0)
+    p1 = (x1 - nx - ox, y1 - ny - oy, gz1)
+    p2 = (x1 + nx - ox, y1 + ny - oy, gz1)
+    p3 = (x0 + nx - ox, y0 + ny - oy, gz0)
+    u0, v0, u1, v1 = _urban_atlas_uv("white_stripe")
+    lod0.add_quad(p0, p1, p2, p3, uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)), material="urb_ped_guardrail")
+
+
+def _emit_parking_bay(
+    builders: _ChunkBuilders,
+    *,
+    pcx: float,
+    pcy: float,
+    etx: float,
+    ety: float,
+    enx: float,
+    eny: float,
+    p_bay: Polygon,
+    ground_z: Callable[[float, float], float],
+    stats: UrbanDressingStats,
+) -> bool:
+    """Emit a 5.0 x 10.0 m courtyard parking bay with asphalt pad, low curb & crisp white stall lines."""
+    if not _emit_polygon_apron(
+        builders,
+        p_bay,
+        "urb_courtyard_asphalt",
+        ground_z,
+        lift_m=0.042,
+        skirt_m=0.26,
+        tile_size_m=3.5,
+        include_lod1=True,
+        stats=stats,
+    ):
+        return False
+
+    # Low concrete curb around the 3 closed inner/end edges of the parking pocket
+    c_pts = [
+        (pcx - 5.0 * etx - 2.5 * enx, pcy - 5.0 * ety - 2.5 * eny),
+        (pcx - 5.0 * etx + 2.5 * enx, pcy - 5.0 * ety + 2.5 * eny),
+        (pcx + 5.0 * etx + 2.5 * enx, pcy + 5.0 * ety + 2.5 * eny),
+        (pcx + 5.0 * etx - 2.5 * enx, pcy + 5.0 * ety - 2.5 * eny),
+    ]
+    _emit_low_curb_line(builders, LineString(c_pts), ground_z, half_width_m=0.075, height_m=0.10, include_lod1=False)
+
+    # Crisp white thermoplastic parking stall lines (4 perpendicular stalls x 2.5 m wide x 4.4 m deep)
+    for s_off in (-4.82, -2.41, 0.0, 2.41, 4.82):
+        sx0 = pcx + s_off * etx - 2.15 * enx
+        sy0 = pcy + s_off * ety - 2.15 * eny
+        sx1 = pcx + s_off * etx + 2.25 * enx
+        sy1 = pcy + s_off * ety + 2.25 * eny
+        _emit_ground_stripe(builders, x0=sx0, y0=sy0, x1=sx1, y1=sy1, width_m=0.12, ground_z=ground_z, lift_m=0.080)
+        stats.parking_stall_lines += 1
+    return True
+
+
+def _emit_waste_enclosure(
+    builders: _ChunkBuilders,
+    *,
+    x: float,
+    y: float,
+    tx: float,
+    ty: float,
+    ground_z: Callable[[float, float], float],
+) -> None:
+    """Emit a neat 3-sided Russian courtyard waste enclosure (контейнерная площадка, LOD0 only)."""
+    ckey = builders.key_for(x, y)
+    ox, oy = builders.offset_for(ckey)
+    lod0, _, _ = builders.get(ckey)
+    gz = ground_z(x, y)
+    lx, ly = x - ox, y - oy
+    nx, ny = -ty, tx
+    wm_uv = _urban_atlas_uv("waste_metal")
+    st_uv = _urban_atlas_uv("steel")
+
+    # Compact concrete pad
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz - 0.16, z1=gz + 0.07, hl=1.45, hw=0.85, tx=tx, ty=ty, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.5, 1.0))
+    # Rear & 2 side corrugated green municipal enclosure walls (open on -nx access front)
+    _append_oriented_box(lod0, cx=lx + 0.80 * nx, cy=ly + 0.80 * ny, z0=gz + 0.05, z1=gz + 1.42, hl=1.42, hw=0.03, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=wm_uv)
+    for s_off in (-1.40, 1.40):
+        _append_oriented_box(lod0, cx=lx + s_off * tx, cy=ly + s_off * ty, z0=gz + 0.05, z1=gz + 1.42, hl=0.03, hw=0.82, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=wm_uv)
+    # 2 compact dark municipal waste containers inside enclosure
+    for b_off in (-0.58, 0.58):
+        _append_oriented_box(lod0, cx=lx + b_off * tx + 0.15 * nx, cy=ly + b_off * ty + 0.15 * ny, z0=gz + 0.07, z1=gz + 1.08, hl=0.40, hw=0.36, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=st_uv)
+
+
+def _emit_citylight_frame(
+    builders: _ChunkBuilders,
+    *,
+    x: float,
+    y: float,
+    tx: float,
+    ty: float,
+    ground_z: Callable[[float, float], float],
+    variant: int = 0,
+) -> None:
+    """Emit a rare arterial Russian city-format backlit poster frame (2.32 m tall, LOD0 only, no Colmesh)."""
+    ckey = builders.key_for(x, y)
+    ox, oy = builders.offset_for(ckey)
+    lod0, _, _ = builders.get(ckey)
+    gz = ground_z(x, y)
+    lx, ly = x - ox, y - oy
+    nx, ny = -ty, tx
+    st_uv = _urban_atlas_uv("steel")
+    poster_uv = _urban_atlas_uv("citylight_a" if (variant % 2 == 0) else "citylight_b")
+
+    # Compact steel pedestal & outer frame housing (total height 2.32 m <= 2.60 m)
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz - 0.18, z1=gz + 0.52, hl=0.22, hw=0.12, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=st_uv)
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 0.52, z1=gz + 2.32, hl=0.64, hw=0.10, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=st_uv)
+    # Crisp double-sided backlit civic poster faces
+    for side_s in (-0.11, 0.11):
+        _append_double_sided_panel(
+            lod0,
+            cx=lx + side_s * nx,
+            cy=ly + side_s * ny,
+            z0=gz + 0.60,
+            z1=gz + 2.24,
+            hl=0.56,
+            tx=tx,
+            ty=ty,
+            material="urb_ped_guardrail",
+            uv_rect=poster_uv,
+        )
 
 
 def _append_strut_beam(
@@ -1777,7 +2307,8 @@ def _append_strut_beam(
     b1 = (p1[0] + ox, p1[1] + oy, p1[2] - half_h_z)
     b2 = (p1[0] + ox, p1[1] + oy, p1[2] + half_h_z)
     b3 = (p1[0] - ox, p1[1] - oy, p1[2] + half_h_z)
-    uv = ((0.0, 0.0), (1.0, 0.0), (1.0, 0.25), (0.0, 0.25))
+    u0, v0, u1, v1 = _urban_atlas_uv("steel") if material == "urb_ped_guardrail" else (0.0, 0.0, 1.0, 0.25)
+    uv = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
     target.add_quad(a0, b0, b3, a3, uvs=uv, material=material)
     target.add_quad(b1, a1, a2, b2, uvs=uv, material=material)
     target.add_quad(a3, b3, b2, a2, uvs=uv, material=material)
@@ -1799,7 +2330,8 @@ def _append_bar_quad(
     a_up = (p0[0] + nx * 0.005, p0[1] + ny * 0.005, p0[2] + half_h_z)
     b_dn = (p1[0] + nx * 0.005, p1[1] + ny * 0.005, p1[2] - half_h_z)
     b_up = (p1[0] + nx * 0.005, p1[1] + ny * 0.005, p1[2] + half_h_z)
-    uv = ((0.0, 0.0), (1.0, 0.0), (1.0, 0.25), (0.0, 0.25))
+    u0, v0, u1, v1 = _urban_atlas_uv("steel") if material == "urb_ped_guardrail" else (0.0, 0.0, 1.0, 0.25)
+    uv = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
     target.add_quad(a_dn, b_dn, b_up, a_up, uvs=uv, material=material)
     target.add_quad(b_dn, a_dn, a_up, b_up, uvs=uv, material=material)
 
@@ -1928,7 +2460,7 @@ def _emit_urban_bench(
             ty=ty,
             material="urb_ped_guardrail",
         )
-    wood_uv = (0.0, 0.55, 1.0, 0.95)
+    wood_uv = _urban_atlas_uv("wood")
     for w_off in (-0.13, 0.0, 0.13):
         _append_oriented_box(
             lod0,
@@ -2176,8 +2708,9 @@ def _emit_azs_station(
     blockers: Sequence[Polygon],
     terrain_bounds: tuple[float, float, float, float] | None = None,
     stats: UrbanDressingStats | None = None,
+    osm_id: int = 0,
 ) -> bool:
-    """Emit a clean non-branded Russian АЗС (forecourt, dual driveways, curbs, canopy, pumps, kiosk & totem)."""
+    """Emit a vivid non-branded Russian АЗС (4 palettes, Cyrillic price totem, lit soffit, bollards, bay stripes, clean driveways)."""
     nx, ny = -ty, tx
     away_sign = 1.0
     if nearest_road_pt is not None:
@@ -2185,6 +2718,28 @@ def _emit_azs_station(
         if ((cx - rx0) * nx + (cy - ry0) * ny) < 0.0:
             away_sign = -1.0
     ax_nx, ax_ny = nx * away_sign, ny * away_sign
+
+    # Guarantee canopy columns & dispenser islands stay strictly outside carriageways/junctions/bridges
+    if blocker_tree is not None and blockers:
+        canopy_clear = False
+        for _step in range(4):
+            canopy_core = _oriented_rect_poly(cx, cy, tx, ty, hl=4.1, hw=2.5)
+            if not any(blockers[int(bi)].intersects(canopy_core) for bi in blocker_tree.query(canopy_core)):
+                canopy_clear = True
+                break
+            cx += ax_nx * 2.0
+            cy += ax_ny * 2.0
+        if not canopy_clear:
+            return False
+
+    palette_idx = abs(int(osm_id) if osm_id else round(cx * 13.0 + cy * 7.0)) % len(_AZS_PALETTES)
+    _, _, _, bollard_key = _AZS_PALETTES[palette_idx]
+    band_uv = _urban_atlas_uv(f"azs_band_{palette_idx}")
+    totem_uv = _urban_atlas_uv(f"azs_totem_{palette_idx}")
+    soffit_uv = _urban_atlas_uv("azs_soffit")
+    bollard_uv = _urban_atlas_uv(bollard_key)
+    steel_uv = _urban_atlas_uv("steel")
+    glass_uv = _urban_atlas_uv("glass")
 
     forecourt = (
         footprint_poly.buffer(3.0, join_style="mitre")
@@ -2198,7 +2753,7 @@ def _emit_azs_station(
         blocker_tree=blocker_tree,
         blockers=blockers,
         building_margin_m=0.15,
-        blocker_margin_m=0.20,
+        blocker_margin_m=0.22,
     )
     forecourt_parts: list[Polygon] = []
     for part in getattr(forecourt, "geoms", [forecourt]):
@@ -2212,6 +2767,8 @@ def _emit_azs_station(
     if not forecourt_parts:
         return False
 
+    forecourt_union = unary_union(forecourt_parts)
+
     # Concrete fueling pad directly under the canopy
     inner_pad = _clip_apron_against(
         _oriented_rect_poly(cx, cy, tx, ty, hl=6.0, hw=3.4),
@@ -2219,6 +2776,7 @@ def _emit_azs_station(
         building_geoms=building_geoms,
         blocker_tree=blocker_tree,
         blockers=blockers,
+        blocker_margin_m=0.20,
     )
     for part in getattr(inner_pad, "geoms", [inner_pad]):
         if isinstance(part, Polygon) and part.area >= 8.0:
@@ -2227,7 +2785,7 @@ def _emit_azs_station(
                 lift_m=0.055, skirt_m=0.22, tile_size_m=2.5, include_lod1=True, stats=stats,
             )
 
-    # Dual splayed entry + exit driveways (4.8 m wide, offset +/- 7 m along nearest road)
+    # Dual splayed entry + exit driveways cleanly trimmed at road curb (NEVER crossing carriageway or z-fighting forecourt!)
     road_pts_list = list(driveway_road_pts)
     if not road_pts_list and nearest_road_pt is not None:
         road_pts_list = [nearest_road_pt]
@@ -2253,11 +2811,17 @@ def _emit_azs_station(
                 building_geoms=building_geoms,
                 blocker_tree=blocker_tree,
                 blockers=blockers,
-                building_margin_m=0.10,
-                blocker_margin_m=0.04,
+                building_margin_m=0.12,
+                blocker_margin_m=0.14,
             )
+            try:
+                acc_clean = acc.difference(forecourt_union.buffer(-0.04))
+                if not acc_clean.is_empty:
+                    acc = acc_clean
+            except Exception:
+                pass
             for part in getattr(acc, "geoms", [acc]):
-                if isinstance(part, Polygon) and part.area >= 4.0:
+                if isinstance(part, Polygon) and part.area >= 3.5:
                     if _emit_polygon_apron(
                         builders, part, "urb_courtyard_asphalt", ground_z,
                         lift_m=0.042, skirt_m=0.24, tile_size_m=4.0, include_lod1=True, stats=stats,
@@ -2294,30 +2858,38 @@ def _emit_azs_station(
             if isinstance(seg_l, LineString) and seg_l.length >= 1.5:
                 _emit_low_curb_line(builders, seg_l, ground_z, half_width_m=0.08, height_m=0.12, include_lod1=False)
 
-    # Canopy roof, 4 columns, and 2 detailed fuel dispenser islands (zero brand logos)
+    # Canopy roof, vivid colored fascia band, lit soffit ceiling, 4 columns & 2 fuel dispenser islands
     ckey = builders.key_for(cx, cy)
     ox, oy = builders.offset_for(ckey)
     lod0, lod1, col = builders.get(ckey)
     gz = ground_z(cx, cy)
     lx, ly = cx - ox, cy - oy
-    steel_uv = (0.0, 0.0, 1.0, 0.44)
-    display_uv = (0.0, 0.465, 1.0, 0.535)
 
-    # Canopy roof (10.8 m x 6.0 m) + neutral fascia edge (detail60 & detail18)
+    # Structural canopy deck (urb_curb_concrete at z = gz+4.55..5.05) + vivid colored fascia wrap
     _append_oriented_box(
         lod0, cx=lx, cy=ly, z0=gz + 4.55, z1=gz + 5.05, hl=5.4, hw=3.0, tx=tx, ty=ty,
-        material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.4, 3.0), include_bottom=True,
+        material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.4, 3.0), include_bottom=False,
     )
     _append_oriented_box(
-        lod0, cx=lx, cy=ly, z0=gz + 4.92, z1=gz + 5.14, hl=5.45, hw=3.05, tx=tx, ty=ty,
-        material="urb_ped_guardrail", uv_rect=steel_uv,
+        lod0, cx=lx, cy=ly, z0=gz + 4.58, z1=gz + 5.18, hl=5.48, hw=3.08, tx=tx, ty=ty,
+        material="urb_ped_guardrail", uv_rect=band_uv,
     )
+    # Warm illuminated recessed-LED soffit ceiling panel facing downward (-Z) beneath canopy
+    sf_hl, sf_hw = 5.32, 2.94
+    sf_z = gz + 4.54
+    s00 = (lx - sf_hl * tx - sf_hw * nx, ly - sf_hl * ty - sf_hw * ny, sf_z)
+    s10 = (lx + sf_hl * tx - sf_hw * nx, ly + sf_hl * ty - sf_hw * ny, sf_z)
+    s11 = (lx + sf_hl * tx + sf_hw * nx, ly + sf_hl * ty + sf_hw * ny, sf_z)
+    s01 = (lx - sf_hl * tx + sf_hw * nx, ly - sf_hl * ty + sf_hw * ny, sf_z)
+    su0, sv0, su1, sv1 = soffit_uv
+    lod0.add_quad(s01, s11, s10, s00, uvs=((su0, sv0), (su1, sv0), (su1, sv1), (su0, sv1)), material="urb_ped_guardrail")
+
     _append_oriented_box(
         lod1, cx=lx, cy=ly, z0=gz + 4.60, z1=gz + 5.02, hl=5.30, hw=2.92, tx=tx, ty=ty,
         material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.3, 2.9), include_bottom=True,
     )
 
-    # 4 structural columns supporting canopy
+    # 4 structural columns with colored lower bumper sleeves
     for sx in (-3.6, 3.6):
         for sy in (-2.1, 2.1):
             px_w = cx + sx * tx + sy * nx
@@ -2328,11 +2900,15 @@ def _emit_azs_station(
                 hl=0.18, hw=0.18, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=steel_uv,
             )
             _append_oriented_box(
+                lod0, cx=px_w - ox, cy=py_w - oy, z0=p_gz + 0.02, z1=p_gz + 1.22,
+                hl=0.20, hw=0.20, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=band_uv,
+            )
+            _append_oriented_box(
                 col, cx=px_w - ox, cy=py_w - oy, z0=p_gz - 0.25, z1=gz + 4.55,
                 hl=0.18, hw=0.18, tx=tx, ty=ty, material="colmesh",
             )
 
-    # 2 detailed fuel dispenser islands (curb base + housing + dark display face + crash bollards)
+    # 2 detailed fuel dispenser islands (curb + colored pump housings + dark display + vivid red/yellow bollards)
     for ix_off in (-2.1, 2.1):
         ix_w = cx + ix_off * tx
         iy_w = cy + ix_off * ty
@@ -2345,31 +2921,46 @@ def _emit_azs_station(
             col, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz - 0.15, z1=i_gz + 0.18,
             hl=0.55, hw=1.65, tx=tx, ty=ty, material="colmesh",
         )
+        # Pump housing clad in matching AZS brand palette + steel base + dark meter display
         _append_oriented_box(
-            lod0, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.18, z1=i_gz + 1.58,
+            lod0, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.18, z1=i_gz + 0.72,
             hl=0.24, hw=0.46, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=steel_uv,
         )
         _append_oriented_box(
-            lod0, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.92, z1=i_gz + 1.38,
-            hl=0.255, hw=0.34, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=display_uv,
+            lod0, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.72, z1=i_gz + 1.62,
+            hl=0.25, hw=0.47, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=band_uv,
         )
         _append_oriented_box(
-            col, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.18, z1=i_gz + 1.58,
-            hl=0.24, hw=0.46, tx=tx, ty=ty, material="colmesh",
+            lod0, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.94, z1=i_gz + 1.38,
+            hl=0.265, hw=0.34, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=glass_uv,
         )
+        _append_oriented_box(
+            col, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.18, z1=i_gz + 1.62,
+            hl=0.25, hw=0.47, tx=tx, ty=ty, material="colmesh",
+        )
+        # Vivid red/yellow protective steel crash bollards at both island ends
         for b_sy in (-1.42, 1.42):
             bx_w = ix_w + b_sy * nx
             by_w = iy_w + b_sy * ny
             _append_oriented_box(
-                lod0, cx=bx_w - ox, cy=by_w - oy, z0=i_gz + 0.14, z1=i_gz + 0.92,
-                hl=0.075, hw=0.075, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=steel_uv,
+                lod0, cx=bx_w - ox, cy=by_w - oy, z0=i_gz + 0.14, z1=i_gz + 0.96,
+                hl=0.085, hw=0.085, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=bollard_uv,
             )
             _append_oriented_box(
-                col, cx=bx_w - ox, cy=by_w - oy, z0=i_gz + 0.14, z1=i_gz + 0.92,
-                hl=0.075, hw=0.075, tx=tx, ty=ty, material="colmesh",
+                col, cx=bx_w - ox, cy=by_w - oy, z0=i_gz + 0.14, z1=i_gz + 0.96,
+                hl=0.085, hw=0.085, tx=tx, ty=ty, material="colmesh",
             )
 
-    # Compact neutral operator kiosk (6.5 x 4.5 x 3.2 m + concrete pad) if no existing OSM building <= 12 m
+    # White thermoplastic fueling bay lines flanking the dispenser lanes on the forecourt
+    for lane_off in (-5.2, 0.0, 5.2):
+        sx0 = cx + lane_off * tx - 2.9 * nx
+        sy0 = cy + lane_off * ty - 2.9 * ny
+        sx1 = cx + lane_off * tx + 2.9 * nx
+        sy1 = cy + lane_off * ty + 2.9 * ny
+        if forecourt_union.contains(Point(0.5 * (sx0 + sx1), 0.5 * (sy0 + sy1))):
+            _emit_ground_stripe(builders, x0=sx0, y0=sy0, x1=sx1, y1=sy1, width_m=0.14, ground_z=ground_z, lift_m=0.082)
+
+    # Compact operator kiosk (6.5 x 4.5 x 3.2 m + vivid colored fascia trim + glazing) if no OSM building <= 12 m
     kiosk_cx = cx + ax_nx * 8.4
     kiosk_cy = cy + ax_ny * 8.4
     has_osm_bldg_near = False
@@ -2399,13 +2990,15 @@ def _emit_azs_station(
             lod0, cx=klx, cy=kly, z0=k_gz - 0.25, z1=k_gz + 3.20, hl=3.25, hw=2.25, tx=tx, ty=ty,
             material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0),
         )
+        # Vivid matching AZS palette roof fascia band around kiosk
         _append_oriented_box(
-            lod0, cx=klx, cy=kly, z0=k_gz + 2.95, z1=k_gz + 3.24, hl=3.32, hw=2.32, tx=tx, ty=ty,
-            material="urb_ped_guardrail", uv_rect=steel_uv,
+            lod0, cx=klx, cy=kly, z0=k_gz + 2.82, z1=k_gz + 3.28, hl=3.34, hw=2.34, tx=tx, ty=ty,
+            material="urb_ped_guardrail", uv_rect=band_uv,
         )
+        # Panoramic storefront glazing facing the fueling canopy
         _append_oriented_box(
-            lod0, cx=klx - ax_nx * 2.26, cy=kly - ax_ny * 2.26, z0=k_gz + 0.90, z1=k_gz + 2.45,
-            hl=2.50, hw=0.04, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=display_uv,
+            lod0, cx=klx - ax_nx * 2.27, cy=kly - ax_ny * 2.27, z0=k_gz + 0.86, z1=k_gz + 2.52,
+            hl=2.55, hw=0.04, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=glass_uv,
         )
         _append_oriented_box(
             lod1, cx=klx, cy=kly, z0=k_gz - 0.25, z1=k_gz + 3.16, hl=3.20, hw=2.20, tx=tx, ty=ty,
@@ -2428,8 +3021,16 @@ def _emit_azs_station(
                     builders, part, "urb_sidewalk_paving", ground_z,
                     lift_m=0.055, skirt_m=0.22, tile_size_m=2.5, include_lod1=False, stats=stats,
                 )
+        # 2 white forecourt parking stall stripes beside the kiosk walkway
+        for pk_s in (-2.5, 0.0, 2.5):
+            psx0 = kiosk_cx - ax_nx * 4.4 + pk_s * tx
+            psy0 = kiosk_cy - ax_ny * 4.4 + pk_s * ty
+            psx1 = kiosk_cx - ax_nx * 6.4 + pk_s * tx
+            psy1 = kiosk_cy - ax_ny * 6.4 + pk_s * ty
+            if forecourt_union.contains(Point(0.5 * (psx0 + psx1), 0.5 * (psy0 + psy1))):
+                _emit_ground_stripe(builders, x0=psx0, y0=psy0, x1=psx1, y1=psy1, width_m=0.12, ground_z=ground_z, lift_m=0.082)
 
-    # Neutral price totem pylon near the road entry (zero brand logos)
+    # Vivid Cyrillic price totem pylon near the road entry (АЗС / АИ-92 54.90 / АИ-95 59.80 / АИ-98 72.50 / ДТ 66.40)
     entry_anchor = road_pts_list[0] if road_pts_list else (cx - ax_nx * 7.0, cy - ax_ny * 7.0)
     for shift_tx in (-3.6, -4.8, 3.6):
         tot_x = entry_anchor[0] + ax_nx * 2.2 + tx * shift_tx
@@ -2439,17 +3040,31 @@ def _emit_azs_station(
             continue
         if building_tree is not None and any(building_geoms[int(i)].buffer(0.3).intersects(tot_poly) for i in building_tree.query(tot_poly.buffer(0.4))):
             continue
-        if blocker_tree is not None and any(blockers[int(i)].buffer(0.3).intersects(tot_poly) for i in blocker_tree.query(tot_poly.buffer(0.4))):
+        if blocker_tree is not None and any(blockers[int(i)].buffer(0.35).intersects(tot_poly) for i in blocker_tree.query(tot_poly.buffer(0.45))):
             continue
         if any(dp.buffer(0.3).intersects(tot_poly) for dp in drv_polys):
             continue
         t_gz = ground_z(tot_x, tot_y)
         tlx, tly = tot_x - ox, tot_y - oy
-        _append_oriented_box(lod0, cx=tlx, cy=tly, z0=t_gz - 0.20, z1=t_gz + 0.35, hl=0.40, hw=0.24, tx=tx, ty=ty, material="urb_curb_concrete")
-        _append_oriented_box(lod0, cx=tlx, cy=tly, z0=t_gz + 0.35, z1=t_gz + 4.60, hl=0.34, hw=0.16, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=steel_uv)
-        _append_oriented_box(lod0, cx=tlx, cy=tly, z0=t_gz + 1.60, z1=t_gz + 4.10, hl=0.28, hw=0.175, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=display_uv)
-        _append_oriented_box(lod1, cx=tlx, cy=tly, z0=t_gz - 0.20, z1=t_gz + 4.60, hl=0.36, hw=0.18, tx=tx, ty=ty, material="urb_curb_concrete")
-        _append_oriented_box(col, cx=tlx, cy=tly, z0=t_gz - 0.20, z1=t_gz + 4.60, hl=0.36, hw=0.18, tx=tx, ty=ty, material="colmesh")
+        # Concrete plinth + vivid colored totem column reaching z = t_gz + 4.60
+        _append_oriented_box(lod0, cx=tlx, cy=tly, z0=t_gz - 0.20, z1=t_gz + 0.35, hl=0.42, hw=0.26, tx=tx, ty=ty, material="urb_curb_concrete")
+        _append_oriented_box(lod0, cx=tlx, cy=tly, z0=t_gz + 0.35, z1=t_gz + 4.60, hl=0.18, hw=0.52, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=band_uv)
+        # Double-sided crisp Cyrillic price display boards facing approaching drivers along the road (+/- tx)
+        for face_off in (-0.195, 0.195):
+            _append_double_sided_panel(
+                lod0,
+                cx=tlx + face_off * tx,
+                cy=tly + face_off * ty,
+                z0=t_gz + 1.35,
+                z1=t_gz + 4.45,
+                hl=0.48,
+                tx=ax_nx,
+                ty=ax_ny,
+                material="urb_ped_guardrail",
+                uv_rect=totem_uv,
+            )
+        _append_oriented_box(lod1, cx=tlx, cy=tly, z0=t_gz - 0.20, z1=t_gz + 4.60, hl=0.20, hw=0.52, tx=tx, ty=ty, material="urb_curb_concrete")
+        _append_oriented_box(col, cx=tlx, cy=tly, z0=t_gz - 0.20, z1=t_gz + 4.60, hl=0.20, hw=0.52, tx=tx, ty=ty, material="colmesh")
         break
 
     return True
@@ -2530,6 +3145,7 @@ def export_urban_dressing(
 
     # 1. Build spatial keepout/intersection indices
     cw_geoms_by_seg: list[tuple[str, Polygon]] = []
+    cw_strict_interior_by_seg: list[tuple[str, Polygon]] = []
     bridge_geoms: list[Polygon] = []
     bridge_portals: list[tuple[float, float]] = []
     junction_geoms: list[Polygon] = []
@@ -2572,6 +3188,9 @@ def export_urban_dressing(
             cw_p = line.buffer(max(0.5, seg.half_width_m + 0.05), cap_style="flat", join_style="mitre")
             if isinstance(cw_p, Polygon) and not cw_p.is_empty:
                 cw_geoms_by_seg.append((seg.segment_id, cw_p))
+            cw_int = line.buffer(max(0.30, seg.half_width_m - 0.12), cap_style="round", quad_segs=6)
+            if isinstance(cw_int, Polygon) and not cw_int.is_empty:
+                cw_strict_interior_by_seg.append((seg.segment_id, cw_int))
     elif roads:
         for r in roads:
             if not getattr(r, "drivable", True) or getattr(r, "tunnel", False):
@@ -2595,6 +3214,9 @@ def export_urban_dressing(
             cw_p = line.buffer(max(0.5, hw + 0.05), cap_style="flat", join_style="mitre")
             if isinstance(cw_p, Polygon) and not cw_p.is_empty:
                 cw_geoms_by_seg.append((sid, cw_p))
+            cw_int = line.buffer(max(0.30, hw - 0.12), cap_style="round", quad_segs=6)
+            if isinstance(cw_int, Polygon) and not cw_int.is_empty:
+                cw_strict_interior_by_seg.append((sid, cw_int))
 
     if urban is not None:
         for jp in urban.junction_polys:
@@ -2640,9 +3262,9 @@ def export_urban_dressing(
         extra_stations=overrides.get("extra_fuel_stations") or (),
     )
     prepared_fuel_stations: list[
-        tuple[float, float, float, float, Polygon | None, tuple[float, float] | None, list[tuple[float, float]]]
+        tuple[int, float, float, float, float, Polygon | None, tuple[float, float] | None, list[tuple[float, float]]]
     ] = []
-    for _f_oid, fx, fy, f_poly in fuel_stations:
+    for f_oid, fx, fy, f_poly in fuel_stations:
         if not _in_bounds(fx, fy, terrain_bounds, margin=12.0):
             continue
         tx_f, ty_f = 1.0, 0.0
@@ -2675,21 +3297,32 @@ def export_urban_dressing(
                 fx = float(p_on.x) + out_ux * (best_hw + 6.5)
                 fy = float(p_on.y) + out_uy * (best_hw + 6.5)
             nearest_r_pt = (
-                float(p_on.x) + out_ux * (best_hw + 0.15),
-                float(p_on.y) + out_uy * (best_hw + 0.15),
+                float(p_on.x) + out_ux * (best_hw + 0.18),
+                float(p_on.y) + out_uy * (best_hw + 0.18),
             )
             if best_line.length >= 6.0:
                 s_off = min(7.0, 0.42 * best_line.length)
                 for s_pt in (max(0.0, best_proj_s - s_off), min(best_line.length, best_proj_s + s_off)):
                     p_d = best_line.interpolate(s_pt)
-                    rx_d = float(p_d.x) + out_ux * (best_hw + 0.15)
-                    ry_d = float(p_d.y) + out_uy * (best_hw + 0.15)
+                    # Compute local road tangent/normal at s_pt so curved roads stay cleanly aligned
+                    p_da = best_line.interpolate(max(0.0, s_pt - 1.5))
+                    p_db = best_line.interpolate(min(best_line.length, s_pt + 1.5))
+                    ldx, ldy = float(p_db.x - p_da.x), float(p_db.y - p_da.y)
+                    llen = math.hypot(ldx, ldy)
+                    if llen > 1e-4:
+                        lnx, lny = -ldy / llen, ldx / llen
+                        if (lnx * out_ux + lny * out_uy) < 0.0:
+                            lnx, lny = -lnx, -lny
+                    else:
+                        lnx, lny = out_ux, out_uy
+                    rx_d = float(p_d.x) + lnx * (best_hw + 0.18)
+                    ry_d = float(p_d.y) + lny * (best_hw + 0.18)
                     drv_road_pts.append((rx_d, ry_d))
                     driveway_cuts.append(Point(rx_d, ry_d).buffer(2.8))
             else:
                 drv_road_pts.append(nearest_r_pt)
                 driveway_cuts.append(Point(nearest_r_pt[0], nearest_r_pt[1]).buffer(2.6))
-        prepared_fuel_stations.append((fx, fy, tx_f, ty_f, f_poly, nearest_r_pt, drv_road_pts))
+        prepared_fuel_stations.append((f_oid, fx, fy, tx_f, ty_f, f_poly, nearest_r_pt, drv_road_pts))
 
     # Also include road/bridge polygons from reservation_index if no RoadNetworkIR was supplied
     if net is None and not roads and urban is not None:
@@ -2719,6 +3352,9 @@ def export_urban_dressing(
     all_cw_geoms = [p for _, p in cw_geoms_by_seg]
     cw_seg_ids = [sid for sid, _ in cw_geoms_by_seg]
     cw_tree = STRtree(all_cw_geoms) if all_cw_geoms else None
+    cw_strict_interior_geoms = [p for _, p in cw_strict_interior_by_seg]
+    cw_strict_interior_seg_ids = [sid for sid, _ in cw_strict_interior_by_seg]
+    cw_strict_interior_tree = STRtree(cw_strict_interior_geoms) if cw_strict_interior_geoms else None
     bridge_tree = STRtree(bridge_geoms) if bridge_geoms else None
     junction_tree = STRtree(junction_geoms) if junction_geoms else None
     building_tree = STRtree(building_geoms) if building_geoms else None
@@ -2774,9 +3410,9 @@ def export_urban_dressing(
             curb_cuts = _collect_keepouts_for_line(
                 line,
                 own_segment_id=edge.segment_id,
-                cw_tree=None,
-                all_cw_geoms=(),
-                cw_seg_ids=(),
+                cw_tree=cw_strict_interior_tree,
+                all_cw_geoms=cw_strict_interior_geoms,
+                cw_seg_ids=cw_strict_interior_seg_ids,
                 extra_trees=cut_extra_trees,
             )
             curb_runs = _clip_line_against_keepouts(line, sw_keepouts + curb_cuts, min_len_m=2.5)
@@ -2808,6 +3444,8 @@ def export_urban_dressing(
                     curb_offset_m=eff_curb_off,
                     taper_start=taper_start,
                     taper_end=taper_end,
+                    strict_cw_tree=cw_strict_interior_tree,
+                    strict_cw_geoms=cw_strict_interior_geoms,
                 )
 
             blocker_trees = (
@@ -2948,12 +3586,23 @@ def export_urban_dressing(
 
     placed_stops: list[tuple[float, float]] = []
     furniture_pts: list[tuple[float, float]] = []
+    furniture_grid: dict[tuple[int, int], list[tuple[float, float]]] = {}
+
+    def _register_furniture_pt(fx: float, fy: float) -> None:
+        furniture_pts.append((fx, fy))
+        furniture_grid.setdefault((math.floor(fx / 16.0), math.floor(fy / 16.0)), []).append((fx, fy))
 
     def _furniture_clear(fx: float, fy: float, min_sep_m: float = 1.4) -> bool:
         if not _in_bounds(fx, fy, terrain_bounds, margin=2.0):
             return False
-        if any((fx - ox_f) ** 2 + (fy - oy_f) ** 2 < min_sep_m * min_sep_m for ox_f, oy_f in furniture_pts):
-            return False
+        gx_f, gy_f = math.floor(fx / 16.0), math.floor(fy / 16.0)
+        r_cells = max(1, int(math.ceil(min_sep_m / 16.0)))
+        min_sep2 = min_sep_m * min_sep_m
+        for ddx in range(-r_cells, r_cells + 1):
+            for ddy in range(-r_cells, r_cells + 1):
+                for ox_f, oy_f in furniture_grid.get((gx_f + ddx, gy_f + ddy), ()):
+                    if (fx - ox_f) ** 2 + (fy - oy_f) ** 2 < min_sep2:
+                        return False
         pt = Point(fx, fy)
         if cw_tree is not None and any(all_cw_geoms[int(i)].distance(pt) < 0.8 for i in cw_tree.query(pt.buffer(0.9))):
             return False
@@ -3080,6 +3729,7 @@ def export_urban_dressing(
                     _emit_pad_connector(pad_poly, (tx_c, ty_c))
 
             shelter_emitted = False
+            n_furn_before = len(furniture_pts)
             if has_shelter:
                 shelter_emitted = _emit_bus_shelter(
                     builders,
@@ -3102,7 +3752,10 @@ def export_urban_dressing(
                     stats=stats,
                 )
 
-            if not shelter_emitted:
+            if shelter_emitted:
+                for sx_f, sy_f in furniture_pts[n_furn_before:]:
+                    furniture_grid.setdefault((math.floor(sx_f / 16.0), math.floor(sy_f / 16.0)), []).append((sx_f, sy_f))
+            else:
                 tlen = max(1e-6, math.hypot(tx, ty))
                 utx, uty = tx / tlen, ty / tlen
                 ox_n, oy_n = (-uty, utx) if side == "left" else (uty, -utx)
@@ -3110,13 +3763,13 @@ def export_urban_dressing(
                 by = cy + oy_n * 0.85 - uty * 1.8
                 if _furniture_clear(bx, by):
                     _emit_urban_bench(builders, x=bx, y=by, tx=utx, ty=uty, ground_z=ground_z)
-                    furniture_pts.append((bx, by))
+                    _register_furniture_pt(bx, by)
                     stats.benches += 1
                 ux = cx + ox_n * 0.65 + utx * 2.1
                 uy = cy + oy_n * 0.65 + uty * 2.1
                 if _furniture_clear(ux, uy):
                     _emit_trash_bin(builders, x=ux, y=uy, tx=utx, ty=uty, ground_z=ground_z)
-                    furniture_pts.append((ux, uy))
+                    _register_furniture_pt(ux, uy)
                     stats.trash_bins += 1
 
     stop_shelter_by_id: dict[str, bool] = {}
@@ -3373,29 +4026,44 @@ def export_urban_dressing(
                         ]
                         if any(pp.distance(p_bay) <= 0.5 for pp in nearby_bays):
                             continue
-                        if _emit_polygon_apron(
+                        if _emit_parking_bay(
                             builders,
-                            p_bay,
-                            "urb_courtyard_asphalt",
-                            ground_z,
-                            lift_m=0.042,
-                            skirt_m=0.26,
-                            tile_size_m=3.5,
-                            include_lod1=True,
+                            pcx=pcx,
+                            pcy=pcy,
+                            etx=etx,
+                            ety=ety,
+                            enx=enx,
+                            eny=eny,
+                            p_bay=p_bay,
+                            ground_z=ground_z,
                             stats=stats,
                         ):
                             placed_parking_polys.append(p_bay)
                             placed_parking_grid.setdefault((gx_bay, gy_bay), []).append(p_bay)
                             local_courtyard_pts.append((pcx, pcy))
                             stats.parking_bays += 1
-                            # Low concrete curb edge around the 3 inner/end edges of the parking pocket
-                            c_pts = [
-                                (pcx - 5.0 * etx - 2.5 * enx, pcy - 5.0 * ety - 2.5 * eny),
-                                (pcx - 5.0 * etx + 2.5 * enx, pcy - 5.0 * ety + 2.5 * eny),
-                                (pcx + 5.0 * etx + 2.5 * enx, pcy + 5.0 * ety + 2.5 * eny),
-                                (pcx + 5.0 * etx - 2.5 * enx, pcy + 5.0 * ety - 2.5 * eny),
-                            ]
-                            _emit_low_curb_line(builders, LineString(c_pts), ground_z, half_width_m=0.075, height_m=0.10, include_lod1=False)
+                            # Occasional neat courtyard waste enclosure beside parking bay (clear of buildings/roads/sidewalks)
+                            if abs(int(fp.osm_id)) % 3 == 0:
+                                wx_e = pcx + etx * 7.4
+                                wy_e = pcy + ety * 7.4
+                                w_poly = _oriented_rect_poly(wx_e, wy_e, etx, ety, hl=1.6, hw=1.0)
+                                w_gx, w_gy = math.floor(wx_e / 16.0), math.floor(wy_e / 16.0)
+                                w_near_pk = any(
+                                    pp.buffer(0.4).intersects(w_poly)
+                                    for ddx in (-1, 0, 1)
+                                    for ddy in (-1, 0, 1)
+                                    for pp in placed_parking_grid.get((w_gx + ddx, w_gy + ddy), ())
+                                )
+                                if (
+                                    _furniture_clear(wx_e, wy_e, min_sep_m=4.0)
+                                    and not w_near_pk
+                                    and (building_tree is None or not any(building_geoms[int(bi)].buffer(1.2).intersects(w_poly) for bi in building_tree.query(w_poly.buffer(1.3))))
+                                    and (apron_blk_tree is None or not any(apron_blockers[int(ai)].buffer(1.2).intersects(w_poly) for ai in apron_blk_tree.query(w_poly.buffer(1.3))))
+                                    and (sw_poly_tree is None or not any(sw_poly_list[int(si)].buffer(0.6).intersects(w_poly) for si in sw_poly_tree.query(w_poly.buffer(0.7))))
+                                ):
+                                    _emit_waste_enclosure(builders, x=wx_e, y=wy_e, tx=etx, ty=ety, ground_z=ground_z)
+                                    _register_furniture_pt(wx_e, wy_e)
+                                    stats.waste_enclosures += 1
                             break
             except Exception:
                 pass
@@ -3419,12 +4087,12 @@ def export_urban_dressing(
                 )
                 if _furniture_clear(fx_c, fy_c, min_sep_m=2.0) and not in_parking:
                     _emit_urban_bench(builders, x=fx_c, y=fy_c, tx=ftx, ty=fty, ground_z=ground_z)
-                    furniture_pts.append((fx_c, fy_c))
+                    _register_furniture_pt(fx_c, fy_c)
                     stats.benches += 1
                     ux_c, uy_c = fx_c + ftx * 1.4, fy_c + fty * 1.4
                     if _furniture_clear(ux_c, uy_c, min_sep_m=1.0):
                         _emit_trash_bin(builders, x=ux_c, y=uy_c, tx=ftx, ty=fty, ground_z=ground_z)
-                        furniture_pts.append((ux_c, uy_c))
+                        _register_furniture_pt(ux_c, uy_c)
                         stats.trash_bins += 1
 
         if qualifies_walkway and not b_ovr.get("skip_walkway"):
@@ -3518,7 +4186,7 @@ def export_urban_dressing(
                                         by_p = my_b + w_ny * side_b
                                         if _furniture_clear(bx_p, by_p, min_sep_m=1.2):
                                             _emit_yard_bollard(builders, x=bx_p, y=by_p, ground_z=ground_z)
-                                            furniture_pts.append((bx_p, by_p))
+                                            _register_furniture_pt(bx_p, by_p)
                                             stats.yard_bollards += 1
                             break
             except Exception:
@@ -3589,8 +4257,8 @@ def export_urban_dressing(
                         stats.driveways += 1
                         break
 
-    # 4c. Non-branded Russian АЗС (fuel stations) from real OSM amenity=fuel
-    for fx, fy, tx_f, ty_f, f_poly, nearest_r_pt, drv_road_pts in prepared_fuel_stations:
+    # 4c. Vivid Non-Branded Russian АЗС (fuel stations) from real OSM amenity=fuel
+    for f_oid, fx, fy, tx_f, ty_f, f_poly, nearest_r_pt, drv_road_pts in prepared_fuel_stations:
         if cw_tree is not None and any(all_cw_geoms[int(i)].contains(Point(fx, fy)) for i in cw_tree.query(Point(fx, fy))):
             continue
         if _emit_azs_station(
@@ -3605,12 +4273,87 @@ def export_urban_dressing(
             ground_z=ground_z,
             building_tree=building_tree,
             building_geoms=building_geoms,
-            blocker_tree=cw_bridge_tree,
-            blockers=cw_bridge_blockers,
+            blocker_tree=apron_blk_tree,
+            blockers=apron_blockers,
             terrain_bounds=terrain_bounds,
             stats=stats,
+            osm_id=f_oid,
         ):
             stats.fuel_stations += 1
+
+    # 4d. Rare Arterial Advertising City-Light Frames (>= 140 m spacing, strictly clear of sidewalks & sightlines)
+    if prepared_sw_subruns:
+        citylight_grid: dict[tuple[int, int], list[tuple[float, float]]] = {}
+        cl_spacing_m = 140.0
+        cl_spacing2 = cl_spacing_m * cl_spacing_m
+        cl_variant = 0
+        for sr in prepared_sw_subruns:
+            seg_info = seg_by_id.get(sr.segment_id)
+            if seg_info is not None and seg_info.role not in {RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value}:
+                continue
+            n_sr = sr.out_xy.shape[0]
+            if n_sr < 2:
+                continue
+            # Sample candidate offsets along the sidewalk subrun (avoiding only checking midpoint near a stop/crosswalk)
+            cand_indices: list[int] = [n_sr // 2]
+            step_k = max(1, n_sr // 5)
+            for k_idx in range(1, n_sr - 1, step_k):
+                if k_idx != cand_indices[0]:
+                    cand_indices.append(k_idx)
+            for mid_k in cand_indices:
+                ix_m, iy_m = float(sr.in_xy[mid_k, 0]), float(sr.in_xy[mid_k, 1])
+                ox_m, oy_m = float(sr.out_xy[mid_k, 0]), float(sr.out_xy[mid_k, 1])
+                nx_m, ny_m = ox_m - ix_m, oy_m - iy_m
+                nlen_m = math.hypot(nx_m, ny_m)
+                if nlen_m < 0.8:
+                    continue
+                nx_u, ny_u = nx_m / nlen_m, ny_m / nlen_m
+                # Place cleanly 0.60 m behind the outer sidewalk edge (strictly clear of sidewalk walkway!)
+                cl_x = ox_m + nx_u * 0.60
+                cl_y = oy_m + ny_u * 0.60
+                if not _in_bounds(cl_x, cl_y, terrain_bounds, margin=4.0):
+                    continue
+                cgx, cgy = math.floor(cl_x / cl_spacing_m), math.floor(cl_y / cl_spacing_m)
+                if any(
+                    (cl_x - px) ** 2 + (cl_y - py) ** 2 < cl_spacing2
+                    for ddx in (-1, 0, 1)
+                    for ddy in (-1, 0, 1)
+                    for px, py in citylight_grid.get((cgx + ddx, cgy + ddy), ())
+                ):
+                    continue
+                # Strictly clear of junctions (>= 22 m), crosswalks (>= 18 m), bus stops (>= 18 m), driveways, buildings & carriageways
+                if any((cl_x - sx) ** 2 + (cl_y - sy) ** 2 < 18.0 * 18.0 for sx, sy in placed_stops):
+                    continue
+                pt_cl = Point(cl_x, cl_y)
+                if junction_tree is not None and any(junction_geoms[int(i)].distance(pt_cl) < 22.0 for i in junction_tree.query(pt_cl.buffer(22.2))):
+                    continue
+                if crosswalk_tree is not None and any(crosswalk_geoms[int(i)].distance(pt_cl) < 18.0 for i in crosswalk_tree.query(pt_cl.buffer(18.2))):
+                    continue
+                if driveway_tree is not None and any(driveway_cuts[int(i)].distance(pt_cl) < 4.5 for i in driveway_tree.query(pt_cl.buffer(4.7))):
+                    continue
+                if cw_tree is not None and any(all_cw_geoms[int(i)].distance(pt_cl) < 2.2 for i in cw_tree.query(pt_cl.buffer(2.4))):
+                    continue
+                if building_tree is not None and any(building_geoms[int(i)].distance(pt_cl) < 1.2 for i in building_tree.query(pt_cl.buffer(1.4))):
+                    continue
+                if sw_poly_tree is not None and any(sw_poly_list[int(i)].distance(pt_cl) < 0.25 for i in sw_poly_tree.query(pt_cl.buffer(0.35))):
+                    continue
+                if not _furniture_clear(cl_x, cl_y, min_sep_m=2.5):
+                    continue
+                # Orient poster faces perpendicular to road so approaching drivers & pedestrians see them cleanly
+                _emit_citylight_frame(
+                    builders,
+                    x=cl_x,
+                    y=cl_y,
+                    tx=nx_u,
+                    ty=ny_u,
+                    ground_z=ground_z,
+                    variant=cl_variant,
+                )
+                citylight_grid.setdefault((cgx, cgy), []).append((cl_x, cl_y))
+                _register_furniture_pt(cl_x, cl_y)
+                cl_variant += 1
+                stats.citylight_frames += 1
+                break
 
     # 5. Rural Roadside Delineator Posts (сигнальные столбики С1/С2)
     delineator_candidates: list[tuple[NDArray[np.float64], float, str]] = []
