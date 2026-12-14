@@ -107,10 +107,15 @@ SPIKE_REVERSAL_DOT = -0.99
 #: (R < lateral_offset) self-fold at dot < -0.65 (e.g. -0.967 on loops).
 _OFFSET_STRIP_REVERSAL_DOT = -0.65
 
-#: Ground DecalRoad thresholds matching offset strips so SceneStaticDecalRoadManager
-#: never receives hairline (< 0.5 m) segments or sharp (dot <= -0.65) miter spikes.
-_GROUND_ROAD_MIN_SPACING_M = 0.5
+#: Ground DecalRoad thresholds preventing hairline (< 1.5 m) segments, sharp
+#: (dot <= -0.65) miter spikes, and Catmull-Rom Hermite velocity reversals
+#: (adjacent length ratio > 7.0x causes H'(1/3) < 0 fold bands / inf overflow).
+_BRIDGE_ROAD_MIN_SPACING_M = 0.5
+_GROUND_ROAD_MIN_SPACING_M = 1.5
 _GROUND_ROAD_REVERSAL_DOT = _OFFSET_STRIP_REVERSAL_DOT
+_MAX_SPLINE_SEG_RATIO = 3.5
+_SAFE_IMPROVED_SPLINE_MAX_RATIO = 6.0
+_SAFE_IMPROVED_SPLINE_MIN_SEG_M = 1.0
 
 #: Default BeamNG DecalRoad spline sampling detail (0.5 avoids 2 m-node dropout).
 DECAL_ROAD_DETAIL = 0.5
@@ -142,6 +147,9 @@ WEAR_OVERLAY_MATERIAL = "m_asphalt_trackwear"
 _WEAR_OVERLAY_HIGHWAYS = frozenset({"motorway", "trunk", "primary", "secondary"})
 _WEAR_OVERLAY_TEXTURE_LENGTH = 18.0
 _WEAR_OVERLAY_DISTANCE_FADE: tuple[float, float] = (120.0, 35.0)
+_WEAR_OVERLAY_START_END_FADE: tuple[float, float] = (12.0, 12.0)
+_WEAR_OVERLAY_JUNCTION_CLIP_M = 10.0
+_WEAR_OVERLAY_MIN_LENGTH_M = 16.0
 
 SURFACE_RENDER_PRIORITY: dict[str, int] = {
     "motorway": 11,
@@ -501,6 +509,117 @@ def finalize_decal_nodes_3d(
     return clean
 
 
+def _ground_min_spacing_for(pts: np.ndarray, *, bridge: bool) -> float:
+    """Return safe minimum node spacing (1.5 m on multi-segment ground roads, 0.5 m on bridges/short stubs)."""
+    if bridge:
+        return _BRIDGE_ROAD_MIN_SPACING_M
+    if pts.ndim == 2 and pts.shape[0] >= 3 and _polyline_arc_length_xy(pts) >= 3.0:
+        return _GROUND_ROAD_MIN_SPACING_M
+    return _BRIDGE_ROAD_MIN_SPACING_M
+
+
+def _grade_segment_length_ratios(
+    pts: np.ndarray,
+    *,
+    max_ratio: float = _MAX_SPLINE_SEG_RATIO,
+    terrain_build: object | None = None,
+) -> np.ndarray:
+    """Insert minimal geometric transition vertices so adjacent segments stay within ``max_ratio``.
+
+    Catmull-Rom cubic Hermite splines (BeamNG ``improvedSpline=True``) reverse
+    velocity and fold the decal ribbon backward when adjacent segment length
+    ratio exceeds 7.0x (``H'(1/3) / L = (7 - r) / 6 < 0``), causing horizontal
+    brightness fold bands and ``SceneStaticDecalRoadManager`` ``inf`` overflows.
+    """
+    arr = np.asarray(pts, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 3 or max_ratio <= 1.5:
+        return arr
+
+    step_factor = max(1.8, min(2.6, max_ratio * 0.72))
+    out = arr
+    inserted_any = False
+    for _ in range(8):
+        deltas = np.diff(out[:, :2], axis=0)
+        lens = np.hypot(deltas[:, 0], deltas[:, 1])
+        n_seg = lens.shape[0]
+        new_pts: list[np.ndarray] = [out[0]]
+        changed = False
+        for i in range(n_seg):
+            a = out[i]
+            b = out[i + 1]
+            seg_len = float(lens[i])
+            if seg_len <= 1e-6:
+                new_pts.append(b)
+                continue
+            left_short = (
+                i > 0
+                and float(lens[i - 1]) > 1e-6
+                and seg_len > max_ratio * float(lens[i - 1])
+            )
+            right_short = (
+                i + 1 < n_seg
+                and float(lens[i + 1]) > 1e-6
+                and seg_len > max_ratio * float(lens[i + 1])
+            )
+            if left_short and right_short:
+                d_left = min(seg_len * 0.45, float(lens[i - 1]) * step_factor)
+                d_right = min(seg_len * 0.45, float(lens[i + 1]) * step_factor)
+                if d_left + d_right < seg_len * 0.9:
+                    new_pts.append(a + (b - a) * (d_left / seg_len))
+                    new_pts.append(a + (b - a) * ((seg_len - d_right) / seg_len))
+                else:
+                    new_pts.append(0.5 * (a + b))
+                changed = True
+            elif left_short:
+                d_left = min(seg_len * 0.5, float(lens[i - 1]) * step_factor)
+                new_pts.append(a + (b - a) * (d_left / seg_len))
+                changed = True
+            elif right_short:
+                d_right = min(seg_len * 0.5, float(lens[i + 1]) * step_factor)
+                new_pts.append(a + (b - a) * ((seg_len - d_right) / seg_len))
+                changed = True
+            new_pts.append(b)
+        if not changed:
+            break
+        inserted_any = True
+        out = np.asarray(new_pts, dtype=np.float64)
+
+    if inserted_any and terrain_build is not None and out.shape[1] >= 3:
+        z_new = sample_points_z(out[:, :2], terrain_build)
+        out = out.copy()
+        out[:, 2] = z_new
+    return out
+
+
+def _needs_linear_spline(
+    pts: np.ndarray,
+    *,
+    max_adj_ratio: float = _SAFE_IMPROVED_SPLINE_MAX_RATIO,
+    min_seg_m: float = _SAFE_IMPROVED_SPLINE_MIN_SEG_M,
+) -> bool:
+    """Return True when Catmull-Rom ``improvedSpline`` risks velocity reversal or ``inf``."""
+    arr = np.asarray(pts, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 3:
+        return False
+    deltas = np.diff(arr[:, :2], axis=0)
+    lens = np.hypot(deltas[:, 0], deltas[:, 1])
+    if lens.size == 0:
+        return False
+    if float(lens.min()) < min_seg_m:
+        return True
+    for i in range(lens.size - 1):
+        la = float(lens[i])
+        lb = float(lens[i + 1])
+        lo = min(la, lb)
+        hi = max(la, lb)
+        if lo <= 1e-6 or (hi / lo) > max_adj_ratio:
+            return True
+        dot = float(deltas[i, 0] * deltas[i + 1, 0] + deltas[i, 1] * deltas[i + 1, 1]) / (la * lb)
+        if dot < 0.0:
+            return True
+    return False
+
+
 def _sanitize_road_decal_points(
     points: np.ndarray,
     *,
@@ -510,12 +629,14 @@ def _sanitize_road_decal_points(
 ) -> np.ndarray:
     """Clean decal centerline nodes, dropping hairline stubs, sharp spikes, and self-folding micro-loops."""
     rev_dot = SPIKE_REVERSAL_DOT if bridge else _GROUND_ROAD_REVERSAL_DOT
-    pts = sanitize_road_nodes(points, min_spacing_m=_GROUND_ROAD_MIN_SPACING_M, reversal_dot=rev_dot)
+    min_sp = _ground_min_spacing_for(points, bridge=bridge)
+    pts = sanitize_road_nodes(points, min_spacing_m=min_sp, reversal_dot=rev_dot)
     if pts.shape[0] < 2:
         return pts
     if not bridge:
         pts = _tame_tight_bend_nodes(pts, half_width_m)
-        pts = sanitize_road_nodes(pts, min_spacing_m=_GROUND_ROAD_MIN_SPACING_M, reversal_dot=rev_dot)
+        min_sp = _ground_min_spacing_for(pts, bridge=False)
+        pts = sanitize_road_nodes(pts, min_spacing_m=min_sp, reversal_dot=rev_dot)
         if pts.shape[0] < 2:
             return pts
         closed_d = math.hypot(float(pts[-1, 0] - pts[0, 0]), float(pts[-1, 1] - pts[0, 1]))
@@ -819,6 +940,11 @@ def _prepare_road_points_3d(
         return np.empty((0, 3), dtype=np.float64)
 
     eff_spacing = min(max_node_spacing_m, 2.0) if road.bridge else max_node_spacing_m
+    sample_spacing = (
+        eff_spacing
+        if road.bridge
+        else (min(eff_spacing, MAX_DECAL_NODE_SPACING_M) if eff_spacing > 0.0 else MAX_DECAL_NODE_SPACING_M)
+    )
 
     if terrain_build is not None:
         if road.bridge:
@@ -833,7 +959,10 @@ def _prepare_road_points_3d(
         else:
             from ivanovo2beam.roads.network import densify
 
-            d2 = densify(pts_2d, eff_spacing)
+            # Always sample terrain at <= 6 m before Z-aware simplification so sloped/curved
+            # urban roads keep <= 6 m spacing even when callers pass max_node_spacing_m=40 m;
+            # flat straightaways still collapse cleanly back down in _simplify_3d_z_aware.
+            d2 = densify(pts_2d, sample_spacing)
             z_vals = sample_points_z(d2, terrain_build)
             pts_3d = np.column_stack((d2, z_vals))
     elif gz is not None and len(gz) == pts_2d.shape[0]:
@@ -850,11 +979,11 @@ def _prepare_road_points_3d(
         if clean.shape[0] >= 3:
             clean = _straighten_shallow_bridge_xy(clean)
         uniform = _resample_xyz_uniform(clean, eff_spacing)
-        return _sanitize_xyz_points(uniform, min_dist_m=0.5)
+        return _sanitize_xyz_points(uniform, min_dist_m=_BRIDGE_ROAD_MIN_SPACING_M)
 
     clean = _sanitize_xyz_points(pts_3d)
     max_seg = min(250.0, max(1.0, max_bbox_span_m * 0.5))
-    sloped_step = min(MAX_DECAL_NODE_SPACING_M, eff_spacing) if eff_spacing > 0.0 else MAX_DECAL_NODE_SPACING_M
+    sloped_step = sample_spacing
     simplified = _simplify_3d_z_aware(
         clean,
         tol_xy=0.10,
@@ -862,12 +991,13 @@ def _prepare_road_points_3d(
         max_seg_m=max_seg,
         sloped_max_seg_m=sloped_step,
     )
-    return _sanitize_road_decal_points(
+    sanitized = _sanitize_road_decal_points(
         simplified,
         bridge=False,
         width_m=road.width_m,
         half_width_m=road.half_width_m,
     )
+    return _grade_segment_length_ratios(sanitized, terrain_build=terrain_build)
 
 
 def corridor_half_width_for(road: Road, settings: RoadSettings) -> float:
@@ -988,14 +1118,25 @@ def road_to_decal_object(
 
     min_nodes_req = MIN_BRIDGE_NODES if road.bridge else 2
     min_len_req = MIN_BRIDGE_SEGMENT_LENGTH_M if road.bridge else 0.4
+    min_sp_req = _ground_min_spacing_for(points, bridge=bool(road.bridge))
     points = finalize_decal_nodes_3d(
         points,
-        min_spacing_m=_GROUND_ROAD_MIN_SPACING_M,
+        min_spacing_m=min_sp_req,
         reversal_dot=SPIKE_REVERSAL_DOT if road.bridge else _GROUND_ROAD_REVERSAL_DOT,
         min_nodes=min_nodes_req,
         min_arc_len_m=min_len_req,
         max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
     )
+    if not road.bridge and points.shape[0] >= 3:
+        points = _grade_segment_length_ratios(points, terrain_build=terrain_build)
+        points = finalize_decal_nodes_3d(
+            points,
+            min_spacing_m=_ground_min_spacing_for(points, bridge=False),
+            reversal_dot=_GROUND_ROAD_REVERSAL_DOT,
+            min_nodes=min_nodes_req,
+            min_arc_len_m=min_len_req,
+            max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
+        )
     if points.shape[0] < min_nodes_req:
         return None
     arc_len = _polyline_arc_length_xy(points)
@@ -1059,6 +1200,8 @@ def road_to_decal_object(
         obj["overObjects"] = True
         obj["decalBias"] = surface_decal_bias_for(road)
     else:
+        if _needs_linear_spline(points):
+            obj["improvedSpline"] = False
         obj["decalBias"] = surface_decal_bias_for(road)
 
     return obj
@@ -1128,6 +1271,7 @@ def road_to_decal_objects(
         obj = road_to_decal_object(
             road,
             level_id,
+            terrain_build=terrain_build,
             points_3d=sub_0,
             key=f"way{road.osm_id}",
             parent=parent,
@@ -1147,6 +1291,7 @@ def road_to_decal_objects(
         obj = road_to_decal_object(
             road,
             level_id,
+            terrain_build=terrain_build,
             points_3d=use_pts,
             key=f"way{road.osm_id}_{seg_idx}",
             parent=parent,
@@ -1883,14 +2028,25 @@ def generate_edge_decals(
             oriented = piece[::-1] if reverse_nodes else piece
             strip_slices = _split_points_by_span(oriented, max_segment_length_m, max_bbox_span_m)
             for seg_idx, sub_strip in enumerate(strip_slices):
+                edge_min_sp = 1.0 if (sub_strip.shape[0] >= 3 and _polyline_arc_length_xy(sub_strip) >= 4.0) else 0.25
                 clean_sub = finalize_decal_nodes_3d(
                     sub_strip,
-                    min_spacing_m=0.25,
+                    min_spacing_m=edge_min_sp,
                     reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
                     min_nodes=2,
                     min_arc_len_m=2.0,
                     max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
                 )
+                if clean_sub.shape[0] >= 3:
+                    clean_sub = _grade_segment_length_ratios(clean_sub)
+                    clean_sub = finalize_decal_nodes_3d(
+                        clean_sub,
+                        min_spacing_m=edge_min_sp,
+                        reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
+                        min_nodes=2,
+                        min_arc_len_m=2.0,
+                        max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
+                    )
                 if clean_sub.shape[0] < 2:
                     continue
                 slice_len = _polyline_arc_length_xy(clean_sub)
@@ -1925,6 +2081,8 @@ def generate_edge_decals(
                 edge_obj["decalBias"] = EDGE_GRASS_DECAL_BIAS
                 edge_obj["autoJunction"] = False
                 edge_obj["autoLanes"] = False
+                if _needs_linear_spline(clean_sub):
+                    edge_obj["improvedSpline"] = False
                 edges.append(edge_obj)
 
     return edges
@@ -1951,6 +2109,11 @@ def generate_wear_decals(
     level_id: str,
     points_3d: np.ndarray,
     *,
+    is_start_junction: bool = False,
+    is_end_junction: bool = False,
+    clip_distance_m: float = _WEAR_OVERLAY_JUNCTION_CLIP_M,
+    start_clip_override_m: float | None = None,
+    end_clip_override_m: float | None = None,
     parent_key: str | None = None,
     parent: str = "road_network",
     max_segment_length_m: float = MAX_SEGMENT_LENGTH_M,
@@ -1958,21 +2121,45 @@ def generate_wear_decals(
     carriageway_index: CarriagewayIndex | None = None,
     ignored_ids: frozenset[int] | set[int] | None = None,
     junction_blockers: Sequence[tuple[float, float, float]] | None = None,
-    margin_m: float = 2.0,
+    margin_m: float = 6.0,
 ) -> list[dict[str, object]]:
     """Generate a subtle BeamNG-native tire-track wear overlay on major asphalt roads.
 
     Uses the verified stock BeamNG ``m_asphalt_trackwear`` material (globally
     shipped in ``art_shapes.zip``) at ``renderPriority=8``, ``decalBias=0.029``,
-    and ``distanceFade=(120, 35)`` so arterial carriageways gain natural surface
-    variation without Z-fighting surfaces (``0.020..0.026``) or markings (``0.034+``).
+    ``distanceFade=(120, 35)``, and ``startEndFade=(12, 12)`` (clamped to <= 40%
+    of arc length), clipped >= 10 m clear of junctions so arterial carriageways
+    gain natural surface variation without sharp brightness seams or Z-fighting.
     """
     if not _should_generate_wear_decals(road):
         return []
 
     clean_pts = _sanitize_xyz_points(points_3d)
-    if clean_pts.shape[0] < 2 or _polyline_arc_length_xy(clean_pts) < 12.0:
+    total_len = _polyline_arc_length_xy(clean_pts)
+    if clean_pts.shape[0] < 2 or total_len < _WEAR_OVERLAY_MIN_LENGTH_M:
         return []
+
+    eff_clip = max(float(clip_distance_m), _WEAR_OVERLAY_JUNCTION_CLIP_M)
+    start_clip = (
+        max(eff_clip, float(start_clip_override_m) if start_clip_override_m is not None else 0.0)
+        if is_start_junction
+        else 0.0
+    )
+    end_clip = (
+        max(eff_clip, float(end_clip_override_m) if end_clip_override_m is not None else 0.0)
+        if is_end_junction
+        else 0.0
+    )
+    if start_clip > 0.0 or end_clip > 0.0:
+        if total_len - start_clip - end_clip < _WEAR_OVERLAY_MIN_LENGTH_M:
+            return []
+        clean_pts = _clip_polyline_endpoints(
+            clean_pts,
+            start_clip_m=start_clip,
+            end_clip_from_start_m=total_len - end_clip,
+        )
+        if clean_pts.shape[0] < 2 or _polyline_arc_length_xy(clean_pts) < _WEAR_OVERLAY_MIN_LENGTH_M:
+            return []
 
     from ivanovo2beam.beamng.level import build_road_object
 
@@ -1984,7 +2171,8 @@ def generate_wear_decals(
         def _is_wear_blocked(x: float, y: float, z: float, tx: float, ty: float) -> bool:
             if junction_blockers:
                 for jx, jy, jr in junction_blockers:
-                    if (x - jx) * (x - jx) + (y - jy) * (y - jy) < jr * jr:
+                    eff_r = max(float(jr), eff_clip)
+                    if (x - jx) * (x - jx) + (y - jy) * (y - jy) < eff_r * eff_r:
                         return True
             if carriageway_index is not None:
                 return carriageway_index.is_blocked(
@@ -2007,7 +2195,7 @@ def generate_wear_decals(
             clean_pts,
             _is_wear_blocked,
             sample_step_m=1.0,
-            min_piece_m=12.0,
+            min_piece_m=_WEAR_OVERLAY_MIN_LENGTH_M,
         )
     else:
         piece_runs = [clean_pts]
@@ -2018,10 +2206,10 @@ def generate_wear_decals(
         for seg_idx, sub_wear in enumerate(wear_slices):
             clean_sub = finalize_decal_nodes_3d(
                 sub_wear,
-                min_spacing_m=0.5,
+                min_spacing_m=_GROUND_ROAD_MIN_SPACING_M,
                 reversal_dot=_GROUND_ROAD_REVERSAL_DOT,
                 min_nodes=2,
-                min_arc_len_m=10.0,
+                min_arc_len_m=_WEAR_OVERLAY_MIN_LENGTH_M,
                 max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
             )
             if clean_sub.shape[0] < 2:
@@ -2049,7 +2237,7 @@ def generate_wear_decals(
                 render_priority=WEAR_OVERLAY_RENDER_PRIORITY,
                 break_angle=1.5,
                 distance_fade=_WEAR_OVERLAY_DISTANCE_FADE,
-                start_end_fade=_clamp_fade_for_length((3.0, 3.0), slice_len),
+                start_end_fade=_clamp_fade_for_length(_WEAR_OVERLAY_START_END_FADE, slice_len),
             )
             wear_obj["name"] = wear_key
             wear_obj["detail"] = DECAL_ROAD_DETAIL
@@ -2639,9 +2827,12 @@ def _merge_contiguous_decals(
             if sig[0] == "edge":
                 arc_len = _polyline_arc_length_xy(comb)
                 chains[i]["startEndFade"] = list(_clamp_fade_for_length((0.5, 0.5), arc_len))
+                if _needs_linear_spline(comb):
+                    chains[i]["improvedSpline"] = False
             elif sig[0] == "wear":
                 arc_len = _polyline_arc_length_xy(comb)
-                chains[i]["startEndFade"] = list(_clamp_fade_for_length((3.0, 3.0), arc_len))
+                chains[i]["startEndFade"] = list(_clamp_fade_for_length(_WEAR_OVERLAY_START_END_FADE, arc_len))
+                chains[i]["improvedSpline"] = False
             alive[best_j] = False
 
     merged_out = [ch for idx, ch in enumerate(chains) if alive[idx]]
@@ -2923,11 +3114,24 @@ def add_network_to_scene(
                 )
                 pending_overlay_decals.extend(edge_objs)
 
+            seg_is_start = (
+                is_start_junc and (road.osm_id, False) not in continuous_ends and not road_start_bridge_portal
+                if seg_idx == 0
+                else False
+            )
+            seg_is_end = (
+                is_end_junc and (road.osm_id, True) not in continuous_ends and not road_end_bridge_portal
+                if seg_idx == len(objs) - 1
+                else False
+            )
+
             if emit_wear:
                 wear_objs = generate_wear_decals(
                     road,
                     tree.level_id,
                     obj_nodes,
+                    is_start_junction=seg_is_start,
+                    is_end_junction=seg_is_end,
                     parent_key=base_k,
                     parent=parent_name,
                     carriageway_index=carriageway_index,
@@ -2937,16 +3141,6 @@ def add_network_to_scene(
                 pending_overlay_decals.extend(wear_objs)
 
             if emit_marks:
-                seg_is_start = (
-                    is_start_junc and (road.osm_id, False) not in continuous_ends and not road_start_bridge_portal
-                    if seg_idx == 0
-                    else False
-                )
-                seg_is_end = (
-                    is_end_junc and (road.osm_id, True) not in continuous_ends and not road_end_bridge_portal
-                    if seg_idx == len(objs) - 1
-                    else False
-                )
                 if ir_segs and active_ir is not None:
                     from ivanovo2beam.roads.markings import match_segment_irs_for_piece
 
