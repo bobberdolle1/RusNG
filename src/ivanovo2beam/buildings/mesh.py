@@ -1720,6 +1720,36 @@ def _build_procedural_body(
                 u0 = s_edge_accum / 12.0
                 u1 = (s_edge_accum + elen) / 12.0
                 gf_strip = getattr(grammar, "ground_strip_region", None) or "strip_commercial_shop"
+                # On steep downhill facades where local ground drops > 1.25 m below z_plinth, emit a
+                # walk-out цоколь (lower-storey strip) above a clean 0.55 m concrete plinth instead of a blank cliff.
+                if ground_z_fn is not None and is_ground_volume:
+                    e_gz_min = min(
+                        float(ground_z_fn(x0, y0)),
+                        float(ground_z_fn(0.5 * (x0 + x1), 0.5 * (y0 + y1))),
+                        float(ground_z_fn(x1, y1)),
+                    )
+                    if z_plinth - e_gz_min > 1.25:
+                        z_wo_bot = max(z_skirt + 0.15, e_gz_min + 0.55)
+                        if z_plinth - z_wo_bot >= 0.70:
+                            wo_reg = (
+                                gf_strip
+                                if (grammar.ground_window_region or grammar.typology == "commercial_retail")
+                                else grammar.strip_region
+                            )
+                            wo_v0 = max(0.0, 1.0 - (z_plinth - z_wo_bot) / max(2.2, sh_0))
+                            wo_uv00 = map_atlas_uv_safe(wo_reg, u0, wo_v0)
+                            wo_uv10 = map_atlas_uv_safe(wo_reg, u1, wo_v0)
+                            wo_uv11 = map_atlas_uv_safe(wo_reg, u1, 1.0)
+                            wo_uv01 = map_atlas_uv_safe(wo_reg, u0, 1.0)
+                            off_wo = 0.008
+                            builder.add_quad(
+                                (x0 + nx * off_wo, y0 + ny * off_wo, z_wo_bot),
+                                (x1 + nx * off_wo, y1 + ny * off_wo, z_wo_bot),
+                                (x1 + nx * off_wo, y1 + ny * off_wo, z_plinth),
+                                (x0 + nx * off_wo, y0 + ny * off_wo, z_plinth),
+                                uvs=(wo_uv00, wo_uv10, wo_uv11, wo_uv01),
+                                material="bld_atlas_strips",
+                            )
                 for s_idx in range(levels_0):
                     zb = z_plinth + s_idx * sh_0
                     zt = z_plinth + (s_idx + 1) * sh_0
@@ -1780,9 +1810,10 @@ def _build_procedural_body(
                         ent_y = y0 + ty * s_mid
                         if ground_z_fn is not None and min_height_m <= 0.1:
                             sampled_gz = float(ground_z_fn(ent_x, ent_y))
-                            clamped_gz = max(z_skirt + 0.30, min(min_height_m + 0.45, sampled_gz))
+                            clamped_gz = max(z_skirt + 0.30, min(z_eave - 2.60, sampled_gz))
                             step_rise = 0.28 if grammar.has_porch else 0.12
-                            door_floor_z = min(zb + 0.08, clamped_gz + step_rise)
+                            door_floor_z = clamped_gz + step_rise
+                            dh = min(dh, max(1.90, z_eave - door_floor_z - 0.25))
                             porch_ground_base = min(clamped_gz - 0.75, z_skirt)
                         else:
                             # Anchor threshold near footprint ground level and ground step pedestal all the way to z_skirt
@@ -1855,7 +1886,19 @@ def _build_procedural_body(
                     )
             # Ground-floor commercial storefronts: colorful Cyrillic fascia signboard(s) + projecting awning
             if is_ground_volume and (grammar.has_fascia or (grammar.ground_window_region and levels_0 >= 2)) and not edge_blocked and elen >= 4.0:
+                f_z_ground = z_plinth
                 fz1 = min(z_eave, z_plinth + sh_0)
+                if ground_z_fn is not None:
+                    e_mid_gz = float(ground_z_fn(0.5 * (x0 + x1), 0.5 * (y0 + y1)))
+                    e_mid_gz = max(z_skirt + 0.30, min(z_eave - 2.70, e_mid_gz))
+                    # Align signboard & awning with local doorway/ground level (never floating 3 m above downhill door
+                    # and never sunk below uphill ground!)
+                    if e_mid_gz < z_plinth - 0.55:
+                        f_z_ground = max(z_skirt + 0.35, e_mid_gz + 0.25)
+                        fz1 = min(fz1, max(f_z_ground + 2.65, e_mid_gz + 3.15))
+                    elif e_mid_gz > z_plinth + 0.25:
+                        f_z_ground = e_mid_gz
+                        fz1 = min(z_eave - 0.08, max(fz1, f_z_ground + 2.85))
                 sign_reg = getattr(grammar, "shop_sign_region", None)
                 if sign_reg and (is_ent_edge or grammar.typology == "commercial_retail" or elen >= 10.0):
                     # Vary sign index slightly per long facade edge on large commercial/apartment blocks
@@ -1870,14 +1913,14 @@ def _build_procedural_body(
                         (tx, ty),
                         (nx, ny),
                         edge_len=elen,
-                        z_ground=z_plinth,
+                        z_ground=f_z_ground,
                         z_top=fz1,
                         primary_sign_region=edge_sign,
                     )
                 else:
                     _emit_oriented_prism(
                         builder, origin, (tx, ty), (nx, ny),
-                        s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.08, z0=max(z_plinth + 1.8, fz1 - 0.40), z1=fz1,
+                        s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.08, z0=max(f_z_ground + 1.8, fz1 - 0.40), z1=fz1,
                         material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
                     )
             s_edge_accum += elen

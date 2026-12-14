@@ -1059,7 +1059,7 @@ def _emit_curb_run(
 ) -> int:
     """Emit a beveled precast concrete curb + 0.25 m concrete gutter apron (detail60, detail18, Colmesh-1)."""
     dense, h_curbs = _densify_curb_with_ramps(
-        pts, max_step_m=15.0, taper_start=taper_start, taper_end=taper_end
+        pts, max_step_m=4.0, taper_start=taper_start, taper_end=taper_end
     )
     if dense.shape[0] < 2:
         return 0
@@ -1946,34 +1946,47 @@ def _emit_polygon_apron(
     if local_poly.is_empty or local_poly.area < 1.2:
         return False
 
-    eff_lift = max(float(lift_m), 0.065)
+    eff_lift = max(float(lift_m), 0.080)
+    eff_skirt = max(float(skirt_m), 0.24)
 
     def _lift_top(lx: float, ly: float) -> float:
         return ground_z(lx + ox, ly + oy) + eff_lift
 
     def _emit_grid_cell_quad(x0: float, y0: float, x1: float, y1: float, target: MeshBuilder) -> None:
-        q0 = (x0, y0, _lift_top(x0, y0))
-        q1 = (x1, y0, _lift_top(x1, y0))
-        q2 = (x1, y1, _lift_top(x1, y1))
-        q3 = (x0, y1, _lift_top(x0, y1))
-        uvs = (
-            (x0 / tile_size_m, y0 / tile_size_m),
-            (x1 / tile_size_m, y0 / tile_size_m),
-            (x1 / tile_size_m, y1 / tile_size_m),
-            (x0 / tile_size_m, y1 / tile_size_m),
-        )
-        target.add_quad(q0, q1, q2, q3, uvs=uvs, material=material)
+        z00 = _lift_top(x0, y0)
+        z10 = _lift_top(x1, y0)
+        z11 = _lift_top(x1, y1)
+        z01 = _lift_top(x0, y1)
+        q0 = (x0, y0, z00)
+        q1 = (x1, y0, z10)
+        q2 = (x1, y1, z11)
+        q3 = (x0, y1, z01)
+        u0, v0 = x0 / tile_size_m, y0 / tile_size_m
+        u1, v1 = x1 / tile_size_m, y1 / tile_size_m
+        xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+        zm = _lift_top(xm, ym)
+        if zm > 0.25 * (z00 + z10 + z11 + z01) + 0.010:
+            # Conform over convex 1 m terrain ridges with a 4-triangle fan so grass never pokes through
+            qm = (xm, ym, zm)
+            um, vm = xm / tile_size_m, ym / tile_size_m
+            target.mesh.add_triangle(q0, q1, qm, uvs=((u0, v0), (u1, v0), (um, vm)), material=material)
+            target.mesh.add_triangle(q1, q2, qm, uvs=((u1, v0), (u1, v1), (um, vm)), material=material)
+            target.mesh.add_triangle(q2, q3, qm, uvs=((u1, v1), (u0, v1), (um, vm)), material=material)
+            target.mesh.add_triangle(q3, q0, qm, uvs=((u0, v1), (u0, v0), (um, vm)), material=material)
+        else:
+            uvs = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+            target.add_quad(q0, q1, q2, q3, uvs=uvs, material=material)
 
     emitted_any = False
-    grid_step_m = 2.5
+    grid_step_m = 1.8
     for sub in getattr(local_poly, "geoms", [local_poly]):
         if not isinstance(sub, Polygon) or sub.is_empty or sub.area < 1.0:
             continue
         minx, miny, maxx, maxy = sub.bounds
-        if (maxx - minx) > 3.2 or (maxy - miny) > 3.2:
+        if (maxx - minx) > 1.8 or (maxy - miny) > 1.8:
             prep_sub = shp_prep(sub)
-            nx_cells = max(1, min(64, math.ceil((maxx - minx) / grid_step_m)))
-            ny_cells = max(1, min(64, math.ceil((maxy - miny) / grid_step_m)))
+            nx_cells = max(1, min(128, math.ceil((maxx - minx) / grid_step_m)))
+            ny_cells = max(1, min(128, math.ceil((maxy - miny) / grid_step_m)))
             dx_c = (maxx - minx) / nx_cells
             dy_c = (maxy - miny) / ny_cells
             for ix_c in range(nx_cells):
@@ -1992,7 +2005,7 @@ def _emit_polygon_apron(
                     else:
                         clipped = cell.intersection(sub)
                         for cpart in getattr(clipped, "geoms", [clipped]):
-                            if isinstance(cpart, Polygon) and not cpart.is_empty and cpart.area >= 0.02:
+                            if isinstance(cpart, Polygon) and not cpart.is_empty and cpart.area >= 0.002:
                                 lod0.add_roof_triangles(cpart, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
                                 if include_lod1:
                                     lod1.add_roof_triangles(cpart, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
@@ -2001,14 +2014,27 @@ def _emit_polygon_apron(
             if include_lod1:
                 lod1.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
 
-        ring = np.asarray(sub.exterior.coords, dtype=np.float64)
-        sa = float(0.5 * np.sum(ring[:-1, 0] * ring[1:, 1] - ring[1:, 0] * ring[:-1, 1]))
+        # Densify perimeter skirt at <= 1.8 m so vertical curb/skirt edges track curved hillsides seamlessly
+        # (eliminating long chord skirts that stick above concave ramps or detach on convex slopes!)
+        raw_ring = np.asarray(sub.exterior.coords, dtype=np.float64)
+        sa = float(0.5 * np.sum(raw_ring[:-1, 0] * raw_ring[1:, 1] - raw_ring[1:, 0] * raw_ring[:-1, 1]))
         if sa < 0:
-            ring = ring[::-1].copy()
+            raw_ring = raw_ring[::-1].copy()
+        ring = _resample_polyline(raw_ring, max_step_m=grid_step_m)
         n = ring.shape[0]
-        base_zs = [ground_z(float(ring[i, 0] + ox), float(ring[i, 1] + oy)) - skirt_m for i in range(n)]
+        base_zs = [ground_z(float(ring[i, 0] + ox), float(ring[i, 1] + oy)) - eff_skirt for i in range(n)]
         top_zs = [ground_z(float(ring[i, 0] + ox), float(ring[i, 1] + oy)) + eff_lift for i in range(n)]
         lod0.add_wall_strip(ring, base_zs, top_zs, material=material, is_inner=False, tile_width_m=tile_size_m, tile_height_m=1.0)
+        for hole_ring in sub.interiors:
+            hr = np.asarray(hole_ring.coords, dtype=np.float64)
+            hsa = float(0.5 * np.sum(hr[:-1, 0] * hr[1:, 1] - hr[1:, 0] * hr[:-1, 1]))
+            if hsa < 0:
+                hr = hr[::-1].copy()
+            h_dense = _resample_polyline(hr, max_step_m=grid_step_m)
+            hn = h_dense.shape[0]
+            h_base = [ground_z(float(h_dense[i, 0] + ox), float(h_dense[i, 1] + oy)) - eff_skirt for i in range(hn)]
+            h_top = [ground_z(float(h_dense[i, 0] + ox), float(h_dense[i, 1] + oy)) + eff_lift for i in range(hn)]
+            lod0.add_wall_strip(h_dense, h_base, h_top, material=material, is_inner=True, tile_width_m=tile_size_m, tile_height_m=1.0)
         emitted_any = True
     if emitted_any:
         _record_hardscape(stats, poly, material)
@@ -2147,9 +2173,9 @@ def _emit_ground_stripe(
     y1: float,
     width_m: float,
     ground_z: Callable[[float, float], float],
-    lift_m: float = 0.080,
+    lift_m: float = 0.105,
 ) -> None:
-    """Emit a crisp flat white thermoplastic marking stripe hugging local ground."""
+    """Emit a crisp flat white thermoplastic marking stripe hugging sloped local ground."""
     dx, dy = x1 - x0, y1 - y0
     slen = math.hypot(dx, dy)
     if slen < 0.25:
@@ -2160,14 +2186,20 @@ def _emit_ground_stripe(
     ox, oy = builders.offset_for(ckey)
     lod0, _, _ = builders.get(ckey)
 
-    gz0 = ground_z(x0, y0) + lift_m
-    gz1 = ground_z(x1, y1) + lift_m
-    p0 = (x0 - nx - ox, y0 - ny - oy, gz0)
-    p1 = (x1 - nx - ox, y1 - ny - oy, gz1)
-    p2 = (x1 + nx - ox, y1 + ny - oy, gz1)
-    p3 = (x0 + nx - ox, y0 + ny - oy, gz0)
+    n_seg = max(1, math.ceil(slen / 1.8))
     u0, v0, u1, v1 = _urban_atlas_uv("white_stripe")
-    lod0.add_quad(p0, p1, p2, p3, uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)), material="urb_ped_guardrail")
+    uv_s = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+    for k in range(n_seg):
+        t0, t1 = k / n_seg, (k + 1) / n_seg
+        ax, ay = x0 + dx * t0, y0 + dy * t0
+        bx, by = x0 + dx * t1, y0 + dy * t1
+        gza = ground_z(ax, ay) + lift_m
+        gzb = ground_z(bx, by) + lift_m
+        p0 = (ax - nx - ox, ay - ny - oy, gza)
+        p1 = (bx - nx - ox, by - ny - oy, gzb)
+        p2 = (bx + nx - ox, by + ny - oy, gzb)
+        p3 = (ax + nx - ox, ay + ny - oy, gza)
+        lod0.add_quad(p0, p1, p2, p3, uvs=uv_s, material="urb_ped_guardrail")
 
 
 def _emit_parking_bay(
@@ -2212,7 +2244,7 @@ def _emit_parking_bay(
         sy0 = pcy + s_off * ety - 2.15 * eny
         sx1 = pcx + s_off * etx + 2.25 * enx
         sy1 = pcy + s_off * ety + 2.25 * eny
-        _emit_ground_stripe(builders, x0=sx0, y0=sy0, x1=sx1, y1=sy1, width_m=0.12, ground_z=ground_z, lift_m=0.080)
+        _emit_ground_stripe(builders, x0=sx0, y0=sy0, x1=sx1, y1=sy1, width_m=0.12, ground_z=ground_z, lift_m=0.105)
         stats.parking_stall_lines += 1
     return True
 
@@ -2650,7 +2682,7 @@ def _emit_low_curb_line(
     """Emit a compact concrete curb ribbon along ``line`` (for AZS forecourt or parking bays)."""
     if line.is_empty or line.length < 0.8:
         return False
-    pts = _resample_polyline(np.asarray(line.coords, dtype=np.float64), max_step_m=4.0)
+    pts = _resample_polyline(np.asarray(line.coords, dtype=np.float64), max_step_m=2.0)
     if pts.shape[0] < 2:
         return False
     norms = _vertex_normals_for_side(pts, "left")
@@ -2782,7 +2814,7 @@ def _emit_azs_station(
         if isinstance(part, Polygon) and part.area >= 8.0:
             _emit_polygon_apron(
                 builders, part, "urb_sidewalk_paving", ground_z,
-                lift_m=0.055, skirt_m=0.22, tile_size_m=2.5, include_lod1=True, stats=stats,
+                lift_m=0.095, skirt_m=0.24, tile_size_m=2.5, include_lod1=True, stats=stats,
             )
 
     # Dual splayed entry + exit driveways cleanly trimmed at road curb (NEVER crossing carriageway or z-fighting forecourt!)
@@ -2958,7 +2990,7 @@ def _emit_azs_station(
         sx1 = cx + lane_off * tx + 2.9 * nx
         sy1 = cy + lane_off * ty + 2.9 * ny
         if forecourt_union.contains(Point(0.5 * (sx0 + sx1), 0.5 * (sy0 + sy1))):
-            _emit_ground_stripe(builders, x0=sx0, y0=sy0, x1=sx1, y1=sy1, width_m=0.14, ground_z=ground_z, lift_m=0.082)
+            _emit_ground_stripe(builders, x0=sx0, y0=sy0, x1=sx1, y1=sy1, width_m=0.14, ground_z=ground_z, lift_m=0.105)
 
     # Compact operator kiosk (6.5 x 4.5 x 3.2 m + vivid colored fascia trim + glazing) if no OSM building <= 12 m
     kiosk_cx = cx + ax_nx * 8.4
@@ -3019,7 +3051,7 @@ def _emit_azs_station(
             if isinstance(part, Polygon) and part.area >= 2.0:
                 _emit_polygon_apron(
                     builders, part, "urb_sidewalk_paving", ground_z,
-                    lift_m=0.055, skirt_m=0.22, tile_size_m=2.5, include_lod1=False, stats=stats,
+                    lift_m=0.095, skirt_m=0.24, tile_size_m=2.5, include_lod1=False, stats=stats,
                 )
         # 2 white forecourt parking stall stripes beside the kiosk walkway
         for pk_s in (-2.5, 0.0, 2.5):
@@ -3028,7 +3060,7 @@ def _emit_azs_station(
             psx1 = kiosk_cx - ax_nx * 6.4 + pk_s * tx
             psy1 = kiosk_cy - ax_ny * 6.4 + pk_s * ty
             if forecourt_union.contains(Point(0.5 * (psx0 + psx1), 0.5 * (psy0 + psy1))):
-                _emit_ground_stripe(builders, x0=psx0, y0=psy0, x1=psx1, y1=psy1, width_m=0.12, ground_z=ground_z, lift_m=0.082)
+                _emit_ground_stripe(builders, x0=psx0, y0=psy0, x1=psx1, y1=psy1, width_m=0.12, ground_z=ground_z, lift_m=0.105)
 
     # Vivid Cyrillic price totem pylon near the road entry (АЗС / АИ-92 54.90 / АИ-95 59.80 / АИ-98 72.50 / ДТ 66.40)
     entry_anchor = road_pts_list[0] if road_pts_list else (cx - ax_nx * 7.0, cy - ax_ny * 7.0)
@@ -3140,7 +3172,7 @@ def export_urban_dressing(
 
     ground_z = _make_ground_sampler(terrain_sampler, terrain_build)
     cell_size_m = float(getattr(terrain_build, "cell_size_m", 4.0) or 4.0)
-    sw_step_m = 5.0 if cell_size_m <= 1.5 else 12.0
+    sw_step_m = 2.5 if cell_size_m <= 1.5 else 10.0
     builders = _ChunkBuilders(chunk_size_m=chunk_size_m)
 
     # 1. Build spatial keepout/intersection indices
