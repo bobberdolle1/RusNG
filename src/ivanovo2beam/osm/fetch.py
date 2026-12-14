@@ -44,6 +44,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -341,40 +342,37 @@ def cache_paths(
 # --------------------------------------------------------------------------- #
 
 
-def parse_retry_after(value: str | None, *, default: float = 30.0, now: float | None = None) -> float:
-    """Parse an HTTP ``Retry-After`` header into seconds to wait.
+def parse_retry_after(
+    value: str | None,
+    *,
+    default: float = 30.0,
+    now: float | None = None,
+    cap: float | None = _MAX_RETRY_AFTER_S,
+) -> float:
+    """Parse delay seconds or the HTTP-date form of Retry-After.
 
-    Both forms from :rfc:`9110` are accepted: a delay in seconds and an
-    HTTP-date. Anything unparseable falls back to ``default``.
-
-    Args:
-        value: Raw header value, or ``None`` when the header is absent.
-        default: Value returned when the header is missing or malformed.
-        now: Current POSIX timestamp, injectable for tests.
-
-    Returns:
-        A non-negative number of seconds, never above :data:`_MAX_RETRY_AFTER_S`.
+    Pass `cap=None` when applying a budget: stop rather than shortening the
+    server's requested wait to fit that budget.
     """
-    if not value:
-        return min(default, _MAX_RETRY_AFTER_S)
-    text = value.strip()
-    try:
-        seconds = float(text)
-    except ValueError:
-        pass
-    else:
-        return min(max(seconds, 0.0), _MAX_RETRY_AFTER_S)
-
-    try:
-        when = parsedate_to_datetime(text)
-    except (TypeError, ValueError):
-        return min(default, _MAX_RETRY_AFTER_S)
-    if when is None:
-        return min(default, _MAX_RETRY_AFTER_S)
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=UTC)
-    reference = time.time() if now is None else now
-    return min(max(when.timestamp() - reference, 0.0), _MAX_RETRY_AFTER_S)
+    seconds = default
+    if value:
+        try:
+            candidate = float(value.strip())
+        except ValueError:
+            try:
+                when = parsedate_to_datetime(value.strip())
+                if when is not None:
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=UTC)
+                    candidate = when.timestamp() - (time.time() if now is None else now)
+                else:
+                    candidate = default
+            except (TypeError, ValueError, OverflowError):
+                candidate = default
+        if math.isfinite(candidate):
+            seconds = candidate
+    seconds = max(seconds, 0.0)
+    return seconds if cap is None else min(seconds, cap)
 
 
 def _sleep(seconds: float) -> None:
@@ -391,13 +389,32 @@ def _open(request: urllib.request.Request, timeout: float):
 _last_request_at = 0.0
 
 
-def _polite_pause() -> None:
+class OverpassBudgetExceeded(OverpassError):
+    """The remaining level acquisition budget does not allow another attempt."""
+
+
+def _remaining(deadline: float | None) -> float:
+    if deadline is None:
+        return float("inf")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise OverpassBudgetExceeded("OSM network budget expired")
+    return remaining
+
+
+def _budgeted_sleep(seconds: float, deadline: float | None) -> None:
+    if seconds >= _remaining(deadline):
+        raise OverpassBudgetExceeded("OSM network budget does not allow the remaining wait")
+    _sleep(seconds)
+
+
+def _polite_pause(deadline: float | None = None) -> None:
     """Wait so that two consecutive requests are never closer than the minimum."""
     global _last_request_at
     now = time.monotonic()
     remaining = MIN_REQUEST_INTERVAL_S - (now - _last_request_at)
     if remaining > 0:
-        _sleep(remaining)
+        _budgeted_sleep(remaining, deadline)
     _last_request_at = time.monotonic()
 
 
@@ -438,7 +455,9 @@ def _headers() -> dict[str, str]:
     }
 
 
-def _download(endpoint: str, query: str, timeout: float, dest: Path, max_bytes: int) -> _Download:
+def _download(
+    endpoint: str, query: str, timeout: float, dest: Path, max_bytes: int, deadline: float | None = None,
+) -> _Download:
     """POST ``query`` to ``endpoint`` and stream the response into ``dest``.
 
     The body is streamed in chunks so that a multi-hundred-megabyte extract is
@@ -467,7 +486,10 @@ def _download(endpoint: str, query: str, timeout: float, dest: Path, max_bytes: 
     except urllib.error.HTTPError as exc:
         detail = _peek_error(exc)
         if exc.code in {429, 503}:
-            retry_after = parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
+            retry_after = parse_retry_after(
+                exc.headers.get("Retry-After") if exc.headers else None,
+                cap=None if deadline is not None else _MAX_RETRY_AFTER_S,
+            )
             raise _RateLimited(exc.code, retry_after) from exc
         raise _Transient(f"HTTP {exc.code} {exc.reason} {detail}".strip()) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -484,7 +506,9 @@ def _download(endpoint: str, query: str, timeout: float, dest: Path, max_bytes: 
                 raise _Transient(f"HTTP {status}")
             with open(dest, "wb") as out:
                 while True:
+                    _remaining(deadline)
                     chunk = response.read(_CHUNK)
+                    _remaining(deadline)
                     if not chunk:
                         break
                     if isinstance(chunk, str):  # defensive: text-mode response object
@@ -695,6 +719,8 @@ def fetch_overpass(
     force: bool = False,
     endpoints: Sequence[str] | None = None,
     max_bytes: int = _MAX_RESPONSE_BYTES,
+    deadline: float | None = None,
+    cooldowns: dict[str, float] | None = None,
 ) -> Path:
     """Download OSM data for ``bbox`` (or run an explicit query) and cache it.
 
@@ -718,6 +744,8 @@ def fetch_overpass(
         endpoints: Override the mirror list (mainly for tests). Defaults to
             :data:`DEFAULT_ENDPOINTS`.
         max_bytes: Refuse responses larger than this.
+        deadline: Optional monotonic cutoff shared across level requests.
+        cooldowns: Optional endpoint-to-monotonic-time map shared by a level run.
 
     Returns:
         Path to the cached ``.osm`` file. It is complete and validated: partial
@@ -753,12 +781,23 @@ def fetch_overpass(
     failures: list[str] = []
 
     for endpoint in endpoint_list:
+        if cooldowns is not None:
+            wait = cooldowns.get(endpoint, 0.0) - time.monotonic()
+            if wait > 0:
+                _budgeted_sleep(wait, deadline)
         for attempt in range(1, _MAX_ATTEMPTS_PER_ENDPOINT + 1):
             tried.append(endpoint)
-            _polite_pause()
+            _polite_pause(deadline)
             try:
-                result = _download(endpoint, effective_query, timeout, part_path, max_bytes)
+                result = _download(
+                    endpoint, effective_query, min(timeout, _remaining(deadline)), part_path, max_bytes, deadline,
+                )
+            except OverpassBudgetExceeded:
+                _discard(part_path)
+                raise
             except _RateLimited as exc:
+                if cooldowns is not None:
+                    cooldowns[endpoint] = time.monotonic() + exc.retry_after
                 failures.append(f"{endpoint}: {exc}")
                 _discard(part_path)
                 if attempt < _MAX_ATTEMPTS_PER_ENDPOINT:
@@ -768,7 +807,7 @@ def fetch_overpass(
                         exc.retry_after,
                         exc.status,
                     )
-                    _sleep(exc.retry_after)
+                    _budgeted_sleep(exc.retry_after, deadline)
                     continue
                 logger.warning("endpoint %s is still rate limiting us; trying the next mirror", endpoint)
                 break
@@ -778,7 +817,7 @@ def fetch_overpass(
                 if attempt < _MAX_ATTEMPTS_PER_ENDPOINT:
                     backoff = min(_BACKOFF_BASE_S * (2 ** (attempt - 1)), _MAX_BACKOFF_S)
                     logger.info("endpoint %s failed (%s); retrying in %.0fs", endpoint, exc, backoff)
-                    _sleep(backoff)
+                    _budgeted_sleep(backoff, deadline)
                     continue
                 logger.warning("endpoint %s failed twice (%s); trying the next mirror", endpoint, exc)
                 break
@@ -798,7 +837,7 @@ def fetch_overpass(
                 if attempt < _MAX_ATTEMPTS_PER_ENDPOINT:
                     backoff = min(_BACKOFF_BASE_S * (2 ** (attempt - 1)), _MAX_BACKOFF_S)
                     logger.info("endpoint %s returned a non-OSM body; retrying in %.0fs", endpoint, backoff)
-                    _sleep(backoff)
+                    _budgeted_sleep(backoff, deadline)
                     continue
                 logger.warning("endpoint %s returned a non-OSM body twice; trying the next mirror", endpoint)
                 break
