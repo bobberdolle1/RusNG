@@ -1248,4 +1248,134 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
         for lo in line_objs:
             assert lo["decalBias"] == pytest.approx(LONGITUDINAL_MARKING_DECAL_BIAS)
 
+    def test_bridge_marking_nodes_avoid_deck_cross_section_seams_like_way172509790(self) -> None:
+        # Reproduce exact way172509790 geometry: 20.786 m straight 10-bay bridge clipped by 1.25 m each end.
+        # Previously _simplify_bridge_decal_points inserted the exact 0.50 midpoint (2142.76845, 5119.19441),
+        # landing 2 micrometers from bridge deck seam #5 and triggering BeamNG float32 65,536x overflow (9665.79 m).
+        p0 = np.array([2152.99242, 5117.32683, 120.95358], dtype=np.float64)
+        p1 = np.array([2132.54449, 5121.06198, 120.95106], dtype=np.float64)
+        pts_3d = np.vstack((p0, 0.5 * (p0 + p1), p1))
+        pts_xy = pts_3d[:, :2]
+        seg_len = float(np.hypot(p1[0] - p0[0], p1[1] - p0[1]))
+        seg = _make_seg_ir(
+            segment_id="way172509790",
+            osm_way_id=172509790,
+            pts_xy=pts_xy,
+            bridge=True,
+            width_m=7.84,
+            marking_zones=(MarkingZone(0.0, seg_len, "1.1", "center"),),
+        )
+        objs = generate_segment_gost_markings(
+            seg,
+            "ivanovo_shuya_v2",
+            pts_3d,
+            start_clip_override_m=1.25,
+            end_clip_override_m=1.25,
+            include_edge_lines=False,
+        )
+        assert len(objs) == 1
+        nodes = np.asarray([[n[0], n[1], n[2]] for n in objs[0]["nodes"]], dtype=np.float64)
+        assert nodes.shape[0] >= 3
+        assert objs[0]["overObjects"] is True
+        assert objs[0]["improvedSpline"] is False
+
+        # Verify deck cross-section seams (bridges.py DECK_STEP_M = 2.0 -> 10 equal bays) are cleared by >= 0.25 m
+        n_bays = max(1, round(seg_len / 2.0))
+        seams = np.linspace(0.0, seg_len, n_bays + 1)
+        u_dir = (p1[:2] - p0[:2]) / seg_len
+        for k in range(nodes.shape[0]):
+            s_node = float(np.dot(nodes[k, :2] - p0[:2], u_dir))
+            min_seam_d = float(np.min(np.abs(seams - s_node)))
+            assert min_seam_d >= 0.25, f"bridge marking node {k} at s={s_node:.4f}m too close ({min_seam_d:.4f}m) to deck seam"
+        # Also verify interior node is NOT the exact 0.50 midpoint
+        mid = 0.5 * (nodes[0, :2] + nodes[-1, :2])
+        assert float(np.hypot(nodes[1, 0] - mid[0], nodes[1, 1] - mid[1])) >= 0.25
+
+        # Long 120 m multi-slice bridge (like way488516208): verify BOTH interior AND slice-cut nodes clear 2.0 m seams
+        long_pts = np.column_stack(
+            (np.linspace(1000.0, 1120.0, 61), np.full(61, 2000.0), np.full(61, 110.5))
+        )
+        long_seg = _make_seg_ir(
+            segment_id="way488516208_test",
+            osm_way_id=488516208,
+            pts_xy=long_pts[:, :2],
+            bridge=True,
+            width_m=10.5,
+            marking_zones=(MarkingZone(0.0, 120.0, "1.5", "center"),),
+        )
+        long_objs = generate_segment_gost_markings(
+            long_seg,
+            "ivanovo_shuya_v2",
+            long_pts,
+            start_clip_override_m=1.0,
+            end_clip_override_m=1.0,
+            include_edge_lines=False,
+        )
+        assert len(long_objs) >= 3
+        long_seams = np.linspace(0.0, 120.0, 61)
+        for obj in long_objs:
+            nd = np.asarray([[n[0], n[1]] for n in obj["nodes"]], dtype=np.float64)
+            assert nd.shape[0] >= 3
+            for k in range(nd.shape[0]):
+                s_k = float(nd[k, 0] - 1000.0)
+                assert float(np.min(np.abs(long_seams - s_k))) >= 0.20
+
+    def test_sharp_hairpin_and_duplicate_nodes_sanitized_in_markings(self) -> None:
+        from ivanovo2beam.roads.markings import _make_marking_decal, _split_hairpin_runs
+
+        # Direct _split_hairpin_runs splits a < 25 deg hairpin bend into 2 clean non-overlapping runs
+        hairpin_pts = np.array(
+            [
+                [0.0, 0.0, 10.0],
+                [15.0, 0.0, 10.0],
+                [30.0, 0.0, 10.0],
+                [15.0, 1.0, 10.0],  # sharp ~176 deg reversal (dot ~ -0.998)
+                [0.0, 2.0, 10.0],
+            ],
+            dtype=np.float64,
+        )
+        runs = _split_hairpin_runs(hairpin_pts, min_nodes=2, min_arc_len_m=1.0)
+        assert len(runs) == 2
+        for r in runs:
+            assert r.shape[0] >= 2
+            for i in range(1, r.shape[0] - 1):
+                v0 = r[i, :2] - r[i - 1, :2]
+                v1 = r[i + 1, :2] - r[i, :2]
+                dot = float(np.dot(v0, v1) / (np.linalg.norm(v0) * np.linalg.norm(v1)))
+                assert dot > -0.90
+
+        # Direct _make_marking_decal strips near-duplicate vertices and sharp < 25 deg reversal spikes
+        spiky_pts = np.array(
+            [
+                [0.0, 0.0, 5.0],
+                [0.0002, 0.0, 5.0],  # duplicate (< 1 mm)
+                [10.0, 0.0, 5.0],
+                [10.5, 0.01, 5.0],
+                [9.8, 0.02, 5.0],    # sharp reversal spike
+                [20.0, 0.0, 5.0],
+            ],
+            dtype=np.float64,
+        )
+        obj = _make_marking_decal(
+            "test_lvl",
+            key="spiky_test",
+            nodes_xyz=spiky_pts,
+            width_m=0.15,
+            material="m_line_white",
+            texture_length=6.4,
+            render_priority=CENTER_LINE_RENDER_PRIORITY,
+            parent="road_network",
+            bridge=False,
+        )
+        out_pts = np.asarray([[n[0], n[1]] for n in obj["nodes"]], dtype=np.float64)
+        assert out_pts.shape[0] >= 2
+        for i in range(out_pts.shape[0] - 1):
+            assert float(np.linalg.norm(out_pts[i + 1] - out_pts[i])) >= 1e-3
+        for i in range(1, out_pts.shape[0] - 1):
+            v0 = out_pts[i] - out_pts[i - 1]
+            v1 = out_pts[i + 1] - out_pts[i]
+            dot = float(np.dot(v0, v1) / (np.linalg.norm(v0) * np.linalg.norm(v1)))
+            assert dot > -0.90
+
+
 

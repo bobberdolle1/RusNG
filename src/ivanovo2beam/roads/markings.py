@@ -90,6 +90,17 @@ BRIDGE_DECAL_Z_OFFSET_M = 0.50
 _MIN_NODE_DIST_M = 0.15
 _OFFSET_STRIP_REVERSAL_DOT = -0.65
 _EDGE_LINE_INSET_M = 0.30
+# Bridge marking resampling step chosen non-commensurate with bridges.py DECK_STEP_M (2.0 m)
+# so resampled nodes and 45 m slice boundaries never phase-lock onto bridge deck cross-section seams.
+_BRIDGE_MARKING_RESAMPLE_STEP_M = 2.37
+_BRIDGE_DECK_STEP_M = 2.0
+# Minimum clearance (m) kept between any bridge marking node and predicted 2.0 m bridge deck seams
+# to prevent Torque3D ClippedPolyList float32 coplanar plane-edge cancellation (2^16x vertex spikes).
+_BRIDGE_DECK_SEAM_CLEARANCE_M = 0.25
+_BRIDGE_MIDPOINT_OFFSET_M = 0.53
+# Sharp hairpin split/filter threshold (~25.8 deg interior angle; miter factor > 4.47x) so
+# Torque3D DecalRoad miter width w / (2 * sin(theta/2)) can never blow up local packed range.
+_MARKING_HAIRPIN_SPLIT_DOT = -0.90
 
 _ARROW_MATERIAL_BY_KIND: dict[str, str] = {
     "straight": "m_marking_arrow_straight",
@@ -309,6 +320,340 @@ def _lane_center_offset(seg: RoadSegmentIR, lane: LaneSpec) -> float:
     return center_offset - (lane.direction_index + 0.5) * lane_w
 
 
+def _sanitize_marking_nodes(
+    nodes_xyz: np.ndarray,
+    width_m: float | Sequence[float],
+    *,
+    max_turn_dot: float = _MARKING_HAIRPIN_SPLIT_DOT,
+) -> tuple[np.ndarray, float | list[float]]:
+    """Last-line DecalRoad node guard: drop non-finite, zero-length, and ``< 25 deg`` hairpin spikes."""
+    arr = np.asarray(nodes_xyz, dtype=np.float64)
+    is_scalar = isinstance(width_m, (int, float))
+    if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] < 3:
+        return arr, float(width_m) if is_scalar else [float(w) for w in width_m]
+
+    widths = None if is_scalar else [float(w) for w in width_m]
+    # 1. Keep finite points and collapse near-duplicate consecutive vertices (< 1 mm)
+    kept_idx: list[int] = []
+    for i in range(arr.shape[0]):
+        if not np.all(np.isfinite(arr[i, :3])):
+            continue
+        if kept_idx:
+            prev = arr[kept_idx[-1]]
+            if math.hypot(float(arr[i, 0] - prev[0]), float(arr[i, 1] - prev[1])) < 1e-3:
+                continue
+        kept_idx.append(i)
+    if len(kept_idx) < 2:
+        return arr, float(width_m) if is_scalar else list(widths or [])
+
+    # 2. Drop residual sharp hairpin reversal vertices (dot <= max_turn_dot) when >= 3 nodes exist
+    for _ in range(8):
+        if len(kept_idx) < 3:
+            break
+        nxt_idx: list[int] = [kept_idx[0]]
+        dropped = False
+        for k in range(1, len(kept_idx) - 1):
+            p_prev = arr[nxt_idx[-1]]
+            p_curr = arr[kept_idx[k]]
+            p_next = arr[kept_idx[k + 1]]
+            ix, iy = float(p_curr[0] - p_prev[0]), float(p_curr[1] - p_prev[1])
+            ox, oy = float(p_next[0] - p_curr[0]), float(p_next[1] - p_curr[1])
+            li = math.hypot(ix, iy)
+            lo = math.hypot(ox, oy)
+            if (
+                li > 1e-6
+                and lo > 1e-6
+                and (ix * ox + iy * oy) / (li * lo) <= max_turn_dot
+                and (
+                    len(kept_idx) > 3
+                    or math.hypot(
+                        float(p_next[0] - p_prev[0]),
+                        float(p_next[1] - p_prev[1]),
+                    )
+                    >= 1e-3
+                )
+            ):
+                dropped = True
+                continue
+            nxt_idx.append(kept_idx[k])
+        nxt_idx.append(kept_idx[-1])
+        kept_idx = nxt_idx
+        if not dropped:
+            break
+
+    clean_arr = arr[kept_idx]
+    if is_scalar:
+        return clean_arr, float(width_m)
+    assert widths is not None
+    return clean_arr, [widths[i] for i in kept_idx]
+
+
+def _split_hairpin_runs(
+    pts_3d: np.ndarray,
+    *,
+    max_turn_dot: float = _MARKING_HAIRPIN_SPLIT_DOT,
+    min_nodes: int = 2,
+    min_arc_len_m: float = 0.5,
+) -> list[np.ndarray]:
+    """Split a polyline into sub-runs at any sharp ``< 25 deg`` hairpin bend."""
+    arr = np.asarray(pts_3d, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < min_nodes:
+        return []
+    if arr.shape[0] < 3:
+        _, total = _polyline_cum_len_xy(arr)
+        return [arr] if total >= min_arc_len_m else []
+
+    split_at: list[int] = []
+    for i in range(1, arr.shape[0] - 1):
+        ix = float(arr[i, 0] - arr[i - 1, 0])
+        iy = float(arr[i, 1] - arr[i - 1, 1])
+        ox = float(arr[i + 1, 0] - arr[i, 0])
+        oy = float(arr[i + 1, 1] - arr[i, 1])
+        li = math.hypot(ix, iy)
+        lo = math.hypot(ox, oy)
+        if li > 1e-6 and lo > 1e-6 and (ix * ox + iy * oy) / (li * lo) <= max_turn_dot:
+            split_at.append(i)
+
+    if not split_at:
+        _, total = _polyline_cum_len_xy(arr)
+        return [arr] if total >= min_arc_len_m else []
+
+    runs: list[np.ndarray] = []
+    start = 0
+    for idx in [*split_at, arr.shape[0] - 1]:
+        sub = arr[start : idx + 1]
+        if sub.shape[0] >= min_nodes:
+            _, sub_len = _polyline_cum_len_xy(sub)
+            if sub_len >= min_arc_len_m:
+                runs.append(sub.copy())
+        start = idx
+    return runs
+
+
+def _predict_bridge_deck_seams(
+    segment_length_m: float,
+    local_total_len_m: float,
+    *,
+    win_offset_m: float = 0.0,
+) -> np.ndarray:
+    """Predict ``bridges.py`` (``DECK_STEP_M = 2.0``) transverse deck seam arc-lengths."""
+    seams: list[float] = []
+    if math.isfinite(segment_length_m) and segment_length_m > 1.0:
+        n_bays = max(1, round(segment_length_m / _BRIDGE_DECK_STEP_M))
+        bay_m = segment_length_m / float(n_bays)
+        for k in range(n_bays + 1):
+            seams.append(k * bay_m)
+    if (
+        win_offset_m <= 1e-3
+        and math.isfinite(local_total_len_m)
+        and local_total_len_m > 1.0
+        and abs(local_total_len_m - segment_length_m) > 0.25
+    ):
+        n_bays_loc = max(1, round(local_total_len_m / _BRIDGE_DECK_STEP_M))
+        bay_loc = local_total_len_m / float(n_bays_loc)
+        for k in range(n_bays_loc + 1):
+            seams.append(k * bay_loc)
+    if not seams:
+        return np.empty(0, dtype=np.float64)
+    return np.unique(np.round(np.asarray(seams, dtype=np.float64), 6))
+
+
+def _min_seam_distance(s_val: float, seam_positions_m: np.ndarray) -> float:
+    """Return distance (m) from ``s_val`` to the nearest predicted bridge deck seam."""
+    if seam_positions_m.size == 0:
+        return float("inf")
+    return float(np.min(np.abs(seam_positions_m - s_val)))
+
+
+def _pick_seam_safe_split_fraction(
+    s0_m: float,
+    seg_len_m: float,
+    seam_positions_m: np.ndarray,
+    *,
+    min_end_margin_m: float = 0.75,
+) -> float:
+    """Pick an asymmetric subdivision fraction in ``[0.25, 0.75]`` clear of bridge deck seams."""
+    t_base = max(0.25, min(0.49, 0.5 - _BRIDGE_MIDPOINT_OFFSET_M / max(seg_len_m, 1.0)))
+    if seg_len_m < 1.5:
+        return t_base
+    lo_t = max(0.25, min_end_margin_m / seg_len_m)
+    hi_t = min(0.75, 1.0 - min_end_margin_m / seg_len_m)
+    if lo_t >= hi_t:
+        return t_base
+    t_base = max(lo_t, min(hi_t, t_base))
+    if seam_positions_m.size == 0:
+        return t_base
+    cands = [float(t) for t in np.linspace(lo_t, hi_t, 31) if abs(float(t) - 0.5) >= 0.015]
+    if abs(t_base - 0.5) >= 0.015:
+        cands.append(t_base)
+    if not cands:
+        return t_base
+    return max(
+        cands,
+        key=lambda t: (_min_seam_distance(s0_m + t * seg_len_m, seam_positions_m), -abs(t - t_base)),
+    )
+
+
+def _simplify_bridge_marking_points(
+    points: np.ndarray,
+    *,
+    xy_tol_m: float = 0.05,
+    z_tol_m: float = 0.04,
+    min_nodes: int = 3,
+    slice_s0_m: float = 0.0,
+    seam_positions_m: np.ndarray | None = None,
+) -> np.ndarray:
+    """Simplify bridge markings while keeping interior nodes clear of 2.0 m deck cross-section seams.
+
+    Prevents Torque3D ``overObjects=True`` ``ClippedPolyList`` float32 cancellation when a narrow
+    0.15 m marking's interior cap plane lands coplanar (``< 1 mm``) on top of a bridge deck
+    transverse triangle edge (which caused 65,536x / 9,665 m packed-position overflow on
+    ``way172509790_mark_1``).
+    """
+    from ivanovo2beam.roads.build import _simplify_3d_z_aware
+
+    arr = np.asarray(points, dtype=np.float64)
+    seams = np.empty(0, dtype=np.float64) if seam_positions_m is None else seam_positions_m
+    if arr.ndim != 2 or arr.shape[0] < 2:
+        return arr
+
+    if arr.shape[0] <= min_nodes:
+        simplified = arr.copy()
+    else:
+        simplified = _simplify_3d_z_aware(
+            arr,
+            tol_xy=xy_tol_m,
+            tol_z=z_tol_m,
+            max_seg_m=0.0,
+        ).copy()
+
+    # Subdivide straight 2-node spans asymmetrically, maximizing distance from deck seams (never 0.50!)
+    while simplified.shape[0] < min_nodes and simplified.shape[0] >= 2:
+        cum_s, _ = _polyline_cum_len_xy(simplified)
+        segs = np.diff(cum_s)
+        idx = int(np.argmax(segs))
+        seg_len = float(segs[idx])
+        t = _pick_seam_safe_split_fraction(slice_s0_m + float(cum_s[idx]), seg_len, seams)
+        mid = np.round(simplified[idx] + t * (simplified[idx + 1] - simplified[idx]), 5)
+        simplified = np.insert(simplified, idx + 1, mid, axis=0)
+
+    # Also nudge any interior node on curved/arched bridges that still lands within clearance of a seam
+    if seams.size > 0 and simplified.shape[0] >= 3:
+        orig_cum, orig_len = _polyline_cum_len_xy(arr)
+        simp_cum, _ = _polyline_cum_len_xy(simplified)
+        for i in range(1, simplified.shape[0] - 1):
+            s_local = float(simp_cum[i])
+            s_global = slice_s0_m + s_local
+            cur_d = _min_seam_distance(s_global, seams)
+            if cur_d >= _BRIDGE_DECK_SEAM_CLEARANCE_M:
+                continue
+            s_lo = float(simp_cum[i - 1]) + 0.75
+            s_hi = float(simp_cum[i + 1]) - 0.75
+            if s_lo >= s_hi or orig_len <= 1e-6:
+                continue
+            best_pt: np.ndarray | None = None
+            best_d = cur_d
+            prev_pt = simplified[i - 1]
+            next_pt = simplified[i + 1]
+            for delta in (-0.45, 0.45, -0.35, 0.35, -0.60, 0.60, -0.28, 0.28):
+                cand_s = s_local + delta
+                if cand_s < s_lo or cand_s > s_hi:
+                    continue
+                cand_d = _min_seam_distance(slice_s0_m + cand_s, seams)
+                if cand_d <= best_d:
+                    continue
+                # Interpolate candidate 3D point along the original unsimplified curve
+                cx = float(np.interp(cand_s, orig_cum, arr[:, 0]))
+                cy = float(np.interp(cand_s, orig_cum, arr[:, 1]))
+                cz = float(np.interp(cand_s, orig_cum, arr[:, 2]))
+                # Verify moving vertex i does not exceed XY/Z deviation on the straight chord or create a kink
+                seg_dx = float(next_pt[0] - prev_pt[0])
+                seg_dy = float(next_pt[1] - prev_pt[1])
+                seg_l2 = seg_dx * seg_dx + seg_dy * seg_dy
+                if seg_l2 > 1e-9:
+                    in_x, in_y = cx - float(prev_pt[0]), cy - float(prev_pt[1])
+                    out_x, out_y = float(next_pt[0]) - cx, float(next_pt[1]) - cy
+                    li, lo = math.hypot(in_x, in_y), math.hypot(out_x, out_y)
+                    if li < 0.75 or lo < 0.75 or (in_x * out_x + in_y * out_y) / (li * lo) <= _OFFSET_STRIP_REVERSAL_DOT:
+                        continue
+                best_d = cand_d
+                best_pt = np.round(np.array([cx, cy, cz], dtype=np.float64), 5)
+            if best_pt is not None:
+                simplified[i] = best_pt
+
+    return np.round(simplified, 5)
+
+
+def _split_bridge_piece_seam_safe(
+    piece: np.ndarray,
+    eff_seg_len: float,
+    eff_bbox_span: float,
+    *,
+    base_s_m: float,
+    seams: np.ndarray,
+    min_tail_m: float,
+    min_tail_nodes: int,
+) -> list[np.ndarray]:
+    """Split a long bridge marking piece while shifting internal cut points clear of deck seams."""
+    from ivanovo2beam.roads.build import _split_points_by_span
+
+    # Leave >= 1.2 m headroom below eff_seg_len when multi-slicing so any cut near a 2.0 m seam can shift safely
+    split_target = max(min_tail_m + 2.0, eff_seg_len - 1.2) if eff_seg_len >= 10.0 else eff_seg_len
+    slices = _split_points_by_span(
+        piece,
+        split_target,
+        eff_bbox_span,
+        min_tail_m=min_tail_m,
+        min_tail_nodes=min_tail_nodes,
+    )
+    if len(slices) <= 1 or seams.size == 0:
+        return slices
+
+    _, piece_len = _polyline_cum_len_xy(piece)
+    cuts: list[float] = [0.0]
+    acc = 0.0
+    for sl in slices[:-1]:
+        _, sl_len = _polyline_cum_len_xy(sl)
+        acc += sl_len
+        cuts.append(min(piece_len, acc))
+    cuts.append(piece_len)
+
+    min_slice = max(float(min_tail_m), 4.0)
+    max_slice = max(min_slice + 1.0, float(eff_seg_len) - 0.10)
+    shifted = False
+    for k in range(1, len(cuts) - 1):
+        cur_d = _min_seam_distance(base_s_m + cuts[k], seams)
+        if cur_d >= _BRIDGE_DECK_SEAM_CLEARANCE_M:
+            continue
+        best_cut = cuts[k]
+        best_d = cur_d
+        for delta in (-0.50, 0.50, -0.75, 0.75, -0.35, 0.35, -0.95, 0.95):
+            cand = cuts[k] + delta
+            left_len = cand - cuts[k - 1]
+            right_len = cuts[k + 1] - cand
+            if left_len < min_slice or right_len < min_slice:
+                continue
+            if left_len > max_slice or right_len > max_slice:
+                continue
+            cand_d = _min_seam_distance(base_s_m + cand, seams)
+            if cand_d > best_d:
+                best_d = cand_d
+                best_cut = cand
+        if best_cut != cuts[k]:
+            cuts[k] = best_cut
+            shifted = True
+
+    if not shifted:
+        return slices
+
+    rebuilt: list[np.ndarray] = []
+    for k in range(len(cuts) - 1):
+        sl = slice_polyline_by_arc_length(piece, cuts[k], cuts[k + 1])
+        if sl.shape[0] >= 2:
+            rebuilt.append(sl)
+    return rebuilt if rebuilt else slices
+
+
 def _make_marking_decal(
     level_id: str,
     *,
@@ -326,13 +671,14 @@ def _make_marking_decal(
     decal_bias: float | None = None,
 ) -> dict[str, Any]:
     """Build a standard BeamNG ``DecalRoad`` dictionary for any GOST marking."""
-    if isinstance(width_m, (int, float)):
-        w_val = float(width_m)
-        nodes = [[float(p[0]), float(p[1]), float(p[2]), w_val] for p in nodes_xyz]
+    clean_xyz, clean_w = _sanitize_marking_nodes(nodes_xyz, width_m)
+    if isinstance(clean_w, (int, float)):
+        w_val = float(clean_w)
+        nodes = [[float(p[0]), float(p[1]), float(p[2]), w_val] for p in clean_xyz]
     else:
         nodes = [
             [float(p[0]), float(p[1]), float(p[2]), float(w)]
-            for p, w in zip(nodes_xyz, width_m, strict=True)
+            for p, w in zip(clean_xyz, clean_w, strict=True)
         ]
 
     obj: dict[str, Any] = build_road_object(
@@ -477,7 +823,6 @@ def generate_segment_gost_markings(
         _polyline_arc_length_xy,
         _resample_xyz_uniform,
         _sanitize_xyz_points,
-        _simplify_bridge_decal_points,
         _split_points_by_span,
         cut_polyline_at_crossings,
         finalize_decal_nodes_3d,
@@ -507,7 +852,10 @@ def generate_segment_gost_markings(
     if clipped_pts.shape[0] < 2:
         return []
     if segment_ir.bridge:
-        clipped_pts = _sanitize_xyz_points(_resample_xyz_uniform(clipped_pts, 2.0), min_dist_m=0.5)
+        clipped_pts = _sanitize_xyz_points(
+            _resample_xyz_uniform(clipped_pts, _BRIDGE_MARKING_RESAMPLE_STEP_M),
+            min_dist_m=0.5,
+        )
         if clipped_pts.shape[0] < 2:
             return []
 
@@ -520,6 +868,16 @@ def generate_segment_gost_markings(
         win_s1 = min(float(s_window_m[1]), win_s0 + clipped_len)
         if win_s1 - win_s0 < 1.5:
             return []
+
+    bridge_deck_seams = (
+        _predict_bridge_deck_seams(
+            segment_ir.length_m,
+            total_len,
+            win_offset_m=float(s_window_m[0]) if s_window_m is not None else 0.0,
+        )
+        if segment_ir.bridge
+        else np.empty(0, dtype=np.float64)
+    )
 
     z_delta = 0.0 if segment_ir.bridge else 0.01
     is_link_road = segment_ir.highway.endswith("_link")
@@ -638,51 +996,88 @@ def generate_segment_gost_markings(
                 piece_runs = [clean_line]
 
             key_prefix = f"{base_key}_{tag}_z{z_idx}" if multi_zone else f"{base_key}_{tag}"
+            win_base_s0 = float(s_window_m[0]) if s_window_m is not None else 0.0
             for piece_idx, piece in enumerate(piece_runs):
-                line_slices = _split_points_by_span(
-                    piece,
-                    eff_seg_len,
-                    eff_bbox_span,
-                    min_tail_m=MIN_BRIDGE_SEGMENT_LENGTH_M if segment_ir.bridge else 0.0,
-                    min_tail_nodes=MIN_BRIDGE_NODES if segment_ir.bridge else 2,
-                )
+                piece_s0_local, _ = _project_xy_arc_length(clean_pts[:, :2], float(piece[0, 0]), float(piece[0, 1]))
+                piece_base_s = win_base_s0 + piece_s0_local
+                if segment_ir.bridge:
+                    line_slices = _split_bridge_piece_seam_safe(
+                        piece,
+                        eff_seg_len,
+                        eff_bbox_span,
+                        base_s_m=piece_base_s,
+                        seams=bridge_deck_seams,
+                        min_tail_m=MIN_BRIDGE_SEGMENT_LENGTH_M,
+                        min_tail_nodes=MIN_BRIDGE_NODES,
+                    )
+                else:
+                    line_slices = _split_points_by_span(
+                        piece,
+                        eff_seg_len,
+                        eff_bbox_span,
+                        min_tail_m=0.0,
+                        min_tail_nodes=2,
+                    )
                 for seg_idx, sub_line in enumerate(line_slices):
+                    min_req_nodes = MIN_BRIDGE_NODES if segment_ir.bridge else 2
+                    min_req_arc = MIN_BRIDGE_SEGMENT_LENGTH_M if segment_ir.bridge else 0.75
                     clean_sub = finalize_decal_nodes_3d(
                         sub_line,
                         min_spacing_m=0.75,
                         reversal_dot=_OFFSET_STRIP_REVERSAL_DOT,
-                        min_nodes=MIN_BRIDGE_NODES if segment_ir.bridge else 2,
-                        min_arc_len_m=MIN_BRIDGE_SEGMENT_LENGTH_M if segment_ir.bridge else 0.75,
+                        min_nodes=2,
+                        min_arc_len_m=min_req_arc,
                         max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
                     )
-                    if clean_sub.shape[0] < (MIN_BRIDGE_NODES if segment_ir.bridge else 2):
+                    if clean_sub.shape[0] < 2:
                         continue
-                    if segment_ir.bridge:
-                        clean_sub = _simplify_bridge_decal_points(clean_sub)
-                    if len(piece_runs) == 1 and len(line_slices) == 1:
-                        line_key = key_prefix
-                    elif len(piece_runs) == 1:
-                        line_key = f"{key_prefix}_{seg_idx}"
-                    elif len(line_slices) == 1:
-                        line_key = f"{key_prefix}_p{piece_idx}"
-                    else:
-                        line_key = f"{key_prefix}_p{piece_idx}_{seg_idx}"
-
-                    markings.append(
-                        _make_marking_decal(
-                            level_id,
-                            key=line_key,
-                            nodes_xyz=clean_sub,
-                            width_m=spec.width_m,
-                            material=spec.material,
-                            texture_length=spec.texture_length_m,
-                            render_priority=spec.render_priority,
-                            parent=parent,
-                            bridge=segment_ir.bridge,
-                            oneway=segment_ir.oneway,
-                            distance_fade=(115.0, 35.0),
-                        )
+                    safe_runs = _split_hairpin_runs(
+                        clean_sub,
+                        max_turn_dot=_MARKING_HAIRPIN_SPLIT_DOT,
+                        min_nodes=2,
+                        min_arc_len_m=min_req_arc,
                     )
+                    for h_idx, safe_sub in enumerate(safe_runs):
+                        if segment_ir.bridge:
+                            sub_s0_local, _ = _project_xy_arc_length(
+                                clean_pts[:, :2],
+                                float(safe_sub[0, 0]),
+                                float(safe_sub[0, 1]),
+                            )
+                            safe_sub = _simplify_bridge_marking_points(
+                                safe_sub,
+                                min_nodes=MIN_BRIDGE_NODES,
+                                slice_s0_m=win_base_s0 + sub_s0_local,
+                                seam_positions_m=bridge_deck_seams,
+                            )
+                            if safe_sub.shape[0] < min_req_nodes:
+                                continue
+                        if len(piece_runs) == 1 and len(line_slices) == 1:
+                            line_key = key_prefix
+                        elif len(piece_runs) == 1:
+                            line_key = f"{key_prefix}_{seg_idx}"
+                        elif len(line_slices) == 1:
+                            line_key = f"{key_prefix}_p{piece_idx}"
+                        else:
+                            line_key = f"{key_prefix}_p{piece_idx}_{seg_idx}"
+                        if len(safe_runs) > 1:
+                            line_key = f"{line_key}_h{h_idx}"
+
+                        markings.append(
+                            _make_marking_decal(
+                                level_id,
+                                key=line_key,
+                                nodes_xyz=safe_sub,
+                                width_m=spec.width_m,
+                                material=spec.material,
+                                texture_length=spec.texture_length_m,
+                                render_priority=spec.render_priority,
+                                parent=parent,
+                                bridge=segment_ir.bridge,
+                                oneway=segment_ir.oneway,
+                                distance_fade=(115.0, 35.0),
+                            )
+                        )
 
     if include_arrows:
         markings.extend(
@@ -794,12 +1189,15 @@ def _stencil_hits_obstacle(
 
 
 def _ensure_min_nodes_for_bridge(pts_3d: np.ndarray, min_nodes: int = 3) -> np.ndarray:
-    """Subdivide longest XY chords until at least ``min_nodes`` vertices exist."""
+    """Subdivide longest XY chords asymmetrically until at least ``min_nodes`` vertices exist."""
     arr = np.asarray(pts_3d, dtype=np.float64)
     while arr.shape[0] < min_nodes and arr.shape[0] >= 2:
         segs = np.hypot(np.diff(arr[:, 0]), np.diff(arr[:, 1]))
         idx = int(np.argmax(segs))
-        mid = np.round(0.5 * (arr[idx] + arr[idx + 1]), 5)
+        seg_len = float(segs[idx])
+        # Asymmetric split avoids landing dead-on symmetric 2.0 m bridge deck mid-span seams
+        t = max(0.35, min(0.47, 0.5 - _BRIDGE_MIDPOINT_OFFSET_M / max(seg_len, 1.0)))
+        mid = np.round(arr[idx] + t * (arr[idx + 1] - arr[idx]), 5)
         arr = np.insert(arr, idx + 1, mid, axis=0)
     return arr
 
