@@ -1378,4 +1378,92 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         assert m_open.bounds_z()[1] > 7.2 + 0.75
         assert "bld_roof_metal" in set(m_open.unique_materials())
 
+    def test_export_buildings_wires_ground_z_fn_for_sloped_porches_and_canopies(self, tmp_path: Path) -> None:
+        import xml.etree.ElementTree as ET
+
+        # Terrain slopes up along +Y: z = 100.0 + 0.18 * y (2.52 m rise across 14 m!)
+        class _SlopedBuild:
+            def __init__(self) -> None:
+                self.origin_x = -200.0
+                self.origin_y = -200.0
+                self.cell_size_m = 2.0
+                ys = self.origin_y + np.arange(201, dtype=np.float64) * self.cell_size_m
+                self.elevations = 100.0 + 0.18 * ys[:, None] * np.ones((1, 201), dtype=np.float64)
+
+        # 5-storey apartment with entrance on DOWNHILL south edge (y = 10.0; uphill edge is y = 24.0)
+        # At y=24: z=104.32, so anchor_z ~ 104.14; at downhill entrance y=10: z=101.80 (2.34 m lower!).
+        apt_ring = rectangle(28.0, 14.0, -14.0, 10.0)  # x in [-14..14], y in [10..24]
+        apt_fp = BuildingFootprint(
+            5401,
+            apt_ring,
+            "apartments",
+            15.0,
+            5.0,
+            "",
+            392.0,
+            "levels",
+            entrances=((0.0, 10.0, "main"),),
+        )
+        # Adjacent road along y = 0 so apt_fp gets LOD0
+        road = TestPrivateSectorFencesAndYards._DummyRoad([[-50.0, 0.0], [50.0, 0.0]], width_m=6.0)
+        objs, stats = export_buildings(
+            [apt_fp],
+            _SlopedBuild(),
+            level_id="slope_lvl",
+            level_dir=tmp_path,
+            roads=[road],
+            road_corridor_lod0_radius_m=40.0,
+            generate_textures=False,
+            generate_fences=False,
+        )
+        assert stats.lod0_buildings == 1
+        assert len(objs) == 1
+        dae_path = tmp_path / objs[0]["shapeName"].removeprefix("/levels/slope_lvl/")
+        cx, cy = objs[0]["position"][0], objs[0]["position"][1]
+        root = ET.fromstring(dae_path.read_text(encoding="utf-8"))
+        ns = "{http://www.collada.org/2005/11/COLLADASchema}"
+        lod0_geom = root.findall(f".//{ns}geometry")[0]
+        pos_el = lod0_geom.find(f".//{ns}float_array")
+        assert pos_el is not None and pos_el.text
+        vals = [float(v) for v in pos_el.text.split()]
+        pts = [(cx + vals[i], cy + vals[i + 1], vals[i + 2]) for i in range(0, len(vals), 3)]
+
+        # Ground-floor entrance canopies project > 0.90 m south of y = 10.0 (y < 9.1; strictly deeper than
+        # 0.68 m shop awnings and below 2nd-floor balcony slabs at ~107.5 m)
+        canopy_pts = [p for p in pts if -10.0 <= p[0] <= 10.0 and p[1] < 9.1 and p[2] < 107.4]
+        assert canopy_pts, "Expected projecting entrance canopy on downhill south facade"
+        # Local ground at y=10.0 is 101.80 m; canopy roof must sit around ~104.5 m (~2.7 m above local ground),
+        # NOT floating near uphill anchor_z + 2.7 m (~106.8 m)!
+        max_canopy_z = max(p[2] for p in canopy_pts)
+        min_canopy_z = min(p[2] for p in canopy_pts)
+        assert 103.6 <= max_canopy_z <= 105.2, f"Canopy floated or sank: max_z={max_canopy_z:.2f}"
+        assert min_canopy_z <= 101.2, f"Canopy stoop must anchor below local ground 101.80: min_z={min_canopy_z:.2f}"
+
+        # Also test a sloped 1-storey wooden house porch (крыльцо) with entrance on downhill south edge
+        house_ring = rectangle(12.0, 10.0, 30.0, 10.0)  # x in [30..42], y in [10..20] -> uphill z=103.60, downhill z=101.80
+        house_fp = BuildingFootprint(
+            5402, house_ring, "house", 3.8, 1.0, "", 120.0, "default", material="wood", entrances=((36.0, 10.0, "main"),)
+        )
+        objs_h, _ = export_buildings(
+            [house_fp],
+            _SlopedBuild(),
+            level_id="slope_house_lvl",
+            level_dir=tmp_path / "h",
+            roads=[road],
+            road_corridor_lod0_radius_m=40.0,
+            generate_textures=False,
+            generate_fences=False,
+        )
+        h_dae = (tmp_path / "h") / objs_h[0]["shapeName"].removeprefix("/levels/slope_house_lvl/")
+        hcx, hcy = objs_h[0]["position"][0], objs_h[0]["position"][1]
+        h_root = ET.fromstring(h_dae.read_text(encoding="utf-8"))
+        h_vals = [float(v) for v in h_root.findall(f".//{ns}geometry")[0].find(f".//{ns}float_array").text.split()]
+        h_pts = [(hcx + h_vals[i], hcy + h_vals[i + 1], h_vals[i + 2]) for i in range(0, len(h_vals), 3)]
+        porch_pts = [p for p in h_pts if 33.0 <= p[0] <= 39.0 and p[1] < 9.5]
+        assert porch_pts, "Expected projecting wooden porch on downhill south facade"
+        # Downhill ground at y=10 is 101.80 m; porch roof must sit near ~104.5 m (NOT floating near uphill ~106.3 m)
+        assert 103.8 <= max(p[2] for p in porch_pts) <= 105.3
+        assert min(p[2] for p in porch_pts) <= 101.2
+
+
 

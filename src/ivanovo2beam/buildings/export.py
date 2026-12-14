@@ -965,6 +965,9 @@ def _export_buildings_chunked(
                         entrance_points_local=[
                             (ex - chunk_cx, ey - chunk_cy, ek) for ex, ey, ek in footprint.entrances
                         ],
+                        ground_z_fn=lambda lx, ly, _cx=chunk_cx, _cy=chunk_cy, _az=anchor_z: (
+                            _sample_ground(build, lx + _cx, ly + _cy) - _az
+                        ),
                     )
                 else:
                     m0 = m1
