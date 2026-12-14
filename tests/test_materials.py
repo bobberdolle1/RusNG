@@ -386,3 +386,17 @@ class TestAssetReferences:
                 DEFAULT_BASE_TEX_SIZE, 1 + DEFAULT_BASE_TEX_SIZE * 3
             )[:, 1:]
             assert float(arr.std()) > 4.0
+
+    def test_asphalt_and_worn_asphalt_albedo_harmonized(self) -> None:
+        asph = MATERIAL_LIBRARY["Asphalt"]
+        worn = MATERIAL_LIBRARY["Asphalt_worn"]
+        assert asph.base_color == (102, 105, 108)
+        assert asph.detail_strength == (0.22, 0.16)
+        assert worn.base_color == (108, 110, 112)
+        assert worn.texture_set == "asphalt/asphalt"
+        assert worn.texture_prefix == "t_asphalt"
+        assert worn.detail_strength == (0.24, 0.18)
+        # Neither asphalt terrain layer should be dark black rubble contrast
+        assert min(asph.base_color) >= 100
+        assert min(worn.base_color) >= 100
+

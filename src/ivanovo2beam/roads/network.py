@@ -1039,6 +1039,21 @@ def surface_to_material_key(surface: str, highway: str) -> str:
     return "Gravel" if highway in {"track", "path"} else "Asphalt"
 
 
+def shoulder_material_for(material_key: str, *, urban: bool = False) -> str:
+    """Return the terrain shoulder material for a road carriageway material.
+
+    All paved roads (``Asphalt``, ``Asphalt_worn``, ``Concrete``) meet ``Grass``
+    in rural areas or ``UrbanTurf`` in urban areas so coarse ``Gravel`` never
+    creates jagged sawtooth triangles along curbs and courtyards. Only actual
+    unpaved roads keep ``Dirt`` or ``Gravel`` shoulders.
+    """
+    if material_key in {"Asphalt", "Asphalt_worn", "Concrete"}:
+        return "UrbanTurf" if urban else "Grass"
+    if material_key == "Dirt":
+        return "Dirt"
+    return "Gravel"
+
+
 def road_network_stats(roads: Sequence[Road]) -> dict[str, Any]:
     """Summarise a road network for logging and metadata.
 

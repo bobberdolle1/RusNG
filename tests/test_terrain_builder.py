@@ -342,23 +342,36 @@ class TestGradeCorridors:
         size, cell = 64, 10.0
         elevations = self._grid(size)
         layers = self._layers(size)
-        corridor = RoadCorridor(
-            points=np.array([[0.0, 320.0], [630.0, 320.0]]),
+        # Paved road paints Asphalt carriageway + Grass shoulder (never Gravel)
+        paved = RoadCorridor(
+            points=np.array([[0.0, 200.0], [630.0, 200.0]]),
             half_width_m=5.0,
             corridor_half_width_m=25.0,
             surface_z=np.array([100.0, 100.0]),
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+        )
+        # Unpaved track paints Gravel carriageway + Gravel shoulder
+        unpaved = RoadCorridor(
+            points=np.array([[0.0, 420.0], [630.0, 420.0]]),
+            half_width_m=5.0,
+            corridor_half_width_m=25.0,
+            surface_z=np.array([100.0, 100.0]),
+            material_key="Gravel",
+            shoulder_material_key="Gravel",
         )
         grade_corridors(
             elevations,
             layers,
-            {"Asphalt": 5, "Gravel": 8},
-            [corridor],
+            {"Asphalt": 5, "Grass": 7, "Gravel": 8},
+            [paved, unpaved],
             origin_x=0.0,
             origin_y=0.0,
             cell_size_m=cell,
         )
-        assert (layers == 5).any(), "carriageway was not painted"
-        assert (layers == 8).any(), "shoulder was not painted"
+        assert (layers == 5).any(), "paved carriageway was not painted"
+        assert (layers == 7).any(), "paved Grass shoulder was not painted"
+        assert (layers == 8).any(), "unpaved Gravel track/shoulder was not painted"
         assert (layers == 0).any(), "untouched terrain must keep the background material"
 
     def test_grade_terrain_false_makes_no_change(self) -> None:
@@ -1585,16 +1598,16 @@ class TestV2TerrainAndHydrologyRegressions:
             cell_size_m=cell,
             min_blend_skirt_m=15.0,
         )
-        # Flanking vertices along the 45-deg street (dist ~2.83m) must stay flat at 100.0
-        # and NEVER stay Grass (must be Asphalt or Gravel)
-        excluded = {mat_idx["Asphalt"], mat_idx["Gravel"]}
+        # Centerline vertices stay Asphalt and flat at 100.0; flanking vertices at
+        # dist ~2.83m (> half_width=2.0m) stay flat in elevation (no hillside poke-through)
+        # while avoiding sawtooth 4 m Asphalt/Gravel protrusion into flanking lawns.
         for k in range(10, 45):
             assert elev[k, k] == pytest.approx(100.0, abs=0.02)
             assert elev[k, k + 1] == pytest.approx(100.0, abs=0.02)
-            assert int(layers[k, k]) in excluded
-            assert int(layers[k, k + 1]) in excluded
-        # T-junction corner at (120, 124) -> row 31, col 30 must not have shoulder erased to Grass
-        assert int(layers[31, 30]) in excluded
+            assert int(layers[k, k]) == mat_idx["Asphalt"]
+            assert int(layers[k, k + 1]) != mat_idx["Gravel"]
+        # T-junction centerline cell at (120, 124) -> row 31, col 30 remains Asphalt
+        assert int(layers[31, 30]) == mat_idx["Asphalt"]
 
     def test_paint_landcover_4m_forest_floor_has_mossy_glades(self) -> None:
         from shapely.geometry import Polygon
@@ -1725,5 +1738,95 @@ class TestV2TerrainAndHydrologyRegressions:
             corridors=[corridor],
         )
         asphalt_idx = build.materials.index("Asphalt")
-        # y = 104 -> row = 26, x = 120 -> col = 30 (5.6 m from centerline must be Asphalt, not Gravel/Grass)
-        assert int(build.layers[26, 30]) == asphalt_idx
+        gravel_idx = build.materials.index("Gravel")
+        # y = 100 -> row = 25 (dist=1.6 m <= half_width 5.0 m) stays Asphalt;
+        # y = 104 -> row = 26 (dist=5.6 m > half_width 5.0 m) stays flat (110.0) without
+        # protruding Asphalt or Gravel sawtooth triangles into the roadside lawn!
+        assert int(build.layers[25, 30]) == asphalt_idx
+        assert int(build.layers[26, 30]) not in {asphalt_idx, gravel_idx}
+        assert build.elevations[26, 30] == pytest.approx(110.0, abs=0.02)
+
+    def test_stamp_urban_hardscape_4m_grid_zero_sawtooth_bleed(self) -> None:
+        from shapely.geometry import box
+
+        from ivanovo2beam.beamng.materials import DEFAULT_MATERIAL_ORDER
+        from ivanovo2beam.terrain.builder import stamp_urban_hardscape_layers
+
+        mat_idx = {k: i for i, k in enumerate(DEFAULT_MATERIAL_ORDER)}
+        n, cell = 64, 4.0
+        layers = np.full((n, n), mat_idx["Grass"], dtype=np.uint8)
+        # Existing carriageway at y in [40..48] (rows 10..12)
+        layers[10:13, 4:60] = mat_idx["Asphalt"]
+
+        # Narrow 2.0 m sidewalk and 3.6 m courtyard drive (< 400 m^2)
+        sidewalk = box(20.0, 50.0, 140.0, 52.0)  # area 240 m^2
+        driveway = box(40.0, 52.0, 43.6, 88.0)   # area 129.6 m^2
+        # Large 40 m x 40 m plaza (1600 m^2 >= 400 m^2) at x=[120..160], y=[120..160]
+        large_plaza = box(120.0, 120.0, 160.0, 160.0)
+
+        stamped = stamp_urban_hardscape_layers(
+            layers,
+            mat_idx,
+            origin_x=0.0,
+            origin_y=0.0,
+            cell_size_m=cell,
+            concrete_polygons=[sidewalk, large_plaza],
+            asphalt_polygons=[driveway],
+        )
+        assert stamped > 0
+        # Narrow sidewalk & courtyard drive NEVER paint Concrete / Asphalt_worn / Gravel teeth on 4 m grid
+        narrow_zone = layers[13:24, 4:38]
+        assert not (narrow_zone == mat_idx["Concrete"]).any()
+        assert not (narrow_zone == mat_idx["Asphalt_worn"]).any()
+        assert not (narrow_zone == mat_idx["Gravel"]).any()
+        # Narrow strip cells calm tall pasture Grass -> UrbanTurf
+        assert (narrow_zone == mat_idx["UrbanTurf"]).any()
+
+        # Large plaza interior strictly inside inset (>= 2.2 m) gets Concrete,
+        # while boundary cells (y=120 -> row 30, y=160 -> row 40) do NOT protrude!
+        assert (layers[31:40, 31:40] == mat_idx["Concrete"]).all()
+        assert not (layers[30, 30:41] == mat_idx["Concrete"]).any()
+        assert not (layers[40, 30:41] == mat_idx["Concrete"]).any()
+
+    def test_paved_road_never_paints_gravel_shoulder_and_urban_shoulders_use_urban_turf(self) -> None:
+        from types import SimpleNamespace
+        from shapely.geometry import box
+
+        class FlatDem:
+            def sample_array(self, lons, lats):
+                return np.full_like(np.asarray(lons, dtype=np.float64), 110.0)
+
+        projection = SimpleNamespace(
+            world_to_geo_array=lambda x, y: (41.0 + x * 1e-5, 57.0 + y * 1e-5),
+            geo_to_world_array=lambda lon, lat: ((lon - 41.0) / 1e-5, (lat - 57.0) / 1e-5),
+        )
+        # Even if a caller passes Gravel shoulder on a paved Asphalt road, grade_corridors
+        # forces Grass/UrbanTurf so paved roads never produce Gravel triangles.
+        paved = RoadCorridor(
+            points=np.array([[20.0, 128.0], [220.0, 128.0]], dtype=np.float64),
+            half_width_m=4.0,
+            corridor_half_width_m=14.0,
+            priority=60,
+            material_key="Asphalt",
+            shoulder_material_key="Gravel",
+            key="urban_main",
+        )
+        urban_block = box(10.0, 80.0, 230.0, 180.0)
+        build = build_terrain(
+            FlatDem(),
+            projection,
+            origin_x=0.0,
+            origin_y=0.0,
+            grid_size=128,
+            cell_size_m=4.0,
+            corridors=[paved],
+            urban_polygons=[urban_block],
+        )
+        gravel_idx = build.materials.index("Gravel")
+        urban_idx = build.materials.index("UrbanTurf")
+        grass_idx = build.materials.index("Grass")
+        assert not (build.layers == gravel_idx).any()
+        # Urban shoulder next to paved road (row 34 -> y=136, dist=8m) stays UrbanTurf, NOT rural Grass
+        assert (build.layers[34, 15:45] == urban_idx).all()
+        assert not (build.layers[34, 15:45] == grass_idx).any()
+

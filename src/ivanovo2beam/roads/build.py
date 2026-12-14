@@ -124,8 +124,24 @@ MAX_ALLOWED_BBOX_SPAN_M = 1800.0
 #: BeamNG 0.40 renderPriority convention: LOWER values render ON TOP.
 EDGE_LINE_RENDER_PRIORITY = 1
 CENTER_LINE_RENDER_PRIORITY = 2
+WEAR_OVERLAY_RENDER_PRIORITY = 8
 EDGE_GRASS_RENDER_PRIORITY = 25
 AI_INVISIBLE_RENDER_PRIORITY = 26
+
+#: Stratified DecalRoad ``decalBias`` tiers (m) eliminating 4 m terrain poke-through
+#: while preserving strict ordering: edge (0.008) < minor (0.014..0.018) <
+#: arterial (0.020..0.026) < wear (0.029) < longitudinal (0.034) < transverse (0.040).
+EDGE_GRASS_DECAL_BIAS = 0.008
+BRIDGE_SURFACE_DECAL_BIAS = 0.008
+BRIDGE_MARKING_DECAL_BIAS = 0.014
+WEAR_OVERLAY_DECAL_BIAS = 0.029
+LONGITUDINAL_MARKING_DECAL_BIAS = 0.034
+
+#: Verified base-game BeamNG wear/tire-track material (art_shapes.zip).
+WEAR_OVERLAY_MATERIAL = "m_asphalt_trackwear"
+_WEAR_OVERLAY_HIGHWAYS = frozenset({"motorway", "trunk", "primary", "secondary"})
+_WEAR_OVERLAY_TEXTURE_LENGTH = 18.0
+_WEAR_OVERLAY_DISTANCE_FADE: tuple[float, float] = (120.0, 35.0)
 
 SURFACE_RENDER_PRIORITY: dict[str, int] = {
     "motorway": 11,
@@ -208,11 +224,21 @@ def surface_render_priority_for(road: Road) -> int:
 
 
 def surface_decal_bias_for(road: Road) -> float:
-    """Return stratified ``decalBias`` so higher-tier surfaces draw cleanly above minor ones."""
+    """Return stratified ``decalBias`` eliminating terrain poke-through across road tiers.
+
+    Ground tiers sit strictly above 4 m terrain triangulation error and strictly
+    below wear overlays (``0.029``) and GOST markings (``0.034`` / ``0.040``):
+
+    - Bridges (``overObjects=True``): ``0.008``
+    - Minor/residential/service/unpaved (``prio 20..24``): ``0.014..0.018``
+    - Arterial/highway/unclassified (``prio 11..19``): ``0.020..0.026``
+    """
     if road.bridge:
-        return 0.002
+        return BRIDGE_SURFACE_DECAL_BIAS
     prio = surface_render_priority_for(road)
-    return round(max(0.0010, min(0.0018, 0.0015 + (13 - prio) * 0.00005)), 5)
+    if prio <= 19:
+        return round(max(0.020, min(0.026, 0.026 - (prio - 11) * 0.00075)), 5)
+    return round(max(0.012, min(0.018, 0.018 - (prio - 20) * 0.001)), 5)
 
 
 def texture_length_for(road: Road) -> float:
@@ -236,11 +262,15 @@ def _simplify_3d_z_aware(
     tol_xy: float = 0.5,
     tol_z: float = 0.10,
     max_seg_m: float = 250.0,
+    sloped_max_seg_m: float = 0.0,
+    min_grade_for_dense: float = 0.006,
 ) -> np.ndarray:
     """Simplify a 3D polyline while bounding both XY deviation and vertical Z error.
 
     Also preserves intermediate points so no simplified segment exceeds ``max_seg_m``,
-    keeping subsequent bounding-box splitting accurate on long straightaways.
+    keeping subsequent bounding-box splitting accurate on long straightaways. When
+    ``sloped_max_seg_m > 0``, chords that are sloped (``|dz/ds| > min_grade_for_dense``)
+    or curved retain nodes every ``<= sloped_max_seg_m`` so decals hug terrain triangles.
     """
     n = pts.shape[0]
     if n <= 2:
@@ -278,13 +308,22 @@ def _simplify_3d_z_aware(
         scores = np.maximum(d_xy / tol_xy, dz / tol_z)
         rel_idx = int(np.argmax(scores))
         max_score = float(scores[rel_idx])
+        is_sloped_or_curved = (
+            sloped_max_seg_m > 0.0
+            and chord_len > sloped_max_seg_m
+            and (
+                (chord_len > 1e-6 and abs(abz) / chord_len > min_grade_for_dense)
+                or float(dz.max()) > 0.008
+                or float(d_xy.max()) > 0.04
+            )
+        )
         if max_score > 1.0:
             split = i0 + 1 + rel_idx
             keep[split] = True
             stack.append((i0, split))
             stack.append((split, i1))
-        elif max_seg_m > 0.0 and chord_len > max_seg_m:
-            # Keep the vertex closest to the chord midpoint so long straightaways remain splittable
+        elif is_sloped_or_curved or (max_seg_m > 0.0 and chord_len > max_seg_m):
+            # Keep the vertex closest to the chord midpoint so sloped/curved decals hug terrain
             mid_idx = i0 + 1 + (i1 - i0 - 1) // 2
             keep[mid_idx] = True
             stack.append((i0, mid_idx))
@@ -815,7 +854,14 @@ def _prepare_road_points_3d(
 
     clean = _sanitize_xyz_points(pts_3d)
     max_seg = min(250.0, max(1.0, max_bbox_span_m * 0.5))
-    simplified = _simplify_3d_z_aware(clean, tol_xy=0.10, tol_z=0.02, max_seg_m=max_seg)
+    sloped_step = min(MAX_DECAL_NODE_SPACING_M, eff_spacing) if eff_spacing > 0.0 else MAX_DECAL_NODE_SPACING_M
+    simplified = _simplify_3d_z_aware(
+        clean,
+        tol_xy=0.10,
+        tol_z=0.015,
+        max_seg_m=max_seg,
+        sloped_max_seg_m=sloped_step,
+    )
     return _sanitize_road_decal_points(
         simplified,
         bridge=False,
@@ -856,6 +902,7 @@ def roads_to_corridors(
         Corridors ready for the terrain builder. Bridge and tunnel corridors
         carry ``grade_terrain=False``.
     """
+    from ivanovo2beam.roads.network import shoulder_material_for
     from ivanovo2beam.terrain.builder import RoadCorridor
 
     corridors: list[RoadCorridor] = []
@@ -864,11 +911,7 @@ def roads_to_corridors(
             continue
         half_width = road.half_width_m
         corridor_half = corridor_half_width_for(road, settings)
-        shoulder_material = (
-            "Grass"
-            if road.material_key in {"Asphalt", "Asphalt_worn", "Concrete"}
-            else ("Dirt" if road.material_key == "Dirt" else "Gravel")
-        )
+        shoulder_material = shoulder_material_for(road.material_key)
         corridors.append(
             RoadCorridor(
                 points=road.points,
@@ -1014,7 +1057,7 @@ def road_to_decal_object(
         # disabling Catmull-Rom improvedSpline avoids collinear float32 miter blowups.
         obj["improvedSpline"] = False
         obj["overObjects"] = True
-        obj["decalBias"] = 0.002
+        obj["decalBias"] = surface_decal_bias_for(road)
     else:
         obj["decalBias"] = surface_decal_bias_for(road)
 
@@ -1750,7 +1793,7 @@ def generate_lane_markings(
                 line_obj["detail"] = DECAL_ROAD_DETAIL
                 line_obj["startTangent"] = 0
                 line_obj["endTangent"] = 0
-                line_obj["decalBias"] = 0.005
+                line_obj["decalBias"] = BRIDGE_MARKING_DECAL_BIAS if road.bridge else LONGITUDINAL_MARKING_DECAL_BIAS
                 line_obj["autoJunction"] = False
                 line_obj["autoLanes"] = False
                 line_obj["oneWay"] = bool(road.oneway)
@@ -1879,12 +1922,146 @@ def generate_edge_decals(
                 edge_obj["detail"] = DECAL_ROAD_DETAIL
                 edge_obj["startTangent"] = 0
                 edge_obj["endTangent"] = 0
-                edge_obj["decalBias"] = 0.0008
+                edge_obj["decalBias"] = EDGE_GRASS_DECAL_BIAS
                 edge_obj["autoJunction"] = False
                 edge_obj["autoLanes"] = False
                 edges.append(edge_obj)
 
     return edges
+
+
+def _should_generate_wear_decals(road: Road) -> bool:
+    """Return whether a major ground asphalt carriageway receives subtle tire-wear overlay."""
+    if not road.drivable or road.bridge or road.tunnel or _is_unpaved_road(road):
+        return False
+    if road.highway not in _WEAR_OVERLAY_HIGHWAYS:
+        return False
+    if not math.isfinite(road.width_m) or road.width_m < 6.0:
+        return False
+    if road.length_m < 30.0:
+        return False
+    return road.material_key in {"Asphalt", "Asphalt_worn"} and road.decal_material in {
+        "road_asphalt_2lane",
+        "AsphaltRoad_variation_two_way",
+    }
+
+
+def generate_wear_decals(
+    road: Road,
+    level_id: str,
+    points_3d: np.ndarray,
+    *,
+    parent_key: str | None = None,
+    parent: str = "road_network",
+    max_segment_length_m: float = MAX_SEGMENT_LENGTH_M,
+    max_bbox_span_m: float = MAX_SEGMENT_BBOX_SPAN_M,
+    carriageway_index: CarriagewayIndex | None = None,
+    ignored_ids: frozenset[int] | set[int] | None = None,
+    junction_blockers: Sequence[tuple[float, float, float]] | None = None,
+    margin_m: float = 2.0,
+) -> list[dict[str, object]]:
+    """Generate a subtle BeamNG-native tire-track wear overlay on major asphalt roads.
+
+    Uses the verified stock BeamNG ``m_asphalt_trackwear`` material (globally
+    shipped in ``art_shapes.zip``) at ``renderPriority=8``, ``decalBias=0.029``,
+    and ``distanceFade=(120, 35)`` so arterial carriageways gain natural surface
+    variation without Z-fighting surfaces (``0.020..0.026``) or markings (``0.034+``).
+    """
+    if not _should_generate_wear_decals(road):
+        return []
+
+    clean_pts = _sanitize_xyz_points(points_3d)
+    if clean_pts.shape[0] < 2 or _polyline_arc_length_xy(clean_pts) < 12.0:
+        return []
+
+    from ivanovo2beam.beamng.level import build_road_object
+
+    wear_width = max(2.5, min(float(road.width_m) * 0.78, float(road.width_m) - 0.8))
+    base_key = parent_key or f"way{road.osm_id}"
+    skip_minor = road.highway not in _MINOR_UNCUT_HIGHWAYS
+
+    if carriageway_index is not None or junction_blockers:
+        def _is_wear_blocked(x: float, y: float, z: float, tx: float, ty: float) -> bool:
+            if junction_blockers:
+                for jx, jy, jr in junction_blockers:
+                    if (x - jx) * (x - jx) + (y - jy) * (y - jy) < jr * jr:
+                        return True
+            if carriageway_index is not None:
+                return carriageway_index.is_blocked(
+                    x,
+                    y,
+                    margin_m=margin_m,
+                    tangent=(tx, ty),
+                    owner_id=road.osm_id,
+                    layer=road.layer,
+                    z=z,
+                    cut_parallel_inside=False,
+                    ignored_ids=ignored_ids,
+                    caller_highway=road.highway,
+                    skip_minor_crossings=skip_minor,
+                    end_cap_m=margin_m,
+                )
+            return False
+
+        piece_runs = cut_polyline_at_crossings(
+            clean_pts,
+            _is_wear_blocked,
+            sample_step_m=1.0,
+            min_piece_m=12.0,
+        )
+    else:
+        piece_runs = [clean_pts]
+
+    overlays: list[dict[str, object]] = []
+    for piece_idx, piece in enumerate(piece_runs):
+        wear_slices = _split_points_by_span(piece, max_segment_length_m, max_bbox_span_m)
+        for seg_idx, sub_wear in enumerate(wear_slices):
+            clean_sub = finalize_decal_nodes_3d(
+                sub_wear,
+                min_spacing_m=0.5,
+                reversal_dot=_GROUND_ROAD_REVERSAL_DOT,
+                min_nodes=2,
+                min_arc_len_m=10.0,
+                max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M,
+            )
+            if clean_sub.shape[0] < 2:
+                continue
+            slice_len = _polyline_arc_length_xy(clean_sub)
+            wear_nodes = [[float(p[0]), float(p[1]), float(p[2]), wear_width] for p in clean_sub]
+            if len(piece_runs) == 1 and len(wear_slices) == 1:
+                wear_key = f"{base_key}_wear"
+            elif len(piece_runs) == 1:
+                wear_key = f"{base_key}_wear_{seg_idx}"
+            elif len(wear_slices) == 1:
+                wear_key = f"{base_key}_wear_p{piece_idx}"
+            else:
+                wear_key = f"{base_key}_wear_p{piece_idx}_{seg_idx}"
+            wear_obj: dict[str, Any] = build_road_object(
+                level_id,
+                key=wear_key,
+                nodes=wear_nodes,
+                material=WEAR_OVERLAY_MATERIAL,
+                drivability=0.0,
+                parent=parent,
+                over_objects=False,
+                gated_road=False,
+                texture_length=_WEAR_OVERLAY_TEXTURE_LENGTH,
+                render_priority=WEAR_OVERLAY_RENDER_PRIORITY,
+                break_angle=1.5,
+                distance_fade=_WEAR_OVERLAY_DISTANCE_FADE,
+                start_end_fade=_clamp_fade_for_length((3.0, 3.0), slice_len),
+            )
+            wear_obj["name"] = wear_key
+            wear_obj["detail"] = DECAL_ROAD_DETAIL
+            wear_obj["startTangent"] = 0
+            wear_obj["endTangent"] = 0
+            wear_obj["decalBias"] = WEAR_OVERLAY_DECAL_BIAS
+            wear_obj["autoJunction"] = False
+            wear_obj["autoLanes"] = False
+            wear_obj["improvedSpline"] = False
+            overlays.append(wear_obj)
+
+    return overlays
 
 
 # ---------------------------------------------------------------------------
@@ -2308,6 +2485,8 @@ def _is_mergeable_ground_decal(obj: dict[str, Any]) -> str | None:
         return None
     if "_edge_" in name:
         return "edge"
+    if "_wear" in name:
+        return "wear"
     if "_mark_" in name or "_line_" in name:
         return "mark"
     return None
@@ -2460,6 +2639,9 @@ def _merge_contiguous_decals(
             if sig[0] == "edge":
                 arc_len = _polyline_arc_length_xy(comb)
                 chains[i]["startEndFade"] = list(_clamp_fade_for_length((0.5, 0.5), arc_len))
+            elif sig[0] == "wear":
+                arc_len = _polyline_arc_length_xy(comb)
+                chains[i]["startEndFade"] = list(_clamp_fade_for_length((3.0, 3.0), arc_len))
             alive[best_j] = False
 
     merged_out = [ch for idx, ch in enumerate(chains) if alive[idx]]
@@ -2478,6 +2660,7 @@ def add_network_to_scene(
     projection: object | None = None,
     include_props: bool = True,
     network_ir: RoadNetworkIR | None = None,
+    include_wear: bool = True,
 ) -> dict[str, int]:
     """Add every road in a network to a level scene as layered DecalRoads.
 
@@ -2700,9 +2883,10 @@ def add_network_to_scene(
 
     for road, objs, is_start_junc, is_end_junc in exported_bases:
         emit_edges = _should_generate_edge_decals(road)
+        emit_wear = include_wear and _should_generate_wear_decals(road)
         ir_segs = active_ir.segments_by_osm_way.get(road.osm_id, ()) if active_ir is not None else ()
         emit_marks = bool(ir_segs) or _should_generate_markings(road)
-        if not emit_edges and not emit_marks:
+        if not emit_edges and not emit_marks and not emit_wear:
             continue
 
         e_partners = frozenset(edge_partners.get(road.osm_id, ()))
@@ -2738,6 +2922,19 @@ def add_network_to_scene(
                     ignored_ids=e_partners,
                 )
                 pending_overlay_decals.extend(edge_objs)
+
+            if emit_wear:
+                wear_objs = generate_wear_decals(
+                    road,
+                    tree.level_id,
+                    obj_nodes,
+                    parent_key=base_k,
+                    parent=parent_name,
+                    carriageway_index=carriageway_index,
+                    ignored_ids=m_partners,
+                    junction_blockers=junction_blockers_all,
+                )
+                pending_overlay_decals.extend(wear_objs)
 
             if emit_marks:
                 seg_is_start = (

@@ -68,9 +68,9 @@ class TestRoadEdgePhysicsAndNoZipper:
             min_blend_skirt_m=15.0,
         )
 
-        # Every vertex within half_width_m + min(1.2, 0.30 * cell_size_m) along the
-        # interior span must carry the paved groundmodel material, while vertices
-        # well outside the sidewalk (> half_width_m + 1.5 m) must NOT get Asphalt teeth.
+        # Every vertex within core carriageway max(half_width_m, 0.52 * cell_size_m)
+        # carries the paved groundmodel material, while vertices outside the carriageway
+        # (>= max(half_width_m, 0.52 * cell) + 0.5 m) must NOT get Asphalt sawtooth teeth.
         paved_id = mat_idx[material_key]
         xs = np.arange(n, dtype=np.float64) * cell
         ys = np.arange(n, dtype=np.float64) * cell
@@ -78,11 +78,11 @@ class TestRoadEdgePhysicsAndNoZipper:
         # Distance to line y = x + 2.0 inside [40..200]
         dist_line = np.abs(gy - gx - 2.0) / np.sqrt(2.0)
         in_span = (gx >= 40.0) & (gx <= 200.0) & (gy >= 40.0) & (gy <= 200.0)
-        cw_pad = min(1.2, 0.30 * cell)
-        expected_paved = in_span & (dist_line <= half_width_m + cw_pad - 1e-6)
+        cw_radius = max(half_width_m, 0.52 * cell)
+        expected_paved = in_span & (dist_line <= cw_radius - 1e-6)
         assert expected_paved.any()
         assert (layers[expected_paved] == paved_id).all()
-        outer_lawn = in_span & (dist_line >= half_width_m + cw_pad + 0.5)
+        outer_lawn = in_span & (dist_line >= cw_radius + 0.5)
         assert outer_lawn.any()
         assert not (layers[outer_lawn] == paved_id).any()
 

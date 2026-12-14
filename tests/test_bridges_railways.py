@@ -896,4 +896,267 @@ class TestTwinBridgeAndPortalSnap:
         tri_count = sum(int(t.attrib["count"]) for t in root.findall(".//c:triangles", ns))
         assert pos_count < tri_count * 3
 
+    def test_trim_bridge_portal_clearance_prevents_ul_8_marta_parapet_intrusion(self) -> None:
+        from ivanovo2beam.roads.bridges import (
+            SLAB_EXTRA_WIDTH_M,
+            build_bridge_split_geometry,
+            trim_bridge_portal_clearance,
+        )
+        from ivanovo2beam.terrain.builder import RoadCorridor
+
+        # Replicate ul. 8 Marta (14.0 m arterial, half_w=7.0 m) + bridge_way464659359
+        # loop whose BOTH endpoints sit on ul. 8 Marta's centerline at ~90 deg!
+        ul_8_marta = RoadCorridor(
+            points=np.array([[505.0, 682.0], [553.37, 689.34], [646.50, 703.21], [685.0, 709.0]], dtype=np.float64),
+            half_width_m=7.0,
+            corridor_half_width_m=18.0,
+            priority=80,
+            surface_z=np.array([122.0, 122.5, 121.65, 121.0], dtype=np.float64),
+            key="way1217995046",
+        )
+        bridge_464 = Road(
+            osm_id=464659359,
+            highway="service",
+            points=np.array(
+                [
+                    [553.37, 689.34],
+                    [555.0, 673.5],
+                    [558.0, 643.8],
+                    [565.4, 638.7],
+                    [648.2, 649.1],
+                    [653.6, 656.0],
+                    [648.5, 689.4],
+                    [646.50, 703.21],
+                ],
+                dtype=np.float64,
+            ),
+            width_m=7.0,
+            lanes=2,
+            surface="asphalt",
+            oneway=False,
+            bridge=True,
+            tunnel=False,
+            layer=1,
+            name="Mall Ramp",
+            maxspeed_kph=30.0,
+            priority=20,
+            drivable=True,
+            material_key="Asphalt",
+            decal_material="road_asphalt_2lane",
+        )
+
+        res = trim_bridge_portal_clearance(
+            bridge_464,
+            [ul_8_marta],
+            ground_sampler=lambda _x, _y: 122.0,
+        )
+        assert res.start_trimmed_m >= 8.0
+        assert res.end_trimmed_m >= 8.0
+        assert res.start_crossing_z == pytest.approx(122.5, abs=0.1)
+        assert res.end_crossing_z == pytest.approx(121.65, abs=0.1)
+
+        # Build 3D bridge geometry on the trimmed polyline and confirm ZERO parapet/deck
+        # vertices intrude inside ul. 8 Marta's 14.0 m carriageway (dist >= 7.0 m)!
+        trimmed = res.road
+        deck_z = np.full(trimmed.points.shape[0], 122.5, dtype=np.float64)
+        deck_geom, struct_geom = build_bridge_split_geometry(
+            trimmed,
+            deck_z,
+            ground_sampler=lambda _x, _y: 120.0,
+            localize=False,
+        )
+        # Check every vertex ABOVE ul. 8 Marta road level (z >= 122.45, i.e. deck top + parapets + guardrails)
+        # lies strictly outside ul. 8 Marta's 7.0 m half-width!
+        ax, ay = 505.0, 682.0
+        bx, by = 685.0, 709.0
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        for geom in (deck_geom, struct_geom):
+            for px, py, pz in geom.positions:
+                if pz < 122.49:
+                    continue
+                t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+                d_to_arterial = float(np.hypot(ax + t * dx - px, ay + t * dy - py))
+                assert d_to_arterial >= 7.0, f"bridge vertex ({px:.2f}, {py:.2f}, {pz:.2f}) intrudes into ul. 8 Marta ({d_to_arterial:.2f}m < 7.0m)"
+
+        # Collinear river bridge and grade-separated overpass (+6 m above road) must NOT be trimmed
+        collinear_bridge = Road(
+            osm_id=274102985,
+            highway="primary",
+            points=np.array([[685.0, 709.0], [745.0, 718.0]], dtype=np.float64),
+            width_m=10.0,
+            lanes=2,
+            surface="asphalt",
+            oneway=False,
+            bridge=True,
+            tunnel=False,
+            layer=1,
+            name="Uvod",
+            maxspeed_kph=60.0,
+            priority=80,
+            drivable=True,
+            material_key="Asphalt",
+            decal_material="road_asphalt_2lane",
+        )
+        col_res = trim_bridge_portal_clearance(collinear_bridge, [ul_8_marta], ground_sampler=lambda _x, _y: 121.0)
+        assert col_res.start_trimmed_m == 0.0 and col_res.end_trimmed_m == 0.0
+
+        overpass_res = trim_bridge_portal_clearance(
+            bridge_464,
+            [ul_8_marta],
+            ground_sampler=lambda _x, _y: 129.0,  # 6.5 m above ul. 8 Marta -> grade-separated!
+        )
+        assert overpass_res.start_trimmed_m == 0.0 and overpass_res.end_trimmed_m == 0.0
+        assert SLAB_EXTRA_WIDTH_M >= 2.4
+
+    def test_build_terrain_trims_t_junction_bridge_and_preserves_arterial(self, projection) -> None:
+        from ivanovo2beam.terrain.builder import RoadCorridor, build_terrain
+
+        class FlatDem:
+            def sample_array(self, lons, lats):
+                return np.full_like(np.asarray(lons, dtype=np.float64), 120.0)
+
+        arterial = RoadCorridor(
+            points=np.array([[20.0, 100.0], [180.0, 100.0]], dtype=np.float64),
+            half_width_m=7.0,
+            corridor_half_width_m=16.0,
+            priority=80,
+            surface_z=np.array([120.0, 120.0], dtype=np.float64),
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="way_arterial",
+        )
+        side_bridge = Road(
+            osm_id=464659359,
+            highway="service",
+            points=np.array([[80.0, 100.0], [80.0, 50.0], [130.0, 50.0], [130.0, 100.0]], dtype=np.float64),
+            width_m=7.0,
+            lanes=2,
+            surface="asphalt",
+            oneway=False,
+            bridge=True,
+            tunnel=False,
+            layer=1,
+            name="LoopRamp",
+            maxspeed_kph=30.0,
+            priority=20,
+            drivable=True,
+            material_key="Asphalt",
+            decal_material="road_asphalt_2lane",
+        )
+        build = build_terrain(
+            FlatDem(),
+            projection,
+            origin_x=0.0,
+            origin_y=0.0,
+            grid_size=128,
+            cell_size_m=4.0,
+            corridors=[arterial],
+            bridge_roads=[side_bridge],
+            road_settings=RoadSettings(),
+        )
+        b_pts, b_z = build.bridge_profiles[464659359]
+        # Both bridge portals are pulled back clear of arterial y=100 (half_w=7.0 -> y <= 91.8)
+        assert float(b_pts[0, 1]) <= 92.0
+        assert float(b_pts[-1, 1]) <= 92.0
+        assert float(b_z[0]) == pytest.approx(120.0, abs=0.1)
+        assert float(b_z[-1]) == pytest.approx(120.0, abs=0.1)
+        # Arterial centerline (y=100 -> row=25) stays flat at 120.0
+        np.testing.assert_allclose(build.elevations[25, 10:40], 120.0, atol=0.05)
+
+    def test_bridge_portal_curb_taper_safety_strip_and_staggered_twins(self) -> None:
+        from ivanovo2beam.roads.bridges import (
+            BRIDGE_PARAPET_MATERIAL,
+            GUARDRAIL_WIDTH_M,
+            PORTAL_CURB_END_HEIGHT_M,
+            SLAB_EXTRA_WIDTH_M,
+            detect_twin_bridge_suppressed_sides,
+        )
+
+        # 60 m Uvod-style bridge: verify generous >= 0.85 m safety strip & tapered portal curb
+        pts = np.column_stack((np.linspace(0.0, 60.0, 31), np.zeros(31)))
+        road = Road(
+            osm_id=274102985,
+            highway="primary",
+            points=pts,
+            width_m=10.0,
+            lanes=2,
+            surface="asphalt",
+            oneway=False,
+            bridge=True,
+            tunnel=False,
+            layer=1,
+            name="Uvod",
+            maxspeed_kph=60.0,
+            priority=80,
+            drivable=True,
+            material_key="Asphalt",
+            decal_material="road_asphalt_2lane",
+        )
+        deck_z = np.full(31, 106.5, dtype=np.float64)
+        _, struct_geom = build_bridge_split_geometry(road, deck_z, ground_sampler=lambda _x, _y: 100.0, localize=False)
+
+        # Clear safety strip from half_width (5.0 m) to inner curb face is >= 0.85 m
+        assert 0.5 * SLAB_EXTRA_WIDTH_M - GUARDRAIL_WIDTH_M >= 0.85 - 1e-6
+
+        # At x=0.0 portal lip, parapet curb vertices taper down to PORTAL_CURB_END_HEIGHT_M (no 0.42 m blunt wall!)
+        portal_parapet_zs = []
+        for tri, mat in zip(struct_geom.triangles, struct_geom.triangle_materials, strict=True):
+            if mat != BRIDGE_PARAPET_MATERIAL:
+                continue
+            for vi, _, _ in tri:
+                px, _, pz = struct_geom.positions[vi]
+                if abs(px) <= 0.05:
+                    portal_parapet_zs.append(pz)
+        assert portal_parapet_zs
+        assert max(portal_parapet_zs) == pytest.approx(106.5 + PORTAL_CURB_END_HEIGHT_M, abs=0.01)
+        # Mid-span still reaches full 0.85 m steel guardrail height
+        assert max(p[2] for p in struct_geom.positions) == pytest.approx(106.5 + 0.85, abs=0.01)
+        # All triangles keep strictly outward winding
+        TestWindingAndEdgeCases._assert_outward_winding(
+            struct_geom.positions, struct_geom.normals, struct_geom.triangles
+        )
+
+        # Staggered twin bridges overlapping only in the last 30% of b1 must still suppress interior parapets
+        b1 = Road(
+            osm_id=9001,
+            highway="primary",
+            points=np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64),
+            width_m=10.0,
+            lanes=2,
+            surface="asphalt",
+            oneway=True,
+            bridge=True,
+            tunnel=False,
+            layer=1,
+            name="StagA",
+            maxspeed_kph=60.0,
+            priority=80,
+            drivable=True,
+            material_key="Asphalt",
+            decal_material="road_asphalt_2lane",
+        )
+        b2 = Road(
+            osm_id=9002,
+            highway="primary",
+            points=np.array([[75.0, 6.0], [175.0, 6.0]], dtype=np.float64),
+            width_m=10.0,
+            lanes=2,
+            surface="asphalt",
+            oneway=True,
+            bridge=True,
+            tunnel=False,
+            layer=1,
+            name="StagB",
+            maxspeed_kph=60.0,
+            priority=80,
+            drivable=True,
+            material_key="Asphalt",
+            decal_material="road_asphalt_2lane",
+        )
+        sup = detect_twin_bridge_suppressed_sides([b1, b2])
+        assert sup.get(9001) == (False, True)
+        assert sup.get(9002) == (True, False)
+
+
 
