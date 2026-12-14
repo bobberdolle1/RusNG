@@ -457,9 +457,16 @@ def _is_p1_pedestrian_signal(obj: dict[str, Any]) -> bool:
     return False
 
 
-def _is_surface_decal_road(obj: dict[str, Any]) -> bool:
-    """Return True for base road surface ``DecalRoad``s (excluding markings, edge grass, AI splines)."""
+def _is_surface_decal_road(obj: dict[str, Any], *, include_bridges: bool = False) -> bool:
+    """Return True for base road surface ``DecalRoad``s (excluding markings, edge grass, AI splines).
+
+    By default skips ``overObjects=True`` bridge deck decals, which intentionally use a
+    lower ``decalBias`` (``0.008``) over bridge meshes than ground terrain corridors
+    (``>= 0.012``). Pass ``include_bridges=True`` to include bridge surface decals.
+    """
     if obj.get("class") != "DecalRoad":
+        return False
+    if not include_bridges and bool(obj.get("overObjects")):
         return False
     mat = str(obj.get("material") or "").strip()
     if not mat or mat == "road_invisible":
@@ -667,19 +674,25 @@ def audit_deployed_level_defects(
                     if "fence" in nm or "fence" in sh:
                         osm_fences_count += 1
 
-    # 5. Minimum road surface DecalRoad decalBias (target >= 0.012)
+    # 5. Minimum ground road surface DecalRoad decalBias (target >= 0.012);
+    #    track overObjects=True bridge surface decals separately (intentionally 0.008).
     road_files = [road_net_path] if road_net_path.is_file() else (
         sorted(mission_dir.rglob("items.level.json")) if mission_dir.is_dir() else []
     )
     surface_biases: list[float] = []
+    bridge_surface_biases: list[float] = []
     for rfile in road_files:
         for obj in _iter_json_records(rfile):
-            if not _is_surface_decal_road(obj):
+            if not _is_surface_decal_road(obj, include_bridges=True):
                 continue
             raw_bias = obj.get("decalBias")
             bias = float(raw_bias) if isinstance(raw_bias, (int, float)) else 0.0005
-            surface_biases.append(bias)
+            if bool(obj.get("overObjects")):
+                bridge_surface_biases.append(bias)
+            else:
+                surface_biases.append(bias)
     min_surface_bias = round(min(surface_biases), 6) if surface_biases else None
+    min_bridge_surface_bias = round(min(bridge_surface_biases), 6) if bridge_surface_biases else None
 
     checks = {
         "p1_clusters_gt2_within_10m_zero": p1_clusters_gt2 == 0,
@@ -704,6 +717,8 @@ def audit_deployed_level_defects(
         "osm_fences_in_core_ivanovo": osm_fences_in_core,
         "min_surface_decal_bias": min_surface_bias,
         "surface_decal_roads_count": len(surface_biases),
+        "min_bridge_surface_decal_bias": min_bridge_surface_bias,
+        "bridge_surface_decal_roads_count": len(bridge_surface_biases),
         "checks": checks,
         "all_passed": all(checks.values()),
     }

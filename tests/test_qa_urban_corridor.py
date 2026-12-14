@@ -515,6 +515,7 @@ def test_audit_deployed_level_defects_failing_and_passing(tmp_path: Path) -> Non
         road_records=[
             {"class": "DecalRoad", "name": "way10", "material": "road_asphalt_2lane", "decalBias": 0.018, "renderPriority": 13},
             {"class": "DecalRoad", "name": "way11", "material": "m_dirt_road", "decalBias": 0.015, "renderPriority": 20},
+            {"class": "DecalRoad", "name": "way_bridge", "material": "road_asphalt_2lane", "decalBias": 0.008, "overObjects": True, "renderPriority": 13},
             {"class": "DecalRoad", "name": "way10_edge_right", "material": "m_road_asphalt_edge_grass", "decalBias": 0.0008, "renderPriority": 25},
             {"class": "DecalRoad", "name": "way10_arrow", "material": "m_marking_arrow_right", "decalBias": 0.025, "renderPriority": 3},
         ],
@@ -528,7 +529,32 @@ def test_audit_deployed_level_defects_failing_and_passing(tmp_path: Path) -> Non
     assert good_res["core_ivanovo_trees_per_ha"] >= 30.0
     assert good_res["osm_fences_count"] == 185
     assert good_res["min_surface_decal_bias"] == pytest.approx(0.015)
+    assert good_res["surface_decal_roads_count"] == 2
+    assert good_res["min_bridge_surface_decal_bias"] == pytest.approx(0.008)
+    assert good_res["bridge_surface_decal_roads_count"] == 1
     assert good_res["all_passed"] is True
+
+
+def test_is_surface_decal_road_skips_over_objects_bridges() -> None:
+    bridge_road = {
+        "class": "DecalRoad",
+        "name": "way464659359_0",
+        "material": "road_asphalt_2lane",
+        "overObjects": True,
+        "decalBias": 0.008,
+        "renderPriority": 13,
+    }
+    ground_road = {
+        "class": "DecalRoad",
+        "name": "way1217995058",
+        "material": "road_asphalt_2lane",
+        "overObjects": False,
+        "decalBias": 0.022,
+        "renderPriority": 13,
+    }
+    assert qa_uc._is_surface_decal_road(bridge_road) is False
+    assert qa_uc._is_surface_decal_road(bridge_road, include_bridges=True) is True
+    assert qa_uc._is_surface_decal_road(ground_road) is True
 
 
 def test_run_visual_defect_audit_and_cli_flags(
