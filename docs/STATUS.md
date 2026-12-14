@@ -1,11 +1,12 @@
 # RusNG Project Status — Regional Profile #1: Ivanovo Oblast (`ivanovo_shuya_v2` & `ivanovo_golden_sector`)
 
 **Project:** **RusNG — Russian World Generator** (`ivanovo2beam` compatibility package; rollback checkpoint `pre-rusng-458e4e7`)  
-**Date:** 2026-12-13  
+**Date:** 2026-12-14  
 **Baseline:** `ivanovo_golden_sector` (`configs/golden_sector.yaml` — Kokhma SE / Р152 `24К-260` Uvod River Crossing, `4096×4096 @ 1.0 m`)  
+**Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Urban Corridor Fabric, Hardscape Masking & Conflict-Free N-Phase Signals Live-Verified (`5e4026e` `ivanovo_shuya_v2` & `393d494` `ivanovo_golden_sector`, `1920×1080 Ultra DLSS`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **City Realism V2 & Core Defect Overhaul Live-Verified (`75be232` `ivanovo_shuya_v2` & `1cc32c2` `ivanovo_city_slice` / `ivanovo_golden_sector`, `1920×1080 D3D12`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
 
 ---
 
@@ -13,7 +14,8 @@
 
 | Check | Result | Notes |
 |---|---|---|
-| Offline test suite (`pytest -m "not network"`) | **All passed (exit 0)** | Both offline suites verified on `5e4026e`: `.venv` (`test_assets`, `test_config`, `test_build_offline`, `test_qa_road_system`, `test_qa_urban_corridor`) + System Python (`tests/ -m "not network" --ignore=tests/test_assets.py`) |
+| Offline test suite (`pytest -m "not network"`) | **1,080 passed, 0 failed (`75be232`)** | Verified on `75be232`: System Python (`1,063` passed across `tests/ -m "not network" --ignore=tests/test_assets.py`) + `.venv` (`17` passed in `tests/test_assets.py`) |
+| **City Realism V2 & Core Defect Overhaul (`75be232` `ivanovo_shuya_v2`, `1cc32c2` `ivanovo_city_slice` & `ivanovo_golden_sector`)** | **Verified (`10/10` validate on all 3 levels, `all_passed: true` defect audit)** | **`ivanovo_shuya_v2` (`75be232`)**: `10/10` validate (`0` warnings), `p1_clusters=0` (`340` P.1 vs `514`), `unsupportedSchemes=0` (vs `111`), **Core Ivanovo `42.45 stems/ha`** (`25,386` woody stems / `598 ha`, `11.5×` vs `3.7/ha`), **`17,212` OSM fences** (`4.86×` vs `3,544`), `min_surface_decal_bias=0.015`, `320k` forest items, `12`-pose audit **`167.04 FPS` avg / `98.18` 1% low** (`79.45 s` warm load), P9 zones **`191.35–215.40 FPS` exact (`0` hitches)**, corridor drive FE **`135.27 FPS`** (`0` hitches) / SS **`142.07 FPS`** (`7,442.8 MiB` DXGI). **`ivanovo_city_slice` (`1cc32c2`, `1.0 m`)**: `10/10` validate, **`0` level/DecalRoad errors**, `60.47 stems/ha`, `0.0` damage across all 3 previously broken collision spots (`ul. 8 Marta`, `ul. Zhideleva`, `Sheremetevsky N`), uncapped `160.05 FPS` (`062dd11`). **`ivanovo_golden_sector` (`1cc32c2`)**: `10/10` validate, **`0` errors**, `two_way_drive` **`all_reached_target=true`, `max_damage_sum=0.0`** (down from `4429.85`). **Honest remaining deltas**: 1 residual multi-slice bridge marking overflow (`way488516208_0_mark_1_2` `m_line_white_discontinue`, down from `16`); Leg 9 Uvod bridge AI veer on `shuya_v2` corridor drive (`12/15` reached, Legs 1–8 & 13–15 `0.0` damage); `city_realism_v2_regimes.json` captured under unfocused 30 FPS DWM cap (`cpu 8.2–10.2 ms`, `gpu 5.53 ms`); `2560×1440` `NOT_TESTED` ([gallery](benchmarks/gallery/city_realism_v2/), [`rusng_ivanovo_inventory.md`](audit/rusng_ivanovo_inventory.md)) |
 | **Urban Corridor Fabric & N-Phase Signals (`5e4026e` `ivanovo_shuya_v2` & `393d494` `ivanovo_golden_sector`)** | **Verified (`0/0/0` signal conflicts, `2.774 km` `damage=0.0`, 2ph/3ph/4+ph cycling)** | `signals.json` audit: `184` ctrls / `14` seqs (`{2:3, 3:4, 4:4, 5:2, 6:1}`) / `846` insts / `111` `unsupportedSchemes` / **`0` vehicle, clearance, or pedestrian conflicts** (`3,170` intervals); `s_busstop_it=0` (duplicate shelter removed); AZS kiosk/canopy UVs clean; `2.774 km` `urban_corridor_drive` (`damage_sum=0.0`, `14/15` reached, SS `105.54 FPS` / `0` hitches); `2phase` (`8`), `3phase` (`7`), `4plus_phase` (`8`) live transitions; clean-GPU `phase_b_regimes`: **`0` hitches**, SS `76.28` (`urban_ivanovo`), `92.80` (`warm`), `118.40` (`shuya`), `107.30` (`rural_p152`). Open deltas: `ai_obedience` `obeyed_red_stop=false` (`71.39 km/h` red run vs `72.37 km/h` green), `rural_p152` `nv=8,275 MiB` (`>8,192`), 3 alternate-route collision points (`8 Marta` bridge, `Zhideleva`, `Sheremetevsky N`), `393d494` `golden_sector` `fwd` `dmg=4429.85` ([`rusng_ivanovo_inventory.md`](audit/rusng_ivanovo_inventory.md)) |
 | **Controlled Perf Ablation (`ed5e801`, `perf_ablation_urban_ivanovo.json`)** | **Completed (`signals_json_restored=true`)** | Same-session warm `A_warm` (`102.88 FPS` SS, `lua 6.93 ms`) vs `B_warm_recheck` (`101.40 FPS` SS, `lua 6.06 ms`) proves steady-state signals cost `+0.87 ms` Lua; cold `A_baseline` (`226.84 s`) vs `C_no_signals_json_cold` (`192.52 s`) isolates `+34.32 s` cold `runSignals()` navgraph setup |
 | **Belasco Urban Stock Reference (`west_coast_usa`, `stock_reference_urban_v2.json`)** | **Captured (`52.97 s` load)** | Real Belasco City quarter (`1920×1080 Ultra DLSS`): static `170.58 FPS` (`99.52` 1% low); urban drive FE `113.53 FPS` (`83.14` 1% low, `0` hitches, `4,083.9 MiB` DXGI) & SS `98.37 FPS` (`82.44` 1% low, `0` hitches, `4,058.5 MiB` DXGI / `6,701 MiB` NV) |
@@ -26,6 +28,28 @@
 | P0 Single Terrain (`ivanovo_single_8192_2m`, `8192@2m`) | **9/9 passed, live verified** | `105.50 FPS` avg / `89.64 FPS` 1% low (`4,930 MiB` VRAM), `6.37 km` `etk800` drive with `damageSum = 0` |
 | P1 Hybrid (`ivanovo_hybrid_corridor`, `4096@4m + 1m DAE`) | **14/14 passed, live verified** | `97.82 FPS` avg / `78.66 FPS` 1% low (`5,021–5,162 MiB` VRAM); loses `GroundCover` and shows baked seams |
 | P2 Dual-`TerrainBlock` (`ivanovo_dual_terrain_exp`) | **Empirically engine-limited** | `0.000 m` seam ΔZ offline; live BeamNG 0.40 binds `castRayStatic`, `core_terrain`, `GroundCover`, and `DecalRoad`s to block 0 ([`p2_multiblock_experiment.md`](p2_multiblock_experiment.md)) |
+
+---
+
+## City Realism V2 & Core Defect Overhaul (`75be232` / `1cc32c2`) vs Pre-Fix Baseline (`5e4026e`)
+
+Full cross-level visual and engineering closeout addressing playtest defects across signals, streetlights, markings, road/terrain edges, urban tree canopy, fences, АЗС, storefronts, and bridge/urban collisions ([`city_realism_v2_shuya_audit.json`](benchmarks/city_realism_v2_shuya_audit.json), [`city_realism_v2_shuya_p9.json`](benchmarks/city_realism_v2_shuya_p9.json), [`city_realism_v2_corridor_drive.json`](benchmarks/city_realism_v2_corridor_drive.json), [`city_realism_v2_city_slice_audit.json`](benchmarks/city_realism_v2_city_slice_audit.json), [`city_realism_v2_golden_sector_two_way.json`](benchmarks/city_realism_v2_golden_sector_two_way.json)):
+
+| Metric | Pre-Fix (`5e4026e` `ivanovo_shuya_v2`) | City Realism V2 (`75be232` `ivanovo_shuya_v2` / `1cc32c2` slices) | Status |
+|---|---|---|---|
+| Offline pytest suite | Passed | **`1,080 passed, 0 failed`** | **PASS** |
+| `validate --beamng` (all 3 levels) | `10/10` | **`10/10` (`0` warnings) on `shuya_v2`, `city_slice`, `golden_sector`** | **PASS** |
+| Pedestrian signal `P.1` clusters (`>2` within `10 m`) | Multiple 4-pole clusters (`514` P.1) | **`0` clusters** (`340` P.1 globally deduplicated; `rotationMatrix` transposed) | **FIXED** |
+| `unsupportedSchemes` in `signals.json` | `111` | **`0`** (clean BeamNG-native 2–3-phase cycles + muted galvanized rear) | **FIXED** |
+| Core Ivanovo woody canopy density (`598 ha`) | `3.7 stems/ha` | **`42.45 stems/ha`** (`25,386` woody stems, `320k` total forest; `60.47/ha` on `1 m` slice) | **+11.5× FIXED** |
+| Real OSM fences restored (`ivanovo_shuya_v2`) | `3,544` (private houses only) | **`17,212`** (`ПО-2`, parks/schools, courtyards, private yards) | **+4.86× FIXED** |
+| Ground `DecalRoad` `min_surface_decal_bias` | `0.0015–0.005` (terrain poke-through) | **`0.015`** (`18,688` ground surfaces; `0.034/0.040` markings; `0` `4 m` gravel teeth) | **FIXED** |
+| `beamng.log` errors (`city_slice` / `golden_sector` / `shuya_v2`) | `0` / `0` / `0–16` | **`0` / `0` / `1`** (`way488516208_0_mark_1_2` residual multi-slice bridge marking) | **1 residual on `shuya_v2`** |
+| Previously broken collision spots (`8 Marta`, `Zhideleva`, `Sheremetevsky N`, `golden_sector`) | `4429.85`–`394.9M` damage | **`damage_sum = 0.0`** on all 4 verified drives | **FIXED** |
+| Live FPS (`shuya_v2` 12-pose audit / P9 zones / corridor FE & SS) | `102.9–116.4 FPS` | **`167.04 FPS`** (`98.18` 1% low) / **`191.4–215.4 FPS` (`0` hitches)** / **`135.3` FE & `142.1` SS** | **PASS (`7,443 MiB` DXGI)** |
+| `shuya_v2` 15-leg corridor drive (`2.78 km`) | `14/15`, `damage=0.0` | `12/15` reached — Legs 1–8 & 13–15 **`0.0` damage**; Leg 9 AI veered off Uvod bridge (`1.56M`) | **Honest open item** |
+
+See the 11-shot curated 1080p gallery in [`docs/benchmarks/gallery/city_realism_v2/`](benchmarks/gallery/city_realism_v2/).
 
 ---
 
@@ -118,4 +142,4 @@ C:\Users\kiril\AppData\Local\Programs\Python\Python313\python.exe scripts/qa_sca
 
 - **Long-Term 8-Phase Roadmap & Urban Environment Spec:** [`docs/ROADMAP.md`](ROADMAP.md) — covers Phase 2 Russian procedural architecture (`наличники`, `хрущёвки`/`брежневки`, red-brick factories), Phase 3 full Russian PDD/GOST roads, Phase 4 infrastructure + dedicated **Procedural Urban Environment Subsystem**, Phase 5 street/settlement/POI markers, Phase 6 realistic AI traffic, Phase 7 seamless `220 × 145 km` Oblast scaling, and Phase 8 Assetto Corsa export & generalized Russian World Generator.
 - **External Asset Reuse & Geo-Pinned Replacement Spec:** [`docs/research/asset_reuse.md`](research/asset_reuse.md) — license-isolated `assets_external/` + `asset_manifest.yaml` design covering local-only `ccd2beam` and `UUBI_Ivanovo` (`UUBI` airport) asset catalogs and multi-sim `ExternalAssetIR`.
-- **Next Engineering Follow-Ups:** (1) Split `roads/junctions.py` traffic signal sequences into a staggered 12-sequence pool with distance culling so `urban_ivanovo_fps_retention` clears `>= 85%`; (2) Investigate `way55544193` right-edge geometry (`(18170.75, -14331.42)`) and signal compliance inside Phase 6 AI Traffic (`useCurrentLane` alternative); (3) Re-test on native `2560×1440` hardware to resolve `NOT_TESTED`.
+- **Next Engineering Follow-Ups:** (1) Eliminate the 1 residual multi-slice bridge marking overflow (`way488516208_0_mark_1_2` `m_line_white_discontinue`) on `ivanovo_shuya_v2`; (2) Investigate the Leg 9 AI navgraph veer on the Uvod river bridge north of Pl. Revolyutsii (`y~144`) in `city_realism_v2_corridor_drive.json` and re-capture `phase_b_regimes` with desktop foreground focus; (3) Implement AI red-light compliance & traffic inside Phase 6 AI Traffic; (4) Re-test on native `2560×1440` hardware to resolve `NOT_TESTED`.
