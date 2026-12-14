@@ -1,0 +1,556 @@
+{
+  "timestamp_utc": "2026-12-14T20:28:56.394817+00:00",
+  "level_id": "ivanovo_shuya_v2",
+  "commit": "75be232",
+  "height_m": 1.45,
+  "fov": 62.0,
+  "time_of_day": 0.24,
+  "settings": {
+    "settings_path": "<BEAMNG_USER_DIR>\\settings\\settings.json",
+    "GraphicDisplayResolutions": "1920 1080",
+    "GraphicDisplayRefreshRates": 144,
+    "GraphicAntialias": 4,
+    "GraphicTerrainQuality": "Normal",
+    "GraphicTextureQuality": "Normal",
+    "GraphicMeshQuality": "Normal",
+    "GraphicShadowsQuality": "Normal",
+    "GraphicLightingQuality": "High",
+    "enableMcp": true,
+    "pref_Terrain": {
+      "lodScale": 1,
+      "detailScale": 1
+    },
+    "pref_TS": {
+      "maxDecalCount": 4000,
+      "detailAdjust": 1,
+      "skipRenderDLs": 0
+    },
+    "pref_Video_displayDevice": "D3D12",
+    "pref_Video_gpu": "NVIDIA GeForce RTX 3080",
+    "resolution_warning": "Active resolution is '1920 1080', not '2560 1440' (1440p target). Set 2560x1440 in BeamNG Display settings before final benchmark."
+  },
+  "pose_count": 12,
+  "contact_sheet": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\visual_defect_audit_sheet.jpg",
+  "offline_defect_audit": {
+    "level_dir": "<BEAMNG_USER_DIR>\\levels\\ivanovo_shuya_v2",
+    "p1_clusters_gt2_within_10m": 0,
+    "p1_total_count": 340,
+    "p1_overcrowded_poles": 0,
+    "p1_cluster_samples": [],
+    "unsupported_signal_schemes": 0,
+    "traffic_interface_found": true,
+    "core_ivanovo_trees_per_ha": 42.45,
+    "core_ivanovo_woody_trees": 25386,
+    "core_ivanovo_total_forest_items": 25386,
+    "core_ivanovo_area_ha": 598.0,
+    "core_ivanovo_bounds": [
+      -500.0,
+      -800.0,
+      1800.0,
+      1800.0
+    ],
+    "osm_fences_count": 17212,
+    "osm_fences_in_core_ivanovo": 565,
+    "min_surface_decal_bias": 0.015,
+    "surface_decal_roads_count": 18688,
+    "min_bridge_surface_decal_bias": 0.008,
+    "bridge_surface_decal_roads_count": 89,
+    "checks": {
+      "p1_clusters_gt2_within_10m_zero": true,
+      "unsupported_signal_schemes_zero": true,
+      "core_ivanovo_trees_per_ha_ge_30": true,
+      "min_surface_decal_bias_ge_0_012": true
+    },
+    "all_passed": true
+  },
+  "static_shot_perf": {
+    "sample_count": 12,
+    "fps_avg": 167.04,
+    "fps_1pct_low": 98.18,
+    "fps_min_sampled": 113.07,
+    "frametime_avg_ms": 5.99,
+    "frametime_1pct_ms": 10.19,
+    "cpu_ms_avg": 5.61,
+    "gpu_ms_avg": 5.77,
+    "perf_render_ms_avg": 3.19,
+    "perf_shadows_ms_avg": 0.63,
+    "perf_reflections_ms_avg": 0.0,
+    "perf_post_render_ms_avg": 0.02,
+    "perf_lua_ms_avg": 1.53,
+    "perf_physics_nodes_ms_avg": 0.2,
+    "terrain_draw_calls_avg": 140.5,
+    "terrain_draw_calls_max": 147,
+    "forest_items_rendered_avg": 0.0,
+    "forest_items_rendered_max": 0,
+    "draw_calls_avg": null,
+    "draw_calls_max": null,
+    "polys_avg": null,
+    "polys_max": null,
+    "vram_peak_mib": 8761.0,
+    "vram_avg_mib": 8734.2,
+    "proc_ram_peak_mib": 12227.2,
+    "proc_private_peak_mib": 19286.2,
+    "proc_total_ram_peak_mib": 13485.0,
+    "pass_60fps_target": true
+  },
+  "shots": [
+    {
+      "pose_id": "01_junction_east_signals_arrows",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        1004.0,
+        693.0,
+        118.04
+      ],
+      "cam_pos": [
+        1004.0,
+        693.0,
+        118.04
+      ],
+      "target_pos": [
+        1046.0,
+        693.2,
+        119.24
+      ],
+      "heading_deg": 0.3,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "01_junction_east_signals_arrows.jpg",
+      "timestamp_utc": "2026-12-14T20:28:26.349155+00:00",
+      "label": "p9_ivanovo_junction looking EAST",
+      "defect_focus": "E-W cantilever over road, signal facing us, no white glare, right-lane arrows RIGHT",
+      "fps_inst": 160.318071,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\01_junction_east_signals_arrows.jpg"
+    },
+    {
+      "pose_id": "02_junction_west_signals_arrows",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        1108.0,
+        693.2,
+        119.83
+      ],
+      "cam_pos": [
+        1108.0,
+        693.2,
+        119.83
+      ],
+      "target_pos": [
+        1053.3,
+        696.8,
+        119.13
+      ],
+      "heading_deg": 176.2,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "02_junction_west_signals_arrows.jpg",
+      "timestamp_utc": "2026-12-14T20:28:29.027406+00:00",
+      "label": "p9_ivanovo_junction looking WEST",
+      "defect_focus": "West-facing cantilever signals, P.1 crosswalk poles, and westbound arrows",
+      "fps_inst": 201.564135,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\02_junction_west_signals_arrows.jpg"
+    },
+    {
+      "pose_id": "03_junction_north_signals_arrows",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        1056.2,
+        650.0,
+        117.47
+      ],
+      "cam_pos": [
+        1056.2,
+        650.0,
+        117.47
+      ],
+      "target_pos": [
+        1053.5,
+        698.0,
+        119.04
+      ],
+      "heading_deg": 93.2,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "03_junction_north_signals_arrows.jpg",
+      "timestamp_utc": "2026-12-14T20:28:31.750244+00:00",
+      "label": "Sokovsky / Sheremetevsky looking NORTH",
+      "defect_focus": "N-S signals, P.1 count, 5-lane northbound arrows (left/left/straight/straight/straight_right)",
+      "fps_inst": 115.776924,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\03_junction_north_signals_arrows.jpg"
+    },
+    {
+      "pose_id": "04_junction_south_ped_signals",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        1035.5,
+        738.0,
+        120.08
+      ],
+      "cam_pos": [
+        1035.5,
+        738.0,
+        120.08
+      ],
+      "target_pos": [
+        1041.3,
+        694.0,
+        119.23
+      ],
+      "heading_deg": 277.5,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "04_junction_south_ped_signals.jpg",
+      "timestamp_utc": "2026-12-14T20:28:34.474976+00:00",
+      "label": "Sheremetevsky Pr looking SOUTH across crosswalk",
+      "defect_focus": "Clean non-clustered P.1 pedestrian signals and southbound lane arrows",
+      "fps_inst": 113.072291,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\04_junction_south_ped_signals.jpg"
+    },
+    {
+      "pose_id": "05_pr_lenina_surface_arrows",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        56.82,
+        -199.17,
+        125.21
+      ],
+      "cam_pos": [
+        56.82,
+        -199.17,
+        125.21
+      ],
+      "target_pos": [
+        26.0,
+        -166.0,
+        124.68
+      ],
+      "heading_deg": 132.9,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "05_pr_lenina_surface_arrows.jpg",
+      "timestamp_utc": "2026-12-14T20:28:37.170483+00:00",
+      "label": "wp6 Pr. Lenina S (46.68, -188.13) looking NW",
+      "defect_focus": "Zero coarse black gravel poke-through and correct straight_right lane arrow",
+      "fps_inst": 200.73871,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\05_pr_lenina_surface_arrows.jpg"
+    },
+    {
+      "pose_id": "06_tekstilshchikov_arrows",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        552.5,
+        -470.5,
+        125.29
+      ],
+      "cam_pos": [
+        552.5,
+        -470.5,
+        125.29
+      ],
+      "target_pos": [
+        522.4,
+        -448.1,
+        125.49
+      ],
+      "heading_deg": 143.3,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "06_tekstilshchikov_arrows.jpg",
+      "timestamp_utc": "2026-12-14T20:28:39.810086+00:00",
+      "label": "wp1 ul. Tekstilshchikov (545.71, -465.55) looking NW",
+      "defect_focus": "Rightmost straight_right arrow points RIGHT with crisp clean road surface",
+      "fps_inst": 208.463624,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\06_tekstilshchikov_arrows.jpg"
+    },
+    {
+      "pose_id": "07_azs_opti_forecourt",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        1164.0,
+        668.0,
+        116.39
+      ],
+      "cam_pos": [
+        1164.0,
+        668.0,
+        116.39
+      ],
+      "target_pos": [
+        1192.7,
+        638.8,
+        114.13
+      ],
+      "heading_deg": 314.5,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "07_azs_opti_forecourt.jpg",
+      "timestamp_utc": "2026-12-14T20:28:42.486558+00:00",
+      "label": "AZS Opti (1164, 668) -> (1192.7, 638.8)",
+      "defect_focus": "Zero black-grey zebra stripes on road + colorful AZS fascia, price totem, bollards",
+      "fps_inst": 132.991101,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\07_azs_opti_forecourt.jpg"
+    },
+    {
+      "pose_id": "08_courtyard_sheremetevsky",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        1011.0,
+        867.0,
+        125.61
+      ],
+      "cam_pos": [
+        1011.0,
+        867.0,
+        125.61
+      ],
+      "target_pos": [
+        1052.0,
+        912.0,
+        130.91
+      ],
+      "heading_deg": 47.7,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "08_courtyard_sheremetevsky.jpg",
+      "timestamp_utc": "2026-12-14T20:28:45.214935+00:00",
+      "label": "Sheremetevsky 72 Courtyard (1011, 867) -> (1052, 912)",
+      "defect_focus": "Zero 4m gravel triangles, anchored porch, no giant grey skirt, lush courtyard trees",
+      "fps_inst": 190.876119,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\08_courtyard_sheremetevsky.jpg"
+    },
+    {
+      "pose_id": "09_bus_stop_sovremennik_streetlights",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        974.5,
+        914.5,
+        127.71
+      ],
+      "cam_pos": [
+        974.5,
+        914.5,
+        127.71
+      ],
+      "target_pos": [
+        981.0,
+        882.0,
+        126.31
+      ],
+      "heading_deg": 281.3,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "09_bus_stop_sovremennik_streetlights.jpg",
+      "timestamp_utc": "2026-12-14T20:28:47.914099+00:00",
+      "label": "Sovremennik Bus Stop (974.5, 914.5) -> (981, 882)",
+      "defect_focus": "Clean streetlight alignment, clean wires, urban canopy blocking distant horizon",
+      "fps_inst": 142.946992,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\09_bus_stop_sovremennik_streetlights.jpg"
+    },
+    {
+      "pose_id": "10_ul_8_marta_bridge_clearance",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        540.0,
+        685.0,
+        123.7
+      ],
+      "cam_pos": [
+        540.0,
+        685.0,
+        123.7
+      ],
+      "target_pos": [
+        630.0,
+        698.0,
+        123.57
+      ],
+      "heading_deg": 8.2,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "10_ul_8_marta_bridge_clearance.jpg",
+      "timestamp_utc": "2026-12-14T20:28:50.580897+00:00",
+      "label": "ul. 8 Marta Bridge (540, 685) -> (630, 698)",
+      "defect_focus": "bridge_way464659359.dae parapet clear of carriageway",
+      "fps_inst": 148.656882,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\10_ul_8_marta_bridge_clearance.jpg"
+    },
+    {
+      "pose_id": "11_downtown_street_skyline",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        -10.0,
+        20.0,
+        114.28
+      ],
+      "cam_pos": [
+        -10.0,
+        20.0,
+        114.28
+      ],
+      "target_pos": [
+        -5.5,
+        115.0,
+        114.31
+      ],
+      "heading_deg": 87.3,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "11_downtown_street_skyline.jpg",
+      "timestamp_utc": "2026-12-14T20:28:53.293957+00:00",
+      "label": "Prospekt Lenina / Pl. Revolyutsii looking NORTH",
+      "defect_focus": "Shopfronts, signboards, urban street trees, fences, closed sightlines",
+      "fps_inst": 136.587765,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\11_downtown_street_skyline.jpg"
+    },
+    {
+      "pose_id": "12_private_sector_fences_canopy",
+      "kind": "visual_defect_audit_driver_eye",
+      "coords": [
+        -807.3,
+        572.6,
+        131.85
+      ],
+      "cam_pos": [
+        -807.3,
+        572.6,
+        131.85
+      ],
+      "target_pos": [
+        -865.0,
+        627.2,
+        131.8
+      ],
+      "heading_deg": 136.6,
+      "fov": 62.0,
+      "height_m": 1.45,
+      "time_of_day": 0.24,
+      "level_id": "ivanovo_shuya_v2",
+      "commit": "75be232",
+      "seed": "deterministic_default",
+      "screenshot": "12_private_sector_fences_canopy.jpg",
+      "timestamp_utc": "2026-12-14T20:28:55.976407+00:00",
+      "label": "Ivanovo Private Sector 1-ya Nagornaya ul. (way517730614)",
+      "defect_focus": "1-2F detached houses, Russian yard/OSM fences, wooden poles, yard trees, smooth road edges",
+      "fps_inst": 252.435999,
+      "draw_calls": -1,
+      "screenshot_path": ".tmp_qa\\final_shuya_v2_audit\\visual_defect_audit\\ivanovo_shuya_v2\\12_private_sector_fences_canopy.jpg"
+    }
+  ],
+  "wall_load_to_ready_s": 79.45,
+  "log_metrics": {
+    "world_ready_s": 74.39604,
+    "load_stages_s": {
+      "engine.loading.stage.Terrain::TerrainBlock": {
+        "count": 1,
+        "seconds": 2.007
+      },
+      "engine.loading.stage.Environment::ScatterSky": {
+        "count": 1,
+        "seconds": 0.041
+      },
+      "engine.loading.stage.Environment::WaterBlock": {
+        "count": 1859,
+        "seconds": 0.138
+      },
+      "engine.loading.stage.Environment::GroundCover": {
+        "count": 8,
+        "seconds": 0.122
+      },
+      "engine.loading.stage.Forest::Forest": {
+        "count": 1,
+        "seconds": 1.764
+      },
+      "engine.loading.stage.Meshes::TSStatic": {
+        "count": 3854,
+        "seconds": 34.225
+      },
+      "engine.loading.stage.Roads::DecalRoad": {
+        "count": 81227,
+        "seconds": 8.751
+      },
+      "engine.loading.stage.Other::River": {
+        "count": 157,
+        "seconds": 0.13
+      },
+      "engine.loading.stage.Other::SpotLight": {
+        "count": 2656,
+        "seconds": 0.452
+      }
+    },
+    "forest_items_loaded": 320000,
+    "forest_types_loaded": 33,
+    "static_collision_verts": 7273426,
+    "static_collision_tris": 9317208,
+    "static_collision_mb": 385.43,
+    "physics_instances": 303459,
+    "physics_memory_mb": 319.88,
+    "free_ram_at_spawn_gb": 7.335,
+    "total_error_lines": 2,
+    "total_warning_lines": 20,
+    "stock_error_lines": 1,
+    "level_error_lines": 1,
+    "decal_road_batch_errors": 1,
+    "level_error_samples": [
+      "84.87531|E|engine::SceneStaticDecalRoadManager::_rebuildNodeBatchesThread| DecalRoad [m_line_white_discontinue] packed position exceeded supported local range of 2048 meters by more than tolerated overflow 0.000976563 m on axis 'x' by -11335.307 m (local axis "
+    ],
+    "level_warning_samples": [],
+    "signal_hits": {
+      "SceneStaticDecalRoadManager": 1
+    }
+  }
+}
