@@ -399,16 +399,16 @@ VISUAL_DEFECT_AUDIT_POSES: list[VisualDefectPose] = [
     ),
     VisualDefectPose(
         pose_id="12_private_sector_fences_canopy",
-        label="Ivanovo SE Private Sector (way112846373)",
-        defect_focus="Fences, wooden utility poles, yard greenery, smooth residential road edges",
-        cam_xy=(1394.2, -709.2),
-        target_xy=(1460.0, -723.0),
+        label="Ivanovo Private Sector 1-ya Nagornaya ul. (way517730614)",
+        defect_focus="1-2F detached houses, Russian yard/OSM fences, wooden poles, yard trees, smooth road edges",
+        cam_xy=(-807.3, 572.6),
+        target_xy=(-865.0, 627.2),
         cam_z_offset=1.45,
         target_z_offset=1.60,
         fov=62.0,
-        heading_deg=348.2,
-        z_hint=127.0,
-        match_note="Private-sector detached-house street inside 4 km Ivanovo city slice",
+        heading_deg=136.6,
+        z_hint=130.3,
+        match_note="Verified 1-2F detached-house residential street (1-ya Nagornaya ul., 0 tall buildings within 102 m)",
     ),
 ]
 

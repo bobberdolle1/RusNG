@@ -368,7 +368,7 @@ class TestProjectConfig:
             "sovremennik_bus_stop": (974.5, 914.5),
             "ul_gromoboya": (348.6, 1037.1),
             "ul_zhideleva": (525.0, 1245.0),
-            "private_sector_se": (1394.2, -709.2),
+            "private_sector_1_nagornaya": (-807.3, 572.6),
             "core_box_sw": (-500.0, -800.0),
             "core_box_ne": (1800.0, 1800.0),
         }
