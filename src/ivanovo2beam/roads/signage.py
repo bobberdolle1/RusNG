@@ -70,16 +70,23 @@ __all__ = [
     "GOST_P4_MATERIAL",
     "GOST_SIGN_CATALOG",
     "MAX_P5_ATLAS_PAGES",
+    "OVERHEAD_MIN_CLEARANCE_M",
     "P5_ATLAS_GUTTER_PX",
     "P5_ATLAS_HEIGHT",
     "P5_ATLAS_WIDTH",
     "SIGN_NULLDETAIL_PX",
     "CyrillicBoardSpec",
     "GostSignSpec",
+    "OverheadGantryPlan",
+    "OverheadSignMount",
     "PackedBoardSlot",
     "PackedCyrillicAtlasResult",
+    "PlacedOverheadGantry",
     "PlacedSign",
+    "build_dynamic_515_1_board",
+    "build_dynamic_515_2_boards",
     "build_gost_p4_atlas_images",
+    "build_overhead_gantry_xml",
     "build_sign_chunk_xml",
     "build_sign_mesh_xml",
     "compute_settlement_distances",
@@ -90,6 +97,7 @@ __all__ = [
     "pack_cyrillic_boards",
     "place_gost_signage_for_network",
     "plan_gost_signage",
+    "plan_overhead_gantries",
 ]
 
 # --------------------------------------------------------------------------- #
@@ -111,16 +119,18 @@ MAX_P5_ATLAS_PAGES = 4
 P5_MATERIAL_PREFIX = "gost_p5_cyrillic_"
 DEFAULT_SIGNAGE_CHUNK_SIZE_M = 750.0
 SIGN_NULLDETAIL_PX = 2
+OVERHEAD_MIN_CLEARANCE_M = 5.2
 
 # Muted realistic daytime GOST colors (RGBA)
-_COL_WHITE = (232, 234, 230, 255)
-_COL_RED = (184, 36, 34, 255)
-_COL_BLUE = (18, 80, 140, 255)
+_COL_WHITE = (234, 236, 232, 255)
+_COL_RED = (188, 36, 34, 255)
+_COL_BLUE = (18, 82, 146, 255)
 _COL_YELLOW = (224, 172, 30, 255)
 _COL_FLUO_YG = (200, 223, 36, 255)  # 5.19.1/5.19.2 yellow-green fluorescent frame
 _COL_BLACK = (30, 32, 34, 255)
 _COL_GREY = (130, 134, 138, 255)
-_COL_GALV = (86, 92, 98, 255)
+# Realistic bright zinc-coated galvanized steel for sign backs, mounting brackets, posts & gantries
+_COL_GALV = (198, 204, 210, 255)
 _COL_TRANSPARENT = (0, 0, 0, 0)
 
 _GALV_CELL = (7, 7)
@@ -243,6 +253,12 @@ GOST_SIGN_CATALOG: dict[str, GostSignSpec] = {
     "5.23.2": GostSignSpec("5.23.2", "rect_wide", 1.40, 0.65, 4, 6, "Начало населённого пункта (синий)"),
     "5.24.2": GostSignSpec("5.24.2", "rect_wide", 1.40, 0.65, 5, 6, "Конец населённого пункта (синий)"),
     "6.16": GostSignSpec("6.16", "rect_wide", 0.80, 0.40, 6, 6, "Стоп-линия"),
+    "1.34.1": GostSignSpec("1.34.1", "rect_wide", 0.75, 0.50, 7, 6, "Направление поворота направо"),
+    # Row 7: Chevrons (1.34.2, 1.34.3), Delineator C1/C3, Bridge/Guardrail Reflector (2.1.1)
+    "1.34.2": GostSignSpec("1.34.2", "rect_wide", 0.75, 0.50, 0, 7, "Направление поворота налево"),
+    "1.34.3": GostSignSpec("1.34.3", "rect_wide", 1.80, 0.50, 1, 7, "Направление поворота (Т-перекрёсток)"),
+    "delineator_c1": GostSignSpec("delineator_c1", "rect_tall", 0.14, 0.90, 2, 7, "Сигнальный столбик С1/С3"),
+    "bridge_reflector": GostSignSpec("bridge_reflector", "rect_tall", 0.22, 0.75, 3, 7, "Вертикальная разметка 2.1.1 / катафот"),
 }
 
 
@@ -494,8 +510,8 @@ def _render_gost_cell(
     cx, cy = x0 + w * 0.5, y0 + h * 0.5
     code = spec.code
 
-    # Roughness mask: retroreflective face (~86/255 = 0.34)
-    r_draw.rectangle((x0, y0, x0 + w, y0 + h), fill=86)
+    # Roughness mask: retroreflective face (~76/255 = 0.30, crisp headlight response)
+    r_draw.rectangle((x0, y0, x0 + w, y0 + h), fill=76)
 
     if code == "2.1":
         _draw_diamond_base(draw, x0, y0, w, h)
@@ -695,12 +711,82 @@ def _render_gost_cell(
         draw.rectangle((x0 + 8, y0 + 58, x0 + w - 8, y0 + h - 58), fill=_COL_WHITE, outline=_COL_BLACK, width=6)
         font = _load_cyrillic_font(60, bold=True)
         _draw_centered_text(draw, cx, cy, "СТОП", font, _COL_BLACK)
+    elif code in {"1.34.1", "1.34.2"}:
+        # GOST 1.34.1 (right chevron >>>) and 1.34.2 (left chevron <<<), high-visibility retroreflective
+        r_draw.rectangle((x0, y0, x0 + w, y0 + h), fill=58)
+        y_top, y_bot = y0 + 34, y0 + h - 34
+        draw.rectangle((x0 + 4, y_top, x0 + w - 4, y_bot), fill=_COL_WHITE, outline=_COL_BLACK, width=3)
+        band_h = y_bot - y_top
+        sgn = 1.0 if code == "1.34.1" else -1.0
+        for cx_off in (-72.0, 0.0, 72.0):
+            base_x = cx + cx_off
+            tip_x = base_x + sgn * 32.0
+            back_x = base_x - sgn * 18.0
+            wing_w = 24.0
+            poly = [
+                (back_x, y_top + 4),
+                (back_x + sgn * wing_w, y_top + 4),
+                (tip_x, y_top + band_h * 0.5),
+                (back_x + sgn * wing_w, y_bot - 4),
+                (back_x, y_bot - 4),
+                (tip_x - sgn * wing_w, y_top + band_h * 0.5),
+            ]
+            draw.polygon(poly, fill=_COL_RED)
+    elif code == "1.34.3":
+        # GOST 1.34.3 T-junction bidirectional split chevron (<<< >>>)
+        r_draw.rectangle((x0, y0, x0 + w, y0 + h), fill=58)
+        y_top, y_bot = y0 + 44, y0 + h - 44
+        draw.rectangle((x0 + 4, y_top, x0 + w - 4, y_bot), fill=_COL_WHITE, outline=_COL_BLACK, width=3)
+        band_h = y_bot - y_top
+        for sgn in (-1.0, 1.0):
+            for step in (28.0, 76.0):
+                base_x = cx + sgn * step
+                tip_x = base_x + sgn * 28.0
+                back_x = base_x - sgn * 12.0
+                wing_w = 20.0
+                poly = [
+                    (back_x, y_top + 4),
+                    (back_x + sgn * wing_w, y_top + 4),
+                    (tip_x, y_top + band_h * 0.5),
+                    (back_x + sgn * wing_w, y_bot - 4),
+                    (back_x, y_bot - 4),
+                    (tip_x - sgn * wing_w, y_top + band_h * 0.5),
+                ]
+                draw.polygon(poly, fill=_COL_RED)
+    elif code == "delineator_c1":
+        # GOST R 50970 / 52289 roadside delineator post C1/C3: white body, diagonal black band, red reflector
+        r_draw.rectangle((x0, y0, x0 + w, y0 + h), fill=62)
+        draw.rectangle((x0 + 72, y0 + 6, x0 + w - 72, y0 + h - 6), fill=_COL_WHITE, outline=_COL_BLACK, width=3)
+        draw.polygon(
+            [
+                (x0 + 74, y0 + 52),
+                (x0 + w - 74, y0 + 24),
+                (x0 + w - 74, y0 + 74),
+                (x0 + 74, y0 + 102),
+            ],
+            fill=_COL_BLACK,
+        )
+        draw.rectangle((x0 + 88, y0 + 44, x0 + w - 88, y0 + 82), fill=_COL_RED)
+    elif code == "bridge_reflector":
+        # GOST 2.1.1 / 2.1.3 vertical hazard marker stripes (black/white retroreflective)
+        r_draw.rectangle((x0, y0, x0 + w, y0 + h), fill=60)
+        draw.rectangle((x0 + 56, y0 + 8, x0 + w - 56, y0 + h - 8), fill=_COL_WHITE, outline=_COL_BLACK, width=3)
+        for sy in range(y0 + 12, y0 + h - 18, 48):
+            draw.polygon(
+                [
+                    (x0 + 58, sy + 22),
+                    (x0 + w - 58, sy),
+                    (x0 + w - 58, sy + 22),
+                    (x0 + 58, sy + 44),
+                ],
+                fill=_COL_BLACK,
+            )
 
 
 def build_gost_p4_atlas_images() -> tuple[Image.Image, Image.Image, Image.Image]:
     """Synthesize shared ``2048x2048`` P4 GOST PBR atlas maps (base, roughness, metallic)."""
     base = Image.new("RGBA", (GOST_ATLAS_SIZE, GOST_ATLAS_SIZE), _COL_TRANSPARENT)
-    rough = Image.new("L", (GOST_ATLAS_SIZE, GOST_ATLAS_SIZE), 100)
+    rough = Image.new("L", (GOST_ATLAS_SIZE, GOST_ATLAS_SIZE), 90)
     metal = Image.new("L", (GOST_ATLAS_SIZE, GOST_ATLAS_SIZE), 0)
 
     draw = ImageDraw.Draw(base)
@@ -710,17 +796,17 @@ def build_gost_p4_atlas_images() -> tuple[Image.Image, Image.Image, Image.Image]
     for spec in GOST_SIGN_CATALOG.values():
         _render_gost_cell(draw, r_draw, spec)
 
-    # Galvanized steel pole & backplate cell (7, 7) with subtle vertical zinc grain
+    # Light galvanized zinc-coated steel pole, bracket & backplate cell (7, 7)
     gx0 = _GALV_CELL[0] * GOST_ATLAS_CELL_PX
     gy0 = _GALV_CELL[1] * GOST_ATLAS_CELL_PX
     gx1 = gx0 + GOST_ATLAS_CELL_PX
     gy1 = gy0 + GOST_ATLAS_CELL_PX
     draw.rectangle((gx0, gy0, gx1, gy1), fill=_COL_GALV)
     for px in range(gx0, gx1, 4):
-        shade = 78 + ((px * 13) % 14)
-        draw.line([(px, gy0), (px, gy1)], fill=(shade, shade + 4, shade + 9, 255), width=2)
-    r_draw.rectangle((gx0, gy0, gx1, gy1), fill=168)  # ~0.66 matte galvanized roughness
-    m_draw.rectangle((gx0, gy0, gx1, gy1), fill=135)  # ~0.53 metallic
+        shade = 190 + ((px * 13) % 18)
+        draw.line([(px, gy0), (px, gy1)], fill=(shade, shade + 4, shade + 8, 255), width=2)
+    r_draw.rectangle((gx0, gy0, gx1, gy1), fill=108)  # ~0.42 bright satin galvanized roughness
+    m_draw.rectangle((gx0, gy0, gx1, gy1), fill=184)  # ~0.72 metallic zinc steel
 
     return base, rough, metal
 
@@ -899,6 +985,24 @@ def _append_sign_geometry(
         for ox, oz in back_outline
     ]
     _append_poly_fan(l0_p, l0_n, l0_u, l0_t, back_pts, back_uvs, (0.0, 1.0, 0.0))
+
+    # Galvanized C-channel mounting brackets & pole clamps behind the sign plate
+    if width_m >= 0.30 and height_m >= 0.30:
+        br_hw = min(hw * 0.72, max(0.12, hw - 0.05))
+        for bz_off in (-hh * 0.42, hh * 0.42):
+            _append_box(
+                l0_p,
+                l0_n,
+                l0_u,
+                l0_t,
+                0.0,
+                -0.016,
+                center_z + bz_off - 0.016,
+                center_z + bz_off + 0.016,
+                br_hw,
+                0.016,
+                steel_uv_rect,
+            )
 
     l1_p: list[tuple[float, float, float]] = []
     l1_n: list[tuple[float, float, float]] = []
@@ -1225,6 +1329,27 @@ def build_sign_chunk_xml(
 
     ox, oy, oz = chunk_origin
     for item in items:
+        if item.get("is_overhead_gantry"):
+            _append_overhead_gantry_geometry(
+                plan=item["gantry_plan"],
+                mounts_uv=item["mounts_uv"],
+                steel_uv_rect=item["steel_uv_rect"],
+                lod0_pos=lod0_pos,
+                lod0_nrm=lod0_nrm,
+                lod0_uv=lod0_uv,
+                lod0_tris_by_mat=lod0_tris_by_mat,
+                lod1_pos=lod1_pos,
+                lod1_nrm=lod1_nrm,
+                lod1_uv=lod1_uv,
+                lod1_tris_by_mat=lod1_tris_by_mat,
+                col_pos=col_pos,
+                col_nrm=col_nrm,
+                col_uv=col_uv,
+                col_tris=col_tri,
+                offset_xyz=(float(item["x"]) - ox, float(item["y"]) - oy, float(item["z"]) - oz),
+                yaw_rad=float(item["yaw_rad"]),
+            )
+            continue
         mat_name = str(item["material_name"])
         l0_t = lod0_tris_by_mat.setdefault(mat_name, [])
         l1_t = lod1_tris_by_mat.setdefault(mat_name, [])
@@ -1287,10 +1412,18 @@ def _cached_p4_atlas_png_bytes() -> tuple[bytes, bytes, bytes]:
 
 
 def _p4_mount_z(code: str) -> float:
+    if code in {"1.34.1", "1.34.2", "1.34.3"}:
+        return 1.45
+    if code == "delineator_c1":
+        return 0.50
+    if code == "bridge_reflector":
+        return 0.95
     return 2.15 if code.startswith("5.") else (0.95 if code in {"4.2.1", "4.2.2"} else 1.95)
 
 
 def _p5_mount_z(gost_code: str) -> float:
+    if gost_code == "5.15.1":
+        return 2.25
     return 1.35 if gost_code == "6.13" else (2.35 if gost_code in {"6.10.1", "6.10.2"} else 2.25)
 
 
@@ -1398,6 +1531,7 @@ class CyrillicBoardSpec:
     has_end_slash: bool = False
     px_width: int = 256
     px_height: int = 128
+    lane_turns: tuple[tuple[str, ...], ...] = ()
 
     @property
     def content_key(self) -> str:
@@ -1410,6 +1544,7 @@ class CyrillicBoardSpec:
                 "ref": self.road_ref,
                 "km": self.distances_km,
                 "slash": self.has_end_slash,
+                "lanes": [list(t) for t in self.lane_turns],
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -1438,8 +1573,89 @@ class PackedCyrillicAtlasResult:
     slots_by_key: dict[str, PackedBoardSlot] = field(default_factory=dict)
 
 
+def _normalize_lane_turn_set(allowances: Sequence[str]) -> set[str]:
+    dirs: set[str] = set()
+    for tok in allowances:
+        t = tok.strip().lower()
+        if t == "through":
+            dirs.add("through")
+        elif t in {"left", "slight_left", "sharp_left"}:
+            dirs.add("left")
+        elif t in {"right", "slight_right", "sharp_right"}:
+            dirs.add("right")
+        elif t == "reverse":
+            dirs.add("reverse")
+    return dirs or {"through"}
+
+
+def _draw_lane_turn_glyph(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    col_w: float,
+    h: float,
+    allowances: Sequence[str],
+) -> None:
+    """Draw authentic Russian GOST 5.15.1 / 5.15.2 white lane arrow glyph inside one lane column."""
+    dirs = _normalize_lane_turn_set(allowances)
+    scale = min(col_w, h)
+    aw = max(4.0, scale * 0.10)
+    hl = max(10.0, scale * 0.22)
+    hw = max(14.0, scale * 0.30)
+    y_bot = cy + h * 0.36
+    y_top = cy - h * 0.34
+    y_split = cy + h * 0.04
+    dx_turn = min(col_w * 0.36, h * 0.34)
+
+    has_through = "through" in dirs
+    has_left = "left" in dirs
+    has_right = "right" in dirs
+    has_rev = "reverse" in dirs
+
+    if has_through:
+        _draw_arrow(draw, (cx, y_bot), (cx, y_top), width=aw, head_len=hl, head_w=hw, fill=_COL_WHITE)
+    else:
+        # Vertical trunk rising from bottom up to turn branch elbow
+        hw_s = aw * 0.5
+        draw.rectangle((cx - hw_s, y_split - hw_s, cx + hw_s, y_bot), fill=_COL_WHITE)
+
+    if has_left:
+        _draw_arrow(
+            draw,
+            (cx, y_split),
+            (cx - dx_turn, y_split - (h * 0.14 if has_through else h * 0.18)),
+            width=aw * 0.92,
+            head_len=hl * 0.85,
+            head_w=hw * 0.88,
+            fill=_COL_WHITE,
+        )
+    if has_right:
+        _draw_arrow(
+            draw,
+            (cx, y_split),
+            (cx + dx_turn, y_split - (h * 0.14 if has_through else h * 0.18)),
+            width=aw * 0.92,
+            head_len=hl * 0.85,
+            head_w=hw * 0.88,
+            fill=_COL_WHITE,
+        )
+    if has_rev:
+        # U-turn arc to the left & downward
+        arc_x = cx - dx_turn * 0.72
+        draw.line([(cx, y_split), (arc_x, y_split)], fill=_COL_WHITE, width=max(2, int(round(aw * 0.85))))
+        _draw_arrow(
+            draw,
+            (arc_x, y_split),
+            (arc_x, y_bot - h * 0.06),
+            width=aw * 0.85,
+            head_len=hl * 0.75,
+            head_w=hw * 0.78,
+            fill=_COL_WHITE,
+        )
+
+
 def _render_cyrillic_board_image(board: CyrillicBoardSpec, px_w: int, px_h: int) -> Image.Image:
-    """Render one crisp Cyrillic GOST board onto a ``(px_w, px_h)`` RGBA image."""
+    """Render one crisp Cyrillic or dynamic GOST 5.15.1 / 5.15.2 board onto a ``(px_w, px_h)`` RGBA image."""
     bg = _COL_BLUE if board.is_blue else _COL_WHITE
     fg = _COL_WHITE if board.is_blue else _COL_BLACK
     img = Image.new("RGBA", (px_w, px_h), bg)
@@ -1447,6 +1663,30 @@ def _render_cyrillic_board_image(board: CyrillicBoardSpec, px_w: int, px_h: int)
 
     # Outer border
     draw.rectangle((0, 0, px_w - 1, px_h - 1), outline=fg, width=max(3, px_h // 24))
+
+    if board.gost_code in {"5.15.1", "5.15.2"}:
+        # Authentic Russian GOST blue lane-direction board with crisp white frame & lane arrows
+        pad = max(4, min(px_w, px_h) // 18)
+        draw.rectangle((0, 0, px_w - 1, px_h - 1), fill=_COL_WHITE, outline=_COL_BLACK, width=2)
+        draw.rectangle((pad, pad, px_w - pad - 1, px_h - pad - 1), fill=_COL_BLUE)
+        lanes = board.lane_turns if board.lane_turns else (("through",),)
+        n_lanes = max(1, len(lanes))
+        inner_w = max(16.0, float(px_w - 2 * pad))
+        inner_h = max(16.0, float(px_h - 2 * pad))
+        col_w = inner_w / float(n_lanes)
+        for li, allowances in enumerate(lanes):
+            lx = pad + (li + 0.5) * col_w
+            _draw_lane_turn_glyph(draw, lx, pad + inner_h * 0.5, col_w * 0.90, inner_h * 0.88, allowances)
+            if board.gost_code == "5.15.1" and li < n_lanes - 1:
+                sep_x = int(round(pad + (li + 1) * col_w))
+                dash_step = max(8, int(inner_h / 6))
+                for dy in range(pad + 6, px_h - pad - 6, dash_step):
+                    draw.line(
+                        [(sep_x, dy), (sep_x, min(px_h - pad - 6, dy + dash_step // 2))],
+                        fill=_COL_WHITE,
+                        width=max(2, px_h // 44),
+                    )
+        return img
 
     if board.gost_code == "6.13":
         # Kilometer marker: bold integer number
@@ -1616,8 +1856,8 @@ def _pack_boards_pass(
         pdraw = ImageDraw.Draw(page_img)
         pdraw.rectangle((sw_x0, sw_y0, sw_x0 + swatch_size, sw_y0 + swatch_size), fill=_COL_GALV)
         for px in range(sw_x0, sw_x0 + swatch_size, 3):
-            shade = 78 + ((px * 11) % 14)
-            pdraw.line([(px, sw_y0), (px, sw_y0 + swatch_size)], fill=(shade, shade + 4, shade + 9, 255), width=1)
+            shade = 190 + ((px * 11) % 18)
+            pdraw.line([(px, sw_y0), (px, sw_y0 + swatch_size)], fill=(shade, shade + 4, shade + 8, 255), width=1)
     return PackedCyrillicAtlasResult(pages=pages_imgs, material_names=mat_names, slots_by_key=slots), False
 
 
@@ -1748,6 +1988,546 @@ def emit_p5_cyrillic_atlases(
             dae_paths[ckey] = dae_path
 
     return packed, dae_paths
+
+
+def _incoming_lanes_for_approach(
+    seg: RoadSegmentIR,
+    *,
+    at_end: bool,
+) -> list[tuple[int, float, Any]]:
+    """Return ``[(dir_idx, x_right_of_travel_m, LaneSpec), ...]`` for incoming lanes of ``seg``."""
+    from ivanovo2beam.roads.semantics import LaneDirection
+
+    target_dir = LaneDirection.FORWARD.value if at_end else LaneDirection.BACKWARD.value
+    in_lanes = [ln for ln in seg.lanes if ln.direction == target_dir]
+    if not in_lanes and seg.oneway and at_end:
+        in_lanes = [ln for ln in seg.lanes if ln.direction != LaneDirection.BACKWARD.value]
+    if not in_lanes:
+        return []
+    in_lanes.sort(key=lambda ln: ln.direction_index)
+
+    n_fwd = max(0, int(seg.lanes_forward))
+    n_bwd = max(0, int(seg.lanes_backward))
+    total = max(1, n_fwd + n_bwd)
+    lane_w = seg.width_m / float(total)
+    center_off_left = seg.half_width_m - n_bwd * lane_w
+    x_centerline = (-center_off_left) if at_end else center_off_left
+
+    out: list[tuple[int, float, Any]] = []
+    for ln in in_lanes:
+        x_right = x_centerline + (ln.direction_index + 0.5) * lane_w
+        out.append((ln.direction_index, x_right, ln))
+    return out
+
+
+def build_dynamic_515_1_board(
+    seg: RoadSegmentIR,
+    *,
+    at_end: bool,
+    board_id: str | None = None,
+) -> CyrillicBoardSpec | None:
+    """Build a dynamically rendered GOST ``5.15.1`` multi-lane arrow board from ``RoadSegmentIR``."""
+    in_lanes = _incoming_lanes_for_approach(seg, at_end=at_end)
+    if len(in_lanes) < 2:
+        return None
+    lane_turns = tuple(
+        tuple(ln.turn_allowances) if ln.turn_allowances else ("through",)
+        for _, _, ln in in_lanes
+    )
+    n = len(lane_turns)
+    w_m = round(min(2.60, max(1.15, 0.52 * n + 0.20)), 2)
+    h_m = 0.72 if n <= 3 else 0.80
+    px_w = min(512, max(220, n * 112))
+    px_h = 148 if n <= 3 else 160
+    bid = board_id or f"b5151_{seg.segment_id}_{'end' if at_end else 'start'}"
+    return CyrillicBoardSpec(
+        board_id=bid,
+        gost_code="5.15.1",
+        lines=(),
+        width_m=w_m,
+        height_m=h_m,
+        is_blue=True,
+        px_width=px_w,
+        px_height=px_h,
+        lane_turns=lane_turns,
+    )
+
+
+def build_dynamic_515_2_boards(
+    seg: RoadSegmentIR,
+    *,
+    at_end: bool,
+    board_prefix: str = "",
+) -> list[tuple[int, float, CyrillicBoardSpec]]:
+    """Build per-lane GOST ``5.15.2`` arrow plates ``[(dir_idx, x_right_m, spec), ...]``."""
+    in_lanes = _incoming_lanes_for_approach(seg, at_end=at_end)
+    if not in_lanes:
+        return []
+    pref = board_prefix or f"b5152_{seg.segment_id}_{'end' if at_end else 'start'}"
+    out: list[tuple[int, float, CyrillicBoardSpec]] = []
+    for di, x_right, ln in in_lanes:
+        turns = tuple(ln.turn_allowances) if ln.turn_allowances else ("through",)
+        spec = CyrillicBoardSpec(
+            board_id=f"{pref}_l{di}",
+            gost_code="5.15.2",
+            lines=(),
+            width_m=0.80,
+            height_m=0.80,
+            is_blue=True,
+            px_width=160,
+            px_height=160,
+            lane_turns=(turns,),
+        )
+        out.append((di, x_right, spec))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Overhead Gantries (Г-shaped Cantilevers & П-shaped Portals, Clearance >= 5.2 m)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class OverheadSignMount:
+    """Single sign plate mounted along an overhead gantry horizontal beam."""
+
+    lateral_x_m: float  # Position along local +X (right of travel) relative to road centerline
+    gost_code: str
+    width_m: float
+    height_m: float
+    board: CyrillicBoardSpec | None = None
+    is_fluorescent_yg: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class OverheadGantryPlan:
+    """Planned 3D overhead Г-cantilever or П-portal gantry."""
+
+    gantry_id: str
+    kind: str  # "g_cantilever" | "p_portal"
+    segment_id: str
+    category: str  # "crosswalk" | "lane_direction" | "directional"
+    anchor_xy: tuple[float, float]  # Road centerline beneath gantry
+    travel_xy: tuple[float, float]  # Direction of oncoming traffic passing beneath gantry
+    road_half_width_m: float
+    verge_margin_m: float
+    clearance_z_m: float
+    mounts: tuple[OverheadSignMount, ...]
+
+    @property
+    def right_column_local_x(self) -> float:
+        return self.road_half_width_m + self.verge_margin_m
+
+    @property
+    def left_column_local_x(self) -> float:
+        return -(self.road_half_width_m + self.verge_margin_m)
+
+    @property
+    def beam_z_m(self) -> float:
+        max_h = max((m.height_m for m in self.mounts), default=0.85)
+        min_clear = max(OVERHEAD_MIN_CLEARANCE_M + 0.15, float(self.clearance_z_m))
+        return round(max(min_clear + max_h * 0.5, 5.95), 3)
+
+    @property
+    def min_sign_bottom_z_m(self) -> float:
+        bz = self.beam_z_m
+        return min((bz - m.height_m * 0.5 for m in self.mounts), default=bz - 0.45)
+
+    def column_world_xy(self) -> list[tuple[float, float]]:
+        """Return world XY coordinates of every vertical support column."""
+        tx, ty = self.travel_xy
+        # Local +X = right of travel = (ty, -tx)
+        rx, ry = ty, -tx
+        cx, cy = self.anchor_xy
+        cols = [(cx + rx * self.right_column_local_x, cy + ry * self.right_column_local_x)]
+        if self.kind == "p_portal":
+            cols.append((cx + rx * self.left_column_local_x, cy + ry * self.left_column_local_x))
+        return cols
+
+
+@dataclass(frozen=True, slots=True)
+class PlacedOverheadGantry:
+    """Final placed overhead gantry descriptor."""
+
+    gantry_id: str
+    kind: str
+    category: str
+    segment_id: str
+    x: float
+    y: float
+    z: float
+    yaw_rad: float
+    clearance_m: float
+    shape_name: str
+    mount_codes: tuple[str, ...]
+
+
+def _append_overhead_gantry_geometry(
+    *,
+    plan: OverheadGantryPlan,
+    mounts_uv: Sequence[tuple[str, tuple[float, float, float, float], tuple[float, float, float, float]]],
+    steel_uv_rect: tuple[float, float, float, float],
+    lod0_pos: list[tuple[float, float, float]],
+    lod0_nrm: list[tuple[float, float, float]],
+    lod0_uv: list[tuple[float, float]],
+    lod0_tris_by_mat: dict[str, list[tuple[int, int, int]]],
+    lod1_pos: list[tuple[float, float, float]],
+    lod1_nrm: list[tuple[float, float, float]],
+    lod1_uv: list[tuple[float, float]],
+    lod1_tris_by_mat: dict[str, list[tuple[int, int, int]]],
+    col_pos: list[tuple[float, float, float]],
+    col_nrm: list[tuple[float, float, float]],
+    col_uv: list[tuple[float, float]],
+    col_tris: list[tuple[int, int, int]],
+    offset_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    yaw_rad: float = 0.0,
+) -> None:
+    """Append procedural galvanized steel Г-cantilever or П-portal geometry + mounted overhead signs."""
+    bz = plan.beam_z_m
+    r_col_x = plan.right_column_local_x
+    l_col_x = plan.left_column_local_x
+    pole_bot = -0.35
+    truss_h = 0.42 if plan.kind == "p_portal" else 0.28
+    pole_top = bz + truss_h * 0.5 + 0.18
+
+    if plan.kind == "p_portal":
+        boom_x0 = l_col_x
+        boom_x1 = r_col_x
+        col_xs = (l_col_x, r_col_x)
+    else:
+        min_mount_x = min((m.lateral_x_m - m.width_m * 0.5 for m in plan.mounts), default=-0.5)
+        boom_x0 = min(-0.6, min_mount_x - 0.35)
+        boom_x1 = r_col_x
+        col_xs = (r_col_x,)
+
+    l0_p: list[tuple[float, float, float]] = []
+    l0_n: list[tuple[float, float, float]] = []
+    l0_u: list[tuple[float, float]] = []
+    l0_t_by_mat: dict[str, list[tuple[int, int, int]]] = {}
+    l1_p: list[tuple[float, float, float]] = []
+    l1_n: list[tuple[float, float, float]] = []
+    l1_u: list[tuple[float, float]] = []
+    l1_t_by_mat: dict[str, list[tuple[int, int, int]]] = {}
+    c_p: list[tuple[float, float, float]] = []
+    c_n: list[tuple[float, float, float]] = []
+    c_u: list[tuple[float, float]] = []
+    c_t: list[tuple[int, int, int]] = []
+
+    steel_l0 = l0_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
+    steel_l1 = l1_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
+
+    # 1. Vertical galvanized tubular support column(s) + base flange + Colmesh-1 ONLY on columns
+    col_r = 0.15 if plan.kind == "p_portal" else 0.12
+    for cx_col in col_xs:
+        b0 = len(l0_p)
+        _append_prism_pole(l0_p, l0_n, l0_u, steel_l0, pole_bot, pole_top, col_r, 8, steel_uv_rect)
+        for k in range(b0, len(l0_p)):
+            x, y, z = l0_p[k]
+            l0_p[k] = (x + cx_col, y, z)
+        # Concrete/steel anchor pedestal flange at ground
+        _append_box(l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, pole_bot, 0.22, col_r + 0.08, col_r + 0.08, steel_uv_rect)
+
+        b1 = len(l1_p)
+        _append_prism_pole(l1_p, l1_n, l1_u, steel_l1, pole_bot, pole_top, col_r, 4, steel_uv_rect)
+        for k in range(b1, len(l1_p)):
+            x, y, z = l1_p[k]
+            l1_p[k] = (x + cx_col, y, z)
+
+        _append_box(c_p, c_n, c_u, c_t, cx_col, 0.0, 0.0, pole_top, col_r + 0.03, col_r + 0.03, steel_uv_rect)
+
+    # 2. Horizontal overhead truss beam (upper & lower chords + vertical lattice web posts)
+    beam_cx = 0.5 * (boom_x0 + boom_x1)
+    beam_hx = max(0.25, 0.5 * (boom_x1 - boom_x0))
+    chord_r = 0.065 if plan.kind == "p_portal" else 0.055
+    z_lo = bz - truss_h * 0.5
+    z_hi = bz + truss_h * 0.5
+    _append_box(l0_p, l0_n, l0_u, steel_l0, beam_cx, 0.0, z_lo - chord_r, z_lo + chord_r, beam_hx, chord_r, steel_uv_rect)
+    _append_box(l0_p, l0_n, l0_u, steel_l0, beam_cx, 0.0, z_hi - chord_r, z_hi + chord_r, beam_hx, chord_r, steel_uv_rect)
+
+    # Lattice struts every ~1.25 m along the horizontal truss
+    span_len = boom_x1 - boom_x0
+    n_bays = max(2, int(round(span_len / 1.25)))
+    for bi in range(n_bays + 1):
+        sx = boom_x0 + (span_len * bi) / n_bays
+        _append_box(l0_p, l0_n, l0_u, steel_l0, sx, 0.0, z_lo, z_hi, 0.028, 0.028, steel_uv_rect)
+
+    # LOD1 simplified single horizontal box beam
+    _append_box(l1_p, l1_n, l1_u, steel_l1, beam_cx, 0.0, z_lo, z_hi, beam_hx, chord_r, steel_uv_rect)
+
+    # 3. Mounted overhead sign plates facing local -Y (oncoming traffic), with galvanized backs & clamps
+    front_y = -(chord_r + 0.045)
+    back_y = -(chord_r + 0.030)
+    su0, sv0, su1, sv1 = steel_uv_rect
+    for mount, (mat_name, f_uv, b_uv) in zip(plan.mounts, mounts_uv, strict=True):
+        hw = mount.width_m * 0.5
+        hh = mount.height_m * 0.5
+        mx = mount.lateral_x_m
+        u0, v0, u1, v1 = f_uv
+        bsu0, bsv0, bsu1, bsv1 = b_uv
+
+        m_l0 = l0_t_by_mat.setdefault(mat_name, [])
+        m_l1 = l1_t_by_mat.setdefault(mat_name, [])
+
+        q_front = [
+            (mx - hw, front_y, bz - hh),
+            (mx + hw, front_y, bz - hh),
+            (mx + hw, front_y, bz + hh),
+            (mx - hw, front_y, bz + hh),
+        ]
+        q_back = [
+            (mx - hw, back_y, bz + hh),
+            (mx + hw, back_y, bz + hh),
+            (mx + hw, back_y, bz - hh),
+            (mx - hw, back_y, bz - hh),
+        ]
+        _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
+        _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
+        # Clamp bars attaching plate to truss
+        _append_box(l0_p, l0_n, l0_u, steel_l0, mx, back_y + 0.018, bz - hh * 0.45, bz + hh * 0.45, 0.025, 0.018, steel_uv_rect)
+
+        _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
+        _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
+
+    cos_y = math.cos(yaw_rad)
+    sin_y = math.sin(yaw_rad)
+    ox_t, oy_t, oz_t = offset_xyz
+
+    def _merge_multi(
+        src_p: list[tuple[float, float, float]],
+        src_n: list[tuple[float, float, float]],
+        src_u: list[tuple[float, float]],
+        src_t_map: dict[str, list[tuple[int, int, int]]],
+        dst_p: list[tuple[float, float, float]],
+        dst_n: list[tuple[float, float, float]],
+        dst_u: list[tuple[float, float]],
+        dst_t_map: dict[str, list[tuple[int, int, int]]],
+    ) -> None:
+        base = len(dst_p)
+        if yaw_rad == 0.0 and ox_t == 0.0 and oy_t == 0.0 and oz_t == 0.0:
+            dst_p.extend(src_p)
+            dst_n.extend(src_n)
+        else:
+            for lx, ly, lz in src_p:
+                dst_p.append((ox_t + cos_y * lx - sin_y * ly, oy_t + sin_y * lx + cos_y * ly, oz_t + lz))
+            for nx, ny, nz in src_n:
+                dst_n.append((cos_y * nx - sin_y * ny, sin_y * nx + cos_y * ny, nz))
+        dst_u.extend(src_u)
+        for mname, tlist in src_t_map.items():
+            dt = dst_t_map.setdefault(mname, [])
+            for a, b, c in tlist:
+                dt.append((base + a, base + b, base + c))
+
+    _merge_multi(l0_p, l0_n, l0_u, l0_t_by_mat, lod0_pos, lod0_nrm, lod0_uv, lod0_tris_by_mat)
+    _merge_multi(l1_p, l1_n, l1_u, l1_t_by_mat, lod1_pos, lod1_nrm, lod1_uv, lod1_tris_by_mat)
+
+    c_base = len(col_pos)
+    for lx, ly, lz in c_p:
+        col_pos.append((ox_t + cos_y * lx - sin_y * ly, oy_t + sin_y * lx + cos_y * ly, oz_t + lz))
+    for nx, ny, nz in c_n:
+        col_nrm.append((cos_y * nx - sin_y * ny, sin_y * nx + cos_y * ny, nz))
+    col_uv.extend(c_u)
+    for a, b, c in c_t:
+        col_tris.append((c_base + a, c_base + b, c_base + c))
+
+
+def build_overhead_gantry_xml(
+    mesh_id: str,
+    plan: OverheadGantryPlan,
+    *,
+    mounts_uv: Sequence[tuple[str, tuple[float, float, float, float], tuple[float, float, float, float]]],
+    steel_uv_rect: tuple[float, float, float, float] | None = None,
+    nulldetail_px: int = SIGN_NULLDETAIL_PX,
+) -> str:
+    """Build a standalone COLLADA 1.4.1 ``.dae`` for an overhead Г-cantilever or П-portal."""
+    st_uv = steel_uv_rect if steel_uv_rect is not None else _cell_uv_rect(*_GALV_CELL)
+    lod0_pos: list[tuple[float, float, float]] = []
+    lod0_nrm: list[tuple[float, float, float]] = []
+    lod0_uv: list[tuple[float, float]] = []
+    lod0_tris_by_mat: dict[str, list[tuple[int, int, int]]] = {}
+    lod1_pos: list[tuple[float, float, float]] = []
+    lod1_nrm: list[tuple[float, float, float]] = []
+    lod1_uv: list[tuple[float, float]] = []
+    lod1_tris_by_mat: dict[str, list[tuple[int, int, int]]] = {}
+    col_pos: list[tuple[float, float, float]] = []
+    col_nrm: list[tuple[float, float, float]] = []
+    col_uv: list[tuple[float, float]] = []
+    col_tri: list[tuple[int, int, int]] = []
+
+    _append_overhead_gantry_geometry(
+        plan=plan,
+        mounts_uv=mounts_uv,
+        steel_uv_rect=st_uv,
+        lod0_pos=lod0_pos,
+        lod0_nrm=lod0_nrm,
+        lod0_uv=lod0_uv,
+        lod0_tris_by_mat=lod0_tris_by_mat,
+        lod1_pos=lod1_pos,
+        lod1_nrm=lod1_nrm,
+        lod1_uv=lod1_uv,
+        lod1_tris_by_mat=lod1_tris_by_mat,
+        col_pos=col_pos,
+        col_nrm=col_nrm,
+        col_uv=col_uv,
+        col_tris=col_tri,
+    )
+    return _build_sign_collada_xml(
+        mesh_id,
+        lod0_pos=lod0_pos,
+        lod0_nrm=lod0_nrm,
+        lod0_uv=lod0_uv,
+        lod0_tris_by_mat=lod0_tris_by_mat,
+        lod1_pos=lod1_pos,
+        lod1_nrm=lod1_nrm,
+        lod1_uv=lod1_uv,
+        lod1_tris_by_mat=lod1_tris_by_mat,
+        col_pos=col_pos,
+        col_nrm=col_nrm,
+        col_tri=col_tri,
+        nulldetail_px=nulldetail_px,
+    )
+
+
+def plan_overhead_gantries(
+    network_ir: RoadNetworkIR,
+    *,
+    settlement_dists: dict[str, dict[int, float]] | None = None,
+    enable_overhead_gantries: bool = True,
+) -> list[OverheadGantryPlan]:
+    """Plan overhead Г-cantilevers (2-3 lanes / crosswalks) and П-portals (4+ lane arterials)."""
+    if not enable_overhead_gantries:
+        return []
+    s_dists = settlement_dists if settlement_dists is not None else compute_settlement_distances(network_ir)
+    seg_cum: dict[str, np.ndarray] = {
+        seg.segment_id: _polyline_cum_len(seg.points_xy)[1]
+        for seg in network_ir.segments
+        if seg.points_xy.shape[0] >= 2
+    }
+    plans: list[OverheadGantryPlan] = []
+    seq = 0
+
+    # 1. Overhead 5.19.1/5.19.2 yellow-green crosswalk Г-cantilevers on multi-lane urban roads
+    for cw in network_ir.crosswalks:
+        if not (cw.has_zebra or cw.has_signals):
+            continue
+        seg = network_ir.get_segment(cw.segment_id)
+        if seg is None or seg.bridge or seg.tunnel or not seg.drivable:
+            continue
+        if seg.total_lanes < 2 or seg.width_m < 7.0:
+            continue
+        if not (seg.in_settlement or seg.role in {RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value, RoadRole.HIGHWAY.value}):
+            continue
+        tx, ty = cw.heading_xy
+        seq += 1
+        # Mount overhead fluorescent yellow-green 5.19.1 over incoming lanes
+        mount_x = 0.0 if seg.oneway else max(0.5, seg.half_width_m * 0.45)
+        plans.append(
+            OverheadGantryPlan(
+                gantry_id=f"gantry_cw_{seq}",
+                kind="g_cantilever",
+                segment_id=seg.segment_id,
+                category="crosswalk",
+                anchor_xy=(float(cw.xy[0]), float(cw.xy[1])),
+                travel_xy=(float(tx), float(ty)),
+                road_half_width_m=seg.half_width_m,
+                verge_margin_m=1.25,
+                clearance_z_m=OVERHEAD_MIN_CLEARANCE_M + 0.25,
+                mounts=(
+                    OverheadSignMount(
+                        lateral_x_m=mount_x,
+                        gost_code="5.19.1",
+                        width_m=0.95,
+                        height_m=0.95,
+                        board=None,
+                        is_fluorescent_yg=True,
+                    ),
+                ),
+            )
+        )
+
+    # 2. Junction approach overhead 5.15.2 per-lane signs & 6.10.1 highway guide portals
+    for junc in network_ir.junctions:
+        if len(junc.approaches) < 3:
+            continue
+        for app in junc.approaches:
+            if app.lanes_in < 2:
+                continue
+            seg = network_ir.get_segment(app.segment_id)
+            if seg is None or seg.bridge or seg.tunnel or not _is_major_signed_role(seg.role):
+                continue
+            cum = seg_cum.get(seg.segment_id)
+            if cum is None or float(cum[-1]) < 28.0:
+                continue
+            total_len = float(cum[-1])
+            s_g = (total_len - min(22.0, total_len * 0.45)) if app.at_end else min(22.0, total_len * 0.45)
+            gx, gy, stx, sty = _sample_polyline_smoothed_at(seg.points_xy, cum, s_g)
+            tx, ty = (stx, sty) if app.at_end else (-stx, -sty)
+
+            per_lane = build_dynamic_515_2_boards(seg, at_end=app.at_end, board_prefix=f"oh5152_{junc.node_id}_{seg.segment_id}")
+            if not per_lane:
+                continue
+
+            is_portal = seg.total_lanes >= 4 or seg.width_m >= 12.0
+            mounts: list[OverheadSignMount] = [
+                OverheadSignMount(
+                    lateral_x_m=round(x_right, 3),
+                    gost_code="5.15.2",
+                    width_m=b.width_m,
+                    height_m=b.height_m,
+                    board=b,
+                )
+                for _, x_right, b in per_lane
+            ]
+
+            # Add 6.10.1 highway direction guide board on П-portals when real OSM destination exists
+            cat = "lane_direction"
+            if is_portal and seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value}:
+                dir_board = _build_junction_directional_board(junc, app, seg, network_ir, s_dists)
+                if dir_board is not None and dir_board.gost_code == "6.10.1":
+                    seq += 1
+                    s_portal = (total_len - min(42.0, total_len * 0.72)) if app.at_end else min(42.0, total_len * 0.72)
+                    px_g, py_g, ptx, pty = _sample_polyline_smoothed_at(seg.points_xy, cum, s_portal)
+                    ptx, pty = (ptx, pty) if app.at_end else (-ptx, -pty)
+                    guide_x = 0.0 if seg.oneway else (seg.half_width_m * 0.45)
+                    plans.append(
+                        OverheadGantryPlan(
+                            gantry_id=f"gantry_dir_{seq}",
+                            kind="p_portal",
+                            segment_id=seg.segment_id,
+                            category="directional",
+                            anchor_xy=(px_g, py_g),
+                            travel_xy=(ptx, pty),
+                            road_half_width_m=seg.half_width_m,
+                            verge_margin_m=1.40,
+                            clearance_z_m=OVERHEAD_MIN_CLEARANCE_M + 0.30,
+                            mounts=(
+                                OverheadSignMount(
+                                    lateral_x_m=round(guide_x, 3),
+                                    gost_code="6.10.1",
+                                    width_m=dir_board.width_m,
+                                    height_m=dir_board.height_m,
+                                    board=dir_board,
+                                ),
+                            ),
+                        )
+                    )
+
+            seq += 1
+            plans.append(
+                OverheadGantryPlan(
+                    gantry_id=f"gantry_lane_{seq}",
+                    kind=("p_portal" if is_portal else "g_cantilever"),
+                    segment_id=seg.segment_id,
+                    category=cat,
+                    anchor_xy=(gx, gy),
+                    travel_xy=(tx, ty),
+                    road_half_width_m=seg.half_width_m,
+                    verge_margin_m=(1.40 if is_portal else 1.25),
+                    clearance_z_m=OVERHEAD_MIN_CLEARANCE_M + 0.25,
+                    mounts=tuple(mounts),
+                )
+            )
+
+    return plans
 
 
 # --------------------------------------------------------------------------- #
@@ -2426,7 +3206,216 @@ def plan_gost_signage(
             junc, network_ir, seg_cum, settlement_dists, settlement_by_name, sidewalk_seg_ids, planned, _next_id
         )
 
+    # 6. GOST 1.34.1 / 1.34.2 sharp-curve chevrons, 1.34.3 T-junction chevrons,
+    #    C1/C3 rural delineator posts & bridge portal hazard reflectors
+    _plan_chevrons_and_delineators(network_ir, seg_cum, sidewalk_seg_ids, planned, _next_id)
+
     return planned
+
+
+def _plan_chevrons_and_delineators(
+    network_ir: RoadNetworkIR,
+    seg_cum: dict[str, np.ndarray],
+    sidewalk_seg_ids: set[str],
+    planned: list[PlannedSign],
+    next_id: Any,
+) -> None:
+    """Plan GOST 1.34.1/1.34.2 curve chevrons, 1.34.3 T-junction chevrons, C1/C3 delineators & bridge reflectors."""
+    # 1. Horizontal curve 1.34.1 (right turn) / 1.34.2 (left turn) chevrons + rural C1/C3 delineators
+    for seg in network_ir.segments:
+        if not seg.drivable or not seg.paved or seg.tunnel or seg.points_xy.shape[0] < 2:
+            continue
+        cum = seg_cum.get(seg.segment_id)
+        if cum is None:
+            continue
+        total_len = float(cum[-1])
+
+        # Bridge portal hazard reflectors flanking both ends of bridges
+        if seg.bridge and total_len >= 12.0:
+            for at_end, s_br in ((False, 0.5), (True, max(0.5, total_len - 0.5))):
+                bx, by, btx, bty = _sample_polyline_at(seg.points_xy, cum, s_br)
+                tr_dir = (-btx, -bty) if at_end else (btx, bty)
+                # Right-shoulder reflector facing approaching traffic into the bridge portal
+                px_r, py_r = _side_offset_xy(bx, by, tr_dir[0], tr_dir[1], seg.half_width_m, 0.14, side="right", extra_clearance_m=0.70)
+                planned.append(
+                    PlannedSign(
+                        sign_id=next_id("bref"),
+                        gost_code="bridge_reflector",
+                        category="reflector",
+                        segment_id=seg.segment_id,
+                        xy=(px_r, py_r),
+                        travel_xy=tr_dir,
+                        side="right",
+                        plate_half_width_m=0.14,
+                    )
+                )
+            continue
+
+        if seg.roundabout or seg.points_xy.shape[0] < 3 or total_len < 24.0:
+            continue
+        if seg.highway not in {
+            "motorway",
+            "motorway_link",
+            "trunk",
+            "trunk_link",
+            "primary",
+            "primary_link",
+            "secondary",
+            "secondary_link",
+            "tertiary",
+            "tertiary_link",
+            "unclassified",
+        }:
+            continue
+
+        pts = seg.points_xy
+        n = pts.shape[0]
+        is_fast = seg.highway in {"motorway", "trunk", "primary", "motorway_link", "trunk_link", "primary_link"} or seg.speed_limit_kph >= 80.0
+        r_thresh = 220.0 if is_fast else 130.0
+        defl_thresh_deg = 22.0 if is_fast else 28.0
+        has_sw = _segment_has_sidewalk(seg, sidewalk_seg_ids)
+
+        # Compute per-vertex osculating radius and signed turn direction (+1 left turn, -1 right turn)
+        radii = np.full(n, float("inf"), dtype=np.float64)
+        turn_sgn = np.zeros(n, dtype=np.float64)
+        defl_rad = np.zeros(n, dtype=np.float64)
+        for i in range(1, n - 1):
+            ax, ay = float(pts[i, 0] - pts[i - 1, 0]), float(pts[i, 1] - pts[i - 1, 1])
+            bx, by = float(pts[i + 1, 0] - pts[i, 0]), float(pts[i + 1, 1] - pts[i, 1])
+            la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+            lc = math.hypot(float(pts[i + 1, 0] - pts[i - 1, 0]), float(pts[i + 1, 1] - pts[i - 1, 1]))
+            if la < 1.0 or lb < 1.0 or lc < 1.0:
+                continue
+            cross = ax * by - ay * bx
+            dot = max(-1.0, min(1.0, (ax * bx + ay * by) / (la * lb)))
+            ang = math.acos(dot)
+            defl_rad[i] = ang
+            if abs(cross) > 1e-6:
+                radii[i] = (la * lb * lc) / (2.0 * abs(cross))
+                turn_sgn[i] = 1.0 if cross > 0.0 else -1.0
+
+        # Scan contiguous sharp curve runs
+        i = 1
+        while i < n - 1:
+            if radii[i] < r_thresh and turn_sgn[i] != 0.0:
+                sgn = turn_sgn[i]
+                j = i
+                cum_defl = 0.0
+                while j < n - 1 and radii[j] < r_thresh * 1.35 and (turn_sgn[j] == sgn or turn_sgn[j] == 0.0):
+                    cum_defl += float(defl_rad[j])
+                    j += 1
+                if math.degrees(cum_defl) >= defl_thresh_deg:
+                    s_start = float(cum[max(0, i - 1)])
+                    s_end = float(cum[min(n - 1, j)])
+                    arc_len = s_end - s_start
+                    # Outer arc side relative to forward travel:
+                    # Right turn (sgn < 0): outer arc is LEFT of forward travel -> GOST 1.34.1 (>>>)
+                    # Left turn  (sgn > 0): outer arc is RIGHT of forward travel -> GOST 1.34.2 (<<<)
+                    is_right_turn = sgn < 0.0
+                    outer_side = "left" if is_right_turn else "right"
+                    chevron_code = "1.34.1" if is_right_turn else "1.34.2"
+                    spacing = 14.0 if arc_len >= 28.0 else max(8.0, arc_len * 0.45)
+                    n_chev = max(1, min(6, int(arc_len / spacing) + 1))
+                    s_samples = np.linspace(s_start + min(4.0, arc_len * 0.2), s_end - min(4.0, arc_len * 0.2), n_chev)
+                    for s_c in s_samples:
+                        cx, cy, tx, ty = _sample_polyline_smoothed_at(pts, cum, float(s_c), window_m=6.0)
+                        px, py = _side_offset_xy(
+                            cx,
+                            cy,
+                            tx,
+                            ty,
+                            seg.half_width_m,
+                            0.38,
+                            side=outer_side,
+                            extra_clearance_m=0.85,
+                            has_sidewalk=has_sw,
+                        )
+                        planned.append(
+                            PlannedSign(
+                                sign_id=next_id("chev"),
+                                gost_code=chevron_code,
+                                category="chevron",
+                                segment_id=seg.segment_id,
+                                xy=(px, py),
+                                travel_xy=(tx, ty),
+                                side=outer_side,
+                                plate_half_width_m=0.38,
+                                has_sidewalk=has_sw,
+                                half_width_m=seg.half_width_m,
+                                anchor_xy=(cx, cy),
+                            )
+                        )
+                    # Rural unlit curve C1/C3 delineators along shoulder
+                    if not seg.in_settlement and seg.lit is not True and seg.role in {
+                        RoadRole.HIGHWAY.value,
+                        RoadRole.ARTERIAL.value,
+                        RoadRole.COLLECTOR.value,
+                    }:
+                        n_del = max(2, min(8, int(arc_len / 24.0) + 1))
+                        for s_d in np.linspace(max(2.0, s_start - 15.0), min(total_len - 2.0, s_end + 15.0), n_del):
+                            dx_c, dy_c, dtx, dty = _sample_polyline_smoothed_at(pts, cum, float(s_d), window_m=6.0)
+                            px_d, py_d = _side_offset_xy(dx_c, dy_c, dtx, dty, seg.half_width_m, 0.12, side="right", extra_clearance_m=0.75)
+                            planned.append(
+                                PlannedSign(
+                                    sign_id=next_id("delin"),
+                                    gost_code="delineator_c1",
+                                    category="delineator",
+                                    segment_id=seg.segment_id,
+                                    xy=(px_d, py_d),
+                                    travel_xy=(dtx, dty),
+                                    side="right",
+                                    plate_half_width_m=0.12,
+                                )
+                            )
+                i = j
+            else:
+                i += 1
+
+    # 2. T-junction head-on 1.34.3 split chevrons
+    for junc in network_ir.junctions:
+        if len(junc.approaches) != 3:
+            continue
+        if junc.kind not in {JunctionKind.T_JUNCTION.value, JunctionKind.MULTILANE.value}:
+            continue
+        apps = junc.approaches
+        # Identify the pair of collinear through-arms (~180 deg apart) and the perpendicular stem arm
+        best_pair: tuple[int, int] | None = None
+        best_opp = 180.0
+        for a_i in range(3):
+            for b_i in range(a_i + 1, 3):
+                diff = abs(((apps[b_i].bearing_deg - apps[a_i].bearing_deg + 180.0) % 360.0) - 180.0)
+                err = abs(180.0 - diff)
+                if err < best_opp:
+                    best_opp = err
+                    best_pair = (a_i, b_i)
+        if best_pair is None or best_opp > 32.0:
+            continue
+        stem_idx = next(idx for idx in range(3) if idx not in best_pair)
+        stem = apps[stem_idx]
+        if stem.lanes_in <= 0:
+            continue
+        stem_seg = network_ir.get_segment(stem.segment_id)
+        if stem_seg is None or stem_seg.bridge or stem_seg.tunnel or not stem_seg.paved:
+            continue
+        through_half_w = max(apps[best_pair[0]].width_m, apps[best_pair[1]].width_m) * 0.5
+        # Incoming heading of traffic driving down the stem toward the T-bar
+        hx, hy = -stem.dir_xy[0], -stem.dir_xy[1]
+        # Place 1.34.3 straight across the through road on the far outer verge facing back along the stem
+        far_dist = through_half_w + 1.35
+        px = junc.xy[0] + hx * far_dist
+        py = junc.xy[1] + hy * far_dist
+        planned.append(
+            PlannedSign(
+                sign_id=next_id("tchev"),
+                gost_code="1.34.3",
+                category="chevron",
+                segment_id=stem.segment_id,
+                xy=(px, py),
+                travel_xy=(hx, hy),
+                side="right",
+                plate_half_width_m=0.90,
+            )
+        )
 
 
 def _plan_junction_signs(
@@ -2659,29 +3648,36 @@ def _plan_junction_signs(
                     )
                 )
 
-            # 5.15.1 multi-lane directions when >= 2 incoming lanes with turn allowances
-            if app.lanes_in >= 2 and any(ln.turn_provenance and ln.turn_provenance.confidence == ConfidenceLevel.EXPLICIT for ln in seg.lanes):
-                s_515 = (total_len - min(24.0, total_len * 0.55)) if app.at_end else min(24.0, total_len * 0.55)
-                if abs(s_515 - s_pos) >= 6.0:
-                    sx5, sy5, stx5, sty5 = _sample_polyline_smoothed_at(seg.points_xy, cum, s_515)
-                    tx5, ty5 = (stx5, sty5) if app.at_end else (-stx5, -sty5)
-                    px5, py5 = _side_offset_xy(sx5, sy5, tx5, ty5, seg.half_width_m, 0.58, has_sidewalk=has_sw)
-                    planned.append(
-                        PlannedSign(
-                            sign_id=next_id("ldir"),
-                            gost_code="5.15.1",
-                            category="special",
-                            segment_id=seg.segment_id,
-                            xy=(px5, py5),
-                            travel_xy=(tx5, ty5),
-                            side="right",
-                            plate_half_width_m=0.58,
-                            confidence=ConfidenceLevel.EXPLICIT.value,
-                            has_sidewalk=has_sw,
-                            half_width_m=seg.half_width_m,
-                            anchor_xy=(sx5, sy5),
+            # Dynamic 5.15.1 multi-lane directions from RoadSegmentIR when >= 2 incoming lanes
+            if app.lanes_in >= 2:
+                dyn_515_1 = build_dynamic_515_1_board(seg, at_end=app.at_end, board_id=f"b5151_{junc.node_id}_{seg.segment_id}")
+                has_explicit_turns = any(
+                    ln.turn_provenance and ln.turn_provenance.confidence == ConfidenceLevel.EXPLICIT
+                    for ln in seg.lanes
+                )
+                if dyn_515_1 is not None and (has_explicit_turns or seg.total_lanes >= 4):
+                    s_515 = (total_len - min(24.0, total_len * 0.55)) if app.at_end else min(24.0, total_len * 0.55)
+                    if abs(s_515 - s_pos) >= 6.0:
+                        sx5, sy5, stx5, sty5 = _sample_polyline_smoothed_at(seg.points_xy, cum, s_515)
+                        tx5, ty5 = (stx5, sty5) if app.at_end else (-stx5, -sty5)
+                        px5, py5 = _side_offset_xy(sx5, sy5, tx5, ty5, seg.half_width_m, dyn_515_1.width_m * 0.5, has_sidewalk=has_sw)
+                        planned.append(
+                            PlannedSign(
+                                sign_id=next_id("ldir"),
+                                gost_code="5.15.1",
+                                category="special",
+                                segment_id=seg.segment_id,
+                                xy=(px5, py5),
+                                travel_xy=(tx5, ty5),
+                                side="right",
+                                plate_half_width_m=dyn_515_1.width_m * 0.5,
+                                board=dyn_515_1,
+                                confidence=(ConfidenceLevel.EXPLICIT.value if has_explicit_turns else ConfidenceLevel.INFERRED.value),
+                                has_sidewalk=has_sw,
+                                half_width_m=seg.half_width_m,
+                                anchor_xy=(sx5, sy5),
+                            )
                         )
-                    )
 
             # P5 Directional sign (6.10.1 intercity blue or 6.10.2 urban white)
             min_dir_len = 25.0 if seg.in_settlement else 35.0
@@ -2862,22 +3858,37 @@ def _carriageway_clear(
     y: float,
     carriageway_index: CarriagewayIndex | None,
     min_dist_from_edge_m: float = 0.50,
+    *,
+    network_ir: RoadNetworkIR | None = None,
 ) -> bool:
-    if carriageway_index is None:
-        return True
-    cell_size = carriageway_index.cell_size_m
-    gx0 = math.floor(x / cell_size)
-    gy0 = math.floor(y / cell_size)
-    span = 1 if min_dist_from_edge_m > 2.5 else 0
-    for dx_cell in range(-span, span + 1):
-        for dy_cell in range(-span, span + 1):
-            for si in carriageway_index.grid.get((gx0 + dx_cell, gy0 + dy_cell), ()):
-                seg = carriageway_index.segments[si]
-                dx, dy = seg.bx - seg.ax, seg.by - seg.ay
+    if carriageway_index is not None:
+        cell_size = carriageway_index.cell_size_m
+        gx0 = math.floor(x / cell_size)
+        gy0 = math.floor(y / cell_size)
+        span = 1 if min_dist_from_edge_m > 2.5 else 0
+        for dx_cell in range(-span, span + 1):
+            for dy_cell in range(-span, span + 1):
+                for si in carriageway_index.grid.get((gx0 + dx_cell, gy0 + dy_cell), ()):
+                    seg = carriageway_index.segments[si]
+                    dx, dy = seg.bx - seg.ax, seg.by - seg.ay
+                    l2 = dx * dx + dy * dy
+                    t = max(0.0, min(1.0, ((x - seg.ax) * dx + (y - seg.ay) * dy) / l2)) if l2 > 0.0 else 0.0
+                    d = math.hypot(seg.ax + t * dx - x, seg.ay + t * dy - y)
+                    if d < seg.half_width + min_dist_from_edge_m:
+                        return False
+    if network_ir is not None:
+        for seg_ir in network_ir.segments_near(x, y, radius_m=max(12.0, min_dist_from_edge_m + 6.0)):
+            if not seg_ir.drivable or seg_ir.tunnel or seg_ir.points_xy.shape[0] < 2:
+                continue
+            pts = seg_ir.points_xy
+            for i in range(pts.shape[0] - 1):
+                ax, ay = float(pts[i, 0]), float(pts[i, 1])
+                bx, by = float(pts[i + 1, 0]), float(pts[i + 1, 1])
+                dx, dy = bx - ax, by - ay
                 l2 = dx * dx + dy * dy
-                t = max(0.0, min(1.0, ((x - seg.ax) * dx + (y - seg.ay) * dy) / l2)) if l2 > 0.0 else 0.0
-                d = math.hypot(seg.ax + t * dx - x, seg.ay + t * dy - y)
-                if d < seg.half_width + min_dist_from_edge_m:
+                t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / l2)) if l2 > 0.0 else 0.0
+                d = math.hypot(ax + t * dx - x, ay + t * dy - y)
+                if d < seg_ir.half_width_m + min_dist_from_edge_m:
                     return False
     return True
 
@@ -2913,13 +3924,15 @@ def place_gost_signage_for_network(
     reservation_index: SpatialReservationIndex | None = None,
     chunk_size_m: float = DEFAULT_SIGNAGE_CHUNK_SIZE_M,
     batch_chunks: bool | None = None,
+    enable_overhead_gantries: bool | None = None,
+    config: Any = None,
 ) -> tuple[list[PlacedSign], dict[str, Any]]:
-    """Plan, bake atlases/DAEs, reserve footprints, and emit ``TSStatic`` signs.
+    """Plan, bake atlases/DAEs, reserve footprints, and emit ``TSStatic`` signs & overhead gantries.
 
     When ``level_dir`` is provided and ``batch_chunks`` is enabled (default),
-    signs are batched into ``chunk_size_m`` (500 m) multi-material ``.dae``
+    signs and overhead gantries are batched into ``chunk_size_m`` (750 m) multi-material ``.dae``
     chunks under ``/levels/<id>/art/shapes/signage/`` sharing the P4 & P5
-    atlas materials. Pass ``batch_chunks=False`` to emit one ``TSStatic`` per sign.
+    atlas materials. Pass ``batch_chunks=False`` to emit one ``TSStatic`` per sign/gantry.
     """
     res_idx = reservation_index if reservation_index is not None else network_ir.urban.reservation_index
     parent_name = group_path[-1] if group_path else "road_props"
@@ -2929,12 +3942,22 @@ def place_gost_signage_for_network(
         and chunk_size_m > 0.0
         and (True if batch_chunks is None else bool(batch_chunks))
     )
+    if enable_overhead_gantries is None:
+        roads_cfg = getattr(config, "roads", config) if config is not None else None
+        eff_gantries = bool(getattr(roads_cfg, "overhead_gantries", True))
+    else:
+        eff_gantries = bool(enable_overhead_gantries)
 
     plans = plan_gost_signage(network_ir, osm_data=osm_data, projection=projection)
+    gantry_plans = plan_overhead_gantries(network_ir, enable_overhead_gantries=eff_gantries)
 
     p4_templates: dict[str, Path] = {}
     p5_daes: dict[str, Path] = {}
     p5_boards = [p.board for p in plans if p.board is not None]
+    for gp in gantry_plans:
+        for m in gp.mounts:
+            if m.board is not None:
+                p5_boards.append(m.board)
     if level_dir is not None:
         p4_templates, _ = emit_p4_sign_assets(level_dir, level_id, write_templates=not use_chunking)
         if p5_boards:
@@ -2959,6 +3982,9 @@ def place_gost_signage_for_network(
         "rail": 15.0,
         "special": 18.0,
         "mandatory": 12.0,
+        "chevron": 10.0,
+        "delineator": 18.0,
+        "reflector": 8.0,
     }
     placed_by_cat_code: dict[tuple[str, str], list[tuple[float, float]]] = {}
     placed_footprints: list[tuple[float, float, float, float, float]] = []
@@ -3002,7 +4028,7 @@ def place_gost_signage_for_network(
         for cx, cy in candidates:
             if not _in_terrain_bounds(cx, cy, build):
                 continue
-            if not _carriageway_clear(cx, cy, carriageway_index, min_dist_from_edge_m=0.50):
+            if not _carriageway_clear(cx, cy, carriageway_index, min_dist_from_edge_m=0.50, network_ir=network_ir):
                 continue
             # Prevent same-pole / line-of-sight occlusion with already placed signs
             occluded = False
@@ -3143,6 +4169,144 @@ def place_gost_signage_for_network(
             )
         )
 
+    # Place overhead gantries (Г-cantilevers & П-portals) checking column clearance & >= 5.2 m vertical clearance
+    placed_gantries: list[PlacedOverheadGantry] = []
+    placed_gantry_xy: list[tuple[float, float]] = []
+    for gp in gantry_plans:
+        ax, ay = gp.anchor_xy
+        if not _in_terrain_bounds(ax, ay, build):
+            continue
+        if any((ax - gx) ** 2 + (ay - gy) ** 2 < 18.0 * 18.0 for gx, gy in placed_gantry_xy):
+            continue
+        col_pts = gp.column_world_xy()
+        if any(not _in_terrain_bounds(cx_c, cy_c, build) for cx_c, cy_c in col_pts):
+            continue
+        if any(not _carriageway_clear(cx_c, cy_c, carriageway_index, min_dist_from_edge_m=0.65, network_ir=network_ir) for cx_c, cy_c in col_pts):
+            continue
+        # Reserve every vertical column footprint cleanly against blocked infrastructure
+        col_blocked = (
+            ReservationKind.CARRIAGEWAY.value,
+            ReservationKind.BRIDGE.value,
+            ReservationKind.BUILDING.value,
+            ReservationKind.CROSSWALK.value,
+            ReservationKind.ISLAND.value,
+            ReservationKind.RAIL_CROSSING.value,
+            ReservationKind.GANTRY.value,
+        )
+        if not all(
+            res_idx.is_clear(cx_c, cy_c, 0.70, kinds=col_blocked)
+            for cx_c, cy_c in col_pts
+        ):
+            continue
+        for c_i, (cx_c, cy_c) in enumerate(col_pts):
+            res_idx.reserve_circle(f"gantry_{gp.gantry_id}_c{c_i}", ReservationKind.GANTRY.value, cx_c, cy_c, 0.45, owner_id=gp.segment_id)
+
+        # Compute max road Z beneath the gantry so vertical clearance stays strictly >= OVERHEAD_MIN_CLEARANCE_M
+        tx_g, ty_g = gp.travel_xy
+        rx_g, ry_g = ty_g, -tx_g
+        road_samples = [
+            (ax, ay),
+            (ax + rx_g * gp.road_half_width_m * 0.85, ay + ry_g * gp.road_half_width_m * 0.85),
+            (ax - rx_g * gp.road_half_width_m * 0.85, ay - ry_g * gp.road_half_width_m * 0.85),
+        ]
+        max_road_z = max(_sample_z(sx_r, sy_r, build) for sx_r, sy_r in road_samples)
+        col_min_z = min(_sample_z(cx_c, cy_c, build) for cx_c, cy_c in col_pts)
+        # Anchor gantry at col_min_z and raise clearance if road crown sits higher than column base
+        crown_delta = max(0.0, max_road_z - col_min_z)
+        eff_plan = OverheadGantryPlan(
+            gantry_id=gp.gantry_id,
+            kind=gp.kind,
+            segment_id=gp.segment_id,
+            category=gp.category,
+            anchor_xy=gp.anchor_xy,
+            travel_xy=gp.travel_xy,
+            road_half_width_m=gp.road_half_width_m,
+            verge_margin_m=gp.verge_margin_m,
+            clearance_z_m=max(gp.clearance_z_m, OVERHEAD_MIN_CLEARANCE_M + 0.15) + crown_delta,
+            mounts=gp.mounts,
+        )
+        actual_clearance = eff_plan.min_sign_bottom_z_m + col_min_z - max_road_z
+        yaw_g = _sign_yaw_for_travel(tx_g, ty_g)
+
+        mounts_uv: list[tuple[str, tuple[float, float, float, float], tuple[float, float, float, float]]] = []
+        valid_mounts = True
+        for m in eff_plan.mounts:
+            if m.board is not None:
+                slot = packed.slots_by_key.get(m.board.content_key)
+                if slot is None:
+                    valid_mounts = False
+                    break
+                mounts_uv.append((slot.material_name, slot.uv_rect, slot.steel_uv_rect))
+            else:
+                spec_m = GOST_SIGN_CATALOG.get(m.gost_code)
+                if spec_m is None:
+                    valid_mounts = False
+                    break
+                mounts_uv.append((GOST_P4_MATERIAL, spec_m.uv_rect, p4_steel_uv))
+        if not valid_mounts or not mounts_uv:
+            continue
+
+        if use_chunking:
+            cell_key = (math.floor(ax / chunk_size_m), math.floor(ay / chunk_size_m))
+            chunk_name = f"sign_chunk_{cell_key[0]}_{cell_key[1]}"
+            shape_name = f"/levels/{level_id}/art/shapes/signage/{chunk_name}.dae"
+            chunk_items.setdefault(cell_key, []).append(
+                {
+                    "is_overhead_gantry": True,
+                    "gantry_plan": eff_plan,
+                    "mounts_uv": mounts_uv,
+                    "steel_uv_rect": p4_steel_uv,
+                    "x": ax,
+                    "y": ay,
+                    "z": col_min_z,
+                    "yaw_rad": yaw_g,
+                }
+            )
+        else:
+            dae_name = f"gantry_{eff_plan.gantry_id}.dae"
+            shape_name = f"/levels/{level_id}/art/shapes/signage/{dae_name}"
+            if level_dir is not None:
+                sign_dir_g = level_dir / "art" / "shapes" / "signage"
+                sign_dir_g.mkdir(parents=True, exist_ok=True)
+                g_xml = build_overhead_gantry_xml(
+                    eff_plan.gantry_id,
+                    eff_plan,
+                    mounts_uv=mounts_uv,
+                    steel_uv_rect=p4_steel_uv,
+                )
+                (sign_dir_g / dae_name).write_text(g_xml, encoding="utf-8")
+            obj_g = {
+                "name": f"gost_{eff_plan.gantry_id}",
+                "class": "TSStatic",
+                "persistentId": stable_uuid(level_id, "TSStatic", f"gost_{eff_plan.gantry_id}"),
+                "__parent": parent_name,
+                "position": [round(ax, 4), round(ay, 4), round(col_min_z, 4)],
+                "rotationMatrix": _yaw_to_rot_matrix(yaw_g),
+                "shapeName": shape_name,
+                "scale": [1.0, 1.0, 1.0],
+                "collisionType": "Collision Mesh",
+                "decalType": "None",
+                "meshCulling": True,
+            }
+            tree.add_object(group_path, obj_g)
+
+        placed_gantry_xy.append((ax, ay))
+        placed_gantries.append(
+            PlacedOverheadGantry(
+                gantry_id=eff_plan.gantry_id,
+                kind=eff_plan.kind,
+                category=eff_plan.category,
+                segment_id=eff_plan.segment_id,
+                x=round(ax, 4),
+                y=round(ay, 4),
+                z=round(col_min_z, 4),
+                yaw_rad=round(yaw_g, 6),
+                clearance_m=round(actual_clearance, 3),
+                shape_name=shape_name,
+                mount_codes=tuple(m.gost_code for m in eff_plan.mounts),
+            )
+        )
+
     sign_chunks = 0
     if use_chunking and level_dir is not None and chunk_items:
         sign_dir = level_dir / "art" / "shapes" / "signage"
@@ -3183,6 +4347,8 @@ def place_gost_signage_for_network(
     return placed, {
         "signs": len(placed),
         "sign_chunks": sign_chunks,
+        "overhead_gantries": len(placed_gantries),
+        "placed_gantries": placed_gantries,
         "chunked": use_chunking,
         "p5_atlas_pages": len(packed.pages),
         "p5_materials": list(packed.material_names),

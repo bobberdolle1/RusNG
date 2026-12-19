@@ -1,0 +1,838 @@
+"""Phase 2 tests: PDD markings, stop-line fix, GOST signage, overhead gantries, 1.34 chevrons, streetlights & trolleybus catenary."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
+
+import numpy as np
+import pytest
+
+from ivanovo2beam.beamng.level import SceneTree
+from ivanovo2beam.config import RoadSettings
+from ivanovo2beam.gis.projection import BBox, make_projection
+from ivanovo2beam.osm.types import OsmData, OsmRelation, OsmWay
+from ivanovo2beam.roads.build import build_carriageway_index
+from ivanovo2beam.roads.markings import (
+    LONGITUDINAL_MARKING_DECAL_BIAS,
+    WEAR_OVERLAY_DECAL_BIAS,
+    WEAR_OVERLAY_RENDER_PRIORITY,
+    generate_asphalt_wear_overlays,
+    generate_stop_line_decal,
+    resolve_longitudinal_spec,
+)
+from ivanovo2beam.roads.materials import (
+    build_road_materials_json,
+    write_road_materials,
+)
+from ivanovo2beam.roads.network import Road
+from ivanovo2beam.roads.props import (
+    ROAD_PROPS_GROUP,
+    add_roadside_props_to_scene,
+)
+from ivanovo2beam.roads.semantics import (
+    ConfidenceLevel,
+    JunctionApproachIR,
+    JunctionIR,
+    JunctionKind,
+    LaneDirection,
+    LaneSpec,
+    PedestrianCrossingIR,
+    RoadNetworkIR,
+    RoadRole,
+    RoadSegmentIR,
+    RuleProvenance,
+    SettlementZoneIR,
+    SpatialReservationIndex,
+    StopLineIR,
+    UrbanExportIR,
+    build_road_network_ir,
+)
+from ivanovo2beam.roads.signage import (
+    GOST_ATLAS_CELL_PX,
+    GOST_SIGN_CATALOG,
+    OVERHEAD_MIN_CLEARANCE_M,
+    _GALV_CELL,
+    _render_cyrillic_board_image,
+    build_dynamic_515_1_board,
+    build_dynamic_515_2_boards,
+    build_gost_p4_atlas_images,
+    place_gost_signage_for_network,
+    plan_gost_signage,
+    plan_overhead_gantries,
+)
+from ivanovo2beam.roads.trolleybus import (
+    TROLLEY_MAT_POLE,
+    TROLLEY_MAT_WIRE,
+    TROLLEY_WIRE_MAX_HEIGHT_M,
+    TROLLEY_WIRE_MIN_HEIGHT_M,
+    TROLLEY_WIRE_SPACING_M,
+    build_trolleybus_network_geometry,
+    export_trolleybus_catenary,
+    extract_trolleybus_corridors,
+)
+
+_COLLADA_NS = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
+
+
+def _prov(conf: ConfidenceLevel = ConfidenceLevel.EXPLICIT, reason: str = "test") -> RuleProvenance:
+    return RuleProvenance("test", conf, reason, 100)
+
+
+def _make_seg(
+    seg_id: str,
+    osm_id: int,
+    pts_xy: np.ndarray,
+    *,
+    lanes_fwd: int = 1,
+    lanes_bwd: int = 1,
+    width_m: float = 7.0,
+    oneway: bool = False,
+    highway: str = "primary",
+    role: str = RoadRole.ARTERIAL.value,
+    speed_kph: float = 60.0,
+    in_settlement: bool = True,
+    settlement_name: str = "Иваново",
+    street_name: str = "пр. Ленина",
+    road_ref: str = "",
+    lit: bool | None = None,
+    trolley_wire: bool = False,
+    trolleybus_routes: tuple[str, ...] = (),
+    turn_fwd: tuple[tuple[str, ...], ...] | None = None,
+    turn_bwd: tuple[tuple[str, ...], ...] | None = None,
+    start_node: int = 1,
+    end_node: int = 2,
+    bridge: bool = False,
+) -> RoadSegmentIR:
+    diffs = np.diff(pts_xy[:, :2], axis=0)
+    length_m = float(np.hypot(diffs[:, 0], diffs[:, 1]).sum())
+    total = max(1, lanes_fwd + lanes_bwd)
+    lw = width_m / float(total)
+    lanes: list[LaneSpec] = []
+    for i in range(lanes_fwd):
+        ta = turn_fwd[i] if (turn_fwd and i < len(turn_fwd)) else (("through",) if lanes_fwd > 1 else ("left", "through", "right"))
+        lanes.append(
+            LaneSpec(
+                i,
+                i,
+                LaneDirection.FORWARD.value,
+                ta,
+                speed_kph,
+                lw,
+                i > 0,
+                i < lanes_fwd - 1,
+                _prov(),
+                turn_provenance=_prov(ConfidenceLevel.EXPLICIT if turn_fwd else ConfidenceLevel.INFERRED),
+            )
+        )
+    for bi in range(lanes_bwd):
+        ta = turn_bwd[bi] if (turn_bwd and bi < len(turn_bwd)) else (("through",) if lanes_bwd > 1 else ("left", "through", "right"))
+        lanes.append(
+            LaneSpec(
+                lanes_fwd + bi,
+                bi,
+                LaneDirection.BACKWARD.value,
+                ta,
+                speed_kph,
+                lw,
+                bi > 0,
+                bi < lanes_bwd - 1,
+                _prov(),
+                turn_provenance=_prov(ConfidenceLevel.EXPLICIT if turn_bwd else ConfidenceLevel.INFERRED),
+            )
+        )
+    return RoadSegmentIR(
+        segment_id=seg_id,
+        osm_way_id=osm_id,
+        start_node_id=start_node,
+        end_node_id=end_node,
+        node_ids=(start_node, end_node),
+        points_xy=pts_xy,
+        points_z=np.full(pts_xy.shape[0], 100.0, dtype=np.float64),
+        length_m=length_m,
+        highway=highway,
+        role=role,
+        surface="asphalt",
+        paved=True,
+        drivable=True,
+        bridge=bridge,
+        tunnel=False,
+        layer=(1 if bridge else 0),
+        oneway=oneway,
+        roundabout=False,
+        divided=(not oneway and total >= 4),
+        width_m=width_m,
+        lanes_forward=lanes_fwd,
+        lanes_backward=lanes_bwd,
+        lanes=tuple(lanes),
+        speed_limit_kph=speed_kph,
+        overtaking_zones=(),
+        marking_zones=(),
+        in_settlement=in_settlement,
+        settlement_name=settlement_name,
+        settlement_kind=("city" if in_settlement else ""),
+        road_ref=road_ref,
+        street_name=street_name,
+        priority_rank=80,
+        lit=lit,
+        trolley_wire=trolley_wire,
+        trolleybus_routes=trolleybus_routes,
+        provenance={"speed_limit_kph": _prov()},
+    )
+
+
+class TestRoadSemanticsIRSingleSourceOfTruth:
+    def test_oneway_minus_one_asymmetric_lanes_lit_and_trolleybus_relation(self) -> None:
+        bbox = BBox(40.95, 56.95, 41.05, 57.05)
+        proj = make_projection(bbox)
+
+        def _ll(x: float, y: float) -> tuple[float, float]:
+            return proj.world_to_geo(x, y)
+
+        osm = OsmData(
+            nodes={
+                1: _ll(0.0, 0.0),
+                2: _ll(120.0, 0.0),
+                3: _ll(0.0, 40.0),
+                4: _ll(120.0, 40.0),
+                5: _ll(0.0, 80.0),
+                6: _ll(120.0, 80.0),
+            },
+            ways=[
+                # oneway=-1 reversed geometry with turn:lanes:backward
+                OsmWay(
+                    101,
+                    (1, 2),
+                    {
+                        "highway": "primary",
+                        "oneway": "-1",
+                        "lanes": "2",
+                        "turn:lanes:backward": "left|through;right",
+                        "lit": "yes",
+                        "trolley_wire": "yes",
+                        "surface": "asphalt",
+                    },
+                ),
+                # Asymmetric 2+1 inferred purely from turn:lanes:forward & turn:lanes:backward
+                OsmWay(
+                    102,
+                    (3, 4),
+                    {
+                        "highway": "secondary",
+                        "turn:lanes:forward": "left|through;right",
+                        "turn:lanes:backward": "through",
+                        "lit": "no",
+                        "surface": "asphalt",
+                    },
+                ),
+                # Member of route=trolleybus relation WITHOUT explicit trolley_wire tag
+                OsmWay(
+                    103,
+                    (5, 6),
+                    {
+                        "highway": "tertiary",
+                        "lanes": "2",
+                        "name": "ул. 10 Августа",
+                        "surface": "asphalt",
+                    },
+                ),
+            ],
+            relations=[
+                OsmRelation(
+                    9001,
+                    (("way", 103, ""), ("way", 101, "")),
+                    {"type": "route", "route": "trolleybus", "ref": "3"},
+                )
+            ],
+        )
+
+        ir = build_road_network_ir(osm, proj, RoadSettings())
+        s101 = ir.get_segment("way101")
+        s102 = ir.get_segment("way102")
+        s103 = ir.get_segment("way103")
+        assert s101 is not None and s102 is not None and s103 is not None
+
+        # oneway=-1 canonically reverses node order (2 -> 1) and preserves turn:lanes
+        assert s101.oneway is True
+        assert s101.oneway_reversed is True
+        assert s101.start_node_id == 2 and s101.end_node_id == 1
+        assert s101.points_xy[0, 0] > s101.points_xy[-1, 0]
+        assert s101.lanes_forward == 2 and s101.lanes_backward == 0
+        assert s101.lanes[0].turn_allowances == ("left",)
+        assert s101.lanes[1].turn_allowances == ("through", "right")
+        assert s101.lit is True
+        assert s101.trolley_wire is True
+        assert "3" in s101.trolleybus_routes
+
+        # Asymmetric 2+1 lanes inferred from turn:lanes:forward/backward
+        assert s102.lanes_forward == 2 and s102.lanes_backward == 1
+        assert s102.lit is False
+        assert s102.trolley_wire is False
+
+        # Trolleybus relation membership marks trolley_wire=True even without tag on way
+        assert s103.trolley_wire is True
+        assert s103.trolleybus_routes == ("3",)
+        assert len(ir.trolleybus_segments()) == 2
+
+
+class TestStopLineLateralPositioning:
+    @pytest.mark.parametrize(
+        ("lanes_fwd", "lanes_bwd", "width_m", "oneway", "heading", "y_lo_lim", "y_hi_lim"),
+        [
+            # 2-lane symmetric (y in [-3.5, +3.5], centerline y=0):
+            # Forward (+X) incoming occupies y in [-3.5, 0.0); ZERO bleed into y >= 0!
+            (1, 1, 7.0, False, (1.0, 0.0), -3.50, -0.05),
+            # Backward (-X) incoming occupies y in (0.0, +3.5]; ZERO bleed into y <= 0!
+            (1, 1, 7.0, False, (-1.0, 0.0), 0.05, 3.50),
+            # 4-lane symmetric (y in [-7.0, +7.0], centerline y=0):
+            (2, 2, 14.0, False, (1.0, 0.0), -7.00, -0.05),
+            (2, 2, 14.0, False, (-1.0, 0.0), 0.05, 7.00),
+            # Asymmetric 2+1 (width=10.5, half_w=5.25, lane_w=3.5, centerline at y=+1.75):
+            # Forward 2 lanes occupy [-5.25, +1.75); backward 1 lane occupies (+1.75, +5.25]
+            (2, 1, 10.5, False, (1.0, 0.0), -5.25, 1.70),
+            (2, 1, 10.5, False, (-1.0, 0.0), 1.80, 5.25),
+            # Asymmetric 3+1 (width=14.0, half_w=7.0, lane_w=3.5, centerline at y=+3.5):
+            (3, 1, 14.0, False, (1.0, 0.0), -7.00, 3.45),
+            (3, 1, 14.0, False, (-1.0, 0.0), 3.55, 7.00),
+            # Oneway 2-lane (width=7.0, y in [-3.5, +3.5]): spans full one-way carriageway
+            (2, 0, 7.0, True, (1.0, 0.0), -3.50, 3.50),
+        ],
+    )
+    def test_stop_line_strictly_on_incoming_lanes_even_when_ir_xy_is_on_centerline(
+        self,
+        lanes_fwd: int,
+        lanes_bwd: int,
+        width_m: float,
+        oneway: bool,
+        heading: tuple[float, float],
+        y_lo_lim: float,
+        y_hi_lim: float,
+    ) -> None:
+        pts_xy = np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64)
+        seg = _make_seg(
+            "s_sl",
+            200,
+            pts_xy,
+            lanes_fwd=lanes_fwd,
+            lanes_bwd=lanes_bwd,
+            width_m=width_m,
+            oneway=oneway,
+        )
+        # Deliberately pass centerline xy=(85.0, 0.0) and oversized width_m to reproduce the old bug!
+        for code in ("1.12", "1.13"):
+            sl = StopLineIR("sl_test", seg.segment_id, (85.0, 0.0), heading, width_m, code, 15.0, _prov())
+            decal = generate_stop_line_decal(sl, seg, "test_lvl")
+            assert decal is not None
+            ys = [float(node[1]) for node in decal["nodes"]]
+            assert min(ys) >= y_lo_lim - 1e-3, f"code={code} min_y={min(ys):.3f} < {y_lo_lim}"
+            assert max(ys) <= y_hi_lim + 1e-3, f"code={code} max_y={max(ys):.3f} > {y_hi_lim}"
+            span = max(ys) - min(ys)
+            if oneway:
+                assert span >= width_m - 0.50
+            else:
+                in_lanes = lanes_fwd if heading[0] > 0 else lanes_bwd
+                expected_in_w = in_lanes * (width_m / float(lanes_fwd + lanes_bwd))
+                assert span == pytest.approx(expected_in_w - 0.35, abs=0.25)
+
+
+class TestMarkingsReadabilityMaterialsAndWear:
+    def test_no_blue_glare_stage1_and_1_3_double_solid_legibility(self, tmp_path: Path) -> None:
+        mats = build_road_materials_json("test_lvl")
+        for mname in ("m_line_white", "m_line_white_discontinue", "m_line_yellow", "m_line_yellow_double"):
+            m = mats[mname]
+            # Stage 1 must NOT reference AsphaltRoad_variation_01_d.dds (eliminates blue sky-reflection glare)
+            for st in m["Stages"][1:]:
+                assert "AsphaltRoad_variation_01_d.dds" not in str(st)
+                assert not st.get("baseColorMap")
+            s0 = m["Stages"][0]
+            assert s0["roughnessFactor"] >= 0.85
+            assert s0["metallicFactor"] == 0.0
+            if "white" in mname:
+                # Warm off-white thermoplastic (~#EAE8E0): R >= G > B
+                r, g, b = s0["baseColorFactor"][:3]
+                assert 0.88 <= r <= 0.95 and 0.88 <= g <= 0.94 and 0.84 <= b <= 0.91 and r >= b
+
+        # 1.3 double solid vs 1.1 single solid distinction
+        spec_1_1 = resolve_longitudinal_spec("1.1")
+        spec_1_3 = resolve_longitudinal_spec("1.3")
+        assert spec_1_1 is not None and spec_1_3 is not None
+        assert spec_1_3.width_m >= spec_1_1.width_m * 2.5
+        assert spec_1_3.material == "m_line_white_double"
+        assert spec_1_1.material == "m_line_white"
+
+        # Synthesize textures & check crisp double-band separation + dark asphalt gap RGB (no mipmap bleed)
+        write_road_materials(tmp_path, "test_lvl")
+        from ivanovo2beam.roads._raster import Image
+
+        dbl_o = np.asarray(Image.open(tmp_path / "art" / "road" / "t_gost_1_3_double_o.png"))
+        dbl_b = np.asarray(Image.open(tmp_path / "art" / "road" / "t_gost_1_3_double_b.png"))
+        w = dbl_o.shape[1]
+        # Wide clear center gap (~40% of width) stays transparent AND dark-asphalt colored in RGB
+        gap_cols = slice(int(w * 0.34), int(w * 0.66))
+        assert dbl_o[:, gap_cols].mean() < 2.0
+        assert dbl_b[:, gap_cols, :3].mean() < 85.0  # dark asphalt gap prevents white mipmap collapse!
+        # Left & right white thermoplastic bands are bright and crisp
+        assert dbl_o[:, int(w * 0.10) : int(w * 0.26)].mean() > 180.0
+        assert dbl_o[:, int(w * 0.74) : int(w * 0.90)].mean() > 180.0
+
+        # Asphalt wear/crack/patch/variation overlay materials defined & emitted below markings
+        for wm in (
+            "m_asphalt_wear_ruts",
+            "m_asphalt_cracks_overlay",
+            "m_asphalt_patch_strip",
+            "m_asphalt_variation_overlay",
+            "m_asphalt_damaged_overlay",
+        ):
+            assert wm in mats
+        seg = _make_seg("s_wear", 301, np.array([[0.0, 0.0], [160.0, 0.0]], dtype=np.float64), width_m=10.0)
+        wear_objs = generate_asphalt_wear_overlays(seg, "test_lvl")
+        assert len(wear_objs) >= 2
+        for wo in wear_objs:
+            assert wo["renderPriority"] == WEAR_OVERLAY_RENDER_PRIORITY
+            assert wo["decalBias"] == pytest.approx(WEAR_OVERLAY_DECAL_BIAS)
+            assert wo["decalBias"] < LONGITUDINAL_MARKING_DECAL_BIAS
+            assert wo["material"] in mats
+
+
+class TestGostSignageOverheadGantriesAndChevrons:
+    def test_light_galvanized_sign_backs_and_dynamic_515_1_515_2_from_ir(self) -> None:
+        base_img, rough_img, metal_img = build_gost_p4_atlas_images()
+        gx = _GALV_CELL[0] * GOST_ATLAS_CELL_PX + 20
+        gy = _GALV_CELL[1] * GOST_ATLAS_CELL_PX + 20
+        r, g, b, a = base_img.getpixel((gx, gy))
+        assert a == 255
+        # Light galvanized zinc steel (NOT dark black!)
+        assert r >= 185 and g >= 190 and b >= 195
+        assert rough_img.getpixel((gx, gy)) <= 130
+        assert metal_img.getpixel((gx, gy)) >= 160
+
+        # Dynamic 5.15.1 & 5.15.2 match exact RoadSegmentIR turn:lanes
+        pts = np.array([[0.0, 0.0], [120.0, 0.0]], dtype=np.float64)
+        seg_a = _make_seg(
+            "s_a",
+            401,
+            pts,
+            lanes_fwd=3,
+            lanes_bwd=1,
+            width_m=14.0,
+            turn_fwd=(("left",), ("through",), ("through", "right")),
+        )
+        seg_b = _make_seg(
+            "s_b",
+            402,
+            pts,
+            lanes_fwd=2,
+            lanes_bwd=2,
+            width_m=14.0,
+            turn_fwd=(("left", "through"), ("right",)),
+        )
+        b_a = build_dynamic_515_1_board(seg_a, at_end=True)
+        b_b = build_dynamic_515_1_board(seg_b, at_end=True)
+        assert b_a is not None and b_b is not None
+        assert b_a.gost_code == "5.15.1" and b_b.gost_code == "5.15.1"
+        assert b_a.lane_turns == (("left",), ("through",), ("through", "right"))
+        assert b_b.lane_turns == (("left", "through"), ("right",))
+        assert b_a.content_key != b_b.content_key
+
+        img_a = np.asarray(_render_cyrillic_board_image(b_a, b_a.px_width, b_a.px_height))
+        img_b = np.asarray(_render_cyrillic_board_image(b_b, b_b.px_width, b_b.px_height))
+        # Both are crisp GOST blue with white arrow pixels
+        assert (img_a[:, :, 2] > 110).mean() > 0.45
+        assert ((img_a[:, :, 0] > 210) & (img_a[:, :, 1] > 210) & (img_a[:, :, 2] > 210)).sum() > 400
+        assert img_a.shape != img_b.shape or not np.array_equal(img_a, img_b)
+
+        # Dynamic per-lane 5.15.2 plates match lane count & lateral offsets
+        plates_a = build_dynamic_515_2_boards(seg_a, at_end=True)
+        assert len(plates_a) == 3
+        assert [p[2].lane_turns for p in plates_a] == [(("left",),), (("through",),), (("through", "right"),)]
+        # Leftmost lane is further left (smaller local +X) than rightmost lane
+        assert plates_a[0][1] < plates_a[1][1] < plates_a[2][1]
+
+    def test_overhead_gantries_clearance_ge_5_2m_and_sign_mounting(self, tmp_path: Path) -> None:
+        # 4-lane arterial meeting a 3-arm junction + crosswalk -> П-portal (5.15.2 + 6.10.1) & crosswalk Г-cantilever
+        seg_in = _make_seg(
+            "seg_in",
+            501,
+            np.array([[0.0, 0.0], [140.0, 0.0]], dtype=np.float64),
+            lanes_fwd=2,
+            lanes_bwd=2,
+            width_m=14.0,
+            highway="trunk",
+            role=RoadRole.HIGHWAY.value,
+            in_settlement=False,
+            settlement_name="",
+            turn_fwd=(("left", "through"), ("through", "right")),
+            start_node=1,
+            end_node=2,
+        )
+        seg_out_st = _make_seg(
+            "seg_out_st",
+            502,
+            np.array([[140.0, 0.0], [320.0, 0.0]], dtype=np.float64),
+            lanes_fwd=2,
+            lanes_bwd=2,
+            width_m=14.0,
+            highway="trunk",
+            role=RoadRole.HIGHWAY.value,
+            in_settlement=False,
+            settlement_name="Шуя",
+            start_node=2,
+            end_node=3,
+        )
+        seg_out_l = _make_seg(
+            "seg_out_l",
+            503,
+            np.array([[140.0, 0.0], [140.0, 180.0]], dtype=np.float64),
+            lanes_fwd=1,
+            lanes_bwd=1,
+            width_m=8.0,
+            highway="primary",
+            role=RoadRole.ARTERIAL.value,
+            in_settlement=False,
+            settlement_name="Кохма",
+            start_node=2,
+            end_node=4,
+        )
+        cw = PedestrianCrossingIR(
+            "cw_oh",
+            901,
+            "seg_in",
+            40.0,
+            (40.0, 0.0),
+            (1.0, 0.0),
+            4.0,
+            "traffic_signals",
+            True,
+            True,
+            "1.14.2",
+            ("5.19.1", "5.19.2"),
+            (),
+            _prov(),
+        )
+        junc = JunctionIR(
+            "j_2",
+            2,
+            (140.0, 0.0),
+            100.0,
+            JunctionKind.T_JUNCTION.value,
+            (
+                JunctionApproachIR("seg_in", 501, True, 270.0, (-1.0, 0.0), RoadRole.HIGHWAY.value, "trunk", 2, 2, 14.0, 90, "signal"),
+                JunctionApproachIR("seg_out_st", 502, False, 90.0, (1.0, 0.0), RoadRole.HIGHWAY.value, "trunk", 2, 2, 14.0, 90, "signal"),
+                JunctionApproachIR("seg_out_l", 503, False, 0.0, (0.0, 1.0), RoadRole.ARTERIAL.value, "primary", 1, 1, 8.0, 80, "signal"),
+            ),
+            (),
+            (),
+            (),
+            (),
+            ("cw_oh",),
+            (),
+            True,
+            (),
+        )
+        settlements = (
+            SettlementZoneIR("set_shuya", 10, "Шуя", "town", ((300.0, -50.0), (400.0, -50.0), (400.0, 50.0), (300.0, 50.0)), (300.0, -50.0, 400.0, 50.0), 60.0, True, _prov()),
+            SettlementZoneIR("set_kohma", 11, "Кохма", "town", ((100.0, 160.0), (200.0, 160.0), (200.0, 260.0), (100.0, 260.0)), (100.0, 160.0, 200.0, 260.0), 60.0, True, _prov()),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_in, seg_out_st, seg_out_l),
+            junctions=(junc,),
+            crosswalks=(cw,),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=settlements,
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+
+        g_plans = plan_overhead_gantries(ir)
+        assert any(g.kind == "g_cantilever" and g.category == "crosswalk" for g in g_plans)
+        assert any(g.kind == "p_portal" and g.category == "lane_direction" for g in g_plans)
+        assert any(g.kind == "p_portal" and g.category == "directional" for g in g_plans)
+        for g in g_plans:
+            assert g.min_sign_bottom_z_m >= OVERHEAD_MIN_CLEARANCE_M
+
+        # Place unchunked to inspect standalone DAE files & exact vertical clearance
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-100.0, cell_size_m=20.0)
+        tree = SceneTree(level_id="gantry_lvl")
+        _, stats = place_gost_signage_for_network(
+            tree,
+            ir,
+            build,
+            level_dir=tmp_path,
+            batch_chunks=False,
+        )
+        assert stats["overhead_gantries"] >= 3
+        placed_gantries = stats["placed_gantries"]
+        for pg in placed_gantries:
+            assert pg.clearance_m >= OVERHEAD_MIN_CLEARANCE_M
+            rel = pg.shape_name.split("/gantry_lvl/", 1)[1]
+            dae_p = tmp_path / rel
+            assert dae_p.is_file()
+            root = ET.parse(dae_p).getroot()
+            # Verify Colmesh-1 columns stay strictly outside carriageway half-width (7.0 m)
+            col_geom = next(g for g in root.findall(".//c:geometry", _COLLADA_NS) if g.attrib["id"].endswith("-colmesh"))
+            col_vals = [float(v) for v in col_geom.find(".//c:float_array", _COLLADA_NS).text.split()]
+            col_xs = [abs(col_vals[i]) for i in range(0, len(col_vals), 3)]
+            assert min(col_xs) >= 7.0 + 0.50
+
+    def test_1_34_chevrons_on_sharp_curves_and_t_junctions(self) -> None:
+        # 1. Sharp right-turning 90-deg curve (R = 50 m) + sharp left-turning curve + T-junction
+        theta_r = np.linspace(math.pi * 0.5, 0.0, 12)  # East -> South (right turn!)
+        curve_right_xy = np.column_stack((50.0 * np.cos(theta_r), 50.0 * np.sin(theta_r)))
+        theta_l = np.linspace(-math.pi * 0.5, 0.0, 12)  # East -> North (left turn!)
+        curve_left_xy = np.column_stack((200.0 + 50.0 * np.cos(theta_l), 50.0 * np.sin(theta_l)))
+
+        seg_r = _make_seg("c_right", 601, curve_right_xy, highway="primary", role=RoadRole.HIGHWAY.value, speed_kph=90.0, in_settlement=False, lit=False)
+        seg_l = _make_seg("c_left", 602, curve_left_xy, highway="secondary", role=RoadRole.COLLECTOR.value, speed_kph=60.0, in_settlement=False, lit=False)
+
+        # T-junction: horizontal through road (west+east) + south stem heading North (+Y) into junction (0, 200)
+        seg_tw = _make_seg("t_w", 603, np.array([[-100.0, 200.0], [0.0, 200.0]]), start_node=10, end_node=11)
+        seg_te = _make_seg("t_e", 604, np.array([[0.0, 200.0], [100.0, 200.0]]), start_node=11, end_node=12)
+        seg_stem = _make_seg("t_stem", 605, np.array([[0.0, 100.0], [0.0, 200.0]]), start_node=13, end_node=11)
+        junc_t = JunctionIR(
+            "j_t",
+            11,
+            (0.0, 200.0),
+            100.0,
+            JunctionKind.T_JUNCTION.value,
+            (
+                JunctionApproachIR("t_w", 603, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 1, 1, 7.0, 80, "main"),
+                JunctionApproachIR("t_e", 604, False, 90.0, (1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 1, 1, 7.0, 80, "main"),
+                JunctionApproachIR("t_stem", 605, True, 180.0, (0.0, -1.0), RoadRole.COLLECTOR.value, "secondary", 1, 1, 7.0, 70, "yield"),
+            ),
+            (),
+            (),
+            (),
+            (),
+            (),
+            (),
+            False,
+            (),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_r, seg_l, seg_tw, seg_te, seg_stem),
+            junctions=(junc_t,),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+
+        plans = plan_gost_signage(ir)
+        codes_by_seg: dict[str, set[str]] = {}
+        for p in plans:
+            codes_by_seg.setdefault(p.segment_id, set()).add(p.gost_code)
+
+        assert "1.34.1" in codes_by_seg.get("c_right", set())
+        assert "delineator_c1" in codes_by_seg.get("c_right", set())
+        assert "1.34.2" in codes_by_seg.get("c_left", set())
+        assert "1.34.3" in codes_by_seg.get("t_stem", set())
+
+        # Verify 1.34.3 sits directly across the T-junction (y > 200 + half_w) facing south back down stem
+        t_chev = next(p for p in plans if p.gost_code == "1.34.3")
+        assert t_chev.xy[1] > 200.0 + 3.5 + 0.5
+        assert t_chev.travel_xy[1] > 0.99
+
+        # Verify catalog has 1.34.1, 1.34.2, 1.34.3, delineator_c1, bridge_reflector
+        assert {"1.34.1", "1.34.2", "1.34.3", "delineator_c1", "bridge_reflector"}.issubset(GOST_SIGN_CATALOG.keys())
+
+
+class TestTrolleybusOverheadCatenary:
+    def test_trolleybus_wire_height_spacing_pole_clearance_toggle_and_intersections(self, tmp_path: Path) -> None:
+        # Two-way corridor meeting a curved one-way corridor at shared node 2 -> intersection frog + curve pull-offs
+        pts_straight = np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64)
+        theta = np.linspace(math.pi * 0.5, 0.0, 10)
+        pts_curve = np.column_stack((100.0 + 40.0 * np.sin(math.pi * 0.5 - theta), 40.0 * (1.0 - np.cos(math.pi * 0.5 - theta))))
+        pts_curve[0] = [100.0, 0.0]
+
+        seg_two = _make_seg(
+            "tb_two",
+            701,
+            pts_straight,
+            lanes_fwd=2,
+            lanes_bwd=2,
+            width_m=14.0,
+            oneway=False,
+            trolley_wire=True,
+            trolleybus_routes=("2", "6"),
+            start_node=1,
+            end_node=2,
+        )
+        seg_one = _make_seg(
+            "tb_one",
+            702,
+            pts_curve,
+            lanes_fwd=2,
+            lanes_bwd=0,
+            width_m=7.5,
+            oneway=True,
+            trolley_wire=True,
+            trolleybus_routes=("2",),
+            start_node=2,
+            end_node=3,
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_two, seg_one),
+            junctions=(),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+
+        # Gently sloped terrain Z(x, y) = 100 + 0.02 * x
+        def _z_sampler(xy: np.ndarray) -> np.ndarray:
+            return 100.0 + 0.02 * xy[:, 0]
+
+        # 1. Config toggle OFF produces ZERO geometry and ZERO files
+        cfg_off = SimpleNamespace(roads=SimpleNamespace(trolleybus_wires=False))
+        objs_off, stats_off = export_trolleybus_catenary(
+            "tb_off",
+            tmp_path / "off",
+            network_ir=ir,
+            z_sampler=_z_sampler,
+            config=cfg_off,
+        )
+        assert objs_off == []
+        assert stats_off["enabled"] is False
+        assert stats_off["chunks"] == 0
+        assert stats_off["wire_spans"] == 0
+        assert not (tmp_path / "off" / "art" / "shapes" / "trolleybus").exists()
+
+        # 2. Config toggle ON builds valid twin contact wires, poles, co-location & intersection
+        corridors = extract_trolleybus_corridors(network_ir=ir)
+        assert len(corridors) == 2
+
+        # Supply an existing streetlight pole near (26.0, -8.45) to verify pole co-location / reuse
+        existing_poles = [(26.0, -8.45)]
+        poles, spans, gstats = build_trolleybus_network_geometry(
+            corridors,
+            z_sampler=_z_sampler,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            existing_pole_positions=existing_poles,
+        )
+        assert gstats["intersections"] == 1
+        assert gstats["reused_poles"] >= 1
+        assert gstats["wire_spacing_m"] == pytest.approx(TROLLEY_WIRE_SPACING_M, abs=1e-3)
+        assert 0.55 <= gstats["wire_spacing_m"] <= 0.60
+
+        # Verify every contact wire vertex stays strictly within [5.40, 6.00] m above road Z
+        contact_spans = [sp for sp in spans if sp.kind == "contact"]
+        assert len(contact_spans) >= 12
+        for sp in contact_spans:
+            for t in (0.0, 0.5, 1.0):
+                wx = sp.p0[0] + (sp.p1[0] - sp.p0[0]) * t
+                wy = sp.p0[1] + (sp.p1[1] - sp.p0[1]) * t
+                wz = sp.p0[2] + (sp.p1[2] - sp.p0[2]) * t - 4.0 * sp.sag_m * t * (1.0 - t)
+                road_z = float(_z_sampler(np.array([[wx, wy]]))[0])
+                h_above = wz - road_z
+                assert math.isfinite(h_above)
+                assert TROLLEY_WIRE_MIN_HEIGHT_M - 0.02 <= h_above <= TROLLEY_WIRE_MAX_HEIGHT_M + 0.02, (
+                    f"Wire height {h_above:.3f} m out of [5.4, 6.0] m"
+                )
+
+        # Verify twin wire pairs on straight corridor are spaced 0.56 m apart
+        straight_contacts = [sp for sp in contact_spans if abs(sp.p0[1] - sp.p1[1]) < 0.05 and sp.p0[0] < 90.0]
+        ys_unique = sorted({round(sp.p0[1], 3) for sp in straight_contacts})
+        # Two-way 4-lane corridor has 2 pairs = 4 distinct wire Y lines!
+        assert len(ys_unique) == 4
+        assert abs((ys_unique[1] - ys_unique[0]) - TROLLEY_WIRE_SPACING_M) < 0.02
+        assert abs((ys_unique[3] - ys_unique[2]) - TROLLEY_WIRE_SPACING_M) < 0.02
+
+        # Verify every new support pole clears every road carriageway by >= 0.70 m
+        for pole in poles:
+            for seg in (seg_two, seg_one):
+                pts = seg.points_xy
+                for i in range(pts.shape[0] - 1):
+                    ax, ay = float(pts[i, 0]), float(pts[i, 1])
+                    bx, by = float(pts[i + 1, 0]), float(pts[i + 1, 1])
+                    dx, dy = bx - ax, by - ay
+                    l2 = dx * dx + dy * dy
+                    t = max(0.0, min(1.0, ((pole.x - ax) * dx + (pole.y - ay) * dy) / l2)) if l2 > 0 else 0.0
+                    d = math.hypot(ax + t * dx - pole.x, ay + t * dy - pole.y)
+                    assert d >= seg.half_width_m + 0.70 - 1e-3, f"Pole {pole.pole_id} too close to {seg.segment_id}: d={d:.2f}"
+
+        # 3. Export chunked Collada & verify valid XML, materials, finite coords, zero NaN
+        objs_on, stats_on = export_trolleybus_catenary(
+            "tb_on",
+            tmp_path / "on",
+            network_ir=ir,
+            z_sampler=_z_sampler,
+        )
+        assert stats_on["enabled"] is True
+        assert stats_on["chunks"] >= 1
+        assert stats_on["triangles"] > 0
+        assert len(objs_on) == stats_on["chunks"]
+
+        mat_doc = json.loads((tmp_path / "on" / "art" / "shapes" / "trolleybus" / "main.materials.json").read_text(encoding="utf-8"))
+        assert TROLLEY_MAT_POLE in mat_doc and TROLLEY_MAT_WIRE in mat_doc
+
+        for obj in objs_on:
+            rel = obj["shapeName"].split("/tb_on/", 1)[1]
+            dae_p = tmp_path / "on" / rel
+            assert dae_p.is_file()
+            root = ET.parse(dae_p).getroot()
+            for fa in root.findall(".//c:float_array", _COLLADA_NS):
+                vals = [float(v) for v in (fa.text or "").split()]
+                assert vals and all(math.isfinite(v) for v in vals)
+
+
+class TestExpandedUrbanStreetlightsAndNightContract:
+    def test_urban_tertiary_lit_residential_crosswalk_and_budget_cap(self, tmp_path: Path) -> None:
+        pts_t = np.array([[0.0, 0.0], [220.0, 0.0]], dtype=np.float64)
+        pts_r = np.array([[0.0, 80.0], [220.0, 80.0]], dtype=np.float64)
+        seg_t = _make_seg("urb_tert", 801, pts_t, highway="tertiary", role=RoadRole.URBAN_STREET.value, in_settlement=True, lit=None)
+        seg_r = _make_seg("lit_res", 802, pts_r, highway="residential", role=RoadRole.RESIDENTIAL.value, in_settlement=True, lit=True, street_name="ул. Пушкина")
+        cw = PedestrianCrossingIR("cw_lit", 950, "urb_tert", 110.0, (110.0, 0.0), (1.0, 0.0), 4.0, "uncontrolled", True, False, "1.14.1", ("5.19.1", "5.19.2"), (), _prov())
+        ir = RoadNetworkIR(
+            segments=(seg_t, seg_r),
+            junctions=(),
+            crosswalks=(cw,),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        roads = [
+            Road(801, "tertiary", pts_t, 8.0, 2, "asphalt", False, False, False, 0, "ул. Смирнова", 60.0, 60, True, "Asphalt", "road_asphalt_2lane"),
+            Road(802, "residential", pts_r, 6.5, 2, "asphalt", False, False, False, 0, "ул. Пушкина", 40.0, 45, True, "Asphalt", "road_asphalt_2lane"),
+        ]
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=20.0)
+        tree = SceneTree(level_id="lights_lvl")
+
+        counts = add_roadside_props_to_scene(
+            tree,
+            roads,
+            build,
+            level_dir=tmp_path,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=True,
+            max_spot_lights=6,
+        )
+        assert counts["poles"] >= 6
+        assert 1 <= counts["spot_lights"] <= 6
+
+        spots = [o for o in tree.objects[ROAD_PROPS_GROUP] if o.get("class") == "SpotLight"]
+        assert len(spots) == counts["spot_lights"]
+        # Aligned with @sky-night contract #13 prefixes and zero shadow cost
+        assert any(s["name"].startswith("rusng_lamp_led_") for s in spots)
+        assert any(s["name"].startswith("rusng_lamp_courtyard_") for s in spots)
+        for sp in spots:
+            assert sp["castShadows"] is False
+            assert sp["isEnabled"] is False
