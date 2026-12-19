@@ -73,6 +73,7 @@ from ivanovo2beam.roads.semantics import (
     SignalGroupIR,
     SpatialReservation,
     SpatialReservationIndex,
+    compute_incoming_stop_line_geometry,
     StopLineIR,
     TurnRestrictionIR,
     UrbanExportIR,
@@ -730,19 +731,33 @@ def _refine_stop_line_for_approach(
     ux, uy = app.dir_xy
     sx = round(p0[0] + ux * eff_offset, 3)
     sy = round(p0[1] + uy * eff_offset, 3)
+    heading_xy = (-ux, -uy)
+    if seg is not None:
+        inc_xy, inc_width = compute_incoming_stop_line_geometry(seg, (sx, sy), heading_xy)
+        sl_xy = (round(inc_xy[0], 3), round(inc_xy[1], 3))
+        sl_width = round(inc_width, 3)
+    else:
+        sl_xy = (sx, sy)
+        sl_width = round(existing_sl.width_m if existing_sl is not None else app.width_m * 0.5, 3)
     gost_sl = "1.13" if app.control == ControlType.YIELD.value else "1.12"
     sl = StopLineIR(
         stop_line_id=(existing_sl.stop_line_id if existing_sl is not None else f"sl_{junc.node_id}_{app.segment_id}"),
         segment_id=app.segment_id,
-        xy=(sx, sy),
-        heading_xy=(-ux, -uy),
-        width_m=(existing_sl.width_m if existing_sl is not None else (app.width_m if seg and seg.oneway else app.width_m * 0.5)),
+        xy=sl_xy,
+        heading_xy=heading_xy,
+        width_m=sl_width,
         gost_code=gost_sl,
         offset_from_junction_m=round(eff_offset, 3),
         provenance=(existing_sl.provenance if existing_sl is not None else app.provenance),
     )
     ai_off = min(eff_offset + DEFAULT_PLANNER_STOP_CLEARANCE_M, max(eff_offset, seg_len * 0.65))
-    ai_xy = (round(p0[0] + ux * ai_off, 3), round(p0[1] + uy * ai_off, 3))
+    ai_cx = p0[0] + ux * ai_off
+    ai_cy = p0[1] + uy * ai_off
+    if seg is not None:
+        ai_inc_xy, _ = compute_incoming_stop_line_geometry(seg, (ai_cx, ai_cy), heading_xy)
+        ai_xy = (round(ai_inc_xy[0], 3), round(ai_inc_xy[1], 3))
+    else:
+        ai_xy = (round(ai_cx, 3), round(ai_cy, 3))
     return sl, ai_xy
 
 
@@ -3059,6 +3074,41 @@ def export_beamng_traffic_signals(
     beamng_controllers: dict[str, Any] = {}
     beamng_sequences: list[dict[str, Any]] = []
     beamng_instances: list[dict[str, Any]] = []
+    model_by_junc = {m.junction_id: m for m in models}
+
+    def _resolve_signal_carriageway_pose(
+        sig: PlacedSignalProp,
+        model: IntersectionModelIR | None,
+    ) -> tuple[list[float], list[float]]:
+        """Place controller on the incoming carriageway stop-line with incoming travel unit vector."""
+        app = None
+        if model is not None:
+            app = next((a for a in model.approaches if a.segment_id == sig.segment_id), None)
+
+        if app is not None and app.stop_line is not None:
+            px, py = float(app.stop_line.xy[0]), float(app.stop_line.xy[1])
+        elif sig.stop_line_xy is not None:
+            px, py = float(sig.stop_line_xy[0]), float(sig.stop_line_xy[1])
+        elif sig.ai_stop_xy is not None:
+            px, py = float(sig.ai_stop_xy[0]), float(sig.ai_stop_xy[1])
+        elif app is not None and model is not None:
+            px = float(model.xy[0]) + float(app.dir_xy[0]) * 4.5
+            py = float(model.xy[1]) + float(app.dir_xy[1]) * 4.5
+        else:
+            px, py = float(sig.x), float(sig.y)
+
+        if app is not None:
+            dx, dy = -float(app.dir_xy[0]), -float(app.dir_xy[1])
+        else:
+            dx, dy = -float(sig.dir_xy[0]), -float(sig.dir_xy[1])
+        dlen = math.hypot(dx, dy)
+        if dlen > 1e-9:
+            dx, dy = dx / dlen, dy / dlen
+        else:
+            dx, dy = 1.0, 0.0
+
+        pz = float(sig.z) if math.isfinite(float(sig.z)) else (float(model.z) if model is not None else 0.0)
+        return [round(px, 4), round(py, 4), round(pz, 4)], [round(dx, 6), round(dy, 6), 0.0]
 
     for plan in controllers:
         phases_doc = []
@@ -3115,6 +3165,7 @@ def export_beamng_traffic_signals(
         )
 
         for sig in by_ctrl.get(plan.controller_id, ()):
+            ctrl_pos, ctrl_dir = _resolve_signal_carriageway_pose(sig, model_by_junc.get(plan.junction_id))
             beamng_instances.append(
                 {
                     "name": sig.signal_id,
@@ -3123,8 +3174,9 @@ def export_beamng_traffic_signals(
                     "controller": plan.controller_id,
                     "sequence": f"seq_{plan.controller_id}",
                     "phaseIndices": list(sig.phase_indices),
-                    "pos": [round(sig.x, 3), round(sig.y, 3), round(sig.z, 3)],
-                    "dir": [round(sig.dir_xy[0], 5), round(sig.dir_xy[1], 5), 0.0],
+                    "pos": ctrl_pos,
+                    "dir": ctrl_dir,
+                    "propPos": [round(sig.x, 3), round(sig.y, 3), round(sig.z, 3)],
                     "radius": 4.0,
                     "useCurrentLane": False,
                     "signalObjects": [sig.signal_id],
@@ -3165,7 +3217,6 @@ def export_beamng_traffic_signals(
     unsupported_schemes: list[dict[str, Any]] = []
     next_uid = 1
 
-    model_by_junc = {m.junction_id: m for m in models}
     pool_built: dict[str, tuple[int, list[int], list[int], list[dict[str, Any]], tuple[float, float, float, float, float, float]]] = {}
     multiphase_ctrl_cache: dict[tuple[str, bool, tuple[int, ...]], int] = {}
     stagger_counters: dict[int, int] = {}
@@ -3327,8 +3378,7 @@ def export_beamng_traffic_signals(
             if is_ped:
                 # Anchor mapNodeSignals lookup behind an incoming vehicle signal so AI cars never stop for P.1 red
                 if ref_veh_sig is not None:
-                    inst_pos = [round(ref_veh_sig.x, 4), round(ref_veh_sig.y, 4), round(ref_veh_sig.z, 4)]
-                    inst_dir = [round(-ref_veh_sig.dir_xy[0], 6), round(-ref_veh_sig.dir_xy[1], 6), 0.0]
+                    inst_pos, inst_dir = _resolve_signal_carriageway_pose(ref_veh_sig, model)
                 else:
                     inst_pos = [round(sig.x, 4), round(sig.y, 4), round(sig.z, 4)]
                     inst_dir = [round(sig.dir_xy[0], 6), round(sig.dir_xy[1], 6), 0.0]
@@ -3345,14 +3395,15 @@ def export_beamng_traffic_signals(
                     }
                 )
             else:
+                veh_pos, veh_dir = _resolve_signal_carriageway_pose(sig, model)
                 veh_native_instances.append(
                     {
                         "id": inst_id,
                         "name": sig.signal_id,
                         "controllerId": cid,
                         "sequenceId": seq_id,
-                        "pos": [round(sig.x, 4), round(sig.y, 4), round(sig.z, 4)],
-                        "dir": [round(-sig.dir_xy[0], 6), round(-sig.dir_xy[1], 6), 0.0],
+                        "pos": veh_pos,
+                        "dir": veh_dir,
                         "group": sig.junction_id,
                         "startDisabled": False,
                     }
