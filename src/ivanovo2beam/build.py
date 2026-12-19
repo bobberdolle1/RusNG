@@ -2044,10 +2044,10 @@ def build_level(
         sz = float(sample_points_z(np.array([[sx, sy]], dtype=np.float64), build)[0])
         registry.add(
             WorldFeatureIR(
-                feature_id=f"azs_{getattr(site, 'osm_id', 'site')}",
+                stable_id=f"azs_{getattr(site, 'osm_id', 'site')}",
                 category="fuel_station",
                 world_xy=(sx, sy),
-                world_z=sz,
+                z=sz,
                 osm_id=int(getattr(site, "osm_id", 0)) or None,
                 name=str(getattr(site, "name", "") or getattr(site, "brand", "") or "AZS"),
                 tags={"brand": str(getattr(site, "brand", "") or "")},
@@ -2062,10 +2062,10 @@ def build_level(
             sz = float(sample_points_z(np.array([[sx, sy]], dtype=np.float64), build)[0])
             registry.add(
                 WorldFeatureIR(
-                    feature_id=f"settlement_{getattr(sett, 'osm_id', getattr(sett, 'name', 'place'))}",
+                    stable_id=f"settlement_{getattr(sett, 'osm_id', getattr(sett, 'name', 'place'))}",
                     category="settlement",
                     world_xy=(sx, sy),
-                    world_z=sz,
+                    z=sz,
                     osm_id=int(getattr(sett, "osm_id", 0) or 0) or None,
                     name=str(getattr(sett, "name", "") or ""),
                     tags={"place": str(getattr(sett, "place_type", "") or getattr(sett, "kind", "") or "")},
@@ -2078,10 +2078,10 @@ def build_level(
                 continue
             registry.add(
                 WorldFeatureIR(
-                    feature_id=f"signal_{getattr(sig, 'signal_id', getattr(sig, 'name', 'sig'))}",
+                    stable_id=f"signal_{getattr(sig, 'signal_id', getattr(sig, 'name', 'sig'))}",
                     category="traffic_signal",
                     world_xy=(float(pos[0]), float(pos[1])),
-                    world_z=(float(pos[2]) if len(pos) >= 3 else 0.0),
+                    z=(float(pos[2]) if len(pos) >= 3 else 0.0),
                     name=str(getattr(sig, "name", "") or ""),
                 )
             )
@@ -2094,10 +2094,10 @@ def build_level(
         rz = float(sample_points_z(np.array([[rx, ry]], dtype=np.float64), build)[0])
         registry.add(
             WorldFeatureIR(
-                feature_id=f"railway_{getattr(rw, 'osm_id', 'rw')}",
+                stable_id=f"railway_{getattr(rw, 'osm_id', 'rw')}",
                 category="railway",
                 world_xy=(rx, ry),
-                world_z=rz,
+                z=rz,
                 osm_id=int(getattr(rw, "osm_id", 0) or 0) or None,
                 name=str(getattr(rw, "name", "") or ""),
             )
