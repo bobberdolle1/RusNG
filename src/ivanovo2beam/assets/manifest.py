@@ -15,7 +15,11 @@ import numpy as np
 import yaml
 from shapely.geometry import Point, Polygon
 
-from ivanovo2beam.assets.ccd_n2 import parse_ccd_n2
+from ivanovo2beam.assets.ccd_n2 import (
+    BEAMNG_TRANSLUCENT_BLEND_OP,
+    normalize_beamng_blend_op,
+    parse_ccd_n2,
+)
 from ivanovo2beam.assets.collada_import import parse_collada_dae
 from ivanovo2beam.assets.ir import (
     ExternalAssetIR,
@@ -72,10 +76,14 @@ class PlacementSpec:
     scale: float = 1.0
     max_aspect_distortion: float = 1.35
     osm_selector: dict[str, str] = field(default_factory=dict)
+    osm_targets: tuple[str, ...] = ("node", "way")
+    building_role: str = ""
+    road_prop_role: str = ""
     offset_from_road_m: float = 1.2
     dsf_filter_defs: tuple[str, ...] = ()
     dsf_bbox_wgs84: tuple[float, float, float, float] | None = None
     dedupe_radius_m: float = 4.0
+    variant_seed: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +149,9 @@ class MaterialsConfig:
     emissive_lit_suffix: str = "_LIT"
     ac_shader: str = "ksPerPixelNM"
     dds_fallback: str = "png"  # png | rgba8_dds
+    season: str = "summer"  # summer | autumn | winter | spring
+    translucent_blend_op: str = BEAMNG_TRANSLUCENT_BLEND_OP
+    skip_billboard_helpers: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +168,8 @@ class ExternalAssetEntry:
     category: str = "building"
     enabled: bool = True
     optional: bool = False
+    allow_redistribute: bool | None = None
+    variants: tuple[str, ...] = ()
     placement: PlacementSpec = field(default_factory=PlacementSpec)
     replaces: ReplacementSpec = field(default_factory=ReplacementSpec)
     lod: LODConfig = field(default_factory=LODConfig)
@@ -227,6 +240,11 @@ def _parse_placement(raw: dict[str, Any] | None) -> PlacementSpec:
     yaw_val = raw.get("yaw_deg", 0.0)
     if isinstance(yaw_val, str) and yaw_val.strip().lower() not in {"auto_osm_obb", "road_inward"}:
         yaw_val = float(yaw_val)
+    raw_targets = raw.get("osm_targets")
+    if isinstance(raw_targets, (list, tuple)) and raw_targets:
+        osm_targets = tuple(str(t).strip().lower() for t in raw_targets if str(t).strip())
+    else:
+        osm_targets = ("node", "way")
     return PlacementSpec(
         mode=str(raw.get("mode", "geo_pinned")).strip().lower(),
         lon=float(raw["lon"]) if raw.get("lon") is not None else None,
@@ -240,10 +258,14 @@ def _parse_placement(raw: dict[str, Any] | None) -> PlacementSpec:
         scale=float(raw.get("scale", 1.0)),
         max_aspect_distortion=float(raw.get("max_aspect_distortion", 1.35)),
         osm_selector={str(k): str(v) for k, v in (raw.get("osm_selector") or {}).items()},
+        osm_targets=osm_targets,
+        building_role=str(raw.get("building_role", "")).strip().lower(),
+        road_prop_role=str(raw.get("road_prop_role", "")).strip().lower(),
         offset_from_road_m=float(raw.get("offset_from_road_m", 1.2)),
         dsf_filter_defs=tuple(str(x) for x in (raw.get("dsf_filter_defs") or ())),
         dsf_bbox_wgs84=dsf_bbox,
         dedupe_radius_m=float(raw.get("dedupe_radius_m", 4.0)),
+        variant_seed=int(raw.get("variant_seed", 0)),
     )
 
 
@@ -288,10 +310,24 @@ def parse_asset_manifest(
             raise AssetManifestError(f"duplicate asset id {aid!r} in manifest")
         seen_ids.add(aid)
         src = str(raw_item.get("source") or "").strip()
+        raw_variants = raw_item.get("variants") or ()
+        variants = tuple(str(v).strip() for v in raw_variants if str(v).strip())
+        if not src and variants:
+            src = variants[0]
         if not src:
             raise AssetManifestError(f"asset {aid!r} is missing required 'source'")
+        allow_redist_raw = raw_item.get("allow_redistribute")
+        allow_redist = bool(allow_redist_raw) if allow_redist_raw is not None else None
         col_raw = raw_item.get("collision") or {}
         mat_raw = raw_item.get("materials") or {}
+        season_val = str(mat_raw.get("season", "summer")).strip().lower() or "summer"
+        if season_val not in {"summer", "autumn", "winter", "spring"}:
+            raise AssetManifestError(
+                f"asset {aid!r}: unsupported season {season_val!r} (expected summer|autumn|winter|spring)"
+            )
+        blend_op = normalize_beamng_blend_op(
+            str(mat_raw.get("translucent_blend_op", BEAMNG_TRANSLUCENT_BLEND_OP))
+        )
         entries.append(
             ExternalAssetEntry(
                 id=aid,
@@ -304,6 +340,8 @@ def parse_asset_manifest(
                 category=str(raw_item.get("category", "building")).strip().lower(),
                 enabled=bool(raw_item.get("enabled", True)),
                 optional=bool(raw_item.get("optional", False)),
+                allow_redistribute=allow_redist,
+                variants=variants,
                 placement=_parse_placement(raw_item.get("placement")),
                 replaces=_parse_replaces(raw_item.get("replaces")),
                 lod=_parse_lod_config(raw_item.get("lod")),
@@ -317,6 +355,9 @@ def parse_asset_manifest(
                     emissive_lit_suffix=str(mat_raw.get("emissive_lit_suffix", "_LIT")),
                     ac_shader=str(mat_raw.get("ac_shader", "ksPerPixelNM")),
                     dds_fallback=str(mat_raw.get("dds_fallback", "png")),
+                    season=season_val,
+                    translucent_blend_op=blend_op,
+                    skip_billboard_helpers=bool(mat_raw.get("skip_billboard_helpers", False)),
                 ),
             )
         )
@@ -337,6 +378,36 @@ def load_asset_manifest(path: str | Path) -> AssetManifest:
 # ---------------------------------------------------------------------------
 
 
+def select_variant_index(key: int | str, count: int, *, seed: int = 0) -> int:
+    """Deterministically pick a variant index in ``[0, count)`` using SHA-256."""
+    import hashlib
+
+    if count <= 1:
+        return 0
+    digest = hashlib.sha256(f"{seed}:{key}".encode()).digest()
+    return int.from_bytes(digest[:8], "little") % count
+
+
+def _entry_is_redistributable(entry: ExternalAssetEntry) -> bool:
+    """Enforce explicit ``allow_redistribute: false`` in addition to license checks."""
+    if entry.allow_redistribute is False:
+        return False
+    return is_license_redistributable(entry.license)
+
+
+def resolve_role_bindings(manifest: AssetManifest) -> dict[str, list[ExternalAssetEntry]]:
+    """Index enabled manifest entries by ``building_role`` and ``road_prop_role``."""
+    bindings: dict[str, list[ExternalAssetEntry]] = {}
+    for entry in manifest.assets:
+        if not entry.enabled:
+            continue
+        if entry.placement.building_role:
+            bindings.setdefault(f"building:{entry.placement.building_role}", []).append(entry)
+        if entry.placement.road_prop_role:
+            bindings.setdefault(f"road_prop:{entry.placement.road_prop_role}", []).append(entry)
+    return bindings
+
+
 @dataclass(frozen=True, slots=True)
 class PropReplacementRule:
     """Rule allowing ``roads/props.py`` to suppress stock props replaced by externals."""
@@ -344,6 +415,8 @@ class PropReplacementRule:
     asset_id: str
     osm_selector: dict[str, str]
     suppression_polygon: Polygon | None = None
+    road_prop_role: str = ""
+    building_role: str = ""
 
 
 @dataclass(slots=True)
@@ -411,7 +484,14 @@ def compute_suppression_plan(
                 if not poly.is_empty:
                     plan.polygons.append(poly.buffer(1.0))
 
-        if entry.placement.mode == "osm_tag_rule" and entry.placement.osm_selector:
+        if (
+            entry.placement.mode == "osm_tag_rule"
+            and (
+                entry.placement.osm_selector
+                or entry.placement.road_prop_role
+                or entry.placement.building_role
+            )
+        ):
             poly = None
             if entry.replaces.suppression_radius_m > 0.0 and wxy is not None:
                 poly = Point(wxy[0], wxy[1]).buffer(entry.replaces.suppression_radius_m)
@@ -420,6 +500,8 @@ def compute_suppression_plan(
                     asset_id=entry.id,
                     osm_selector=dict(entry.placement.osm_selector),
                     suppression_polygon=poly,
+                    road_prop_role=entry.placement.road_prop_role,
+                    building_role=entry.placement.building_role,
                 )
             )
 
@@ -523,6 +605,8 @@ def load_asset_ir(
             asset_id=entry.id,
             ccd_root=ccd_root,
             emissive_lit_suffix=lit_suf,
+            season=entry.materials.season,
+            skip_billboard_helpers=entry.materials.skip_billboard_helpers,
         )
     raise AssetManifestError(f"asset {entry.id!r}: unsupported asset format {fmt!r}")
 
@@ -694,6 +778,9 @@ def _write_external_materials_json(
         else:
             stage["roughnessFactor"] = round(float(mat.roughness_factor), 3)
 
+        if mat.opacity_path is not None and mat.opacity_path in cooked_map:
+            stage["opacityMap"] = f"{asset_url_base}/{cooked_map[mat.opacity_path].name}"
+
         if mat.lit_emissive_path is not None and mat.lit_emissive_path in cooked_map:
             stage["emissiveMap"] = f"{asset_url_base}/{cooked_map[mat.lit_emissive_path].name}"
             stage["emissiveFactor"] = [1.0, 1.0, 1.0]
@@ -814,6 +901,7 @@ def _cook_asset_textures(
                 normal=is_norm,
                 fallback=cfg.dds_fallback,
                 cache=cache,
+                season=cfg.season,
             )
             cooked_map[src_p] = res.output_path
             tex_meta.append(
@@ -943,7 +1031,7 @@ def export_external_assets(
             raise FileNotFoundError(f"external asset {entry.id!r} source missing: {src_path}")
 
         actual_sha, sha_verified = verify_source_sha256(src_path, entry.sha256)
-        redist = is_license_redistributable(entry.license)
+        redist = _entry_is_redistributable(entry)
         if not redist:
             stats.redistributable = False
 
@@ -1042,13 +1130,12 @@ def export_external_assets(
                     w, s, e, n = entry.placement.dsf_bbox_wgs84
                     if not (w <= dp.lon_deg <= e and s <= dp.lat_deg <= n):
                         continue
-                if entry.placement.dsf_filter_defs:
-                    if not any(
-                        fnmatch.fnmatch(dp.resource_path.lower(), pat.lower())
-                        or pat.lower() in dp.resource_path.lower()
-                        for pat in entry.placement.dsf_filter_defs
-                    ):
-                        continue
+                if entry.placement.dsf_filter_defs and not any(
+                    fnmatch.fnmatch(dp.resource_path.lower(), pat.lower())
+                    or pat.lower() in dp.resource_path.lower()
+                    for pat in entry.placement.dsf_filter_defs
+                ):
+                    continue
 
                 rel_res = dp.resource_path.replace("\\", "/")
                 obj_file = (scenery_root / rel_res).resolve()
@@ -1145,45 +1232,123 @@ def export_external_assets(
             )
 
         elif mode == "osm_tag_rule":
-            if osm_data is None or projection is None:
+            selector = entry.placement.osm_selector
+            targets = set(entry.placement.osm_targets or ("node", "way"))
+            b_role = entry.placement.building_role
+            matched_items: list[tuple[str, float, float, float | None]] = []
+
+            if b_role and footprints:
+                for fp in footprints:
+                    if str(getattr(fp, "klass", "")).strip().lower() == b_role:
+                        cx, cy = fp.centroid
+                        if _in_terrain_bounds(build, cx, cy):
+                            _, _, obb_ang = compute_obb_2d(fp.ring[:, :2])
+                            matched_items.append((f"b_{fp.osm_id}", cx, cy, obb_ang))
+
+            if selector and (osm_data is not None and projection is not None):
+                if "node" in targets:
+                    for nid, tags in osm_data.node_tags.items():
+                        if all(tags.get(k) == v for k, v in selector.items()):
+                            ll = osm_data.nodes.get(nid)
+                            if ll is not None:
+                                wx, wy = projection.geo_to_world(ll[0], ll[1])
+                                if _in_terrain_bounds(build, wx, wy):
+                                    matched_items.append((str(nid), wx, wy, None))
+                if "way" in targets:
+                    for way in osm_data.ways:
+                        if all(way.tags.get(k) == v for k, v in selector.items()):
+                            coords = osm_data.way_coords(way)
+                            if not coords:
+                                continue
+                            pts_w = np.array(
+                                [projection.geo_to_world(lon, lat) for lon, lat in coords],
+                                dtype=np.float64,
+                            )
+                            wx = float(pts_w[:, 0].mean())
+                            wy = float(pts_w[:, 1].mean())
+                            if not _in_terrain_bounds(build, wx, wy):
+                                continue
+                            obb_ang = None
+                            if pts_w.shape[0] >= 3:
+                                _, _, obb_ang = compute_obb_2d(pts_w)
+                            matched_items.append((f"w_{way.id}", wx, wy, obb_ang))
+            elif selector and (osm_data is None or projection is None) and not b_role:
                 stats.warnings.append(
                     f"osm_tag_rule asset {entry.id!r} skipped (osm_data or projection missing)"
                 )
                 continue
-            selector = entry.placement.osm_selector
-            matched_nodes: list[tuple[int, float, float]] = []
-            for nid, tags in osm_data.node_tags.items():
-                if all(tags.get(k) == v for k, v in selector.items()):
-                    ll = osm_data.nodes.get(nid)
-                    if ll is not None:
-                        wx, wy = projection.geo_to_world(ll[0], ll[1])
-                        if _in_terrain_bounds(build, wx, wy):
-                            matched_nodes.append((nid, wx, wy))
-            if not matched_nodes:
+
+            if not matched_items:
                 continue
 
-            ir = load_asset_ir(entry, src_path, manifest=manifest)
-            shape_url, b_written, tex_meta = _prepare_and_write_beamng_shape(
-                entry,
-                ir,
-                level_id=level_id,
-                shapes_root=shapes_root,
-                cache=cache,
-                skirt_depth_m=0.0,
-            )
-            has_col = ir.collision_proxy is not None and ir.collision_proxy.triangle_count > 0
-            stats.assets_loaded += 1
-            stats.bytes_written += b_written
-            stats.triangles_lod0 += ir.lods[0].triangle_count if ir.lods else ir.total_visual_triangles
-            stats.triangles_collision += ir.collision_proxy.triangle_count if ir.collision_proxy else 0
-
+            # Resolve variant pool (deterministic SHA-256 selection per matched item)
+            variant_exprs = entry.variants if entry.variants else (entry.source,)
+            compiled_variants: dict[int, tuple[str, bool, ExternalAssetIR, list[dict[str, Any]]]] = {}
+            all_tex_meta: list[dict[str, Any]] = []
             rule_placed = 0
-            for nid, wx, wy in matched_nodes:
+
+            for item_key, wx, wy, obb_ang in matched_items:
                 if not dedupe.allow(wx, wy, entry.id, entry.category, entry.placement.dedupe_radius_m):
                     stats.duplicates_suppressed += 1
                     continue
+
+                v_idx = select_variant_index(
+                    item_key, len(variant_exprs), seed=entry.placement.variant_seed
+                )
+                if v_idx not in compiled_variants:
+                    v_path = manifest.resolve_source_path(variant_exprs[v_idx])
+                    if not v_path.is_file():
+                        if entry.optional:
+                            stats.assets_skipped_optional += 1
+                            stats.warnings.append(
+                                f"optional variant {entry.id!r}[{v_idx}] missing: {v_path}"
+                            )
+                            continue
+                        raise FileNotFoundError(
+                            f"external asset {entry.id!r} variant {v_idx} missing: {v_path}"
+                        )
+                    v_id = entry.id if len(variant_exprs) == 1 else f"{entry.id}_v{v_idx}"
+                    v_ir = load_asset_ir(
+                        ExternalAssetEntry(
+                            id=v_id,
+                            source=variant_exprs[v_idx],
+                            format=entry.format,
+                            license=entry.license,
+                            category=entry.category,
+                            allow_redistribute=entry.allow_redistribute,
+                            placement=entry.placement,
+                            lod=entry.lod,
+                            collision=entry.collision,
+                            materials=entry.materials,
+                        ),
+                        v_path,
+                        manifest=manifest,
+                    )
+                    shape_url, b_written, tex_meta = _prepare_and_write_beamng_shape(
+                        entry,
+                        v_ir,
+                        level_id=level_id,
+                        shapes_root=shapes_root,
+                        cache=cache,
+                        skirt_depth_m=0.0,
+                    )
+                    has_col = v_ir.collision_proxy is not None and v_ir.collision_proxy.triangle_count > 0
+                    compiled_variants[v_idx] = (shape_url, has_col, v_ir, tex_meta)
+                    stats.assets_loaded += 1
+                    stats.bytes_written += b_written
+                    stats.triangles_lod0 += (
+                        v_ir.lods[0].triangle_count if v_ir.lods else v_ir.total_visual_triangles
+                    )
+                    stats.triangles_collision += (
+                        v_ir.collision_proxy.triangle_count if v_ir.collision_proxy else 0
+                    )
+                    all_tex_meta.extend(tex_meta)
+
+                shape_url, has_col, _v_ir, _ = compiled_variants[v_idx]
                 yaw_rad = 0.0
-                if entry.placement.yaw_deg == "road_inward" and roads:
+                if entry.placement.yaw_deg == "auto_osm_obb" and obb_ang is not None:
+                    yaw_rad = obb_ang
+                elif entry.placement.yaw_deg == "road_inward" and roads:
                     best_d2 = math.inf
                     for road in roads:
                         pts = getattr(road, "points", None)
@@ -1194,7 +1359,11 @@ def export_external_assets(
                             bx, by = float(pts[k + 1, 0]), float(pts[k + 1, 1])
                             dx, dy = bx - ax, by - ay
                             l2 = dx * dx + dy * dy
-                            t = max(0.0, min(1.0, ((wx - ax) * dx + (wy - ay) * dy) / l2)) if l2 > 0 else 0.0
+                            t = (
+                                max(0.0, min(1.0, ((wx - ax) * dx + (wy - ay) * dy) / l2))
+                                if l2 > 0
+                                else 0.0
+                            )
                             cx, cy = ax + t * dx, ay + t * dy
                             d2 = (cx - wx) ** 2 + (cy - wy) ** 2
                             if d2 < best_d2:
@@ -1204,7 +1373,7 @@ def export_external_assets(
                 objects.append(
                     _make_external_tsstatic(
                         level_id,
-                        key=f"{entry.id}_{nid}",
+                        key=f"{entry.id}_{item_key}",
                         shape_name=shape_url,
                         x=wx,
                         y=wy,
@@ -1222,7 +1391,11 @@ def export_external_assets(
                 AssetProvenanceRecord(
                     id=entry.id,
                     source_path=str(src_path),
-                    format=ir.source_format,
+                    format=(
+                        next(iter(compiled_variants.values()))[2].source_format
+                        if compiled_variants
+                        else _detect_format(entry.format, src_path)
+                    ),
                     license=entry.license,
                     redistributable=redist,
                     actual_sha256=actual_sha,
@@ -1231,7 +1404,7 @@ def export_external_assets(
                     author=entry.author,
                     source_uri=entry.source_uri,
                     placements=rule_placed,
-                    textures=tex_meta,
+                    textures=all_tex_meta,
                 )
             )
         else:
