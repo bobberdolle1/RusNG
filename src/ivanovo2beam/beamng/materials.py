@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import binascii
 import hashlib
-import math
 import struct
 import uuid
 import zlib
@@ -54,25 +53,50 @@ _ASSET_ROOT = "/assets/materials/terrain"
 #: Matches shipped BeamNG levels (e.g. template uses [512, 512]), reducing VRAM 4x vs 1024.
 DEFAULT_BASE_TEX_SIZE: int = 512
 
-#: Valid ``groundmodelName`` values observed in shipped levels. Anything else
-#: silently loses the tyre/audio response, so the library is restricted to this
-#: set and :func:`build_materials` rejects anything outside it.
-VALID_GROUNDMODELS = frozenset(
+#: Canonical terrain/road ground models verified in BeamNG.drive 0.41
+#: (``gameengine.zip -> art/groundmodels.json``). Using only standard BeamNG
+#: ground models keeps Snow Anywhere and native tyre/audio systems compatible.
+BEAMNG_041_GROUNDMODELS = frozenset(
     {
         "ASPHALT",
         "ASPHALT_OLD",
         "ASPHALT_PREPPED",
-        "CONCRETE",
+        "ASPHALT_WET",
+        "COBBLESTONE",
         "DIRT",
-        "DIRT_ROCKY_LARGE",
+        "DIRT_DUSTY",
+        "DIRT_DUSTY_LOOSE",
         "GRASS",
         "GRAVEL",
+        "GRAVEL_WET",
+        "ICE",
+        "METAL",
+        "METAL_TREAD",
         "MUD",
         "ROCK",
+        "RUMBLE_STRIP",
         "SAND",
+        "SLUSH",
         "SNOW",
+        "SNOWBANK",
+        "SNOW_PACKED",
+        "WOOD",
     }
 )
+
+#: Valid ``groundmodelName`` values accepted by :class:`TerrainMaterialSpec`.
+#: Includes all canonical BeamNG 0.41 ground models plus official aliases
+#: observed in shipped levels (``CONCRETE``, ``DIRT_ROCKY_LARGE``). Anything
+#: outside this set silently loses the tyre/audio response and is rejected.
+VALID_GROUNDMODELS = BEAMNG_041_GROUNDMODELS | frozenset(
+    {
+        "CONCRETE",
+        "DIRT_ROCKY_LARGE",
+    }
+)
+
+#: Supported seasonal profile keys for material palette & groundModel hooks.
+SUPPORTED_SEASONS = frozenset({"summer", "autumn", "winter", "spring"})
 
 #: Blend distances for the close-up detail texture layer, in metres.
 _DEFAULT_DETAIL_DISTANCES = (0, 0, 35, 70)
@@ -127,6 +151,11 @@ class TerrainMaterialSpec:
     detail_distances: tuple[int, int, int, int] = _DEFAULT_DETAIL_DISTANCES
     macro_distances: tuple[int, int, int, int] = _DEFAULT_MACRO_DISTANCES
     osm_surface: tuple[str, ...] = field(default=())
+    macro_strength: tuple[float, float] = (0.18, 0.20)
+    normal_macro_strength: tuple[float, float] = (0.15, 0.25)
+    roughness_detail_strength: tuple[float, float] = (0.30, 0.30)
+    roughness_macro_strength: tuple[float, float] = (0.15, 0.40)
+    snow_anywhere_role: str = "natural"
 
     def __post_init__(self) -> None:
         if self.groundmodel not in VALID_GROUNDMODELS:
@@ -220,6 +249,11 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_strength=(0.22, 0.16),
             normal_detail_strength=(0.45, 0.12),
             osm_surface=("asphalt", "paved", "chipseal"),
+            macro_strength=(0.24, 0.26),
+            normal_macro_strength=(0.18, 0.26),
+            roughness_detail_strength=(0.34, 0.32),
+            roughness_macro_strength=(0.22, 0.44),
+            snow_anywhere_role="paved",
         ),
         TerrainMaterialSpec(
             key="Asphalt_worn",
@@ -235,6 +269,11 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_strength=(0.24, 0.18),
             normal_detail_strength=(0.45, 0.12),
             osm_surface=(),
+            macro_strength=(0.28, 0.30),
+            normal_macro_strength=(0.22, 0.30),
+            roughness_detail_strength=(0.38, 0.34),
+            roughness_macro_strength=(0.26, 0.46),
+            snow_anywhere_role="paved",
         ),
         TerrainMaterialSpec(
             key="Concrete",
@@ -249,6 +288,10 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_size=4,
             detail_strength=(0.35, 0.25),
             osm_surface=("concrete", "concrete:plates", "paving_stones"),
+            macro_strength=(0.25, 0.26),
+            normal_macro_strength=(0.20, 0.28),
+            roughness_macro_strength=(0.22, 0.44),
+            snow_anywhere_role="paved",
         ),
         TerrainMaterialSpec(
             key="Gravel",
@@ -265,6 +308,10 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_size=3,
             detail_strength=(0.35, 0.3),
             osm_surface=("gravel", "fine_gravel", "pebblestone", "compacted"),
+            macro_strength=(0.26, 0.28),
+            normal_macro_strength=(0.22, 0.30),
+            roughness_macro_strength=(0.24, 0.45),
+            snow_anywhere_role="unpaved",
         ),
         TerrainMaterialSpec(
             key="Dirt",
@@ -279,6 +326,9 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_size=3,
             detail_strength=(0.25, 0.2),
             osm_surface=("dirt", "ground", "mud", "earth", "unpaved"),
+            macro_strength=(0.26, 0.28),
+            normal_macro_strength=(0.22, 0.30),
+            snow_anywhere_role="unpaved",
         ),
         TerrainMaterialSpec(
             key="Grass",
@@ -297,6 +347,10 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_distances=(0, 0, 45, 90),
             macro_distances=(0, 0, 120, 3000),
             osm_surface=(),
+            macro_strength=(0.26, 0.28),
+            normal_macro_strength=(0.20, 0.28),
+            roughness_macro_strength=(0.22, 0.44),
+            snow_anywhere_role="natural",
         ),
         TerrainMaterialSpec(
             key="Meadow",
@@ -315,6 +369,10 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_distances=(0, 0, 45, 90),
             macro_distances=(0, 0, 120, 3000),
             osm_surface=(),
+            macro_strength=(0.28, 0.30),
+            normal_macro_strength=(0.22, 0.30),
+            roughness_macro_strength=(0.22, 0.44),
+            snow_anywhere_role="natural",
         ),
         TerrainMaterialSpec(
             key="DryGrass",
@@ -333,6 +391,9 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_distances=(0, 0, 40, 80),
             macro_distances=(0, 0, 150, 3000),
             osm_surface=(),
+            macro_strength=(0.28, 0.30),
+            normal_macro_strength=(0.22, 0.30),
+            snow_anywhere_role="natural",
         ),
         TerrainMaterialSpec(
             key="Field",
@@ -351,6 +412,9 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_distances=(0, 0, 50, 100),
             macro_distances=(0, 0, 180, 3000),
             osm_surface=(),
+            macro_strength=(0.28, 0.30),
+            normal_macro_strength=(0.22, 0.30),
+            snow_anywhere_role="natural",
         ),
         TerrainMaterialSpec(
             key="ForestFloor",
@@ -369,6 +433,9 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_distances=(0, 0, 45, 90),
             macro_distances=(0, 0, 120, 3000),
             osm_surface=(),
+            macro_strength=(0.25, 0.28),
+            normal_macro_strength=(0.22, 0.30),
+            snow_anywhere_role="natural",
         ),
         TerrainMaterialSpec(
             key="RiverbankSoil",
@@ -383,6 +450,7 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_size=3,
             detail_strength=(0.30, 0.25),
             osm_surface=(),
+            snow_anywhere_role="water_bed",
         ),
         TerrainMaterialSpec(
             key="Rock",
@@ -397,6 +465,7 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_size=4,
             detail_strength=(0.3, 0.25),
             osm_surface=("rock",),
+            snow_anywhere_role="natural",
         ),
         TerrainMaterialSpec(
             key="Sand",
@@ -411,6 +480,7 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_size=3,
             detail_strength=(0.28, 0.22),
             osm_surface=("sand",),
+            snow_anywhere_role="water_bed",
         ),
         TerrainMaterialSpec(
             key="Pebbles",
@@ -425,6 +495,7 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_size=3,
             detail_strength=(0.3, 0.25),
             osm_surface=("pebbles",),
+            snow_anywhere_role="water_bed",
         ),
         TerrainMaterialSpec(
             key="UrbanTurf",
@@ -443,8 +514,130 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             detail_distances=(0, 0, 35, 75),
             macro_distances=(0, 0, 120, 3000),
             osm_surface=(),
+            macro_strength=(0.25, 0.26),
+            normal_macro_strength=(0.18, 0.26),
+            roughness_macro_strength=(0.22, 0.42),
+            snow_anywhere_role="natural",
+        ),
+        TerrainMaterialSpec(
+            key="RoadShoulder",
+            title="Compacted gravel-soil road shoulder verge",
+            groundmodel="GRAVEL",
+            texture_set="soil/t_gravel",
+            texture_prefix="t_gravel",
+            macro_set="soil/macro_clumply",
+            macro_prefix="t_macro_clumpy",
+            base_color=(110, 106, 96),
+            base_size=512,
+            detail_size=3,
+            macro_size=48,
+            detail_strength=(0.30, 0.24),
+            normal_detail_strength=(0.58, 0.16),
+            detail_distances=(0, 0, 35, 70),
+            macro_distances=(0, 10, 110, 3000),
+            osm_surface=(),
+            macro_strength=(0.24, 0.26),
+            normal_macro_strength=(0.20, 0.28),
+            snow_anywhere_role="unpaved",
+        ),
+        TerrainMaterialSpec(
+            key="RoadVerge",
+            title="Bounded carriageway-edge turf quad with ASPHALT physics",
+            groundmodel="ASPHALT",
+            texture_set="grass/t_grass_01",
+            texture_prefix="t_grass_01",
+            macro_set="grass/macro_dry_grass_02",
+            macro_prefix="t_macro_dry_grass_02",
+            base_color=(78, 96, 54),
+            base_size=512,
+            detail_size=3,
+            macro_size=44,
+            detail_strength=(0.20, 0.14),
+            normal_detail_strength=(0.65, 0.14),
+            detail_distances=(0, 0, 38, 80),
+            macro_distances=(0, 0, 120, 3000),
+            osm_surface=(),
+            macro_strength=(0.24, 0.26),
+            normal_macro_strength=(0.18, 0.26),
+            roughness_macro_strength=(0.20, 0.42),
+            snow_anywhere_role="paved",
         ),
     )
+}
+
+#: Seasonal ground model overrides (BeamNG 0.41 canonical groundmodel names).
+#: ``summer`` is empty so the default specs in :data:`MATERIAL_LIBRARY` remain
+#: authoritative. ``winter`` uses North Cascades 0.41 snow/ice/slush models
+#: while staying 100% compatible with the Snow Anywhere mod.
+SEASONAL_GROUNDMODEL_OVERRIDES: dict[str, dict[str, str]] = {
+    "summer": {},
+    "autumn": {
+        "Gravel": "GRAVEL_WET",
+        "RoadShoulder": "GRAVEL_WET",
+        "Dirt": "MUD",
+    },
+    "winter": {
+        "Asphalt": "ASPHALT_WET",
+        "Asphalt_worn": "ASPHALT_WET",
+        "RoadVerge": "ASPHALT_WET",
+        "Concrete": "ASPHALT_WET",
+        "Gravel": "SNOW_PACKED",
+        "RoadShoulder": "SNOWBANK",
+        "Dirt": "SNOW_PACKED",
+        "Grass": "SNOW",
+        "Meadow": "SNOW",
+        "DryGrass": "SNOW",
+        "Field": "SNOW",
+        "ForestFloor": "SNOW",
+        "UrbanTurf": "SNOW_PACKED",
+        "RiverbankSoil": "ICE",
+        "Sand": "SNOW",
+        "Pebbles": "ICE",
+    },
+    "spring": {
+        "RoadShoulder": "MUD",
+        "Dirt": "MUD",
+        "Gravel": "GRAVEL_WET",
+    },
+}
+
+#: Seasonal base-colour sRGB overrides for ``write_terrain_base_textures``.
+SEASONAL_BASE_COLOR_OVERRIDES: dict[str, dict[str, tuple[int, int, int]]] = {
+    "summer": {},
+    "autumn": {
+        "Grass": (92, 94, 48),
+        "Meadow": (108, 92, 46),
+        "DryGrass": (124, 98, 56),
+        "Field": (132, 110, 62),
+        "ForestFloor": (88, 62, 36),
+        "UrbanTurf": (94, 90, 54),
+        "RoadVerge": (93, 92, 51),
+    },
+    "winter": {
+        "Asphalt": (92, 95, 100),
+        "Asphalt_worn": (98, 100, 105),
+        "Concrete": (132, 134, 138),
+        "Gravel": (166, 170, 176),
+        "RoadShoulder": (196, 202, 210),
+        "Dirt": (152, 150, 148),
+        "Grass": (212, 218, 226),
+        "Meadow": (216, 222, 230),
+        "DryGrass": (198, 202, 208),
+        "Field": (214, 220, 228),
+        "ForestFloor": (176, 180, 184),
+        "UrbanTurf": (198, 204, 212),
+        "RoadVerge": (196, 202, 210),
+        "RiverbankSoil": (136, 144, 154),
+        "Sand": (188, 192, 198),
+    },
+    "spring": {
+        "Grass": (78, 98, 50),
+        "Meadow": (88, 96, 52),
+        "DryGrass": (104, 94, 60),
+        "ForestFloor": (68, 58, 38),
+        "UrbanTurf": (82, 88, 56),
+        "RoadVerge": (80, 92, 53),
+    },
 }
 
 #: The default material set for a level, in layer-map index order.
@@ -469,6 +662,8 @@ DEFAULT_MATERIAL_ORDER: tuple[str, ...] = (
     "Sand",
     "Pebbles",
     "UrbanTurf",
+    "RoadShoulder",
+    "RoadVerge",
 )
 
 
@@ -524,12 +719,49 @@ def highway_to_material(highway: str | None, surface: str | None = None) -> str:
     return "Asphalt"
 
 
+def normalize_season(season: str | None) -> str:
+    """Validate and normalise a season identifier (defaults to ``"summer"``)."""
+    val = (season or "summer").strip().lower()
+    if val not in SUPPORTED_SEASONS:
+        raise ValueError(f"unsupported season {season!r}; expected one of {sorted(SUPPORTED_SEASONS)}")
+    return val
+
+
+def seasonal_groundmodel_for(key: str, season: str = "summer") -> str:
+    """Return the BeamNG 0.41 ``groundmodelName`` for ``key`` in ``season``."""
+    norm = normalize_season(season)
+    spec = MATERIAL_LIBRARY[key]
+    return SEASONAL_GROUNDMODEL_OVERRIDES.get(norm, {}).get(key, spec.groundmodel)
+
+
+def seasonal_base_color_for(key: str, season: str = "summer") -> tuple[int, int, int]:
+    """Return the sRGB base colour for ``key`` in ``season``."""
+    norm = normalize_season(season)
+    spec = MATERIAL_LIBRARY[key]
+    return SEASONAL_BASE_COLOR_OVERRIDES.get(norm, {}).get(key, spec.base_color)
+
+
+def resolve_seasonal_material(spec: TerrainMaterialSpec, season: str = "summer") -> TerrainMaterialSpec:
+    """Return a material spec adjusted for ``season`` (identity for ``"summer"``)."""
+    from dataclasses import replace
+
+    norm = normalize_season(season)
+    if norm == "summer":
+        return spec
+    gm = SEASONAL_GROUNDMODEL_OVERRIDES.get(norm, {}).get(spec.key, spec.groundmodel)
+    bc = SEASONAL_BASE_COLOR_OVERRIDES.get(norm, {}).get(spec.key, spec.base_color)
+    if gm == spec.groundmodel and bc == spec.base_color:
+        return spec
+    return replace(spec, groundmodel=gm, base_color=bc)
+
+
 def build_materials_json(
     level_id: str,
     material_keys: Iterable[str] = DEFAULT_MATERIAL_ORDER,
     *,
     base_tex_size: int = DEFAULT_BASE_TEX_SIZE,
     detail_tex_size: int = 1024,
+    season: str = "summer",
 ) -> dict[str, object]:
     """Build the contents of ``levels/<id>/art/terrains/main.materials.json``.
 
@@ -538,20 +770,22 @@ def build_materials_json(
         material_keys: Materials to include, in layer-map index order.
         base_tex_size: Terrain blend-map edge length in texels.
         detail_tex_size: Detail texture edge length in texels.
+        season: Season profile (``summer``, ``autumn``, ``winter``, ``spring``).
 
     Returns:
         A JSON-serialisable mapping ready to ``json.dump``.
 
     Raises:
-        ValueError: If more than 254 materials are requested.
+        ValueError: If more than 254 materials are requested or ``season`` is unknown.
     """
+    norm_season = normalize_season(season)
     keys = list(material_keys)
     if len(keys) > 254:
         raise ValueError(f"a terrain may reference at most 254 materials, got {len(keys)}")
 
     document: dict[str, object] = {}
     for key in keys:
-        spec = MATERIAL_LIBRARY[key]
+        spec = resolve_seasonal_material(MATERIAL_LIBRARY[key], norm_season)
         base_ch = spec.base_channel_paths(level_id)
         ch = spec.channel_paths()
         macro = spec.macro_channel_paths()
@@ -580,7 +814,7 @@ def build_materials_json(
             "normalDetailStrength": list(spec.normal_detail_strength),
             "roughnessDetailTex": ch["r"],
             "roughnessDetailTexSize": spec.detail_size,
-            "roughnessDetailStrength": [0.3, 0.3],
+            "roughnessDetailStrength": list(spec.roughness_detail_strength),
             "aoDetailTex": ch["ao"],
             "aoDetailTexSize": spec.detail_size,
             "aoDetailStrength": [0.35, 0.5],
@@ -593,13 +827,13 @@ def build_materials_json(
             # forests do not read as one flat repeating tile.
             "baseColorMacroTex": macro["b"],
             "baseColorMacroTexSize": spec.macro_size,
-            "baseColorMacroStrength": [0.18, 0.20],
+            "baseColorMacroStrength": list(spec.macro_strength),
             "normalMacroTex": macro["nm"],
             "normalMacroTexSize": spec.macro_size,
-            "normalMacroStrength": [0.15, 0.25],
+            "normalMacroStrength": list(spec.normal_macro_strength),
             "roughnessMacroTex": macro["r"],
             "roughnessMacroTexSize": spec.macro_size,
-            "roughnessMacroStrength": [0.15, 0.4],
+            "roughnessMacroStrength": list(spec.roughness_macro_strength),
             "aoMacroTex": macro["ao"],
             "aoMacroTexSize": spec.macro_size,
             "aoMacroStrength": [0.2, 0.4],
@@ -700,6 +934,7 @@ def write_terrain_base_textures(
     material_keys: Iterable[str] = DEFAULT_MATERIAL_ORDER,
     *,
     size: int = DEFAULT_BASE_TEX_SIZE,
+    season: str = "summer",
 ) -> list[Path]:
     """Write smooth per-level ``t_terrain_base_*.png`` textures into ``art/terrains``.
 
@@ -707,10 +942,12 @@ def write_terrain_base_textures(
         level_dir: Built level root directory (``levels/<id>``).
         material_keys: Materials whose base colour textures should be generated.
         size: Edge length in pixels for each tileable base map texture (matches baseTexSize).
+        season: Season profile (``summer``, ``autumn``, ``winter``, ``spring``).
 
     Returns:
         List of paths written.
     """
+    norm_season = normalize_season(season)
     terrains_dir = Path(level_dir) / "art" / "terrains"
     terrains_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
@@ -730,9 +967,10 @@ def write_terrain_base_textures(
         written.append(out)
 
     for key in material_keys:
-        spec = MATERIAL_LIBRARY[key]
+        spec = resolve_seasonal_material(MATERIAL_LIBRARY[key], norm_season)
         out = terrains_dir / f"t_terrain_base_{spec.key.lower()}_b.png"
-        out.write_bytes(_encode_png(_tileable_color_patch(spec.base_color, spec.key, size=size)))
+        seed_key = spec.key if norm_season == "summer" else f"{spec.key}:{norm_season}"
+        out.write_bytes(_encode_png(_tileable_color_patch(spec.base_color, seed_key, size=size)))
         written.append(out)
 
     return written

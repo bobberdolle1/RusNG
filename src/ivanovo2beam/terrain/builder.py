@@ -36,9 +36,12 @@ That removes any possibility of a silent orientation or half-cell error.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
+from xml.sax.saxutils import escape
 
 import numpy as np
 import shapely
@@ -51,11 +54,53 @@ from ivanovo2beam.beamng.materials import DEFAULT_MATERIAL_ORDER
 from ivanovo2beam.beamng.ter import TerrainFile
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
     from ivanovo2beam.gis.projection import RegionProjection
+
+
+#: Default per-OSM-class longitudinal grade limits (rise / run).
+#: Respects genuine relief while preventing steep launch ramps on highways and
+#: short urban OSM segments.
+DEFAULT_MAX_GRADE_BY_CLASS: dict[str, float] = {
+    "motorway": 0.05,
+    "motorway_link": 0.06,
+    "trunk": 0.05,
+    "trunk_link": 0.06,
+    "primary": 0.06,
+    "primary_link": 0.07,
+    "secondary": 0.07,
+    "secondary_link": 0.075,
+    "tertiary": 0.08,
+    "tertiary_link": 0.08,
+    "unclassified": 0.09,
+    "residential": 0.095,
+    "living_street": 0.10,
+    "service": 0.10,
+    "track": 0.12,
+    "path": 0.14,
+}
+
+#: Default maximum allowable carriageway cross-slope (rise / run) on hillside road quads.
+DEFAULT_CROSS_SLOPE_LIMIT: float = 0.06
+
+#: Default bridge approach ramp maximum grade (rise / run).
+DEFAULT_BRIDGE_RAMP_GRADE: float = 0.05
+
+#: Default road-edge verge physics policy:
+#: - ``"bounded_verge"``: exact SW-quad carriageway intersection paints ``RoadVerge``
+#:   strictly on boundary quads intersecting the carriageway interior (zero non-road lawn bloat).
+#: - ``"hybrid_ribbon"``: on coarse grids (>= 2 m), suppresses ``RoadVerge`` on narrow-street
+#:   boundary quads that are >50% visual grass and flags those corridors for exact-width
+#:   ``Colmesh-1`` physical collision ribbon export.
+#: - ``"off"``: legacy vertex-only carriageway painting (no ``RoadVerge``).
+DEFAULT_VERGE_POLICY: str = "bounded_verge"
+VALID_VERGE_POLICIES = frozenset({"bounded_verge", "hybrid_ribbon", "off"})
+
+#: Material name bound to optional ``Colmesh-1`` physical road collision ribbons.
+ROAD_COLLIDER_MATERIAL: str = "rusng_road_col_asphalt"
 
 
 class DemSampler(Protocol):
@@ -100,6 +145,9 @@ class RoadCorridor:
     material_key: str = "Asphalt"
     shoulder_material_key: str = "Grass"
     key: str = ""
+    highway: str = ""
+    name: str = ""
+    max_grade: float | None = None
 
     def __post_init__(self) -> None:
         pts = np.asarray(self.points, dtype=np.float64)
@@ -288,6 +336,184 @@ def smooth_profile(z: NDArray[np.float64], window: int) -> NDArray[np.float64]:
     return np.convolve(padded, kernel, mode="valid")
 
 
+def infer_highway_from_priority(priority: int) -> str | None:
+    """Infer an approximate OSM highway class from a corridor's ``priority``.
+
+    Matches :data:`ivanovo2beam.config.DEFAULT_ROAD_CLASSES` priorities so
+    callers that construct :class:`RoadCorridor` without an explicit ``highway``
+    string still benefit from realistic per-class grade limits. Returns ``None``
+    for default/unspecified priority ``<= 0``.
+    """
+    p = int(priority)
+    if p <= 0:
+        return None
+    if p >= 95:
+        return "motorway"
+    if p >= 85:
+        return "trunk"
+    if p >= 75:
+        return "primary"
+    if p >= 65:
+        return "secondary"
+    if p >= 55:
+        return "tertiary"
+    if p >= 48:
+        return "unclassified"
+    if p >= 42:
+        return "residential"
+    if p >= 35:
+        return "living_street"
+    if p >= 25:
+        return "service"
+    if p >= 15:
+        return "track"
+    return "path"
+
+
+def resolve_corridor_max_grade(
+    corridor: RoadCorridor,
+    *,
+    max_grade: float = 0.12,
+    max_grade_by_class: Mapping[str, float] | None = None,
+    road_settings: Any | None = None,
+) -> float:
+    """Resolve the effective maximum longitudinal grade for ``corridor``.
+
+    Precedence:
+    1. Explicit ``corridor.max_grade`` when set.
+    2. Explicit ``max_grade_by_class`` mapping (or ``road_settings.max_grade_by_class``).
+    3. :data:`DEFAULT_MAX_GRADE_BY_CLASS` capped by ``max_grade`` when a highway
+       class is known or inferable from ``corridor.priority > 0``.
+    4. Fallback ``max_grade``.
+    """
+    if corridor.max_grade is not None and corridor.max_grade > 0.0:
+        return float(corridor.max_grade)
+
+    cfg_map = getattr(road_settings, "max_grade_by_class", None) if road_settings is not None else None
+    explicit_map = max_grade_by_class if max_grade_by_class is not None else cfg_map
+    hw = corridor.highway.strip().lower() if corridor.highway else ""
+    if not hw:
+        hw = infer_highway_from_priority(corridor.priority) or ""
+
+    if explicit_map is not None and hw and hw in explicit_map:
+        val = float(explicit_map[hw])
+        if val > 0.0:
+            return val
+    if hw and hw in DEFAULT_MAX_GRADE_BY_CLASS:
+        return min(float(DEFAULT_MAX_GRADE_BY_CLASS[hw]), float(max_grade))
+    return float(max_grade)
+
+
+def enforce_max_grade_variable(
+    z: NDArray[np.float64],
+    seg_ds: NDArray[np.float64],
+    max_grade: float,
+    *,
+    pin_start: float | None = None,
+    pin_end: float | None = None,
+) -> NDArray[np.float64]:
+    """Clamp a variable-spacing longitudinal profile so every segment obeys ``max_grade``.
+
+    Args:
+        z: ``(n,)`` elevations in metres.
+        seg_ds: ``(n - 1,)`` horizontal distances between consecutive vertices.
+        max_grade: Maximum absolute rise/run gradient.
+        pin_start: Optional locked elevation for ``z[0]``.
+        pin_end: Optional locked elevation for ``z[-1]``.
+
+    Returns:
+        A new grade-limited elevation array respecting any pinned endpoints.
+    """
+    if max_grade <= 0.0:
+        raise ValueError(f"max_grade must be positive, got {max_grade}")
+    out = np.asarray(z, dtype=np.float64).copy()
+    n = out.size
+    if n < 2:
+        if n == 1 and pin_start is not None:
+            out[0] = float(pin_start)
+        elif n == 1 and pin_end is not None:
+            out[0] = float(pin_end)
+        return out
+
+    ds = np.maximum(np.asarray(seg_ds, dtype=np.float64), 0.0)
+    if ds.shape != (n - 1,):
+        raise ValueError(f"seg_ds must have {n - 1} entries, got {ds.shape}")
+
+    eff_g = float(max_grade)
+    total_len = float(ds.sum())
+    if pin_start is not None and pin_end is not None and total_len > 1e-6:
+        chord_g = abs(float(pin_end) - float(pin_start)) / total_len
+        if chord_g > eff_g:
+            eff_g = chord_g + 1e-9
+
+    limits = eff_g * ds
+
+    def _fwd(arr: NDArray[np.float64]) -> NDArray[np.float64]:
+        res = arr.copy()
+        for i in range(1, n):
+            lim = float(limits[i - 1])
+            lo = res[i - 1] - lim
+            hi = res[i - 1] + lim
+            if res[i] < lo:
+                res[i] = lo
+            elif res[i] > hi:
+                res[i] = hi
+        return res
+
+    def _bwd(arr: NDArray[np.float64]) -> NDArray[np.float64]:
+        res = arr.copy()
+        for i in range(n - 2, -1, -1):
+            lim = float(limits[i])
+            lo = res[i + 1] - lim
+            hi = res[i + 1] + lim
+            if res[i] < lo:
+                res[i] = lo
+            elif res[i] > hi:
+                res[i] = hi
+        return res
+
+    if pin_start is not None and pin_end is None:
+        # Preserve far-end where feasible, then propagate strictly outward from pin_start.
+        out = _bwd(out)
+        out[0] = float(pin_start)
+        out = _fwd(out)
+        out[0] = float(pin_start)
+        return out
+
+    if pin_end is not None and pin_start is None:
+        out = _fwd(out)
+        out[-1] = float(pin_end)
+        out = _bwd(out)
+        out[-1] = float(pin_end)
+        return out
+
+    if pin_start is not None and pin_end is not None:
+        # Both endpoints pinned: intersect forward cone from pin_start and backward cone from pin_end.
+        out[0] = float(pin_start)
+        out[-1] = float(pin_end)
+        cum = np.concatenate(([0.0], np.cumsum(limits)))
+        tot_lim = float(cum[-1])
+        z_a = float(pin_start)
+        z_b = float(pin_end)
+        lo_env = np.maximum(z_a - cum, z_b - (tot_lim - cum))
+        hi_env = np.minimum(z_a + cum, z_b + (tot_lim - cum))
+        mid_env = 0.5 * (lo_env + hi_env)
+        out = np.clip(out, np.minimum(lo_env, mid_env), np.maximum(hi_env, mid_env))
+        # Symmetric pass inside feasible envelope keeps both pins exact.
+        fb = _bwd(_fwd(out))
+        bf = _fwd(_bwd(out))
+        out = 0.5 * (fb + bf)
+        out[0] = z_a
+        out[-1] = z_b
+        return out
+
+    # Unlocked corridor: symmetric average of forward-backward and backward-forward
+    # stays strictly inside the convex Lipschitz ball without directional bias.
+    fb = _bwd(_fwd(out))
+    bf = _fwd(_bwd(out))
+    return 0.5 * (fb + bf)
+
+
 def enforce_max_grade(
     z: NDArray[np.float64],
     spacing_m: float,
@@ -325,6 +551,28 @@ def enforce_max_grade(
     return out
 
 
+def _sample_dem_world(
+    dem: DemSampler,
+    projection: RegionProjection,
+    xs: NDArray[np.float64],
+    ys: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Sample world ``(xs, ys)`` elevations from ``dem`` and interpolate any NaN gaps."""
+    if hasattr(dem, "sample_world_array"):
+        raw = np.asarray(dem.sample_world_array(xs, ys), dtype=np.float64)
+    else:
+        lons, lats = projection.world_to_geo_array(xs, ys)
+        raw = np.asarray(dem.sample_array(lons, lats), dtype=np.float64)
+
+    if not np.all(np.isfinite(raw)):
+        finite = np.isfinite(raw)
+        if not finite.any():
+            raise ValueError("DEM returned no finite elevations along a road centreline")
+        indices = np.arange(raw.size)
+        raw = np.interp(indices, indices[finite], raw[finite])
+    return raw
+
+
 def derive_road_profile(
     dem: DemSampler,
     projection: RegionProjection,
@@ -339,7 +587,7 @@ def derive_road_profile(
     The raw DEM along a road is noisy at the road's own scale; sampling it
     directly would give the player a washboard. The profile is therefore
     resampled, smoothed over a distance comparable to a real vertical curve,
-    and finally grade-limited.
+    and finally grade-limited using the exact resampled segment lengths.
 
     Args:
         dem: Elevation source.
@@ -354,25 +602,255 @@ def derive_road_profile(
         the returned elevations.
     """
     resampled, _ = resample_polyline(points, sample_step_m)
-    if hasattr(dem, "sample_world_array"):
-        raw = np.asarray(dem.sample_world_array(resampled[:, 0], resampled[:, 1]), dtype=np.float64)
-    else:
-        lons, lats = projection.world_to_geo_array(resampled[:, 0], resampled[:, 1])
-        raw = np.asarray(dem.sample_array(lons, lats), dtype=np.float64)
+    raw = _sample_dem_world(dem, projection, resampled[:, 0], resampled[:, 1])
 
-    # A DEM can return NaN at the edge of coverage; fill from neighbours so a
-    # single gap does not poison the whole profile.
-    if not np.all(np.isfinite(raw)):
-        finite = np.isfinite(raw)
-        if not finite.any():
-            raise ValueError("DEM returned no finite elevations along a road centreline")
-        indices = np.arange(raw.size)
-        raw = np.interp(indices, indices[finite], raw[finite])
+    if resampled.shape[0] < 2:
+        return resampled, raw
 
-    window = max(3, round(smooth_window_m / sample_step_m))
+    seg_ds = np.hypot(np.diff(resampled[:, 0]), np.diff(resampled[:, 1]))
+    actual_step = float(seg_ds.mean()) if seg_ds.size and float(seg_ds.mean()) > 1e-6 else float(sample_step_m)
+    window = max(3, round(smooth_window_m / actual_step))
     smoothed = smooth_profile(raw, window)
-    limited = enforce_max_grade(smoothed, sample_step_m, max_grade)
+    limited = enforce_max_grade_variable(smoothed, seg_ds, max_grade)
     return resampled, limited
+
+
+def chain_and_derive_road_profiles(
+    dem: DemSampler,
+    projection: RegionProjection,
+    corridors: Sequence[RoadCorridor],
+    *,
+    sample_step_m: float = 5.0,
+    smooth_window_m: float = 120.0,
+    max_grade: float = 0.12,
+    max_grade_by_class: Mapping[str, float] | None = None,
+    road_settings: Any | None = None,
+    collinear_dot: float = 0.70,
+) -> dict[str, int]:
+    """Chain-connect contiguous same-name/same-class corridors before longitudinal smoothing.
+
+    Short 15-40 m OSM road segments smoothed independently collapse to local DEM
+    means and create sawtooth staircases at every way boundary. Chaining collinear
+    same-class/same-name segments into continuous polylines lets the vertical-curve
+    filter span across way splits and guarantees exact Z & slope continuity at
+    chained junctions, while honouring per-class ``max_grade_by_class`` limits.
+    """
+    targets = [
+        (idx, c)
+        for idx, c in enumerate(corridors)
+        if c.grade_terrain and c.surface_z is None and c.points.shape[0] >= 2
+    ]
+    if not targets:
+        return {"chains": 0, "chained_corridors": 0}
+
+    def _end_key(pt: NDArray[np.float64]) -> tuple[int, int]:
+        return (round(float(pt[0]) * 2.0), round(float(pt[1]) * 2.0))
+
+    def _outward_unit(pts: NDArray[np.float64], at_end: bool) -> tuple[float, float]:
+        # Direction pointing INTO the corridor away from the endpoint
+        if at_end:
+            for i in range(pts.shape[0] - 2, -1, -1):
+                dx = float(pts[i, 0] - pts[-1, 0])
+                dy = float(pts[i, 1] - pts[-1, 1])
+                norm = math.hypot(dx, dy)
+                if norm > 1e-4:
+                    return (dx / norm, dy / norm)
+        else:
+            for i in range(1, pts.shape[0]):
+                dx = float(pts[i, 0] - pts[0, 0])
+                dy = float(pts[i, 1] - pts[0, 1])
+                norm = math.hypot(dx, dy)
+                if norm > 1e-4:
+                    return (dx / norm, dy / norm)
+        return (0.0, 0.0)
+
+    def _compatible(a: RoadCorridor, b: RoadCorridor) -> bool:
+        hw_a = a.highway.strip().lower() if a.highway else ""
+        hw_b = b.highway.strip().lower() if b.highway else ""
+        if hw_a and hw_b:
+            if hw_a != hw_b:
+                return False
+        elif a.priority != b.priority:
+            return False
+        name_a = a.name.strip().lower() if a.name else ""
+        name_b = b.name.strip().lower() if b.name else ""
+        return not (name_a and name_b and name_a != name_b)
+
+    # Build endpoint lookup: key -> list of (local_idx, at_end, ux, uy)
+    endpoints: dict[tuple[int, int], list[tuple[int, bool, float, float]]] = {}
+    for l_idx, (_orig_idx, c) in enumerate(targets):
+        ks = _end_key(c.points[0])
+        ke = _end_key(c.points[-1])
+        if ks == ke:
+            continue
+        ux0, uy0 = _outward_unit(c.points, False)
+        ux1, uy1 = _outward_unit(c.points, True)
+        endpoints.setdefault(ks, []).append((l_idx, False, ux0, uy0))
+        endpoints.setdefault(ke, []).append((l_idx, True, ux1, uy1))
+
+    # Match best collinear pairs at each junction node so chains are disjoint simple paths.
+    # link[(l_idx, at_end)] = (other_l_idx, other_at_end)
+    links: dict[tuple[int, bool], tuple[int, bool]] = {}
+    for arms in endpoints.values():
+        if len(arms) < 2:
+            continue
+        candidates: list[tuple[float, int, int]] = []
+        for i in range(len(arms)):
+            li, _ei, uxi, uyi = arms[i]
+            ci = targets[li][1]
+            for j in range(i + 1, len(arms)):
+                lj, _ej, uxj, uyj = arms[j]
+                if li == lj:
+                    continue
+                cj = targets[lj][1]
+                if not _compatible(ci, cj):
+                    continue
+                # Two arms continuing straight through a shared node point in OPPOSITE
+                # directions away from the node, so dot(u_i, u_j) <= -collinear_dot.
+                align = -(uxi * uxj + uyi * uyj)
+                if align >= collinear_dot:
+                    candidates.append((align, i, j))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        used_arm: set[int] = set()
+        for _align, i, j in candidates:
+            if i in used_arm or j in used_arm:
+                continue
+            li, ei, _, _ = arms[i]
+            lj, ej, _, _ = arms[j]
+            if (li, ei) in links or (lj, ej) in links:
+                continue
+            links[(li, ei)] = (lj, ej)
+            links[(lj, ej)] = (li, ei)
+            used_arm.add(i)
+            used_arm.add(j)
+
+    visited: set[int] = set()
+    chains_built = 0
+    chained_corridors = 0
+
+    def _walk_chain(start_l: int, start_from_end: bool) -> list[tuple[int, bool]]:
+        # Returns ordered list of (l_idx, reversed_flag)
+        chain: list[tuple[int, bool]] = []
+        cur = start_l
+        enter_at_end = start_from_end
+        while cur not in visited:
+            visited.add(cur)
+            rev = enter_at_end  # entering at end means we traverse end -> start
+            chain.append((cur, rev))
+            exit_at_end = not enter_at_end
+            nxt = links.get((cur, exit_at_end))
+            if nxt is None:
+                break
+            cur, enter_at_end = nxt
+        return chain
+
+    all_chains: list[list[tuple[int, bool]]] = []
+    # First walk open chains starting from terminal endpoints (degree <= 1 in link graph)
+    for l_idx in range(len(targets)):
+        if l_idx in visited:
+            continue
+        has_start_link = (l_idx, False) in links
+        has_end_link = (l_idx, True) in links
+        if not has_start_link:
+            all_chains.append(_walk_chain(l_idx, False))
+        elif not has_end_link:
+            all_chains.append(_walk_chain(l_idx, True))
+    # Then walk any remaining closed loops
+    for l_idx in range(len(targets)):
+        if l_idx not in visited:
+            all_chains.append(_walk_chain(l_idx, False))
+
+    for chain in all_chains:
+        chains_built += 1
+        if len(chain) == 1:
+            l_idx, _ = chain[0]
+            c = targets[l_idx][1]
+            c_grade = resolve_corridor_max_grade(
+                c,
+                max_grade=max_grade,
+                max_grade_by_class=max_grade_by_class,
+                road_settings=road_settings,
+            )
+            pts, prof = derive_road_profile(
+                dem,
+                projection,
+                c.points,
+                sample_step_m=sample_step_m,
+                smooth_window_m=smooth_window_m,
+                max_grade=c_grade,
+            )
+            c.points = pts
+            c.surface_z = prof
+            continue
+
+        chained_corridors += len(chain)
+        # Resample each constituent corridor individually so every original junction vertex is preserved
+        piece_pts: list[NDArray[np.float64]] = []
+        piece_slices: list[tuple[int, int, bool]] = []
+        chain_grades: list[float] = []
+        concat_chunks: list[NDArray[np.float64]] = []
+        cursor = 0
+        for pos, (l_idx, rev) in enumerate(chain):
+            c = targets[l_idx][1]
+            chain_grades.append(
+                resolve_corridor_max_grade(
+                    c,
+                    max_grade=max_grade,
+                    max_grade_by_class=max_grade_by_class,
+                    road_settings=road_settings,
+                )
+            )
+            pts_res, _ = resample_polyline(c.points, sample_step_m)
+            ordered = pts_res[::-1].copy() if rev else pts_res
+            piece_pts.append(ordered)
+            if pos == 0:
+                start_i = 0
+                concat_chunks.append(ordered)
+                cursor = ordered.shape[0]
+            else:
+                # Share the junction point with the previous piece
+                start_i = cursor - 1
+                if ordered.shape[0] > 1:
+                    concat_chunks.append(ordered[1:])
+                    cursor += ordered.shape[0] - 1
+            piece_slices.append((start_i, cursor, rev))
+
+        chain_pts = np.vstack(concat_chunks)
+        deltas = np.diff(chain_pts, axis=0)
+        chain_ds = np.hypot(deltas[:, 0], deltas[:, 1])
+        chain_s = np.concatenate(([0.0], np.cumsum(chain_ds)))
+        total_s = float(chain_s[-1])
+        eff_chain_grade = min(chain_grades)
+
+        if total_s <= 1e-6 or chain_pts.shape[0] < 2:
+            raw_z = _sample_dem_world(dem, projection, chain_pts[:, 0], chain_pts[:, 1])
+            chain_z = raw_z
+        else:
+            # Smooth on a uniform arc-length grid across the full chain so short 15 m ways
+            # inherit the same metric vertical-curve filter as long ways.
+            n_u = max(2, math.ceil(total_s / sample_step_m) + 1)
+            u_s = np.linspace(0.0, total_s, n_u)
+            u_x = np.interp(u_s, chain_s, chain_pts[:, 0])
+            u_y = np.interp(u_s, chain_s, chain_pts[:, 1])
+            raw_u = _sample_dem_world(dem, projection, u_x, u_y)
+            u_step = total_s / (n_u - 1)
+            win = max(3, round(smooth_window_m / max(1e-3, u_step)))
+            smooth_u = smooth_profile(raw_u, win)
+            lim_u = enforce_max_grade_variable(smooth_u, np.diff(u_s), eff_chain_grade)
+            chain_z = np.interp(chain_s, u_s, lim_u)
+            chain_z = enforce_max_grade_variable(chain_z, chain_ds, eff_chain_grade)
+
+        for (l_idx, _), (s_lo, s_hi, rev) in zip(chain, piece_slices, strict=True):
+            c = targets[l_idx][1]
+            sub_pts = chain_pts[s_lo:s_hi].copy()
+            sub_z = chain_z[s_lo:s_hi].copy()
+            if rev:
+                sub_pts = sub_pts[::-1].copy()
+                sub_z = sub_z[::-1].copy()
+            c.points = sub_pts
+            c.surface_z = sub_z
+
+    return {"chains": chains_built, "chained_corridors": chained_corridors}
 
 
 # ---------------------------------------------------------------------------
@@ -605,6 +1083,378 @@ def pin_junction_profiles(
     return pinned
 
 
+def relax_network_grades(
+    corridors: Sequence[RoadCorridor],
+    *,
+    max_grade: float = 0.12,
+    max_grade_by_class: Mapping[str, float] | None = None,
+    road_settings: Any | None = None,
+    pinned_keys: Mapping[tuple[int, int], float] | None = None,
+    max_iterations: int = 24,
+    tol: float = 1e-4,
+    through_cos: float = -0.7,
+    t_snap_m: float = 2.5,
+) -> dict[str, Any]:
+    """Iteratively relax longitudinal grades across a connected road network.
+
+    Re-runs variable-spacing grade clamping (:func:`enforce_max_grade_variable`)
+    across all active ground corridors while keeping shared junction endpoints
+    and mid-way T-junction stems unified, and propagating hard-pinned elevations
+    (such as bridge deck portals in ``pinned_keys``) outward along connected
+    approaches so junction pinning and bridge decks never create 15-25% ramps.
+    """
+    active = [c for c in corridors if c.grade_terrain and c.surface_z is not None and c.points.shape[0] >= 2]
+    if not active:
+        return {
+            "iterations": 0,
+            "max_grade_before": 0.0,
+            "max_grade_after": 0.0,
+            "clamped_corridors": 0,
+        }
+
+    def _pt_key(pt: NDArray[np.float64]) -> tuple[int, int]:
+        return (round(float(pt[0]) * 2.0), round(float(pt[1]) * 2.0))
+
+    def _seg_ds(pts: NDArray[np.float64]) -> NDArray[np.float64]:
+        d = np.diff(pts[:, :2], axis=0)
+        return np.hypot(d[:, 0], d[:, 1])
+
+    def _outward_dir(pts: NDArray[np.float64], cum: NDArray[np.float64], at_end: bool) -> tuple[float, float]:
+        n_pts = pts.shape[0]
+        i0 = n_pts - 1 if at_end else 0
+        step = -1 if at_end else 1
+        i = i0
+        while 0 <= i + step < n_pts and abs(float(cum[i] - cum[i0])) < 10.0:
+            i += step
+        dx = float(pts[i, 0] - pts[i0, 0])
+        dy = float(pts[i, 1] - pts[i0, 1])
+        norm = math.hypot(dx, dy)
+        return (dx / norm, dy / norm) if norm > 1e-6 else (0.0, 0.0)
+
+    def _network_max_grade(items: Sequence[RoadCorridor], ds_list: list[NDArray[np.float64]]) -> float:
+        peak = 0.0
+        for c, ds in zip(items, ds_list, strict=True):
+            assert c.surface_z is not None
+            valid = ds > 1e-4
+            if valid.any():
+                g = float(np.max(np.abs(np.diff(c.surface_z)[valid]) / ds[valid]))
+                if g > peak:
+                    peak = g
+        return peak
+
+    ds_list = [_seg_ds(c.points) for c in active]
+    cums = [np.concatenate(([0.0], np.cumsum(ds))) for ds in ds_list]
+    limits = [
+        resolve_corridor_max_grade(
+            c,
+            max_grade=max_grade,
+            max_grade_by_class=max_grade_by_class,
+            road_settings=road_settings,
+        )
+        for c in active
+    ]
+    pins: dict[tuple[int, int], float] = dict(pinned_keys) if pinned_keys else {}
+
+    # Preserve bridge-facing portal ends of bridgehead ramps automatically
+    for c in active:
+        assert c.surface_z is not None
+        if c.key.startswith("ramp_start_"):
+            pins.setdefault(_pt_key(c.points[-1]), float(c.surface_z[-1]))
+        elif c.key.startswith("ramp_end_"):
+            pins.setdefault(_pt_key(c.points[0]), float(c.surface_z[0]))
+
+    max_before = _network_max_grade(active, ds_list)
+
+    # Index shared endpoint junctions
+    arms_by_key: dict[tuple[int, int], list[tuple[int, bool, float, float]]] = {}
+    end_keys: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    for idx, c in enumerate(active):
+        ks = _pt_key(c.points[0])
+        ke = _pt_key(c.points[-1])
+        end_keys.append((ks, ke))
+        if ks == ke:
+            continue
+        dx0, dy0 = _outward_dir(c.points, cums[idx], False)
+        dx1, dy1 = _outward_dir(c.points, cums[idx], True)
+        arms_by_key.setdefault(ks, []).append((idx, False, dx0, dy0))
+        arms_by_key.setdefault(ke, []).append((idx, True, dx1, dy1))
+
+    # Precompute through-road reference pools at each multi-arm junction
+    junction_pools: list[tuple[tuple[int, int], list[tuple[int, bool, float, float]], list[tuple[int, bool, float, float]]]] = []
+    for k, arms in arms_by_key.items():
+        if len(arms) < 2:
+            continue
+        through_indices: set[int] = set()
+        if len(arms) >= 3:
+            for a in range(len(arms)):
+                for b in range(a + 1, len(arms)):
+                    dot = arms[a][2] * arms[b][2] + arms[a][3] * arms[b][3]
+                    if dot <= through_cos:
+                        through_indices.add(a)
+                        through_indices.add(b)
+        ref_pool = [arms[i] for i in through_indices] if through_indices and len(through_indices) < len(arms) else arms
+        junction_pools.append((k, arms, ref_pool))
+
+    # Precompute mid-way T-junction stem bindings (endpoint -> (host_idx, seg_j, frac_t))
+    t_links: list[tuple[int, bool, int, int, float]] = []
+    if len(active) >= 2:
+        geoms = [LineString(c.points[:, :2]) for c in active]
+        tree = STRtree(geoms)
+        mates_by_key: dict[tuple[int, int], set[int]] = {
+            k: {item[0] for item in items} for k, items in arms_by_key.items()
+        }
+        for c_idx, c in enumerate(active):
+            pts_c = c.points
+            for at_end in (False, True):
+                k_pt = end_keys[c_idx][1 if at_end else 0]
+                if k_pt in pins:
+                    continue
+                mates = mates_by_key.get(k_pt, set())
+                is_dangling = len(arms_by_key.get(k_pt, ())) <= 1
+                px = float(pts_c[-1, 0] if at_end else pts_c[0, 0])
+                py = float(pts_c[-1, 1] if at_end else pts_c[0, 1])
+                best_t: tuple[int, float, int, int, float] | None = None
+                for cand in tree.query(Point(px, py).buffer(t_snap_m)):
+                    o_idx = int(cand)
+                    if o_idx == c_idx or o_idx in mates:
+                        continue
+                    other = active[o_idx]
+                    if not is_dangling and other.priority <= c.priority:
+                        continue
+                    opts = other.points
+                    p0 = opts[:-1, :2]
+                    p1 = opts[1:, :2]
+                    seg = p1 - p0
+                    l2 = seg[:, 0] ** 2 + seg[:, 1] ** 2
+                    safe_l2 = np.where(l2 > 1e-9, l2, 1.0)
+                    proj_t = np.clip(
+                        ((px - p0[:, 0]) * seg[:, 0] + (py - p0[:, 1]) * seg[:, 1]) / safe_l2,
+                        0.0,
+                        1.0,
+                    )
+                    proj_t = np.where(l2 > 1e-9, proj_t, 0.0)
+                    dx = p0[:, 0] + proj_t * seg[:, 0] - px
+                    dy = p0[:, 1] + proj_t * seg[:, 1] - py
+                    d2 = dx * dx + dy * dy
+                    j = int(np.argmin(d2))
+                    dist = math.sqrt(float(d2[j]))
+                    if dist > t_snap_m:
+                        continue
+                    score = (int(other.priority), -dist)
+                    if best_t is None or score > (best_t[0], best_t[1]):
+                        best_t = (int(other.priority), -dist, o_idx, j, float(proj_t[j]))
+                if best_t is not None:
+                    t_links.append((c_idx, at_end, best_t[2], best_t[3], best_t[4]))
+
+    clamped_set: set[int] = set()
+    iterations = 0
+    for it in range(1, max(1, int(max_iterations)) + 1):
+        iterations = it
+        max_delta = 0.0
+
+        # 1. Sync shared junction endpoints (pinned keys stay exact; side arms meeting
+        #    a through road pin to the through road's elevation so grade propagates outward fast).
+        junc_pin_by_end: dict[tuple[int, bool], float] = {}
+        for k, arms, ref_pool in junction_pools:
+            is_through_junction = len(ref_pool) < len(arms)
+            ref_arm_set = {(ci, ae) for ci, ae, _, _ in ref_pool}
+            if k in pins:
+                target_z = pins[k]
+            else:
+                w_sum = 0.0
+                z_sum = 0.0
+                for c_idx, at_end, _, _ in ref_pool:
+                    c = active[c_idx]
+                    assert c.surface_z is not None
+                    w = 1.0 + max(0, c.priority) / 50.0
+                    z_end = float(c.surface_z[-1] if at_end else c.surface_z[0])
+                    w_sum += w
+                    z_sum += w * z_end
+                if w_sum <= 0.0:
+                    continue
+                target_z = z_sum / w_sum
+
+            for c_idx, at_end, _, _ in arms:
+                c = active[c_idx]
+                assert c.surface_z is not None
+                idx_end = -1 if at_end else 0
+                diff = abs(float(c.surface_z[idx_end]) - target_z)
+                if diff > max_delta:
+                    max_delta = diff
+                c.surface_z[idx_end] = target_z
+                if is_through_junction and (c_idx, at_end) not in ref_arm_set:
+                    junc_pin_by_end[(c_idx, at_end)] = target_z
+
+        # 2. Sync mid-way T-junction stems to their host through-road interior Z
+        t_pin_by_end: dict[tuple[int, bool], float] = {}
+        for c_idx, at_end, host_idx, seg_j, frac_t in t_links:
+            host = active[host_idx]
+            c = active[c_idx]
+            assert host.surface_z is not None and c.surface_z is not None
+            tz = float(host.surface_z[seg_j] + frac_t * (host.surface_z[seg_j + 1] - host.surface_z[seg_j]))
+            idx_end = -1 if at_end else 0
+            diff = abs(float(c.surface_z[idx_end]) - tz)
+            if diff > max_delta:
+                max_delta = diff
+            c.surface_z[idx_end] = tz
+            t_pin_by_end[(c_idx, at_end)] = tz
+
+        # 3. Enforce per-corridor variable-spacing max_grade, preserving hard pins
+        #    (and T-junction / through-road side-arm attachment points) while letting
+        #    unlocked junctions relax outward cleanly.
+        max_excess = 0.0
+        for idx, c in enumerate(active):
+            assert c.surface_z is not None
+            ds = ds_list[idx]
+            g_lim = limits[idx]
+            ks, ke = end_keys[idx]
+            p_start = pins.get(ks, junc_pin_by_end.get((idx, False), t_pin_by_end.get((idx, False))))
+            p_end = pins.get(ke, junc_pin_by_end.get((idx, True), t_pin_by_end.get((idx, True))))
+
+            valid = ds > 1e-4
+            cur_max_g = float(np.max(np.abs(np.diff(c.surface_z)[valid]) / ds[valid])) if valid.any() else 0.0
+            if cur_max_g > g_lim + 1e-5:
+                clamped_set.add(idx)
+            old_z = c.surface_z
+            new_z = enforce_max_grade_variable(
+                old_z,
+                ds,
+                g_lim,
+                pin_start=p_start,
+                pin_end=p_end,
+            )
+            step_delta = float(np.max(np.abs(new_z - old_z)))
+            if step_delta > max_delta:
+                max_delta = step_delta
+            c.surface_z = new_z
+            if valid.any():
+                post_g = float(np.max(np.abs(np.diff(new_z)[valid]) / ds[valid]))
+                if post_g - g_lim > max_excess:
+                    max_excess = post_g - g_lim
+
+        if max_delta <= tol and max_excess <= 1e-4:
+            break
+
+    # Final exact re-sync of pinned endpoints so deck-to-terrain seams stay at 0.0 cm
+    for k, arms, _ in junction_pools:
+        if k in pins:
+            tz = pins[k]
+            for c_idx, at_end, _, _ in arms:
+                c = active[c_idx]
+                assert c.surface_z is not None
+                c.surface_z[-1 if at_end else 0] = tz
+
+    max_after = _network_max_grade(active, ds_list)
+    return {
+        "iterations": iterations,
+        "max_grade_before": round(max_before, 5),
+        "max_grade_after": round(max_after, 5),
+        "clamped_corridors": len(clamped_set),
+    }
+
+
+def _quad_segment_min_distance(
+    x_lo: NDArray[np.float64],
+    x_hi: NDArray[np.float64],
+    y_lo: NDArray[np.float64],
+    y_hi: NDArray[np.float64],
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    corner_dist: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Exact minimum Euclidean distance from axis-aligned quads ``[x_lo, x_hi] x [y_lo, y_hi]`` to segment AB.
+
+    Uses Liang-Barsky slab clipping for exact segment-box intersection plus the
+    exact convex minimum over the 4 quad corners and 2 segment endpoints.
+    """
+    dx = x1 - x0
+    dy = y1 - y0
+
+    if abs(dx) > 1e-12:
+        inv_dx = 1.0 / dx
+        tx0 = (x_lo - x0) * inv_dx
+        tx1 = (x_hi - x0) * inv_dx
+        t_xmin = np.minimum(tx0, tx1)
+        t_xmax = np.maximum(tx0, tx1)
+    else:
+        in_x = (x0 >= x_lo) & (x0 <= x_hi)
+        t_xmin = np.where(in_x, -np.inf, np.inf)
+        t_xmax = np.where(in_x, np.inf, -np.inf)
+
+    if abs(dy) > 1e-12:
+        inv_dy = 1.0 / dy
+        ty0 = (y_lo - y0) * inv_dy
+        ty1 = (y_hi - y0) * inv_dy
+        t_ymin = np.minimum(ty0, ty1)
+        t_ymax = np.maximum(ty0, ty1)
+    else:
+        in_y = (y0 >= y_lo) & (y0 <= y_hi)
+        t_ymin = np.where(in_y, -np.inf, np.inf)
+        t_ymax = np.where(in_y, np.inf, -np.inf)
+
+    t_enter = np.maximum(0.0, np.maximum(t_xmin, t_ymin))
+    t_exit = np.minimum(1.0, np.minimum(t_xmax, t_ymax))
+    seg_hits_box = t_enter <= t_exit
+
+    min_corner = np.minimum(
+        np.minimum(corner_dist[:-1, :-1], corner_dist[:-1, 1:]),
+        np.minimum(corner_dist[1:, :-1], corner_dist[1:, 1:]),
+    )
+
+    dx_a = np.maximum(0.0, np.maximum(x_lo - x0, x0 - x_hi))
+    dy_a = np.maximum(0.0, np.maximum(y_lo - y0, y0 - y_hi))
+    d_a = np.hypot(dx_a, dy_a)
+
+    dx_b = np.maximum(0.0, np.maximum(x_lo - x1, x1 - x_hi))
+    dy_b = np.maximum(0.0, np.maximum(y_lo - y1, y1 - y_hi))
+    d_b = np.hypot(dx_b, dy_b)
+
+    return np.where(seg_hits_box, 0.0, np.minimum(min_corner, np.minimum(d_a, d_b)))
+
+
+_SUBCELL_OFFSETS_4X4: tuple[tuple[float, float], ...] = tuple(
+    ((cx + 0.5) * 0.25, (cy + 0.5) * 0.25) for cy in range(4) for cx in range(4)
+)
+
+
+def _update_boundary_submasks(
+    submasks: dict[tuple[int, int], int],
+    rows: NDArray[np.intp],
+    cols: NDArray[np.intp],
+    *,
+    origin_x: float,
+    origin_y: float,
+    cell_size_m: float,
+    x0: float,
+    y0: float,
+    dx: float,
+    dy: float,
+    seg_len_sq: float,
+    half_width: float,
+) -> None:
+    """Update exact 4x4 sub-cell carriageway coverage bitmasks for sparse boundary quads."""
+    if rows.size == 0:
+        return
+    bx = origin_x + cols.astype(np.float64) * cell_size_m
+    by = origin_y + rows.astype(np.float64) * cell_size_m
+    hw_sq = half_width * half_width
+    bits = np.zeros(rows.size, dtype=np.int32)
+    for bit_i, (ox, oy) in enumerate(_SUBCELL_OFFSETS_4X4):
+        sx = bx + ox * cell_size_m
+        sy = by + oy * cell_size_m
+        t = np.clip(((sx - x0) * dx + (sy - y0) * dy) / seg_len_sq, 0.0, 1.0)
+        ddx = sx - (x0 + t * dx)
+        ddy = sy - (y0 + t * dy)
+        hit = (ddx * ddx + ddy * ddy) <= hw_sq
+        bits |= np.where(hit, 1 << bit_i, 0)
+    for r_i, c_i, b_val in zip(rows.tolist(), cols.tolist(), bits.tolist(), strict=True):
+        if b_val:
+            key = (r_i, c_i)
+            submasks[key] = submasks.get(key, 0) | b_val
+
+
 def grade_corridors(
     elevations: NDArray[np.float64],
     layers: NDArray[np.uint8],
@@ -615,18 +1465,26 @@ def grade_corridors(
     origin_y: float,
     cell_size_m: float,
     min_blend_skirt_m: float = 0.0,
+    verge_policy: str = DEFAULT_VERGE_POLICY,
+    cross_slope_limit: float | None = DEFAULT_CROSS_SLOPE_LIMIT,
+    ribbon_max_half_width_m: float = 4.0,
+    verge_max_grass_fraction: float = 0.50,
 ) -> tuple[int, dict[str, Any]]:
     """Carve graded road corridors into an elevation grid, in place.
 
     Uses winner-takes-stronger priority claim resolution (with near-tie averaging
-    at equal-class intersections) plus a 2 m seam blur pass, while keeping
-    carriageway material painting strictly inside ``half_width_m``. When
-    ``min_blend_skirt_m > 0``, terrain height blends over at least
-    ``half_width_m + min_blend_skirt_m`` so roads never leave steep 2 m cliffs.
+    at equal-class intersections), a 2 m seam blur pass, exact BeamNG SW-corner
+    quad-vs-carriageway intersection for strictly bounded ``RoadVerge`` physics
+    on carriageway-edge quads (zero uncontrolled lawn-to-asphalt bloat), and
+    configurable carriageway cross-slope limiting.
 
     Winner-takes-stronger priority resolution and 2 m seam blur adapted from
     MapNG (https://github.com/nikkiluzader/mapng), MIT License.
     """
+    policy = (verge_policy or DEFAULT_VERGE_POLICY).strip().lower()
+    if policy not in VALID_VERGE_POLICIES:
+        raise ValueError(f"verge_policy {verge_policy!r} must be one of {sorted(VALID_VERGE_POLICIES)}")
+
     n = elevations.shape[0]
     influence = np.zeros((n, n), dtype=np.float32)
     best_claim = np.zeros((n, n), dtype=np.float32)
@@ -634,13 +1492,18 @@ def grade_corridors(
     tie_w_sum = np.zeros((n, n), dtype=np.float32)
     seam_mask = np.zeros((n, n), dtype=bool)
     carriageway_mask = np.zeros((n, n), dtype=bool)
+    cw_quad_mask = np.zeros((n, n), dtype=bool)
+    road_verge_mask = np.zeros((n, n), dtype=bool)
+    verge_narrow_only_mask = np.zeros((n, n), dtype=bool) if (policy == "hybrid_ribbon" and cell_size_m >= 2.0) else None
+    verge_wide_mask = np.zeros((n, n), dtype=bool) if (policy == "hybrid_ribbon" and cell_size_m >= 2.0) else None
     shoulder_mask = np.zeros((n, n), dtype=bool)
     owner_material = np.zeros((n, n), dtype=np.uint8)
     owner_shoulder = np.zeros((n, n), dtype=np.uint8)
+    boundary_submasks: dict[tuple[int, int], int] = {}
+    ribbon_corridor_keys: list[str] = []
     per_material: dict[str, int] = {}
-    all_x = origin_x + np.arange(n, dtype=np.float64) * cell_size_m
-    all_y = origin_y + np.arange(n, dtype=np.float64) * cell_size_m
 
+    idx_road_verge = material_index.get("RoadVerge")
     tie_tol = np.float32(0.05)
     graded = 0
     for corridor in corridors:
@@ -674,11 +1537,10 @@ def grade_corridors(
                 else half_width
             )
         else:
-            # On >= 2.0 m grids (e.g. 2.0 m, 4.0 m), tighten carriageway paint to
-            # half_width_m (cw_pad = 0.0, with a minimal 0.52 * cell_size_m centerline
-            # core floor for narrow streets) so diagonal 4 m triangles never poke outside
-            # curbs/sidewalks into lawns, while keeping flat terrain elevation across
-            # half_width_m + 1.0 m and ASPHALT physics via DecalRoad + core cells.
+            # On >= 2.0 m grids (e.g. 2.0 m, 4.0 m), keep visual Asphalt carriageway paint
+            # inside max(half_width_m, 0.52 * cell_size_m) so diagonal 4 m asphalt triangles
+            # never poke outside curbs into lawns, while exact SW-corner quad intersection
+            # handles boundary quads via strictly bounded RoadVerge (or hybrid_ribbon).
             core_floor = min(blend_half, 0.52 * cell_size_m) if is_paved_surface else half_width
             cw_radius = max(half_width, core_floor) if corridor_half > half_width else half_width
             eff_flat_floor = (
@@ -686,121 +1548,187 @@ def grade_corridors(
                 if (is_paved_surface and blend_half > half_width)
                 else max(half_width, cw_radius)
             )
+        is_narrow_ribbon_candidate = (
+            policy == "hybrid_ribbon"
+            and cell_size_m >= 2.0
+            and is_paved_surface
+            and half_width <= float(ribbon_max_half_width_m)
+        )
+        if is_narrow_ribbon_candidate:
+            ribbon_corridor_keys.append(corridor.key or f"road_{id(corridor)}")
         touched = 0
+        query_pad = max(blend_half, half_width + cell_size_m)
 
         for i in range(pts.shape[0] - 1):
-            x0, y0 = pts[i]
-            x1, y1 = pts[i + 1]
-            z0, z1 = z[i], z[i + 1]
+            x0, y0 = float(pts[i, 0]), float(pts[i, 1])
+            x1, y1 = float(pts[i + 1, 0]), float(pts[i + 1, 1])
+            z0, z1 = float(z[i]), float(z[i + 1])
             dx, dy = x1 - x0, y1 - y0
             seg_len_sq = dx * dx + dy * dy
             if seg_len_sq <= 0:
                 continue
 
-            col_lo = max(0, math.floor((min(x0, x1) - blend_half - origin_x) / cell_size_m))
-            col_hi = min(n - 1, math.ceil((max(x0, x1) + blend_half - origin_x) / cell_size_m))
-            row_lo = max(0, math.floor((min(y0, y1) - blend_half - origin_y) / cell_size_m))
-            row_hi = min(n - 1, math.ceil((max(y0, y1) + blend_half - origin_y) / cell_size_m))
+            col_lo = max(0, math.floor((min(x0, x1) - query_pad - origin_x) / cell_size_m))
+            col_hi = min(n - 1, math.ceil((max(x0, x1) + query_pad - origin_x) / cell_size_m))
+            row_lo = max(0, math.floor((min(y0, y1) - query_pad - origin_y) / cell_size_m))
+            row_hi = min(n - 1, math.ceil((max(y0, y1) + query_pad - origin_y) / cell_size_m))
             if col_hi < col_lo or row_hi < row_lo:
                 continue
 
-            grid_x = all_x[col_lo : col_hi + 1][None, :]
-            grid_y = all_y[row_lo : row_hi + 1][:, None]
+            # Evaluate vertex distances on (ny+1, nx+1) corner grid so we obtain both
+            # exact SW vertex distances and exact 4-corner distances for every quad Q(r, c).
+            x_corners = origin_x + np.arange(col_lo, col_hi + 2, dtype=np.float64) * cell_size_m
+            y_corners = origin_y + np.arange(row_lo, row_hi + 2, dtype=np.float64) * cell_size_m
+            cx_grid = x_corners[None, :]
+            cy_grid = y_corners[:, None]
+            t_corners = np.clip(((cx_grid - x0) * dx + (cy_grid - y0) * dy) / seg_len_sq, 0.0, 1.0)
+            dist_corners = np.hypot(cx_grid - (x0 + t_corners * dx), cy_grid - (y0 + t_corners * dy))
 
-            rel_x = grid_x - x0
-            rel_y = grid_y - y0
-            t = np.clip((rel_x * dx + rel_y * dy) / seg_len_sq, 0.0, 1.0)
-            closest_x = x0 + t * dx
-            closest_y = y0 + t * dy
-            dist = np.hypot(grid_x - closest_x, grid_y - closest_y)
+            dist = dist_corners[:-1, :-1]
+            t = t_corners[:-1, :-1]
 
             inside = dist <= blend_half
-            if not inside.any():
+            quad_dist = _quad_segment_min_distance(
+                x_corners[:-1][None, :],
+                x_corners[1:][None, :],
+                y_corners[:-1][:, None],
+                y_corners[1:][:, None],
+                x0,
+                y0,
+                x1,
+                y1,
+                dist_corners,
+            )
+            # Positive-area interior intersection of BeamNG SW-corner quad Q(r, c)
+            # with the exact carriageway footprint dist(p, AB) < half_width.
+            quad_hits_cw = quad_dist < (half_width - 1e-4)
+            if not inside.any() and not quad_hits_cw.any():
                 continue
 
-            if blend_half <= eff_flat_floor:
-                alpha = np.where(dist <= eff_flat_floor, 1.0, 0.0)
-            else:
-                flat_half = (
-                    min(blend_half, max(eff_flat_floor, 0.72 * cell_size_m))
-                    if cell_size_m <= 4.0
-                    else eff_flat_floor
-                )
-                if blend_half <= flat_half:
-                    alpha = np.where(dist <= flat_half, 1.0, 0.0)
+            if quad_hits_cw.any():
+                cw_quad_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= quad_hits_cw
+
+            if inside.any():
+                if blend_half <= eff_flat_floor:
+                    alpha = np.where(dist <= eff_flat_floor, 1.0, 0.0)
                 else:
-                    frac = np.clip((dist - flat_half) / (blend_half - flat_half), 0.0, 1.0)
-                    alpha = 0.5 * (1.0 + np.cos(math.pi * frac))
-            road_z = (z0 + t * (z1 - z0)).astype(np.float32)
+                    flat_half = (
+                        min(blend_half, max(eff_flat_floor, 0.72 * cell_size_m))
+                        if cell_size_m <= 4.0
+                        else eff_flat_floor
+                    )
+                    if blend_half <= flat_half:
+                        alpha = np.where(dist <= flat_half, 1.0, 0.0)
+                    else:
+                        frac = np.clip((dist - flat_half) / (blend_half - flat_half), 0.0, 1.0)
+                        alpha = 0.5 * (1.0 + np.cos(math.pi * frac))
+                road_z = (z0 + t * (z1 - z0)).astype(np.float32)
 
-            win_inf = influence[row_lo : row_hi + 1, col_lo : col_hi + 1]
-            win_claim = best_claim[row_lo : row_hi + 1, col_lo : col_hi + 1]
-            win_tz = tie_z_sum[row_lo : row_hi + 1, col_lo : col_hi + 1]
-            win_tw = tie_w_sum[row_lo : row_hi + 1, col_lo : col_hi + 1]
-            win_seam = seam_mask[row_lo : row_hi + 1, col_lo : col_hi + 1]
-            win_cw = carriageway_mask[row_lo : row_hi + 1, col_lo : col_hi + 1]
-            win_sh_mask = shoulder_mask[row_lo : row_hi + 1, col_lo : col_hi + 1]
-            win_mat = owner_material[row_lo : row_hi + 1, col_lo : col_hi + 1]
-            win_sh = owner_shoulder[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_inf = influence[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_claim = best_claim[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_tz = tie_z_sum[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_tw = tie_w_sum[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_seam = seam_mask[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_cw = carriageway_mask[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_sh_mask = shoulder_mask[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_mat = owner_material[row_lo : row_hi + 1, col_lo : col_hi + 1]
+                win_sh = owner_shoulder[row_lo : row_hi + 1, col_lo : col_hi + 1]
 
-            seg_alpha = np.where(inside, alpha, 0.0).astype(np.float32)
-            # Flat carriageway cells strictly outweigh another corridor's off-road
-            # hillside skirt so a high-priority road's 15 m skirt cannot pull down or
-            # create a cliff across an intersecting side road's carriageway.
-            seg_claim = np.where(
-                seg_alpha >= np.float32(0.999),
-                np.float32(2.0) + np.float32(priority_weight),
-                seg_alpha * np.float32(priority_weight),
-            ).astype(np.float32)
+                seg_alpha = np.where(inside, alpha, 0.0).astype(np.float32)
+                # Flat carriageway cells strictly outweigh another corridor's off-road
+                # hillside skirt so a high-priority road's 15 m skirt cannot pull down or
+                # create a cliff across an intersecting side road's carriageway.
+                seg_claim = np.where(
+                    seg_alpha >= np.float32(0.999),
+                    np.float32(2.0) + np.float32(priority_weight),
+                    seg_alpha * np.float32(priority_weight),
+                ).astype(np.float32)
 
-            # Flag seams where two strong road claims disagree vertically by > 2 cm
-            has_prev = win_tw > 0.0
-            prev_z = np.where(has_prev, win_tz / np.where(has_prev, win_tw, 1.0), road_z)
-            win_seam |= (win_claim >= 0.5) & (seg_claim >= 0.5) & (np.abs(road_z - prev_z) > 0.02)
+                # Flag seams where two strong road claims disagree vertically by > 2 cm
+                has_prev = win_tw > 0.0
+                prev_z = np.where(has_prev, win_tz / np.where(has_prev, win_tw, 1.0), road_z)
+                win_seam |= (win_claim >= 0.5) & (seg_claim >= 0.5) & (np.abs(road_z - prev_z) > 0.02)
 
-            np.maximum(win_inf, seg_alpha, out=win_inf)
+                np.maximum(win_inf, seg_alpha, out=win_inf)
 
-            wins = inside & (seg_claim > win_claim + tie_tol)
-            ties = inside & (~wins) & (seg_claim + tie_tol >= win_claim)
+                wins = inside & (seg_claim > win_claim + tie_tol)
+                ties = inside & (~wins) & (seg_claim + tie_tol >= win_claim)
 
-            if wins.any():
-                win_claim[wins] = seg_claim[wins]
-                win_tz[wins] = seg_claim[wins] * road_z[wins]
-                win_tw[wins] = seg_claim[wins]
-                win_mat[wins & ~win_cw] = material_idx
-                win_sh[wins] = shoulder_idx
+                if wins.any():
+                    win_claim[wins] = seg_claim[wins]
+                    win_tz[wins] = seg_claim[wins] * road_z[wins]
+                    win_tw[wins] = seg_claim[wins]
+                    win_mat[wins & ~win_cw] = material_idx
+                    win_sh[wins] = shoulder_idx
 
-            if ties.any():
-                win_tz[ties] += seg_claim[ties] * road_z[ties]
-                win_tw[ties] += seg_claim[ties]
-                win_claim[ties] = np.maximum(win_claim[ties], seg_claim[ties])
+                if ties.any():
+                    win_tz[ties] += seg_claim[ties] * road_z[ties]
+                    win_tw[ties] += seg_claim[ties]
+                    win_claim[ties] = np.maximum(win_claim[ties], seg_claim[ties])
 
-            # Keep carriageway Asphalt strictly inside half_width_m on <=1.5 m grids, and pad
-            # beyond half_width on >=2 m grids so every triangle under the DecalRoad stays Asphalt.
-            in_cw = dist <= cw_radius
-            if in_cw.any():
-                win_cw[in_cw] = True
-                cw_owner = in_cw & (seg_claim >= win_claim - np.float32(1e-5))
-                win_mat[cw_owner] = material_idx
+                # Keep core visual Asphalt strictly inside cw_radius so diagonal 4 m
+                # triangles never poke outside curbs into flanking lawns. Exclude vertices
+                # sitting exactly on an outer +X/+Y grid boundary whose SW-corner quad lies
+                # completely outside the carriageway.
+                in_cw = (dist <= cw_radius) & (quad_hits_cw | (dist < cw_radius - 1e-4))
+                if in_cw.any():
+                    win_cw[in_cw] = True
+                    cw_owner = in_cw & (seg_claim >= win_claim - np.float32(1e-5))
+                    win_mat[cw_owner] = material_idx
 
-            # Let paved roads meet Grass/Meadow/UrbanTurf cleanly without high-contrast 4 m Gravel
-            # zipper teeth; only explicit unpaved gravel/dirt shoulder roads paint Gravel/Dirt.
-            if eff_shoulder_key in {"Grass", "UrbanTurf"}:
-                sh_pad = max(2.4, cell_size_m * 1.15)
-                sh_reach = min(corridor_half, max(cw_radius + max(1.5, cell_size_m * 0.5), half_width + sh_pad))
+                # Let paved roads meet Grass/Meadow/UrbanTurf cleanly without high-contrast 4 m Gravel
+                # zipper teeth; only explicit unpaved gravel/dirt shoulder roads paint Gravel/Dirt.
+                if eff_shoulder_key in {"Grass", "UrbanTurf"}:
+                    sh_pad = max(2.4, cell_size_m * 1.15)
+                    sh_reach = min(corridor_half, max(cw_radius + max(1.5, cell_size_m * 0.5), half_width + sh_pad))
+                else:
+                    sh_pad = max(0.8, cell_size_m * 0.6)
+                    sh_reach = min(corridor_half, max(cw_radius + max(1.0, cell_size_m * 0.4), half_width + sh_pad))
+                in_sh_paint = (dist > cw_radius) & (dist <= sh_reach)
+                if in_sh_paint.any():
+                    sh_owner = in_sh_paint & (seg_claim >= win_claim - np.float32(1e-5))
+                    win_sh[sh_owner] = shoulder_idx
+                    win_sh_mask[in_sh_paint] = True
+
+                touched += int(inside.sum())
             else:
-                sh_pad = max(0.8, cell_size_m * 0.6)
-                sh_reach = min(corridor_half, max(cw_radius + max(1.0, cell_size_m * 0.4), half_width + sh_pad))
-            in_sh_paint = (dist > cw_radius) & (dist <= sh_reach)
-            if in_sh_paint.any():
-                sh_owner = in_sh_paint & (seg_claim >= win_claim - np.float32(1e-5))
-                win_sh[sh_owner] = shoulder_idx
-                win_sh_mask[in_sh_paint] = True
+                in_cw = np.zeros_like(quad_hits_cw, dtype=bool)
 
-            touched += int(inside.sum())
+            # Strictly bounded RoadVerge: ONLY boundary quads whose interior intersects
+            # the paved carriageway and whose SW corner is outside core cw_radius.
+            if is_paved_surface and policy != "off" and quad_hits_cw.any():
+                boundary_q = quad_hits_cw & ~in_cw
+                if boundary_q.any():
+                    road_verge_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= boundary_q
+                    if verge_narrow_only_mask is not None and verge_wide_mask is not None:
+                        if is_narrow_ribbon_candidate:
+                            verge_narrow_only_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= boundary_q
+                        else:
+                            verge_wide_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= boundary_q
+                    br_local, bc_local = np.where(boundary_q)
+                    _update_boundary_submasks(
+                        boundary_submasks,
+                        br_local + row_lo,
+                        bc_local + col_lo,
+                        origin_x=origin_x,
+                        origin_y=origin_y,
+                        cell_size_m=cell_size_m,
+                        x0=x0,
+                        y0=y0,
+                        dx=dx,
+                        dy=dy,
+                        seg_len_sq=seg_len_sq,
+                        half_width=half_width,
+                    )
 
         graded += touched
         per_material[corridor.key or f"road_{id(corridor)}"] = touched
+
+    road_verge_cells = 0
+    carriageway_cells = 0
+    road_verge_grass_bleed_area_m2 = 0.0
+    road_verge_grass_bleed_pct = 0.0
+    max_cross_slope_measured = 0.0
 
     blended = influence > 0
     if blended.any():
@@ -833,10 +1761,56 @@ def grade_corridors(
                         cnt = np.where(ok, cnt + 1.0, cnt)
                 elevations[br, bc] = acc / cnt
 
-        # Paint carriageway inside cw_radius and shoulders inside shoulder verge
+        # Enforce realistic cross-slope limit on all 4 corners of carriageway-intersecting quads
+        # so steep hillside skirts never tilt a road quad enough to throw vehicles sideways.
+        if cross_slope_limit is not None and cross_slope_limit > 0.0 and cw_quad_mask.any():
+            # Exact 4 corners of every quad Q(r, c): (r, c), (r, c+1), (r+1, c), (r+1, c+1)
+            cw_corners = cw_quad_mask.copy()
+            cw_corners[1:, :] |= cw_quad_mask[:-1, :]
+            cw_corners[:, 1:] |= cw_quad_mask[:, :-1]
+            cw_corners[1:, 1:] |= cw_quad_mask[:-1, :-1]
+
+            clamp_targets = cw_corners & blended & (influence < np.float32(1.0 - 1e-6)) & ~seam_mask
+            if clamp_targets.any():
+                cr, cc = np.where(clamp_targets)
+                w_c = tie_w_sum[cr, cc].astype(np.float64)
+                rz_c = tie_z_sum[cr, cc].astype(np.float64) / np.where(w_c > 0.0, w_c, 1.0)
+                max_dz = float(cross_slope_limit) * 0.95 * float(cell_size_m)
+                elevations[cr, cc] = np.clip(elevations[cr, cc], rz_c - max_dz, rz_c + max_dz)
+
+        # Paint carriageway inside cw_radius, strictly bounded RoadVerge on outer
+        # carriageway-intersecting boundary quads, and shoulders outside both.
         carriageway = carriageway_mask & (influence >= np.float32(1.0 - 1e-6))
-        shoulder = shoulder_mask & blended & ~carriageway
+        carriageway_cells = int(carriageway.sum())
         layers[carriageway] = owner_material[carriageway]
+
+        road_verge = road_verge_mask & ~carriageway
+        if policy == "hybrid_ribbon" and verge_narrow_only_mask is not None and verge_wide_mask is not None:
+            narrow_only = road_verge & verge_narrow_only_mask & ~verge_wide_mask
+            if narrow_only.any():
+                nr, nc = np.where(narrow_only)
+                for r_i, c_i in zip(nr.tolist(), nc.tolist(), strict=True):
+                    cov = bin(boundary_submasks.get((r_i, c_i), 0)).count("1") / 16.0
+                    if (1.0 - cov) > float(verge_max_grass_fraction):
+                        road_verge[r_i, c_i] = False
+
+        if road_verge.any() and policy != "off" and idx_road_verge is not None:
+            road_verge_cells = int(road_verge.sum())
+            layers[road_verge] = idx_road_verge
+            # Compute exact visual grass bleed area inside painted RoadVerge quads
+            vr, vc = np.where(road_verge)
+            cell_area = float(cell_size_m * cell_size_m)
+            bleed_m2 = 0.0
+            for r_i, c_i in zip(vr.tolist(), vc.tolist(), strict=True):
+                cov = bin(boundary_submasks.get((r_i, c_i), 0)).count("1") / 16.0
+                bleed_m2 += max(0.0, 1.0 - cov) * cell_area
+            road_verge_grass_bleed_area_m2 = bleed_m2
+            total_verge_area = road_verge_cells * cell_area
+            road_verge_grass_bleed_pct = (100.0 * bleed_m2 / total_verge_area) if total_verge_area > 0.0 else 0.0
+        else:
+            road_verge = np.zeros((n, n), dtype=bool)
+
+        shoulder = shoulder_mask & blended & ~carriageway & ~road_verge
         idx_grass = material_index.get("Grass")
         idx_urban = material_index.get("UrbanTurf")
         turf_keep_ids = [
@@ -852,10 +1826,16 @@ def grade_corridors(
         else:
             layers[shoulder] = owner_shoulder[shoulder]
 
-        # Relax artificial steep steps in road shoulders/skirts (never altering flat top)
-        # when nearby road corridors meet at different heights on steep hillsides.
+        # Relax artificial steep steps in road shoulders/skirts (never altering flat top
+        # or cross-slope-clamped carriageway quad corners) on steep hillsides.
         if cell_size_m <= 4.0:
-            skirt = blended & (influence < np.float32(1.0 - 1e-6))
+            cw_protected = carriageway.copy()
+            if cw_quad_mask.any():
+                cw_protected |= cw_quad_mask
+                cw_protected[1:, :] |= cw_quad_mask[:-1, :]
+                cw_protected[:, 1:] |= cw_quad_mask[:, :-1]
+                cw_protected[1:, 1:] |= cw_quad_mask[:-1, :-1]
+            skirt = blended & (influence < np.float32(1.0 - 1e-6)) & ~cw_protected
             if skirt.any():
                 max_step = 0.45 * cell_size_m
                 sr, sc = np.where(skirt)
@@ -878,10 +1858,43 @@ def grade_corridors(
                         0.35 * cur[steep_idx] + 0.65 * (nbr_sum[steep_idx] / nbr_cnt[steep_idx])
                     )
 
+        # Measure residual transverse cross-slope (deviation from road longitudinal profile)
+        # across carriageway quad corners for diagnostics.
+        if cw_quad_mask.any():
+            q_r, q_c = np.where(cw_quad_mask[:-1, :-1])
+            if q_r.size > 0:
+                valid_w = (
+                    (tie_w_sum[q_r, q_c] > 0.0)
+                    & (tie_w_sum[q_r, q_c + 1] > 0.0)
+                    & (tie_w_sum[q_r + 1, q_c] > 0.0)
+                    & (tie_w_sum[q_r + 1, q_c + 1] > 0.0)
+                )
+                if valid_w.any():
+                    qr = q_r[valid_w]
+                    qc = q_c[valid_w]
+                    d00 = elevations[qr, qc] - (tie_z_sum[qr, qc] / tie_w_sum[qr, qc])
+                    d01 = elevations[qr, qc + 1] - (tie_z_sum[qr, qc + 1] / tie_w_sum[qr, qc + 1])
+                    d10 = elevations[qr + 1, qc] - (tie_z_sum[qr + 1, qc] / tie_w_sum[qr + 1, qc])
+                    d11 = elevations[qr + 1, qc + 1] - (tie_z_sum[qr + 1, qc + 1] / tie_w_sum[qr + 1, qc + 1])
+                    max_edge_delta = np.maximum(
+                        np.maximum(np.abs(d01 - d00), np.abs(d11 - d10)),
+                        np.maximum(np.abs(d10 - d00), np.abs(d11 - d01)),
+                    )
+                    max_cross_slope_measured = float(np.max(max_edge_delta) / float(cell_size_m))
+
     stats = {
         "corridors": len([c for c in corridors if c.grade_terrain and c.surface_z is not None]),
         "graded_cells": graded,
         "cells_touched": int(blended.sum()),
+        "carriageway_cells": carriageway_cells,
+        "road_verge_cells": road_verge_cells,
+        "road_verge_area_m2": round(road_verge_cells * float(cell_size_m * cell_size_m), 2),
+        "road_verge_grass_bleed_area_m2": round(road_verge_grass_bleed_area_m2, 2),
+        "road_verge_grass_bleed_pct": round(road_verge_grass_bleed_pct, 2),
+        "road_verge_max_bleed_m": round(float(cell_size_m) if road_verge_cells > 0 else 0.0, 3),
+        "verge_policy": policy,
+        "max_cross_slope": round(max_cross_slope_measured, 5),
+        "collision_ribbon_corridor_keys": ribbon_corridor_keys,
         "per_corridor": per_material,
     }
     return graded, stats
@@ -2510,6 +3523,7 @@ def stamp_urban_hardscape_layers(
     idx_concrete = material_index.get("Concrete")
     idx_asphalt_worn = material_index.get("Asphalt_worn", material_index.get("Asphalt"))
     idx_asphalt = material_index.get("Asphalt")
+    idx_road_verge = material_index.get("RoadVerge")
     idx_urban_turf = material_index.get("UrbanTurf")
     if idx_concrete is None and idx_asphalt_worn is None and idx_urban_turf is None:
         return 0
@@ -2517,9 +3531,11 @@ def stamp_urban_hardscape_layers(
     ny, nx = layers.shape
     all_x = origin_x + np.arange(nx, dtype=np.float64) * cell_size_m
     all_y = origin_y + np.arange(ny, dtype=np.float64) * cell_size_m
-    carriageway_mask = (
-        (layers == idx_asphalt) if idx_asphalt is not None else np.zeros((ny, nx), dtype=bool)
-    )
+    carriageway_mask = np.zeros((ny, nx), dtype=bool)
+    if idx_asphalt is not None:
+        carriageway_mask |= layers == idx_asphalt
+    if idx_road_verge is not None:
+        carriageway_mask |= layers == idx_road_verge
 
     def _rasterize_polys(
         polys: Sequence[Any],
@@ -2682,6 +3698,11 @@ def build_terrain(
     sample_step_m: float | None = None,
     smooth_window_m: float = 120.0,
     max_grade: float = 0.12,
+    max_grade_by_class: Mapping[str, float] | None = None,
+    cross_slope_limit: float | None = None,
+    bridge_ramp_grade: float | None = None,
+    verge_policy: str | None = None,
+    chain_same_class_ways: bool = True,
     progress: Any = None,
     water_network: Any | None = None,
     forest_polygons: Sequence[Any] | None = None,
@@ -2888,6 +3909,28 @@ def build_terrain(
     bridge_profiles: dict[int, tuple[NDArray[np.float64], NDArray[np.float64]]] = {}
     bridge_spans: list[tuple[NDArray[np.float64], float]] = []
 
+    # Resolve optional road-physics settings from explicit kwargs or road_settings attrs
+    eff_grade_by_class = (
+        max_grade_by_class
+        if max_grade_by_class is not None
+        else getattr(road_settings, "max_grade_by_class", None)
+    )
+    eff_cross_slope = (
+        cross_slope_limit
+        if cross_slope_limit is not None
+        else getattr(road_settings, "cross_slope_limit", DEFAULT_CROSS_SLOPE_LIMIT)
+    )
+    eff_bridge_ramp_grade = (
+        float(bridge_ramp_grade)
+        if bridge_ramp_grade is not None
+        else float(getattr(road_settings, "bridge_ramp_grade", DEFAULT_BRIDGE_RAMP_GRADE))
+    )
+    eff_verge_policy = str(
+        verge_policy
+        if verge_policy is not None
+        else getattr(road_settings, "verge_policy", DEFAULT_VERGE_POLICY)
+    )
+
     profile_dem: DemSampler = _GridOverlayDem(
         elevations,
         projection,
@@ -2899,15 +3942,34 @@ def build_terrain(
     if corridors:
         report(0.40, f"deriving profiles for {len(corridors)} road corridors")
         effective_sample_step = sample_step_m if sample_step_m is not None else max(8.0, cell_size_m)
+        if chain_same_class_ways:
+            chain_stats = chain_and_derive_road_profiles(
+                profile_dem,
+                projection,
+                corridors,
+                sample_step_m=effective_sample_step,
+                smooth_window_m=smooth_window_m,
+                max_grade=max_grade,
+                max_grade_by_class=eff_grade_by_class,
+                road_settings=road_settings,
+            )
+            stats["chained_way_chains"] = chain_stats["chains"]
+            stats["chained_way_corridors"] = chain_stats["chained_corridors"]
         for i, corridor in enumerate(corridors):
             if corridor.surface_z is None and corridor.grade_terrain:
+                c_grade = resolve_corridor_max_grade(
+                    corridor,
+                    max_grade=max_grade,
+                    max_grade_by_class=eff_grade_by_class,
+                    road_settings=road_settings,
+                )
                 points, profile = derive_road_profile(
                     profile_dem,
                     projection,
                     corridor.points,
                     sample_step_m=effective_sample_step,
                     smooth_window_m=smooth_window_m,
-                    max_grade=max_grade,
+                    max_grade=c_grade,
                 )
                 corridor.points = points
                 corridor.surface_z = profile
@@ -2919,7 +3981,15 @@ def build_terrain(
 
         pinned_count = pin_junction_profiles(prepared)
         stats["pinned_junctions"] = pinned_count
+        post_junc_relax = relax_network_grades(
+            prepared,
+            max_grade=max_grade,
+            max_grade_by_class=eff_grade_by_class,
+            road_settings=road_settings,
+        )
+        stats["post_junction_grade_relax"] = post_junc_relax
 
+    bridge_portal_pins: dict[tuple[int, int], float] = {}
     if bridge_roads:
         from ivanovo2beam.config import RoadSettings
         from ivanovo2beam.roads.bridges import (
@@ -3001,14 +4071,35 @@ def build_terrain(
         def _dem_world(wx: float, wy: float) -> float:
             return float(profile_dem.sample_world_array(np.array([wx]), np.array([wy]))[0])  # type: ignore[attr-defined]
 
-        def _blend_approach_end(pt_key: tuple[int, int], target_z: float, ramp_len_m: float = 70.0) -> float | None:
+        def _blend_approach_end(
+            pt_key: tuple[int, int],
+            target_z: float,
+            ramp_len_m: float = 70.0,
+            ramp_grade: float = eff_bridge_ramp_grade,
+        ) -> float | None:
             """Smoothly blend any ground road corridor ending at ``pt_key`` to ``target_z`` (across short links)."""
+            # Adapt cosine ramp length to vertical lift so peak cosine slope (pi/2)*dz/L <= ramp_grade
+            init_dz = 0.0
+            for c in prepared:
+                if not c.grade_terrain or c.surface_z is None or c.points.shape[0] < 2:
+                    continue
+                k_s0 = (round(float(c.points[0, 0]) * 2.0), round(float(c.points[0, 1]) * 2.0))
+                k_e0 = (round(float(c.points[-1, 0]) * 2.0), round(float(c.points[-1, 1]) * 2.0))
+                if k_s0 == pt_key:
+                    init_dz = max(init_dz, abs(target_z - float(c.surface_z[0])))
+                if k_e0 == pt_key:
+                    init_dz = max(init_dz, abs(target_z - float(c.surface_z[-1])))
+            eff_ramp_len = min(
+                220.0,
+                max(float(ramp_len_m), (math.pi * 0.5) * init_dz / max(0.02, float(ramp_grade))),
+            )
+
             matched_far_z: float | None = None
             visited: set[tuple[int, tuple[int, int]]] = set()
             queue: list[tuple[tuple[int, int], float, float]] = [(pt_key, target_z, 0.0)]
             while queue:
                 cur_key, cur_target_z, dist_used = queue.pop(0)
-                rem_len = ramp_len_m - dist_used
+                rem_len = eff_ramp_len - dist_used
                 if rem_len <= 1e-3:
                     continue
                 for c_idx, c in enumerate(prepared):
@@ -3031,9 +4122,9 @@ def build_terrain(
                         if abs(delta) > 1e-4:
                             for idx_p in range(c.surface_z.size):
                                 d_p = dist_used + float(cum_c[idx_p])
-                                if d_p >= ramp_len_m:
+                                if d_p >= eff_ramp_len:
                                     break
-                                w = 0.5 * (1.0 + math.cos(math.pi * d_p / ramp_len_m))
+                                w = 0.5 * (1.0 + math.cos(math.pi * d_p / eff_ramp_len))
                                 c.surface_z[idx_p] += delta * w
                         if tot_c >= rem_len:
                             matched_far_z = float(np.interp(rem_len, cum_c, c.surface_z))
@@ -3044,9 +4135,9 @@ def build_terrain(
                         if abs(delta) > 1e-4:
                             for idx_p in range(c.surface_z.size - 1, -1, -1):
                                 d_p = dist_used + (tot_c - float(cum_c[idx_p]))
-                                if d_p >= ramp_len_m:
+                                if d_p >= eff_ramp_len:
                                     break
-                                w = 0.5 * (1.0 + math.cos(math.pi * d_p / ramp_len_m))
+                                w = 0.5 * (1.0 + math.cos(math.pi * d_p / eff_ramp_len))
                                 c.surface_z[idx_p] += delta * w
                         if tot_c >= rem_len:
                             matched_far_z = float(np.interp(tot_c - rem_len, cum_c, c.surface_z))
@@ -3111,15 +4202,17 @@ def build_terrain(
             )
             bridge_profiles[br.osm_id] = (b_pts, b_z)
             bridge_spans.append((b_pts, float(br.half_width_m) + 0.6))
+            bridge_portal_pins[k0] = float(b_z[0])
+            bridge_portal_pins[k1] = float(b_z[-1])
             far_z0 = (
                 trim_res.start_crossing_z
                 if trim_res.start_trimmed_m > 0.0
-                else _blend_approach_end(k0, float(b_z[0]))
+                else _blend_approach_end(k0, float(b_z[0]), ramp_grade=eff_bridge_ramp_grade)
             )
             far_z1 = (
                 trim_res.end_crossing_z
                 if trim_res.end_trimmed_m > 0.0
-                else _blend_approach_end(k1, float(b_z[-1]))
+                else _blend_approach_end(k1, float(b_z[-1]), ramp_grade=eff_bridge_ramp_grade)
             )
             from dataclasses import replace as _dc_replace
 
@@ -3181,6 +4274,7 @@ def build_terrain(
                     r_settings,
                     b_z,
                     ground_sampler=_dem_world,
+                    bridge_ramp_grade=eff_bridge_ramp_grade,
                     far_z_override=(far_z0, far_z1),
                     far_slope_override=(slope0, slope1),
                     ramp_lengths=(len0, len1),
@@ -3188,8 +4282,17 @@ def build_terrain(
                 )
             )
 
-        # Re-pin junctions so ground approach roads seamlessly meet lifted bridgeheads
+        # Re-pin junctions AND iteratively relax network grades outward from locked
+        # bridgehead portals so approaches and side streets never form launch ramps.
         pin_junction_profiles(prepared)
+        post_bridge_relax = relax_network_grades(
+            prepared,
+            max_grade=max_grade,
+            max_grade_by_class=eff_grade_by_class,
+            road_settings=road_settings,
+            pinned_keys=bridge_portal_pins,
+        )
+        stats["post_bridge_grade_relax"] = post_bridge_relax
 
     if prepared:
         report(0.65, "carving road corridors into the terrain")
@@ -3209,6 +4312,8 @@ def build_terrain(
             origin_y=origin_y,
             cell_size_m=cell_size_m,
             min_blend_skirt_m=15.0,
+            verge_policy=eff_verge_policy,
+            cross_slope_limit=eff_cross_slope,
         )
         # Keep paved urban road shoulders on short UrbanTurf instead of tall rural Grass
         # where grade_corridors repainted shoulders inside already-grounded urban blocks.
@@ -3330,3 +4435,359 @@ def build_terrain(
         satellite_image=satellite_tex,
         bridge_profiles=bridge_profiles,
     )
+
+
+# ---------------------------------------------------------------------------
+# Optional coarse-grid physical collision road ribbon meshes (Colmesh-1)
+# ---------------------------------------------------------------------------
+
+
+def sample_terrain_bilinear(
+    terrain_build: TerrainBuild,
+    xs: NDArray[np.float64] | Sequence[float],
+    ys: NDArray[np.float64] | Sequence[float],
+) -> NDArray[np.float64]:
+    """Sample elevations from ``terrain_build`` using BeamNG's exact quad bilinear layout."""
+    elev = terrain_build.elevations
+    n = elev.shape[0]
+    h = float(terrain_build.cell_size_m)
+    fx = np.clip((np.asarray(xs, dtype=np.float64) - float(terrain_build.origin_x)) / h, 0.0, n - 1.0 - 1e-9)
+    fy = np.clip((np.asarray(ys, dtype=np.float64) - float(terrain_build.origin_y)) / h, 0.0, n - 1.0 - 1e-9)
+    c0 = np.floor(fx).astype(np.intp)
+    r0 = np.floor(fy).astype(np.intp)
+    c1 = np.minimum(c0 + 1, n - 1)
+    r1 = np.minimum(r0 + 1, n - 1)
+    tx = fx - c0
+    ty = fy - r0
+    z00 = elev[r0, c0]
+    z01 = elev[r0, c1]
+    z10 = elev[r1, c0]
+    z11 = elev[r1, c1]
+    return (
+        z00 * (1.0 - tx) * (1.0 - ty)
+        + z01 * tx * (1.0 - ty)
+        + z10 * (1.0 - tx) * ty
+        + z11 * tx * ty
+    )
+
+
+def select_collision_ribbon_corridors(
+    corridors: Sequence[RoadCorridor],
+    *,
+    cell_size_m: float,
+    max_half_width_m: float = 4.0,
+) -> list[RoadCorridor]:
+    """Select narrow paved ground corridors that benefit from exact-width collision ribbons on coarse grids."""
+    if float(cell_size_m) < 2.0:
+        return []
+    return [
+        c
+        for c in corridors
+        if c.grade_terrain
+        and c.material_key in {"Asphalt", "Asphalt_worn", "Concrete"}
+        and c.half_width_m <= float(max_half_width_m)
+        and c.points.shape[0] >= 2
+    ]
+
+
+def build_road_collision_ribbon_mesh(
+    corridors: Sequence[RoadCorridor],
+    terrain_build: TerrainBuild,
+    *,
+    step_m: float = 2.0,
+    z_offset_m: float = 0.005,
+    skirt_depth_m: float = 0.12,
+) -> dict[str, Any]:
+    """Build exact-width invisible ``ASPHALT`` collision ribbon geometry hugging ``terrain_build``.
+
+    Produces localized positions, normals, and triangle indices suitable for
+    Torque3D ``Colmesh-1`` export so narrow/diagonal urban streets on coarse
+    (>= 2 m) grids get crisp carriageway-edge ``ASPHALT`` tyre physics with zero
+    lawn-to-asphalt bleed.
+    """
+    positions: list[tuple[float, float, float]] = []
+    normals: list[tuple[float, float, float]] = []
+    triangles: list[tuple[int, int, int]] = []
+
+    def _add_quad(
+        v0: tuple[float, float, float],
+        v1: tuple[float, float, float],
+        v2: tuple[float, float, float],
+        v3: tuple[float, float, float],
+        nrm: tuple[float, float, float],
+    ) -> None:
+        base = len(positions)
+        positions.extend([v0, v1, v2, v3])
+        normals.extend([nrm, nrm, nrm, nrm])
+        triangles.append((base, base + 1, base + 2))
+        triangles.append((base, base + 2, base + 3))
+
+    for corridor in corridors:
+        if not corridor.grade_terrain or corridor.points.shape[0] < 2:
+            continue
+        pts, _ = resample_polyline(corridor.points, max(0.5, float(step_m)))
+        n_pts = pts.shape[0]
+        if n_pts < 2:
+            continue
+        diffs = np.diff(pts, axis=0)
+        lens = np.hypot(diffs[:, 0], diffs[:, 1])
+        safe_l = np.where(lens > 1e-6, lens, 1.0)
+        tangents = diffs / safe_l[:, None]
+        nrms_2d = np.zeros((n_pts, 2), dtype=np.float64)
+        nrms_2d[0] = [-tangents[0, 1], tangents[0, 0]]
+        nrms_2d[-1] = [-tangents[-1, 1], tangents[-1, 0]]
+        if n_pts > 2:
+            mid_t = (tangents[:-1] + tangents[1:]) * 0.5
+            mid_l = np.hypot(mid_t[:, 0], mid_t[:, 1])
+            bad = mid_l < 1e-6
+            if np.any(bad):
+                mid_t[bad] = tangents[:-1][bad]
+                mid_l = np.hypot(mid_t[:, 0], mid_t[:, 1])
+                mid_l = np.where(mid_l < 1e-6, 1.0, mid_l)
+            mid_t /= mid_l[:, None]
+            nrms_2d[1:-1] = np.column_stack((-mid_t[:, 1], mid_t[:, 0]))
+
+        hw = float(corridor.half_width_m)
+        lx = pts[:, 0] - hw * nrms_2d[:, 0]
+        ly = pts[:, 1] - hw * nrms_2d[:, 1]
+        rx = pts[:, 0] + hw * nrms_2d[:, 0]
+        ry = pts[:, 1] + hw * nrms_2d[:, 1]
+        zl = sample_terrain_bilinear(terrain_build, lx, ly) + float(z_offset_m)
+        zr = sample_terrain_bilinear(terrain_build, rx, ry) + float(z_offset_m)
+
+        for i in range(n_pts - 1):
+            l0 = (float(lx[i]), float(ly[i]), float(zl[i]))
+            l1 = (float(lx[i + 1]), float(ly[i + 1]), float(zl[i + 1]))
+            r1 = (float(rx[i + 1]), float(ry[i + 1]), float(zr[i + 1]))
+            r0 = (float(rx[i]), float(ry[i]), float(zr[i]))
+            # Top driving deck (+Z)
+            _add_quad(l0, l1, r1, r0, (0.0, 0.0, 1.0))
+            if skirt_depth_m > 0.0:
+                lb0 = (l0[0], l0[1], l0[2] - float(skirt_depth_m))
+                lb1 = (l1[0], l1[1], l1[2] - float(skirt_depth_m))
+                rb1 = (r1[0], r1[1], r1[2] - float(skirt_depth_m))
+                rb0 = (r0[0], r0[1], r0[2] - float(skirt_depth_m))
+                nx_i, ny_i = float(nrms_2d[i, 0]), float(nrms_2d[i, 1])
+                _add_quad(lb0, lb1, l1, l0, (-nx_i, -ny_i, 0.0))
+                _add_quad(r0, r1, rb1, rb0, (nx_i, ny_i, 0.0))
+
+    if not positions:
+        return {"positions": [], "normals": [], "triangles": [], "origin": (0.0, 0.0, 0.0)}
+
+    xs = [p[0] for p in positions]
+    ys = [p[1] for p in positions]
+    zs = [p[2] for p in positions]
+    origin = (
+        round(0.5 * (min(xs) + max(xs)), 4),
+        round(0.5 * (min(ys) + max(ys)), 4),
+        round(min(zs), 4),
+    )
+    local_pos = [(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]) for p in positions]
+    return {
+        "positions": local_pos,
+        "normals": normals,
+        "triangles": triangles,
+        "origin": origin,
+    }
+
+
+def _export_collision_ribbon_dae(path: Path, mesh: dict[str, Any], shape_name: str) -> int:
+    """Write a BeamNG Torque3D ``Colmesh-1`` COLLADA 1.4.1 file for road collision ribbons."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    positions: list[tuple[float, float, float]] = mesh["positions"]
+    normals: list[tuple[float, float, float]] = mesh["normals"]
+    triangles: list[tuple[int, int, int]] = mesh["triangles"]
+    safe_name = escape(shape_name)
+    mat_id = escape(ROAD_COLLIDER_MATERIAL)
+
+    pos_str = " ".join(f"{c:.4f}" for p in positions for c in p)
+    nrm_str = " ".join(f"{c:.4f}" for n in normals for c in n)
+    idx_str = " ".join(f"{a} {a} {b} {b} {c} {c}" for a, b, c in triangles)
+
+    xml = f"""<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor>
+      <author>ivanovo2beam</author>
+      <authoring_tool>ivanovo2beam road collision ribbon generator</authoring_tool>
+    </contributor>
+    <created>2026-01-01T00:00:00Z</created>
+    <modified>2026-01-01T00:00:00Z</modified>
+    <unit name="meter" meter="1"/>
+    <up_axis>Z_UP</up_axis>
+  </asset>
+  <library_effects>
+    <effect id="{safe_name}-{mat_id}-effect">
+      <profile_COMMON>
+        <technique sid="common">
+          <lambert>
+            <diffuse><color>0.2 0.2 0.2 0</color></diffuse>
+          </lambert>
+        </technique>
+      </profile_COMMON>
+    </effect>
+  </library_effects>
+  <library_materials>
+    <material id="{mat_id}" name="{mat_id}">
+      <instance_effect url="#{safe_name}-{mat_id}-effect"/>
+    </material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="{safe_name}-mesh" name="{safe_name}">
+      <mesh>
+        <source id="{safe_name}-positions">
+          <float_array id="{safe_name}-positions-array" count="{len(positions) * 3}">{pos_str}</float_array>
+          <technique_common>
+            <accessor source="#{safe_name}-positions-array" count="{len(positions)}" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <source id="{safe_name}-normals">
+          <float_array id="{safe_name}-normals-array" count="{len(normals) * 3}">{nrm_str}</float_array>
+          <technique_common>
+            <accessor source="#{safe_name}-normals-array" count="{len(normals)}" stride="3">
+              <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+            </accessor>
+          </technique_common>
+        </source>
+        <vertices id="{safe_name}-vertices">
+          <input semantic="POSITION" source="#{safe_name}-positions"/>
+        </vertices>
+        <triangles material="{mat_id}" count="{len(triangles)}">
+          <input semantic="VERTEX" source="#{safe_name}-vertices" offset="0"/>
+          <input semantic="NORMAL" source="#{safe_name}-normals" offset="1"/>
+          <p>{idx_str}</p>
+        </triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="base00" name="base00" type="NODE">
+        <node id="start01" name="start01" type="NODE">
+          <node id="Colmesh-1" name="Colmesh-1" type="NODE">
+            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
+            <instance_geometry url="#{safe_name}-mesh" name="{safe_name}">
+              <bind_material>
+                <technique_common>
+                  <instance_material symbol="{mat_id}" target="#{mat_id}"/>
+                </technique_common>
+              </bind_material>
+            </instance_geometry>
+          </node>
+        </node>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene>
+    <instance_visual_scene url="#Scene"/>
+  </scene>
+</COLLADA>
+"""
+    data = xml.encode("utf-8")
+    path.write_bytes(data)
+    return len(data)
+
+
+def export_road_collision_ribbons(
+    corridors: Sequence[RoadCorridor],
+    terrain_build: TerrainBuild,
+    level_id: str,
+    level_dir: Path,
+    *,
+    chunk_size_m: float = 250.0,
+    max_half_width_m: float = 4.0,
+    step_m: float = 2.0,
+    z_offset_m: float = 0.005,
+    parent: str = "road_colliders",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Export chunked invisible ``Colmesh-1`` ``ASPHALT`` collision ribbons for narrow roads on coarse grids.
+
+    Writes ``levels/<id>/art/shapes/road_colliders/main.materials.json`` and
+    chunked ``road_col_<cx>_<cy>.dae`` files, returning BeamNG ``TSStatic``
+    scene objects (``collisionType="Collision Mesh"``, ``decalType="None"``).
+    """
+    from ivanovo2beam.beamng.level import stable_uuid
+
+    selected = select_collision_ribbon_corridors(
+        corridors,
+        cell_size_m=terrain_build.cell_size_m,
+        max_half_width_m=max_half_width_m,
+    )
+    if not selected:
+        return [], {"chunks": 0, "corridors": 0, "triangles": 0}
+
+    out_dir = Path(level_dir) / "art" / "shapes" / "road_colliders"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Invisible ASPHALT collider material (renders nothing; DecalRoad stays visible)
+    mat_doc = {
+        ROAD_COLLIDER_MATERIAL: {
+            "name": ROAD_COLLIDER_MATERIAL,
+            "mapTo": ROAD_COLLIDER_MATERIAL,
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", ROAD_COLLIDER_MATERIAL),
+            "groundType": "ASPHALT",
+            "translucent": True,
+            "castShadows": False,
+            "Stages": [
+                {
+                    "baseColorFactor": [0.2, 0.2, 0.2, 0.0],
+                    "opacityFactor": 0.0,
+                    "roughnessFactor": 0.9,
+                },
+                {},
+                {},
+                {},
+            ],
+            "version": 1.5,
+        }
+    }
+    (out_dir / "main.materials.json").write_text(json.dumps(mat_doc, indent=2), encoding="utf-8")
+
+    # Group corridors into spatial chunks by midpoint
+    chunks: dict[tuple[int, int], list[RoadCorridor]] = {}
+    c_size = max(50.0, float(chunk_size_m))
+    for c in selected:
+        mx = float(c.points[:, 0].mean())
+        my = float(c.points[:, 1].mean())
+        key = (math.floor(mx / c_size), math.floor(my / c_size))
+        chunks.setdefault(key, []).append(c)
+
+    objects: list[dict[str, Any]] = []
+    total_tris = 0
+    for (cx, cy), chunk_corridors in sorted(chunks.items()):
+        mesh = build_road_collision_ribbon_mesh(
+            chunk_corridors,
+            terrain_build,
+            step_m=step_m,
+            z_offset_m=z_offset_m,
+        )
+        if not mesh["triangles"]:
+            continue
+        tag = f"road_col_{cx}_{cy}".replace("-", "m")
+        dae_path = out_dir / f"{tag}.dae"
+        _export_collision_ribbon_dae(dae_path, mesh, tag)
+        ox, oy, oz = mesh["origin"]
+        total_tris += len(mesh["triangles"])
+        objects.append(
+            {
+                "class": "TSStatic",
+                "name": tag,
+                "persistentId": stable_uuid(level_id, "TSStatic", tag),
+                "__parent": parent,
+                "position": [float(ox), float(oy), float(oz)],
+                "shapeName": f"/levels/{level_id}/art/shapes/road_colliders/{tag}.dae",
+                "scale": [1.0, 1.0, 1.0],
+                "collisionType": "Collision Mesh",
+                "decalType": "None",
+                "renderNormals": 0.0,
+            }
+        )
+
+    return objects, {
+        "chunks": len(objects),
+        "corridors": len(selected),
+        "triangles": total_tris,
+    }

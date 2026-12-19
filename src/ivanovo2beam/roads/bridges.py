@@ -494,6 +494,7 @@ def solve_coupled_bridge_profile(
     approach_end_z: tuple[float | None, float | None] | None = None,
     step_m: float = DECK_STEP_M,
     deck_clear_m: float = 0.05,
+    max_grade: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Solve a coupled, vertical-curved 3D profile for a bridge span.
 
@@ -506,6 +507,7 @@ def solve_coupled_bridge_profile(
 
     Adapted from MapNG (https://github.com/nikkiluzader/mapng), MIT License.
     """
+    eff_deck_grade = float(max_grade) if (max_grade is not None and max_grade > 0.0) else DECK_MAX_GRADE
     pts = np.asarray(road.points, dtype=np.float64)
     if pts.shape[0] < 2:
         z = np.zeros(pts.shape[0], dtype=np.float64)
@@ -558,20 +560,23 @@ def solve_coupled_bridge_profile(
     for k in range(n_steps):
         sk = float(s[k])
         if np.isfinite(water_req[k]):
-            z0 = max(z0, float(water_req[k]) - _eased_grade(sk))
-            z1 = max(z1, float(water_req[k]) - _eased_grade(total_len - sk))
+            z0 = max(z0, float(water_req[k]) - _eased_grade(sk, slope=eff_deck_grade))
+            z1 = max(z1, float(water_req[k]) - _eased_grade(total_len - sk, slope=eff_deck_grade))
         if ground_sampler is not None:
             if not has_coupled_z0 and sk <= portal_guard_m:
-                z0 = max(z0, float(ground_req[k]) - _eased_grade(sk))
+                z0 = max(z0, float(ground_req[k]) - _eased_grade(sk, slope=eff_deck_grade))
             if not has_coupled_z1 and total_len - sk <= portal_guard_m:
-                z1 = max(z1, float(ground_req[k]) - _eased_grade(total_len - sk))
+                z1 = max(z1, float(ground_req[k]) - _eased_grade(total_len - sk, slope=eff_deck_grade))
 
     base = z0 + (s / total_len) * (z1 - z0)
     cap = np.array(
         [
             max(
                 float(base[k]),
-                min(z0 + _eased_grade(float(s[k])), z1 + _eased_grade(total_len - float(s[k]))),
+                min(
+                    z0 + _eased_grade(float(s[k]), slope=eff_deck_grade),
+                    z1 + _eased_grade(total_len - float(s[k]), slope=eff_deck_grade),
+                ),
             )
             for k in range(n_steps)
         ],
@@ -613,7 +618,7 @@ def solve_coupled_bridge_profile(
         # Enforce smooth portal continuity so interior ground bumps never create a vertical cliff at portals
         z[0] = z0
         z[-1] = z1
-        eff_max_grade = max(DECK_MAX_GRADE + 0.02, abs(z1 - z0) / total_len + 0.02)
+        eff_max_grade = max(eff_deck_grade + 0.02, abs(z1 - z0) / total_len + 0.02)
         for k in range(1, n_steps - 1):
             ds = float(s[k] - s[k - 1])
             lim = eff_max_grade * ds
@@ -1897,40 +1902,95 @@ def snap_bridge_profile_portals(
     *,
     max_snap_m: float = 1.50,
     blend_len_m: float = 24.0,
+    max_grade: float = DECK_MAX_GRADE + 0.02,
 ) -> np.ndarray:
-    """Cosine-blend bridge portals onto final quantized TerrainBlock elevations."""
+    """Cosine-blend bridge portals onto final quantized TerrainBlock elevations.
+
+    Guarantees zero step discontinuity (``z_out[0] == tz0``, ``z_out[-1] == tz1``
+    when within ``max_snap_m``) while widening the blend window if necessary so
+    snapping a portal never injects a steep launch-ramp kink into the deck.
+    """
     z_out = np.asarray(deck_z, dtype=np.float64).copy()
     if pts.shape[0] < 2 or z_out.shape[0] != pts.shape[0]:
         return z_out
     diffs = np.diff(pts[:, :2], axis=0)
-    cum = np.concatenate(([0.0], np.cumsum(np.hypot(diffs[:, 0], diffs[:, 1]))))
+    seg_ds = np.hypot(diffs[:, 0], diffs[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(seg_ds)))
     total = float(cum[-1])
     if total <= 1e-3:
         return z_out
-    eff_blend = min(float(blend_len_m), total * 0.45)
-    if eff_blend <= 1e-3:
-        return z_out
 
+    grade_cap = max(0.03, float(max_grade))
+
+    def _adaptive_blend_len(dz: float) -> float:
+        # Peak slope of cosine blend is (pi/2) * |dz| / L; keep added slope <= 0.65 * grade_cap.
+        needed = (math.pi * 0.5) * abs(dz) / max(0.02, grade_cap * 0.65)
+        base = max(float(blend_len_m), needed)
+        return min(base, total * 0.85)
+
+    snapped0 = False
+    snapped1 = False
     if tz0 is not None and math.isfinite(float(tz0)):
         dz0 = float(tz0) - float(z_out[0])
         if abs(dz0) <= max_snap_m:
-            for i in range(z_out.size):
-                s = float(cum[i])
-                if s >= eff_blend:
-                    break
-                w = 0.5 * (1.0 + math.cos(math.pi * s / eff_blend))
-                z_out[i] += dz0 * w
+            eff_blend0 = _adaptive_blend_len(dz0)
+            if eff_blend0 > 1e-3:
+                for i in range(z_out.size):
+                    s = float(cum[i])
+                    if s >= eff_blend0:
+                        break
+                    w = 0.5 * (1.0 + math.cos(math.pi * s / eff_blend0))
+                    z_out[i] += dz0 * w
             z_out[0] = float(tz0)
+            snapped0 = True
+
     if tz1 is not None and math.isfinite(float(tz1)):
         dz1 = float(tz1) - float(z_out[-1])
         if abs(dz1) <= max_snap_m:
-            for i in range(z_out.size - 1, -1, -1):
-                s = total - float(cum[i])
-                if s >= eff_blend:
-                    break
-                w = 0.5 * (1.0 + math.cos(math.pi * s / eff_blend))
-                z_out[i] += dz1 * w
+            eff_blend1 = _adaptive_blend_len(dz1)
+            if eff_blend1 > 1e-3:
+                for i in range(z_out.size - 1, -1, -1):
+                    s = total - float(cum[i])
+                    if s >= eff_blend1:
+                        break
+                    w = 0.5 * (1.0 + math.cos(math.pi * s / eff_blend1))
+                    z_out[i] += dz1 * w
             z_out[-1] = float(tz1)
+            snapped1 = True
+
+    # Post-snap grade relaxation keeping both snapped portals exact (0 cm step).
+    if (snapped0 or snapped1) and z_out.size >= 3:
+        z_pin0 = float(z_out[0])
+        z_pin1 = float(z_out[-1])
+        chord_grade = abs(z_pin1 - z_pin0) / total
+        eff_g = max(grade_cap, chord_grade + 0.005)
+        for _ in range(4):
+            changed = False
+            for i in range(1, z_out.size - 1):
+                lim = eff_g * float(seg_ds[i - 1])
+                lo = z_out[i - 1] - lim
+                hi = z_out[i - 1] + lim
+                if z_out[i] < lo:
+                    z_out[i] = lo
+                    changed = True
+                elif z_out[i] > hi:
+                    z_out[i] = hi
+                    changed = True
+            for i in range(z_out.size - 2, 0, -1):
+                lim = eff_g * float(seg_ds[i])
+                lo = z_out[i + 1] - lim
+                hi = z_out[i + 1] + lim
+                if z_out[i] < lo:
+                    z_out[i] = lo
+                    changed = True
+                elif z_out[i] > hi:
+                    z_out[i] = hi
+                    changed = True
+            z_out[0] = z_pin0
+            z_out[-1] = z_pin1
+            if not changed:
+                break
+
     return z_out
 
 
@@ -1941,7 +2001,8 @@ def create_bridgehead_ramps(
     ground_sampler: Callable[[float, float], float] | None = None,
     ramp_length_m: float | None = None,
     *,
-    max_grade: float = RAMP_GRADE,
+    max_grade: float | None = None,
+    bridge_ramp_grade: float | None = None,
     min_ramp_length_m: float = 70.0,
     far_z_override: tuple[float | None, float | None] | None = None,
     far_slope_override: tuple[float | None, float | None] | None = None,
@@ -1950,8 +2011,9 @@ def create_bridgehead_ramps(
 ) -> list[RoadCorridor]:
     """Generate approach ramp corridors pinned to deck endpoints with 0cm step lip.
 
-    Grading ramps smoothly connect existing terrain to the bridge deck level,
-    eliminating any vertical barrier or collision step at bridge entrances.
+    Grading ramps smoothly connect existing terrain to the bridge deck level
+    with eased vertical curves and grade-capped slopes, eliminating any vertical
+    barrier, collision step, or launch ramp at bridge entrances.
     """
     from ivanovo2beam.roads.build import corridor_half_width_for
     from ivanovo2beam.roads.network import shoulder_material_for
@@ -1961,20 +2023,40 @@ def create_bridgehead_ramps(
     if pts.shape[0] < 2:
         return []
 
+    if bridge_ramp_grade is not None and bridge_ramp_grade > 0.0:
+        eff_max_grade = float(bridge_ramp_grade)
+    elif max_grade is not None and max_grade > 0.0:
+        eff_max_grade = float(max_grade)
+    else:
+        cfg_grade = getattr(settings, "bridge_ramp_grade", None)
+        eff_max_grade = float(cfg_grade) if (cfg_grade is not None and float(cfg_grade) > 0.0) else RAMP_GRADE
+
     corridors: list[RoadCorridor] = []
     half_w = road.half_width_m
     corridor_half = corridor_half_width_for(road, settings)
     shoulder_material_key = shoulder_material_for(road.material_key)
 
-    def _ramp_length(pt: np.ndarray, u_dir: np.ndarray, z_pin: float, explicit_len: float | None) -> float:
+    def _ramp_length(
+        pt: np.ndarray,
+        u_dir: np.ndarray,
+        z_pin: float,
+        explicit_len: float | None,
+        override_far_z: float | None,
+    ) -> float:
         if explicit_len is not None:
             return float(explicit_len)
         if ramp_length_m is not None:
             return float(ramp_length_m)
-        probe = pt + u_dir * min_ramp_length_m
-        z_probe = ground_sampler(float(probe[0]), float(probe[1])) if ground_sampler is not None else z_pin
-        dz = abs(z_pin - z_probe)
-        return float(max(min_ramp_length_m, min(160.0, dz / max(0.01, max_grade))))
+        if override_far_z is not None:
+            dz = abs(z_pin - float(override_far_z))
+        else:
+            probe = pt + u_dir * min_ramp_length_m
+            z_probe = ground_sampler(float(probe[0]), float(probe[1])) if ground_sampler is not None else z_pin
+            dz = abs(z_pin - z_probe)
+        # Account for the 1.5x peak slope factor of a C1 cubic Hermite vertical curve
+        # so the mid-ramp transition stays within eff_max_grade.
+        needed = (1.55 * dz) / max(0.01, eff_max_grade)
+        return float(max(min_ramp_length_m, min(220.0, needed)))
 
     def _hermite_ramp(
         p0: np.ndarray,
@@ -1989,17 +2071,42 @@ def create_bridgehead_ramps(
         n_pts = max(2, round(dist / step_m) + 1)
         ts = np.linspace(0.0, 1.0, n_pts)
         r_pts = p0[None, :] + ts[:, None] * (p1 - p0)[None, :]
-        # C1 cubic Hermite spline matching terrain/approach end and bridge portal slope
+        # C1 cubic Hermite spline matching terrain/approach end and bridge portal slope,
+        # with tangent capping so steep transitions never overshoot into launch humps.
+        chord = (z1 - z0) / max(1e-3, dist)
+        slope_cap = max(eff_max_grade, min(0.09, abs(chord) * 1.25 + 0.02))
+        s0 = max(-slope_cap, min(slope_cap, slope0))
+        s1 = max(-slope_cap, min(slope_cap, slope1))
+
         t2 = ts * ts
         t3 = t2 * ts
         h00 = 2.0 * t3 - 3.0 * t2 + 1.0
         h10 = t3 - 2.0 * t2 + ts
         h01 = -2.0 * t3 + 3.0 * t2
         h11 = t3 - t2
-        slope_cap = max(max_grade, 0.12)
-        m0 = max(-slope_cap, min(slope_cap, slope0)) * dist
-        m1 = max(-slope_cap, min(slope_cap, slope1)) * dist
-        r_z = h00 * z0 + h10 * m0 + h01 * z1 + h11 * m1
+
+        def _eval(sa: float, sb: float) -> np.ndarray:
+            return h00 * z0 + h10 * (sa * dist) + h01 * z1 + h11 * (sb * dist)
+
+        r_z = _eval(s0, s1)
+        # If cubic Hermite exceeds the allowable peak slope or overshoots opposite to
+        # chord direction, gently damp the non-portal tangent while preserving portal C1.
+        if n_pts >= 3:
+            seg_len = dist / (n_pts - 1)
+            peak_grade = float(np.max(np.abs(np.diff(r_z))) / max(1e-6, seg_len))
+            allowed_peak = max(eff_max_grade * 1.15, abs(chord) * 1.25 + 0.01)
+            if peak_grade > allowed_peak:
+                # Blend toward chord-aligned tangents to suppress overshoot humps
+                for alpha in (0.75, 0.5, 0.25, 0.0):
+                    cand_s0 = chord + alpha * (s0 - chord)
+                    cand_s1 = chord + alpha * (s1 - chord)
+                    cand_z = _eval(cand_s0, cand_s1)
+                    cand_peak = float(np.max(np.abs(np.diff(cand_z))) / max(1e-6, seg_len))
+                    r_z = cand_z
+                    if cand_peak <= allowed_peak:
+                        break
+        r_z[0] = z0
+        r_z[-1] = z1
         return r_pts, r_z
 
     # 1. Start bridgehead ramp (p_far -> pts[0])
@@ -2007,11 +2114,18 @@ def create_bridgehead_ramps(
     v_start_len = float(np.hypot(v_start[0], v_start[1]))
     if v_start_len > 1e-4:
         u_start = v_start / v_start_len
-        r_len = _ramp_length(pts[0], u_start, float(deck_z[0]), ramp_lengths[0] if ramp_lengths else None)
+        ov_far0 = far_z_override[0] if far_z_override is not None else None
+        r_len = _ramp_length(
+            pts[0],
+            u_start,
+            float(deck_z[0]),
+            ramp_lengths[0] if ramp_lengths else None,
+            ov_far0,
+        )
         p_far = pts[0] + u_start * r_len
         z_pin = float(deck_z[0])
-        if far_z_override is not None and far_z_override[0] is not None:
-            z_far = float(far_z_override[0])
+        if ov_far0 is not None:
+            z_far = float(ov_far0)
         elif ground_sampler is not None:
             z_far = ground_sampler(float(p_far[0]), float(p_far[1]))
         else:
@@ -2031,6 +2145,8 @@ def create_bridgehead_ramps(
                 shoulder_material_key=shoulder_material_key,
                 key=f"ramp_start_way{road.osm_id}",
                 surface_z=ramp_z,
+                highway=getattr(road, "highway", ""),
+                max_grade=eff_max_grade,
             )
         )
 
@@ -2039,11 +2155,18 @@ def create_bridgehead_ramps(
     v_end_len = float(np.hypot(v_end[0], v_end[1]))
     if v_end_len > 1e-4:
         u_end = v_end / v_end_len
-        r_len = _ramp_length(pts[-1], u_end, float(deck_z[-1]), ramp_lengths[1] if ramp_lengths else None)
+        ov_far1 = far_z_override[1] if far_z_override is not None else None
+        r_len = _ramp_length(
+            pts[-1],
+            u_end,
+            float(deck_z[-1]),
+            ramp_lengths[1] if ramp_lengths else None,
+            ov_far1,
+        )
         p_far = pts[-1] + u_end * r_len
         z_pin = float(deck_z[-1])
-        if far_z_override is not None and far_z_override[1] is not None:
-            z_far = float(far_z_override[1])
+        if ov_far1 is not None:
+            z_far = float(ov_far1)
         elif ground_sampler is not None:
             z_far = ground_sampler(float(p_far[0]), float(p_far[1]))
         else:
@@ -2063,6 +2186,8 @@ def create_bridgehead_ramps(
                 shoulder_material_key=shoulder_material_key,
                 key=f"ramp_end_way{road.osm_id}",
                 surface_z=ramp_z,
+                highway=getattr(road, "highway", ""),
+                max_grade=eff_max_grade,
             )
         )
 
