@@ -267,7 +267,11 @@ class TestOfflineEndToEnd:
         with zipfile.ZipFile(result.mod_zip) as archive:
             names = archive.namelist()
         assert names
-        assert all(n.startswith(f"levels/{config.level.id}/") for n in names), names[:5]
+        assert all(
+            n.startswith(f"levels/{config.level.id}/")
+            or n.startswith("lua/ge/extensions/rusng_")
+            for n in names
+        ), names[:5]
         assert f"levels/{config.level.id}/info.json" in names
         assert f"levels/{config.level.id}/theTerrain.ter" in names
 
@@ -278,7 +282,7 @@ class TestOfflineEndToEnd:
         with zipfile.ZipFile(result.mod_zip) as archive:
             suffixes = {Path(n).suffix.lower() for n in archive.namelist()}
         assert not any(s in {".dds", ".cdae"} for s in suffixes)
-        assert suffixes <= {".json", ".ter", ".txt", ".md", ".png", ".dae", ".link"}, suffixes
+        assert suffixes <= {".json", ".ter", ".txt", ".md", ".png", ".dae", ".link", ".lua"}, suffixes
 
     def test_build_is_deterministic(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Same inputs must give byte-identical terrain and scene files."""
@@ -406,7 +410,8 @@ class TestBuildRegressions:
         ]
         assert len(level_infos) == 1
         assert level_infos[0]["visibleDistance"] <= 12000.0
-        assert level_infos[0]["fogDensity"] == pytest.approx(0.00018)
+        # Weather preset (default: partly_cloudy) governs fogDensity rather than hardcoded 0.00018.
+        assert 0.0 < level_infos[0]["fogDensity"] <= 0.005
 
     def test_cached_overlapping_osm_reads_request_bbox_sidecars(self, tmp_path: Path) -> None:
         from ivanovo2beam.build import _cached_overlapping_osm_files

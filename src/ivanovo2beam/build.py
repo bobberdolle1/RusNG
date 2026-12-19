@@ -40,6 +40,10 @@ from ivanovo2beam.beamng.level import (
     stable_uuid,
     write_level_files,
 )
+from ivanovo2beam.beamng.night_lighting import (
+    NightLightingSpec,
+    emit_night_lighting_runtime,
+)
 from ivanovo2beam.beamng.materials import (
     DEFAULT_MATERIAL_ORDER,
     build_materials_json,
@@ -86,12 +90,21 @@ from ivanovo2beam.roads.railways import (
     railways_to_corridors,
 )
 from ivanovo2beam.roads.semantics import build_road_network_ir
-from ivanovo2beam.terrain.builder import build_terrain, stamp_urban_hardscape_layers
+from ivanovo2beam.terrain.builder import (
+    build_terrain,
+    export_road_collision_ribbons,
+    stamp_urban_hardscape_layers,
+)
 from ivanovo2beam.urban.dressing import export_urban_dressing
+from ivanovo2beam.urban.fuel_facilities import (
+    extract_fuel_station_sites,
+    filter_suppressed_azs_buildings,
+)
 from ivanovo2beam.vegetation.extract import extract_vegetation
 from ivanovo2beam.vegetation.forest import export_vegetation
 from ivanovo2beam.water.export import export_water_to_scene
 from ivanovo2beam.water.extract import extract_water
+from ivanovo2beam.world_ir import WorldFeatureIR, WorldFeatureRegistry
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable, Sequence
@@ -279,6 +292,79 @@ def _load_local_overrides(config: ProjectConfig, level_id: str) -> dict[str, Any
         except Exception:
             continue
     return None
+
+
+def _safe_lua_slug(level_id: str) -> str:
+    """Return a Lua-safe identifier stem derived from ``level_id``."""
+    import re
+
+    slug = re.sub(r"[^a-zA-Z0-9_]+", "_", str(level_id or "level").strip().lower()).strip("_")
+    return slug or "level"
+
+
+def render_unified_main_level_lua(extension_stems: Sequence[str]) -> str:
+    """Render ONE unified ``levels/<id>/mainLevel.lua`` loading/unloading all extensions.
+
+    Level-scoped only: never mutates global BeamNG user settings.
+    """
+    unique_stems: list[str] = []
+    seen: set[str] = set()
+    for stem in extension_stems:
+        clean = str(stem).strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            unique_stems.append(clean)
+    lua_array = ", ".join(json.dumps(s) for s in unique_stems)
+    return (
+        "-- RusNG unified level autoload hook (night lighting, fuel POIs, optional lane navgraph).\n"
+        "-- Level-scoped only: never modifies global BeamNG user settings.\n\n"
+        "local M = {}\n\n"
+        f"local EXT_NAMES = {{{lua_array}}}\n"
+        "local loadedForMission = false\n\n"
+        "local function loadAll()\n"
+        "  if not extensions then return end\n"
+        "  for _, name in ipairs(EXT_NAMES) do\n"
+        "    if extensions.load then\n"
+        "      pcall(extensions.load, name)\n"
+        "    end\n"
+        "  end\n"
+        "  loadedForMission = true\n"
+        "end\n\n"
+        "local function unloadAll()\n"
+        "  if not extensions then return end\n"
+        "  for i = #EXT_NAMES, 1, -1 do\n"
+        "    local name = EXT_NAMES[i]\n"
+        "    local ext = extensions[name]\n"
+        "    if ext and type(ext.onExtensionUnloaded) == 'function' then\n"
+        "      pcall(ext.onExtensionUnloaded)\n"
+        "    end\n"
+        "    if extensions.unload then\n"
+        "      pcall(extensions.unload, name)\n"
+        "    end\n"
+        "  end\n"
+        "  loadedForMission = false\n"
+        "end\n\n"
+        "function M.onClientStartMission(levelPath)\n"
+        "  loadAll()\n"
+        "end\n\n"
+        "function M.onClientEndMission(levelPath)\n"
+        "  if loadedForMission then\n"
+        "    unloadAll()\n"
+        "  end\n"
+        "end\n\n"
+        "return M\n"
+    )
+
+
+def write_unified_main_level_lua(
+    level_dir: Path,
+    extension_stems: Sequence[str],
+) -> Path:
+    """Write ``level_dir/mainLevel.lua`` loading/unloading ``extension_stems``."""
+    out_path = Path(level_dir) / "mainLevel.lua"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(render_unified_main_level_lua(extension_stems), encoding="utf-8")
+    return out_path
 
 
 def prioritize_buildings_corridor_aware(
@@ -750,20 +836,10 @@ def fetch_level_osm(
 def package_level(build_dir: Path, level_id: str, output_zip: Path | None = None) -> Path:
     """Package a built level into a BeamNG mod zip.
 
-    A BeamNG map archive only needs ``levels/<id>/...`` at its root. Entries are
-    written in sorted order with a fixed timestamp so two builds of the same
-    level produce byte-identical archives.
-
-    Args:
-        build_dir: Directory containing ``levels/<id>/``.
-        level_id: Level identifier.
-        output_zip: Destination archive. Defaults to ``build_dir/<id>.zip``.
-
-    Returns:
-        The archive path.
-
-    Raises:
-        FileNotFoundError: If the level directory does not exist.
+    Includes ``levels/<id>/...`` and any level-scoped Lua extensions under
+    ``lua/ge/extensions/rusng_<safe_slug>_*.lua``. Entries are written in
+    sorted order with a fixed timestamp so two builds of the same level produce
+    byte-identical archives.
     """
     level_root = build_dir / "levels" / level_id
     if not level_root.is_dir():
@@ -771,11 +847,24 @@ def package_level(build_dir: Path, level_id: str, output_zip: Path | None = None
     target = output_zip or (build_dir / f"{level_id}.zip")
     target.parent.mkdir(parents=True, exist_ok=True)
 
+    safe_slug = _safe_lua_slug(level_id)
+    lua_ext_dir = build_dir / "lua" / "ge" / "extensions"
+    lua_files = (
+        sorted(p for p in lua_ext_dir.glob(f"rusng_{safe_slug}_*.lua") if p.is_file())
+        if lua_ext_dir.is_dir()
+        else []
+    )
     files = sorted(p for p in level_root.rglob("*") if p.is_file())
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for path in files:
             relative = path.relative_to(level_root).as_posix()
             info = zipfile.ZipInfo(filename=f"levels/{level_id}/{relative}", date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            with archive.open(info, "w") as dst, path.open("rb") as src:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+        for path in lua_files:
+            info = zipfile.ZipInfo(filename=f"lua/ge/extensions/{path.name}", date_time=(2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             with archive.open(info, "w") as dst, path.open("rb") as src:
@@ -842,6 +931,19 @@ def build_level(
     bbox, (origin_x, origin_y), extent = _level_geographic_bbox(config, margin_deg=0.004)
     report(0.01, f"level {level.id}: {extent / 1000:.2f} km terrain at {origin_x:.0f},{origin_y:.0f}")
 
+    # -- persistent overrides ----------------------------------------------
+    override_store: Any = None
+    try:
+        from ivanovo2beam.overrides import OverrideStore
+
+        override_store = OverrideStore.load_for_level(
+            config.root,
+            level.id,
+            projection=config.projection,
+        )
+    except Exception:
+        override_store = None
+
     # -- DEM ---------------------------------------------------------------
     stage = time.perf_counter()
     report(0.02, "acquiring DEM")
@@ -890,6 +992,13 @@ def build_level(
         origin_y + extent + margin,
     )
     roads = extract_roads(osm_data, config.projection, config.roads, clip_bounds=clip_bounds)
+    if override_store is not None and getattr(override_store, "entries", ()):
+        try:
+            from ivanovo2beam.overrides import apply_road_overrides
+
+            roads = apply_road_overrides(roads, override_store, config.projection)
+        except Exception as exc:
+            warnings.append(f"road overrides failed cleanly: {exc}")
     road_stats = road_network_stats(roads)
     durations["roads"] = time.perf_counter() - stage
     if not roads:
@@ -944,6 +1053,13 @@ def build_level(
             simplify_tolerance_m=building_simplify_m,
             max_buildings=(None if use_corridor_priority else eff_max_buildings),
         )
+        if override_store is not None and getattr(override_store, "entries", ()):
+            try:
+                from ivanovo2beam.overrides import apply_building_overrides
+
+                buildings = apply_building_overrides(buildings, override_store, config.projection)
+            except Exception as exc:
+                warnings.append(f"building overrides failed cleanly: {exc}")
         raw_buildings_for_assets = list(buildings)
         footprint_stats = footprints.as_dict()
         footprint_stats["total_extracted"] = len(buildings)
@@ -1053,7 +1169,16 @@ def build_level(
         report(0.42, "building terrain corridors and grading terrain")
         corridors = roads_to_corridors(roads, config.roads)
         if config.railways_enabled and railways:
-            corridors.extend(railways_to_corridors(railways))
+            def _dem_ground_sampler(x: float, y: float) -> float:
+                lon, lat = config.projection.world_to_geo(x, y)
+                return float(dem.sample(lon, lat))
+
+            corridors.extend(
+                railways_to_corridors(
+                    railways,
+                    ground_sampler=_dem_ground_sampler,
+                )
+            )
 
         landcover_polys: dict[str, list[Any]] = {}
         field_geoms = [v.to_polygon() for v in vegetation_areas if v.kind in {"scrub", "farmland"}]
@@ -1120,6 +1245,7 @@ def build_level(
             {
                 "urban_polygons": urban_polys,
                 "building_footprints": buildings or None,
+                "verge_policy": config.roads.verge_policy,
             },
         )
         build = build_terrain(
@@ -1178,7 +1304,9 @@ def build_level(
         time_of_day=level.time_of_day,
         axis_tilt=level.axis_tilt,
         visible_distance_m=min(float(max(4000.0, extent * 2.5)), 12000.0),
-        fog_density=0.00018,
+        weather_preset=config.weather_preset,
+        season=config.season,
+        cfg=config,
     )
 
     explicit_barriers: Any = None
@@ -1220,6 +1348,23 @@ def build_level(
             warnings.append(f"RoadNetworkIR synthesis fell back to legacy mode: {exc}")
             network_ir = None
 
+    # -- hybrid collision ribbons (coarse terrain >= 2 m) ------------------
+    road_collider_stats: dict[str, Any] = {"enabled": False}
+    if config.roads.verge_policy == "hybrid_ribbon" and level.grid.square_size_m >= 2.0 and corridors:
+        report(0.742, "exporting hybrid road collision ribbons")
+        try:
+            ribbon_objs, ribbon_stats = export_road_collision_ribbons(
+                corridors,
+                build,
+                level.id,
+                level_dir,
+            )
+            for obj in ribbon_objs:
+                tree.add_object(("level_objects", "road_colliders"), obj)
+            road_collider_stats = {"enabled": True, **ribbon_stats}
+        except Exception as exc:
+            warnings.append(f"hybrid road collision ribbons failed cleanly: {exc}")
+
     bridge_profiles = dict(getattr(build, "bridge_profiles", {}) or {})
     ground_roads = [r for r in roads if not (r.bridge and r.osm_id in bridge_profiles)]
     export_stats = add_network_to_scene(
@@ -1232,6 +1377,7 @@ def build_level(
         projection=config.projection,
         include_props=False,
         network_ir=network_ir,
+        include_wear=bool(getattr(config.roads, "include_wear_overlays", True)),
     )
     if bridge_profiles:
         # Snap bridge portals to the final quantized TerrainBlock elevation so
@@ -1349,6 +1495,7 @@ def build_level(
             "network_ir": network_ir,
             "reservation_index": (network_ir.urban.reservation_index if network_ir is not None else None),
             "emit_bus_shelters": not will_run_urban_dressing,
+            "config": config,
         },
     )
     road_prop_stats = add_roadside_props_to_scene(
@@ -1361,12 +1508,13 @@ def build_level(
 
     # -- P6 intersection signals & P7 urban interface ----------------------
     road_semantics_stats: dict[str, Any] = {"enabled": network_ir is not None}
+    signal_report = None
+    intersection_models: list[Any] = []
     if network_ir is not None:
         report(0.755, "synthesizing junction topology, signals, and urban interface")
         try:
             intersection_models = build_intersection_models(network_ir)
             has_signalized = any(m.signalized for m in intersection_models)
-            signal_report = None
             if has_signalized:
                 signal_report = place_traffic_signals(
                     network_ir,
@@ -1416,6 +1564,7 @@ def build_level(
             tree,
             water_network,
             clip_bounds=(origin_x, origin_y, origin_x + extent, origin_y + extent),
+            season=config.season,
         )
         water_stats["scene_objects"] = water_objects_count
 
@@ -1477,12 +1626,21 @@ def build_level(
     if config.railways_enabled and railways:
         report(0.80, f"generating {len(railways)} 1520mm railway tracks")
         try:
+            def _rail_ground_sampler(x: float, y: float) -> float:
+                return float(sample_points_z(np.array([[x, y]], dtype=np.float64), build)[0])
+
             rw_objects, rw_export = export_railways(
                 railways,
                 level.id,
                 level_dir,
                 roads=roads,
-                chunk_size_m=float(config.sector_size_m),
+                ground_sampler=_rail_ground_sampler,
+                build=build,
+                osm_data=osm_data,
+                projection=config.projection,
+                water_network=water_network,
+                clip_bounds=clip_bounds,
+                chunk_size_m=float(getattr(config, "railways_chunk_size_m", 800.0)),
                 batch_chunks=True,
                 parent="railways",
             )
@@ -1498,6 +1656,47 @@ def build_level(
     # -- buildings ---------------------------------------------------------
     stage = time.perf_counter()
     local_overrides = _load_local_overrides(config, level.id)
+    if override_store is not None and getattr(override_store, "entries", ()):
+        try:
+            store_legacy = override_store.to_legacy_local_overrides()
+            if local_overrides is None:
+                local_overrides = store_legacy
+            else:
+                merged_overrides = dict(local_overrides)
+                for k, v in store_legacy.items():
+                    if isinstance(v, list) and isinstance(merged_overrides.get(k), list):
+                        merged_overrides[k] = merged_overrides[k] + v
+                    elif isinstance(v, dict) and isinstance(merged_overrides.get(k), dict):
+                        merged_overrides[k] = {**merged_overrides[k], **v}
+                    else:
+                        merged_overrides[k] = v
+                local_overrides = merged_overrides
+        except Exception as exc:
+            warnings.append(f"override store legacy conversion failed: {exc}")
+
+    # Pre-building AZS fuel station extraction & canopy/roof suppression.
+    fuel_sites: list[Any] = []
+    exclusion_polygons: list[Any] = []
+    if config.enable_fuel_facilities:
+        try:
+            fuel_sites = extract_fuel_station_sites(
+                osm_data,
+                config.projection,
+                roads=roads,
+                terrain_bounds=(origin_x, origin_y, origin_x + extent, origin_y + extent),
+                extra_stations=(local_overrides.get("extra_fuel_stations") if local_overrides else ()) or (),
+            )
+            if fuel_sites and buildings:
+                buildings, azs_suppressed = filter_suppressed_azs_buildings(buildings, fuel_sites)
+                if azs_suppressed:
+                    suppressed_osm_ids.update(azs_suppressed)
+            for site in fuel_sites:
+                f_poly = getattr(site, "footprint_poly", None)
+                if f_poly is not None:
+                    exclusion_polygons.append(f_poly)
+        except Exception as exc:
+            warnings.append(f"AZS pre-building suppression failed cleanly: {exc}")
+
     exported_private_yards: list[Any] = []
     building_stats: dict[str, Any] = {"enabled": config.buildings_enabled, "priority_mode": priority_mode}
     if config.buildings_enabled and buildings:
@@ -1557,6 +1756,10 @@ def build_level(
         report(0.835, "generating urban curbs, sidewalks, courtyards, and highway delineators")
         urban_bounds = (origin_x + 2.0, origin_y + 2.0, origin_x + extent - 2.0, origin_y + extent - 2.0)
         try:
+            water_items_for_urban = []
+            if water_network is not None:
+                water_items_for_urban.extend(water_network.rivers)
+                water_items_for_urban.extend(water_network.water_bodies)
             urban_optional_kwargs = _filter_optional_kwargs(
                 export_urban_dressing,
                 {
@@ -1564,6 +1767,10 @@ def build_level(
                     "projection": config.projection,
                     "private_yards": exported_private_yards,
                     "local_overrides": local_overrides,
+                    "water": water_items_for_urban or None,
+                    "railways": railways or None,
+                    "emit_fuel_facilities": bool(getattr(config, "enable_fuel_facilities", True)),
+                    "mod_root": config.build_dir,
                 },
             )
             urban_objects, u_exp = export_urban_dressing(
@@ -1579,6 +1786,15 @@ def build_level(
             )
             for obj in urban_objects:
                 tree.add_object(("level_objects", "urban_dressing"), obj)
+            fuel_nodes = list(getattr(u_exp, "fuel_scene_nodes", ()) or ())
+            if fuel_nodes:
+                tree.add_group(("fuel_stations",))
+                for f_node in fuel_nodes:
+                    tree.add_object(("fuel_stations",), f_node)
+            night_light_nodes = list(getattr(u_exp, "night_light_objects", ()) or ())
+            if night_light_nodes:
+                for l_node in night_light_nodes:
+                    tree.add_object(("level_objects", "night_lights"), l_node)
             urban_dressing_stats = {"enabled": True, **u_exp.as_dict(), "objects": len(urban_objects)}
             concrete_polys = tuple(getattr(u_exp, "hardscape_concrete_polys", ()) or ())
             asphalt_polys = tuple(getattr(u_exp, "hardscape_asphalt_polys", ()) or ())
@@ -1648,6 +1864,31 @@ def build_level(
             water_items.extend(water_network.rivers)
             water_items.extend(water_network.water_bodies)
         try:
+            # Collect courtyard playground/pitch/parking exclusion polygons from OSM.
+            if osm_data is not None and getattr(osm_data, "ways", None):
+                from shapely.geometry import Polygon as _ShapelyPolygon
+
+                for way in osm_data.ways:
+                    if not way.is_closed or len(way.nodes) < 4:
+                        continue
+                    amenity = (way.tags.get("amenity") or "").strip().lower()
+                    leisure = (way.tags.get("leisure") or "").strip().lower()
+                    if amenity == "parking" or leisure in {"playground", "pitch"}:
+                        coords = osm_data.way_coords(way)
+                        if len(coords) >= 3:
+                            lons = np.asarray([c[0] for c in coords], dtype=np.float64)
+                            lats = np.asarray([c[1] for c in coords], dtype=np.float64)
+                            xs, ys = config.projection.geo_to_world_array(lons, lats)
+                            if (
+                                float(xs.max()) >= origin_x
+                                and float(xs.min()) <= origin_x + extent
+                                and float(ys.max()) >= origin_y
+                                and float(ys.min()) <= origin_y + extent
+                            ):
+                                poly = _ShapelyPolygon(np.column_stack((xs, ys)))
+                                if poly.is_valid and not poly.is_empty and poly.area >= 4.0:
+                                    exclusion_polygons.append(poly)
+
             veg_optional_kwargs = _filter_optional_kwargs(
                 export_vegetation,
                 {
@@ -1657,6 +1898,8 @@ def build_level(
                     "rivers": (water_network.rivers if water_network else None),
                     "waterbodies": (water_network.water_bodies if water_network else None),
                     "urban_hardscape_geoms": (urban_hardscape_geoms or None),
+                    "exclusion_polygons": (exclusion_polygons or None),
+                    "season": config.season,
                 },
             )
             veg_objects, v_exp = export_vegetation(
@@ -1747,6 +1990,7 @@ def build_level(
                 extent_m=extent,
                 default_spawn_point_name="spawn_default",
                 spawn_points=spawn_points_info,
+                season=config.season,
             ),
             indent=2,
             ensure_ascii=False,
@@ -1774,22 +2018,172 @@ def build_level(
         level_dir / "theTerrain.terrain.json",
         build_terrain_json(level.id, "theTerrain", size=build.grid_size, materials=build.materials),
     )
-    write_terrain_base_textures(level_dir, DEFAULT_MATERIAL_ORDER, size=terrain_placement.base_tex_size)
+    write_terrain_base_textures(
+        level_dir,
+        DEFAULT_MATERIAL_ORDER,
+        size=terrain_placement.base_tex_size,
+        season=config.season,
+    )
     write_json(
         level_dir / "art" / "terrains" / "main.materials.json",
-        build_materials_json(level.id, DEFAULT_MATERIAL_ORDER, base_tex_size=terrain_placement.base_tex_size),
+        build_materials_json(
+            level.id,
+            DEFAULT_MATERIAL_ORDER,
+            base_tex_size=terrain_placement.base_tex_size,
+            season=config.season,
+        ),
     )
     write_road_materials(level_dir, level.id)
     terrain_bytes = write_ter(level_dir / "theTerrain.ter", build.to_terrain_file())
+
+    # -- world features IR -------------------------------------------------
+    registry = WorldFeatureRegistry(level_id=level.id)
+    for site in fuel_sites:
+        sx = float(getattr(site, "x", 0.0))
+        sy = float(getattr(site, "y", 0.0))
+        sz = float(sample_points_z(np.array([[sx, sy]], dtype=np.float64), build)[0])
+        registry.add(
+            WorldFeatureIR(
+                feature_id=f"azs_{getattr(site, 'osm_id', 'site')}",
+                category="fuel_station",
+                world_xy=(sx, sy),
+                world_z=sz,
+                osm_id=int(getattr(site, "osm_id", 0)) or None,
+                name=str(getattr(site, "name", "") or getattr(site, "brand", "") or "AZS"),
+                tags={"brand": str(getattr(site, "brand", "") or "")},
+            )
+        )
+    if network_ir is not None:
+        for sett in getattr(network_ir, "settlements", ()):
+            s_xy = getattr(sett, "center_xy", None) or getattr(sett, "centroid", None)
+            if s_xy is None:
+                continue
+            sx, sy = float(s_xy[0]), float(s_xy[1])
+            sz = float(sample_points_z(np.array([[sx, sy]], dtype=np.float64), build)[0])
+            registry.add(
+                WorldFeatureIR(
+                    feature_id=f"settlement_{getattr(sett, 'osm_id', getattr(sett, 'name', 'place'))}",
+                    category="settlement",
+                    world_xy=(sx, sy),
+                    world_z=sz,
+                    osm_id=int(getattr(sett, "osm_id", 0) or 0) or None,
+                    name=str(getattr(sett, "name", "") or ""),
+                    tags={"place": str(getattr(sett, "place_type", "") or getattr(sett, "kind", "") or "")},
+                )
+            )
+    if signal_report is not None:
+        for sig in getattr(signal_report, "placed_signals", ()):
+            pos = getattr(sig, "position", None) or getattr(sig, "world_pos", None)
+            if pos is None or len(pos) < 2:
+                continue
+            registry.add(
+                WorldFeatureIR(
+                    feature_id=f"signal_{getattr(sig, 'signal_id', getattr(sig, 'name', 'sig'))}",
+                    category="traffic_signal",
+                    world_xy=(float(pos[0]), float(pos[1])),
+                    world_z=(float(pos[2]) if len(pos) >= 3 else 0.0),
+                    name=str(getattr(sig, "name", "") or ""),
+                )
+            )
+    for rw in railways:
+        pts = getattr(rw, "points", None)
+        if pts is None or len(pts) < 1:
+            continue
+        mid = pts[len(pts) // 2]
+        rx, ry = float(mid[0]), float(mid[1])
+        rz = float(sample_points_z(np.array([[rx, ry]], dtype=np.float64), build)[0])
+        registry.add(
+            WorldFeatureIR(
+                feature_id=f"railway_{getattr(rw, 'osm_id', 'rw')}",
+                category="railway",
+                world_xy=(rx, ry),
+                world_z=rz,
+                osm_id=int(getattr(rw, "osm_id", 0) or 0) or None,
+                name=str(getattr(rw, "name", "") or ""),
+            )
+        )
+    world_features_path = level_dir / "world_features.json"
+    registry.export_json(world_features_path)
+    world_features_stats: dict[str, Any] = {
+        "path": str(world_features_path),
+        "count": len(registry),
+    }
+
+    # -- Lua runtime emitters & unified mainLevel.lua ----------------------
+    mod_root = config.build_dir
+    safe_slug = _safe_lua_slug(level.id)
+    lua_extensions_to_load: list[str] = []
+
+    navgraph_stats: dict[str, Any] = {"enabled": False, "mode": config.navgraph_mode}
+    if config.emit_navgraph and network_ir is not None:
+        try:
+            from ivanovo2beam.roads.navgraph import write_navigation_artifacts
+
+            nav_res = write_navigation_artifacts(
+                level_dir,
+                network_ir,
+                intersection_models,
+                level_id=level.id,
+                spacing_m=float(getattr(config, "navgraph_spacing_m", 12.0)),
+                placed_signals=(tuple(signal_report.placed_signals) if signal_report is not None else ()),
+                world_features=list(registry),
+            )
+            nav_lua_src = Path(nav_res["lua_path"])
+            if nav_lua_src.is_file():
+                mod_lua_dst = mod_root / "lua" / "ge" / "extensions" / nav_lua_src.name
+                mod_lua_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(nav_lua_src, mod_lua_dst)
+                nav_stem = nav_lua_src.stem
+                if config.navgraph_mode == "lane_graph":
+                    lua_extensions_to_load.append(nav_stem)
+            navgraph_stats = {"enabled": True, "mode": config.navgraph_mode, **nav_res}
+        except Exception as exc:
+            warnings.append(f"navgraph export failed cleanly: {exc}")
+
+    # Fuel POI Lua extension (already written by export_urban_dressing when fuel facilities emitted)
+    fuel_lua_path = mod_root / "lua" / "ge" / "extensions" / f"rusng_{safe_slug}_fuel.lua"
+    if config.enable_fuel_facilities and fuel_lua_path.is_file():
+        lua_extensions_to_load.append(fuel_lua_path.stem)
+
+    night_lighting_stats: dict[str, Any] = {"enabled": bool(config.night_lighting_enabled)}
+    if config.night_lighting_enabled:
+        try:
+            night_spec = NightLightingSpec(
+                level_id=level.id,
+                season=config.season,
+                max_active_lights=int(getattr(config, "night_max_active_lights", 48)),
+            )
+            night_res = emit_night_lighting_runtime(level_dir, night_spec, mod_root=mod_root)
+            lua_extensions_to_load.insert(0, night_res.extension_stem)
+            night_lighting_stats.update(
+                {
+                    "extension_stem": night_res.extension_stem,
+                    "config_path": str(night_res.config_path),
+                    "lua_extension_path": str(night_res.lua_extension_path),
+                }
+            )
+        except Exception as exc:
+            warnings.append(f"night lighting runtime emission failed cleanly: {exc}")
+
+    # Always write ONE unified mainLevel.lua AFTER all emitters run so no emitter clobbers another.
+    if lua_extensions_to_load:
+        write_unified_main_level_lua(level_dir, lua_extensions_to_load)
 
     # Generate preview PNG for level selection
     generate_level_preview_png(level_dir, level.id)
 
     # Provenance attribution
     try:
+        extra_sources: list[dict[str, Any]] = []
+        if override_store is not None and getattr(override_store, "entries", ()):
+            with contextlib.suppress(Exception):
+                entry = override_store.build_attribution_source_entry()
+                if entry:
+                    extra_sources.append(entry)
         manifest = build_attribution_manifest(
             level.id,
             dem_sources=[dem_path],
+            extra_sources=extra_sources,
         )
         if asset_export_stats_obj is not None:
             try:
@@ -1828,6 +2222,12 @@ def build_level(
         "urban_dressing": urban_dressing_stats,
         "external_assets": external_asset_stats,
         "vegetation": veg_export_stats,
+        "road_colliders": road_collider_stats,
+        "world_features": world_features_stats,
+        "navigation": navgraph_stats,
+        "night_lighting": night_lighting_stats,
+        "quality_preset": getattr(config, "quality_preset", "high"),
+        "lua_extensions": lua_extensions_to_load,
         "spawn": {
             "x": spawn_for_stats[0],
             "y": spawn_for_stats[1],

@@ -486,7 +486,10 @@ class TestFenceFilteringAndMaterialContrast:
         shapes = tmp_path / "bld"
         write_building_textures(shapes, tex_size=128, atlas_size=512)
         # Ensure Khrushchevka brick has warmer red-ochre channel bias than precast concrete panel
-        from tests.test_building_materials import _decode_png
+        try:
+            from tests.test_building_materials import _decode_png
+        except ModuleNotFoundError:
+            from test_building_materials import _decode_png
 
         kh = _decode_png(shapes / "t_bld_brick_khrushchevka_b.color.png").astype(np.float32)
         pan = _decode_png(shapes / "t_bld_concrete_panel_b.color.png").astype(np.float32)
@@ -690,7 +693,10 @@ class TestUrbanFabricStitchingAndAzs:
         assert len(URBAN_MATERIALS) == 6
 
         # Verify urban atlas texture was synthesized cleanly with rich colorful variation (not monochrome grey)
-        from tests.test_building_materials import _decode_png
+        try:
+            from tests.test_building_materials import _decode_png
+        except ModuleNotFoundError:
+            from test_building_materials import _decode_png
 
         atlas = _decode_png(tmp_path / "art" / "shapes" / "urban" / "t_urb_ped_guardrail_b.color.png").astype(np.float32)
         cmax = np.max(atlas, axis=-1)

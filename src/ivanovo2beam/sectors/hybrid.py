@@ -1608,7 +1608,11 @@ def build_hybrid_level(
         report(0.40, f"building base {level.grid.grid_size}x{level.grid.grid_size} terrain")
         all_corridors: list[RoadCorridor] = list(corridors)
         if config.railways_enabled and railways:
-            all_corridors.extend(railways_to_corridors(railways))
+            def _dem_rail_sampler(x: float, y: float) -> float:
+                lon, lat = config.projection.world_to_geo(x, y)
+                return float(dem.sample(lon, lat))
+
+            all_corridors.extend(railways_to_corridors(railways, ground_sampler=_dem_rail_sampler))
 
         landcover_polys: dict[str, list[Any]] = {}
         field_geoms = [v.to_polygon() for v in vegetation_areas if v.kind in {"scrub", "farmland"}]
@@ -1909,12 +1913,20 @@ def build_hybrid_level(
 
     # Railways
     if config.railways_enabled and railways:
+        def _rail_ground_sampler(x: float, y: float) -> float:
+            return float(sample_points_z(np.array([[x, y]], dtype=np.float64), un_depressed_build)[0])
+
         rw_objects, _ = export_railways(
             railways,
             level.id,
             level_dir,
             roads=roads,
-            chunk_size_m=float(config.sector_size_m),
+            ground_sampler=_rail_ground_sampler,
+            build=un_depressed_build,
+            osm_data=osm_data,
+            projection=config.projection,
+            water_network=water_network,
+            chunk_size_m=float(getattr(config, "railways_chunk_size_m", 800.0)),
             batch_chunks=True,
             parent="railways",
         )
