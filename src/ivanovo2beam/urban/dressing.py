@@ -54,6 +54,18 @@ from ivanovo2beam.roads.semantics import (
     SpatialReservationIndex,
     UrbanExportIR,
 )
+from ivanovo2beam.urban.courtyards import (
+    CourtyardZone,
+    plan_courtyard_blocks,
+)
+from ivanovo2beam.urban.fuel_facilities import (
+    FuelStationSite,
+    build_azs_night_objects,
+    compute_azs_suppression_zones,
+    emit_fuel_station_facilities,
+    extract_fuel_station_sites,
+    site_has_exterior_shop,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable, Sequence
@@ -197,6 +209,12 @@ class UrbanDressingStats:
     driveways: int = 0
     bus_connectors: int = 0
     fuel_stations: int = 0
+    fuel_pump_lanes: int = 0
+    courtyard_blocks: int = 0
+    playgrounds: int = 0
+    sports_pitches: int = 0
+    osm_parking_lots: int = 0
+    night_lights_emitted: int = 0
     overrides_applied: int = 0
     delineator_posts: int = 0
     ped_guardrail_bays: int = 0
@@ -213,6 +231,9 @@ class UrbanDressingStats:
     max_batches_per_chunk: int = 0
     hardscape_concrete_polys: list[Any] = field(default_factory=list)
     hardscape_asphalt_polys: list[Any] = field(default_factory=list)
+    parking_spots: list[dict[str, Any]] = field(default_factory=list)
+    fuel_scene_nodes: list[dict[str, Any]] = field(default_factory=list)
+    night_light_objects: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable summary."""
@@ -230,6 +251,13 @@ class UrbanDressingStats:
             "driveways": self.driveways,
             "bus_connectors": self.bus_connectors,
             "fuel_stations": self.fuel_stations,
+            "fuel_pump_lanes": self.fuel_pump_lanes,
+            "courtyard_blocks": self.courtyard_blocks,
+            "playgrounds": self.playgrounds,
+            "sports_pitches": self.sports_pitches,
+            "osm_parking_lots": self.osm_parking_lots,
+            "night_lights_emitted": self.night_lights_emitted,
+            "parking_spot_count": len(self.parking_spots),
             "overrides_applied": self.overrides_applied,
             "delineator_posts": self.delineator_posts,
             "ped_guardrail_bays": self.ped_guardrail_bays,
@@ -2610,62 +2638,13 @@ def _extract_osm_fuel_stations(
     extra_stations: Sequence[dict[str, Any]] = (),
 ) -> list[tuple[int, float, float, Polygon | None]]:
     """Locate real OSM ``amenity=fuel`` ways/nodes (plus explicit overrides) deduplicated within 25 m."""
-    candidates: list[tuple[int, float, float, Polygon | None]] = []
-    if osm_data is not None and projection is not None:
-        # 1. Ways first (often mapped as fuel station canopy or plot area)
-        for way in getattr(osm_data, "ways", ()) or ():
-            tags = getattr(way, "tags", {}) or {}
-            if (tags.get("amenity") or "").strip().lower() != "fuel":
-                continue
-            oid = int(getattr(way, "id", 0))
-            if oid in excluded_ids:
-                continue
-            coords = osm_data.way_coords(way)
-            if len(coords) < 2:
-                continue
-            lons = np.asarray([c[0] for c in coords], dtype=np.float64)
-            lats = np.asarray([c[1] for c in coords], dtype=np.float64)
-            xs, ys = projection.geo_to_world_array(lons, lats)
-            pts = np.column_stack((xs, ys))
-            poly: Polygon | None = None
-            if len(coords) >= 4 and way.is_closed:
-                p = Polygon(pts)
-                if not p.is_valid:
-                    p = p.buffer(0)
-                if isinstance(p, Polygon) and not p.is_empty and p.area >= 12.0:
-                    poly = p
-            cx = float(poly.centroid.x) if poly is not None else float(pts[:, 0].mean())
-            cy = float(poly.centroid.y) if poly is not None else float(pts[:, 1].mean())
-            candidates.append((oid, cx, cy, poly))
-
-        # 2. Point nodes
-        node_tags = getattr(osm_data, "node_tags", {}) or {}
-        nodes_xy = getattr(osm_data, "nodes", {}) or {}
-        for nid, tags in node_tags.items():
-            if (tags.get("amenity") or "").strip().lower() != "fuel":
-                continue
-            oid = int(nid)
-            if oid in excluded_ids:
-                continue
-            lon_lat = nodes_xy.get(nid)
-            if lon_lat is None:
-                continue
-            wx, wy = projection.geo_to_world(float(lon_lat[0]), float(lon_lat[1]))
-            candidates.append((oid, float(wx), float(wy), None))
-
-    for item in extra_stations:
-        xy = item.get("xy")
-        if xy and len(xy) >= 2:
-            oid = int(item.get("osm_id", -99000))
-            if oid not in excluded_ids:
-                candidates.append((oid, float(xy[0]), float(xy[1]), None))
-
-    deduped: list[tuple[int, float, float, Polygon | None]] = []
-    for oid, cx, cy, poly in candidates:
-        if any((cx - ux) ** 2 + (cy - uy) ** 2 < 25.0 * 25.0 for _, ux, uy, _ in deduped):
-            continue
-        deduped.append((oid, cx, cy, poly))
-    return deduped
+    sites = extract_fuel_station_sites(
+        osm_data,
+        projection,
+        excluded_ids=excluded_ids,
+        extra_stations=extra_stations,
+    )
+    return [(s.osm_id, s.x, s.y, s.footprint_poly) for s in sites]
 
 
 def _emit_low_curb_line(
@@ -2741,6 +2720,8 @@ def _emit_azs_station(
     terrain_bounds: tuple[float, float, float, float] | None = None,
     stats: UrbanDressingStats | None = None,
     osm_id: int = 0,
+    site: FuelStationSite | None = None,
+    buildings_raw: Sequence[Any] = (),
 ) -> bool:
     """Emit a vivid non-branded Russian АЗС (4 palettes, Cyrillic price totem, lit soffit, bollards, bay stripes, clean driveways)."""
     nx, ny = -ty, tx
@@ -2751,11 +2732,15 @@ def _emit_azs_station(
             away_sign = -1.0
     ax_nx, ax_ny = nx * away_sign, ny * away_sign
 
+    island_offsets = site.island_offsets_m if site is not None else (-2.1, 2.1)
+    canopy_hl = site.canopy_half_len_m if site is not None else 5.4
+    canopy_hw = site.canopy_half_wid_m if site is not None else 3.0
+
     # Guarantee canopy columns & dispenser islands stay strictly outside carriageways/junctions/bridges
     if blocker_tree is not None and blockers:
         canopy_clear = False
         for _step in range(4):
-            canopy_core = _oriented_rect_poly(cx, cy, tx, ty, hl=4.1, hw=2.5)
+            canopy_core = _oriented_rect_poly(cx, cy, tx, ty, hl=max(4.1, canopy_hl - 1.3), hw=2.5)
             if not any(blockers[int(bi)].intersects(canopy_core) for bi in blocker_tree.query(canopy_core)):
                 canopy_clear = True
                 break
@@ -2899,15 +2884,15 @@ def _emit_azs_station(
 
     # Structural canopy deck (urb_curb_concrete at z = gz+4.55..5.05) + vivid colored fascia wrap
     _append_oriented_box(
-        lod0, cx=lx, cy=ly, z0=gz + 4.55, z1=gz + 5.05, hl=5.4, hw=3.0, tx=tx, ty=ty,
-        material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.4, 3.0), include_bottom=False,
+        lod0, cx=lx, cy=ly, z0=gz + 4.55, z1=gz + 5.05, hl=canopy_hl, hw=canopy_hw, tx=tx, ty=ty,
+        material="urb_curb_concrete", uv_rect=(0.0, 0.0, canopy_hl, canopy_hw), include_bottom=False,
     )
     _append_oriented_box(
-        lod0, cx=lx, cy=ly, z0=gz + 4.58, z1=gz + 5.18, hl=5.48, hw=3.08, tx=tx, ty=ty,
+        lod0, cx=lx, cy=ly, z0=gz + 4.58, z1=gz + 5.18, hl=canopy_hl + 0.08, hw=canopy_hw + 0.08, tx=tx, ty=ty,
         material="urb_ped_guardrail", uv_rect=band_uv,
     )
     # Warm illuminated recessed-LED soffit ceiling panel facing downward (-Z) beneath canopy
-    sf_hl, sf_hw = 5.32, 2.94
+    sf_hl, sf_hw = canopy_hl - 0.08, canopy_hw - 0.06
     sf_z = gz + 4.54
     s00 = (lx - sf_hl * tx - sf_hw * nx, ly - sf_hl * ty - sf_hw * ny, sf_z)
     s10 = (lx + sf_hl * tx - sf_hw * nx, ly + sf_hl * ty - sf_hw * ny, sf_z)
@@ -2917,12 +2902,13 @@ def _emit_azs_station(
     lod0.add_quad(s01, s11, s10, s00, uvs=((su0, sv0), (su1, sv0), (su1, sv1), (su0, sv1)), material="urb_ped_guardrail")
 
     _append_oriented_box(
-        lod1, cx=lx, cy=ly, z0=gz + 4.60, z1=gz + 5.02, hl=5.30, hw=2.92, tx=tx, ty=ty,
-        material="urb_curb_concrete", uv_rect=(0.0, 0.0, 5.3, 2.9), include_bottom=True,
+        lod1, cx=lx, cy=ly, z0=gz + 4.60, z1=gz + 5.02, hl=canopy_hl - 0.10, hw=canopy_hw - 0.08, tx=tx, ty=ty,
+        material="urb_curb_concrete", uv_rect=(0.0, 0.0, canopy_hl - 0.10, canopy_hw - 0.08), include_bottom=True,
     )
 
     # 4 structural columns with colored lower bumper sleeves
-    for sx in (-3.6, 3.6):
+    col_sx = max(3.6, canopy_hl - 1.8)
+    for sx in (-col_sx, col_sx):
         for sy in (-2.1, 2.1):
             px_w = cx + sx * tx + sy * nx
             py_w = cy + sx * ty + sy * ny
@@ -2940,8 +2926,8 @@ def _emit_azs_station(
                 hl=0.18, hw=0.18, tx=tx, ty=ty, material="colmesh",
             )
 
-    # 2 detailed fuel dispenser islands (curb + colored pump housings + dark display + vivid red/yellow bollards)
-    for ix_off in (-2.1, 2.1):
+    # 2-4 detailed fuel dispenser islands (curb + colored pump housings + display + hoses + bollards)
+    for ix_off in island_offsets:
         ix_w = cx + ix_off * tx
         iy_w = cy + ix_off * ty
         i_gz = ground_z(ix_w, iy_w)
@@ -2966,6 +2952,14 @@ def _emit_azs_station(
             lod0, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.94, z1=i_gz + 1.38,
             hl=0.265, hw=0.34, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=glass_uv,
         )
+        # Hose / nozzle holsters on both dispenser sides
+        for h_side in (-0.50, 0.50):
+            hx_w = ix_w + h_side * nx
+            hy_w = iy_w + h_side * ny
+            _append_oriented_box(
+                lod0, cx=hx_w - ox, cy=hy_w - oy, z0=i_gz + 0.58, z1=i_gz + 1.32,
+                hl=0.05, hw=0.05, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=steel_uv,
+            )
         _append_oriented_box(
             col, cx=ix_w - ox, cy=iy_w - oy, z0=i_gz + 0.18, z1=i_gz + 1.62,
             hl=0.25, hw=0.47, tx=tx, ty=ty, material="colmesh",
@@ -2992,11 +2986,11 @@ def _emit_azs_station(
         if forecourt_union.contains(Point(0.5 * (sx0 + sx1), 0.5 * (sy0 + sy1))):
             _emit_ground_stripe(builders, x0=sx0, y0=sy0, x1=sx1, y1=sy1, width_m=0.14, ground_z=ground_z, lift_m=0.105)
 
-    # Compact operator kiosk (6.5 x 4.5 x 3.2 m + vivid colored fascia trim + glazing) if no OSM building <= 12 m
+    # Compact operator kiosk (6.5 x 4.5 x 3.2 m + vivid colored fascia trim + glazing) if no exterior OSM shop exists
     kiosk_cx = cx + ax_nx * 8.4
     kiosk_cy = cy + ax_ny * 8.4
-    has_osm_bldg_near = False
-    if building_tree is not None and building_geoms:
+    has_osm_bldg_near = bool(site is not None and buildings_raw and site_has_exterior_shop(site, buildings_raw))
+    if not has_osm_bldg_near and building_tree is not None and building_geoms:
         pt_canopy = Point(cx, cy)
         pt_kiosk = Point(kiosk_cx, kiosk_cy)
         for bi in building_tree.query(pt_kiosk.buffer(12.2)):
@@ -3102,6 +3096,137 @@ def _emit_azs_station(
     return True
 
 
+def _emit_courtyard_zone_geometry(
+    builders: _ChunkBuilders,
+    zone: CourtyardZone,
+    ground_z: Callable[[float, float], float],
+    *,
+    stats: UrbanDressingStats | None = None,
+) -> bool:
+    """Emit 3D geometry for a planned courtyard zone (playground, pitch, parking, dumpster, flowerbed)."""
+    poly = zone.polygon
+    if poly is None or poly.is_empty or poly.area < 2.0:
+        return False
+    cx, cy = zone.center_xy
+    tx, ty = zone.tangent_xy
+    nx, ny = -ty, tx
+    ckey = builders.key_for(cx, cy)
+    ox, oy = builders.offset_for(ckey)
+    lod0, _lod1, col = builders.get(ckey)
+    lx, ly = cx - ox, cy - oy
+    gz = zone.ground_z
+
+    if zone.kind == "playground":
+        _emit_polygon_apron(
+            builders, poly, "urb_sidewalk_paving", ground_z,
+            lift_m=0.055, skirt_m=0.22, tile_size_m=2.5, include_lod1=True, stats=stats,
+        )
+        # Perimeter low curb & low colored fence posts
+        _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.08, height_m=0.14, include_lod1=False)
+        fence_uv = _urban_atlas_uv("azs_band_1")
+        for corner in list(poly.exterior.coords)[:-1]:
+            fx, fy = float(corner[0]), float(corner[1])
+            fgz = ground_z(fx, fy)
+            _append_oriented_box(
+                lod0, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.95,
+                hl=0.06, hw=0.06, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=fence_uv,
+            )
+            _append_oriented_box(
+                col, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.95,
+                hl=0.06, hw=0.06, tx=tx, ty=ty, material="colmesh",
+            )
+        # Swing frame (2 legs + crossbar)
+        sw_x, sw_y = lx - 2.2 * tx, ly - 2.2 * ty
+        _append_oriented_box(lod0, cx=sw_x, cy=sw_y, z0=gz + 2.15, z1=gz + 2.27, hl=1.35, hw=0.06, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=fence_uv)
+        for s_off in (-1.25, 1.25):
+            _append_oriented_box(lod0, cx=sw_x + s_off * tx, cy=sw_y + s_off * ty, z0=gz, z1=gz + 2.22, hl=0.06, hw=0.06, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("steel"))
+        # Sandbox frame
+        sb_x, sb_y = lx + 2.0 * tx - 1.2 * nx, ly + 2.0 * ty - 1.2 * ny
+        _append_oriented_box(lod0, cx=sb_x, cy=sb_y, z0=gz, z1=gz + 0.28, hl=1.1, hw=1.1, tx=tx, ty=ty, material="urb_curb_concrete")
+        _append_oriented_box(col, cx=sb_x, cy=sb_y, z0=gz, z1=gz + 0.28, hl=1.1, hw=1.1, tx=tx, ty=ty, material="colmesh")
+        # Climbing frame / slide deck
+        cl_x, cl_y = lx + 1.8 * tx + 1.6 * nx, ly + 1.8 * ty + 1.6 * ny
+        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz, z1=gz + 1.35, hl=0.75, hw=0.75, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("azs_band_0"))
+        _append_oriented_box(col, cx=cl_x, cy=cl_y, z0=gz, z1=gz + 1.35, hl=0.75, hw=0.75, tx=tx, ty=ty, material="colmesh")
+        # Bench on perimeter
+        _emit_urban_bench(builders, x=cx - nx * 3.0, y=cy - ny * 3.0, tx=tx, ty=ty, ground_z=ground_z)
+        if stats is not None:
+            stats.playgrounds += 1
+            stats.benches += 1
+        return True
+
+    if zone.kind == "pitch":
+        _emit_polygon_apron(
+            builders, poly, "urb_courtyard_asphalt", ground_z,
+            lift_m=0.05, skirt_m=0.24, tile_size_m=4.0, include_lod1=True, stats=stats,
+        )
+        _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.08, height_m=0.12, include_lod1=False)
+        # Center court marking stripe
+        _emit_ground_stripe(
+            builders,
+            x0=cx - 4.2 * nx, y0=cy - 4.2 * ny,
+            x1=cx + 4.2 * nx, y1=cy + 4.2 * ny,
+            width_m=0.12, ground_z=ground_z, lift_m=0.068,
+        )
+        # Tall mesh cage corner posts
+        for corner in list(poly.exterior.coords)[:-1]:
+            fx, fy = float(corner[0]), float(corner[1])
+            fgz = ground_z(fx, fy)
+            _append_oriented_box(
+                lod0, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 2.8,
+                hl=0.07, hw=0.07, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("steel"),
+            )
+            _append_oriented_box(
+                col, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 2.8,
+                hl=0.07, hw=0.07, tx=tx, ty=ty, material="colmesh",
+            )
+        if stats is not None:
+            stats.sports_pitches += 1
+        return True
+
+    if zone.kind == "parking":
+        _emit_polygon_apron(
+            builders, poly, "urb_courtyard_asphalt", ground_z,
+            lift_m=0.045, skirt_m=0.26, tile_size_m=4.0, include_lod1=True, stats=stats,
+        )
+        _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.08, height_m=0.11, include_lod1=False)
+        # White stall lines aligned to parking spots
+        for sp in zone.parking_spots:
+            s_nx, s_ny = -sp.ty, sp.tx
+            x0 = sp.x + s_nx * (sp.width_m * 0.5) - sp.tx * (sp.length_m * 0.45)
+            y0 = sp.y + s_ny * (sp.width_m * 0.5) - sp.ty * (sp.length_m * 0.45)
+            x1 = sp.x + s_nx * (sp.width_m * 0.5) + sp.tx * (sp.length_m * 0.45)
+            y1 = sp.y + s_ny * (sp.width_m * 0.5) + sp.ty * (sp.length_m * 0.45)
+            _emit_ground_stripe(builders, x0=x0, y0=y0, x1=x1, y1=y1, width_m=0.12, ground_z=ground_z, lift_m=0.062)
+            if stats is not None:
+                stats.parking_stall_lines += 1
+        if stats is not None:
+            if zone.source == "osm":
+                stats.osm_parking_lots += 1
+            else:
+                stats.parking_bays += 1
+        return True
+
+    if zone.kind == "dumpster":
+        _emit_waste_enclosure(builders, x=cx, y=cy, tx=tx, ty=ty, ground_z=ground_z)
+        if stats is not None:
+            stats.waste_enclosures += 1
+        return True
+
+    if zone.kind == "flowerbed":
+        _append_oriented_box(
+            lod0, cx=lx, cy=ly, z0=gz - 0.12, z1=gz + 0.34,
+            hl=2.2, hw=1.0, tx=tx, ty=ty, material="urb_curb_concrete",
+        )
+        _append_oriented_box(
+            col, cx=lx, cy=ly, z0=gz - 0.12, z1=gz + 0.34,
+            hl=2.2, hw=1.0, tx=tx, ty=ty, material="colmesh",
+        )
+        return True
+
+    return False
+
+
 # --------------------------------------------------------------------------- #
 # Main Public Entrypoint
 # --------------------------------------------------------------------------- #
@@ -3128,6 +3253,11 @@ def export_urban_dressing(
     projection: Any | None = None,
     private_yards: Sequence[Any] = (),
     local_overrides: dict[str, Any] | None = None,
+    water: Sequence[Any] = (),
+    railways: Sequence[Any] = (),
+    sightlines: Sequence[Any] = (),
+    emit_fuel_facilities: bool = True,
+    mod_root: Path | None = None,
 ) -> tuple[list[dict[str, Any]], UrbanDressingStats]:
     """Generate 750 m spatially-chunked urban dressing, АЗС, driveways & rural delineators.
 
@@ -3287,74 +3417,37 @@ def export_urban_dressing(
                 driveway_cuts.append(Point(sx, sy).buffer(2.1))
 
     # Pre-extract OSM fuel stations so dual AZS entry/exit curb-cuts taper street curbs cleanly
-    fuel_stations = _extract_osm_fuel_stations(
+    fuel_sites_raw = extract_fuel_station_sites(
         osm_data,
         projection,
         excluded_ids=excluded_fuel_ids,
         extra_stations=overrides.get("extra_fuel_stations") or (),
+        roads=paved_road_lines,
+        terrain_bounds=terrain_bounds,
     )
+    fuel_stations = [(s.osm_id, s.x, s.y, s.footprint_poly) for s in fuel_sites_raw]
     prepared_fuel_stations: list[
-        tuple[int, float, float, float, float, Polygon | None, tuple[float, float] | None, list[tuple[float, float]]]
+        tuple[int, float, float, float, float, Polygon | None, tuple[float, float] | None, list[tuple[float, float]], FuelStationSite]
     ] = []
-    for f_oid, fx, fy, f_poly in fuel_stations:
-        if not _in_bounds(fx, fy, terrain_bounds, margin=12.0):
-            continue
-        tx_f, ty_f = 1.0, 0.0
-        nearest_r_pt: tuple[float, float] | None = None
-        drv_road_pts: list[tuple[float, float]] = []
-        best_r_d = 60.0
-        pt_f = Point(fx, fy)
-        best_line: LineString | None = None
-        best_hw = 3.5
-        best_proj_s = 0.0
-        for r_line, r_hw in paved_road_lines:
-            d = float(r_line.distance(pt_f))
-            if d < best_r_d:
-                best_r_d = d
-                best_line = r_line
-                best_hw = r_hw
-                best_proj_s = r_line.project(pt_f)
-        if best_line is not None:
-            p_on = best_line.interpolate(best_proj_s)
-            p_a = best_line.interpolate(max(0.0, best_proj_s - 2.0))
-            p_b = best_line.interpolate(min(best_line.length, best_proj_s + 2.0))
-            rdx, rdy = float(p_b.x - p_a.x), float(p_b.y - p_a.y)
-            rlen = math.hypot(rdx, rdy)
-            if rlen > 1e-4:
-                tx_f, ty_f = rdx / rlen, rdy / rlen
-            vx_r, vy_r = fx - float(p_on.x), fy - float(p_on.y)
-            vlen = math.hypot(vx_r, vy_r)
-            out_ux, out_uy = (vx_r / vlen, vy_r / vlen) if vlen > 1e-4 else (-ty_f, tx_f)
-            if vlen > 1e-4 and best_r_d <= best_hw + 2.5:
-                fx = float(p_on.x) + out_ux * (best_hw + 6.5)
-                fy = float(p_on.y) + out_uy * (best_hw + 6.5)
-            nearest_r_pt = (
-                float(p_on.x) + out_ux * (best_hw + 0.18),
-                float(p_on.y) + out_uy * (best_hw + 0.18),
+    for s_obj in fuel_sites_raw:
+        if s_obj.driveway_road_pts:
+            for rx_d, ry_d in s_obj.driveway_road_pts:
+                driveway_cuts.append(Point(rx_d, ry_d).buffer(2.8))
+        elif s_obj.nearest_road_pt is not None:
+            driveway_cuts.append(Point(s_obj.nearest_road_pt[0], s_obj.nearest_road_pt[1]).buffer(2.6))
+        prepared_fuel_stations.append(
+            (
+                s_obj.osm_id,
+                s_obj.x,
+                s_obj.y,
+                s_obj.tx,
+                s_obj.ty,
+                s_obj.footprint_poly,
+                s_obj.nearest_road_pt,
+                list(s_obj.driveway_road_pts),
+                s_obj,
             )
-            if best_line.length >= 6.0:
-                s_off = min(7.0, 0.42 * best_line.length)
-                for s_pt in (max(0.0, best_proj_s - s_off), min(best_line.length, best_proj_s + s_off)):
-                    p_d = best_line.interpolate(s_pt)
-                    # Compute local road tangent/normal at s_pt so curved roads stay cleanly aligned
-                    p_da = best_line.interpolate(max(0.0, s_pt - 1.5))
-                    p_db = best_line.interpolate(min(best_line.length, s_pt + 1.5))
-                    ldx, ldy = float(p_db.x - p_da.x), float(p_db.y - p_da.y)
-                    llen = math.hypot(ldx, ldy)
-                    if llen > 1e-4:
-                        lnx, lny = -ldy / llen, ldx / llen
-                        if (lnx * out_ux + lny * out_uy) < 0.0:
-                            lnx, lny = -lnx, -lny
-                    else:
-                        lnx, lny = out_ux, out_uy
-                    rx_d = float(p_d.x) + lnx * (best_hw + 0.18)
-                    ry_d = float(p_d.y) + lny * (best_hw + 0.18)
-                    drv_road_pts.append((rx_d, ry_d))
-                    driveway_cuts.append(Point(rx_d, ry_d).buffer(2.8))
-            else:
-                drv_road_pts.append(nearest_r_pt)
-                driveway_cuts.append(Point(nearest_r_pt[0], nearest_r_pt[1]).buffer(2.6))
-        prepared_fuel_stations.append((f_oid, fx, fy, tx_f, ty_f, f_poly, nearest_r_pt, drv_road_pts))
+        )
 
     # Also include road/bridge polygons from reservation_index if no RoadNetworkIR was supplied
     if net is None and not roads and urban is not None:
@@ -4290,7 +4383,9 @@ def export_urban_dressing(
                         break
 
     # 4c. Vivid Non-Branded Russian АЗС (fuel stations) from real OSM amenity=fuel
-    for f_oid, fx, fy, tx_f, ty_f, f_poly, nearest_r_pt, drv_road_pts in prepared_fuel_stations:
+    emitted_fuel_sites: list[FuelStationSite] = []
+    extra_scene_objects: list[dict[str, Any]] = []
+    for f_oid, fx, fy, tx_f, ty_f, f_poly, nearest_r_pt, drv_road_pts, f_site in prepared_fuel_stations:
         if cw_tree is not None and any(all_cw_geoms[int(i)].contains(Point(fx, fy)) for i in cw_tree.query(Point(fx, fy))):
             continue
         if _emit_azs_station(
@@ -4310,8 +4405,59 @@ def export_urban_dressing(
             terrain_bounds=terrain_bounds,
             stats=stats,
             osm_id=f_oid,
+            site=f_site,
+            buildings_raw=buildings,
         ):
             stats.fuel_stations += 1
+            emitted_fuel_sites.append(f_site)
+            azs_night_objs = build_azs_night_objects(level_id, f_site, ground_z, parent=parent)
+            extra_scene_objects.extend(azs_night_objs)
+            stats.night_lights_emitted += sum(1 for o in azs_night_objs if o.get("class") in ("SpotLight", "PointLight"))
+
+    if emit_fuel_facilities and emitted_fuel_sites:
+        fac_result = emit_fuel_station_facilities(
+            Path(level_dir),
+            level_id,
+            emitted_fuel_sites,
+            ground_z=ground_z,
+            mod_root=mod_root,
+        )
+        stats.fuel_pump_lanes += fac_result.pump_lane_count
+        extra_scene_objects.extend(fac_result.scene_nodes)
+
+    # 4c-bis. Block/Quarter-Level Russian Courtyard System (OSM-FIRST + SpatialKeepoutIndex gap-fill)
+    if osm_data is not None or any(getattr(b, "klass", "") == "apartments" or float(getattr(b, "levels", 1.0) or 1.0) >= 2.5 for b in buildings):
+        azs_zones = compute_azs_suppression_zones(emitted_fuel_sites) if emitted_fuel_sites else []
+        from types import SimpleNamespace
+
+        cy_roads = roads if roads else [
+            SimpleNamespace(points=list(ln.coords), width_m=hw * 2.0, drivable=True, bridge=False, tunnel=False)
+            for ln, hw in paved_road_lines
+        ]
+        cy_plan = plan_courtyard_blocks(
+            buildings=buildings,
+            roads=cy_roads,
+            osm_data=osm_data,
+            projection=projection,
+            azs_sites=[z.forecourt_clear_poly for z in azs_zones],
+            water=water,
+            railways=railways,
+            sidewalks=sw_poly_list,
+            sightlines=sightlines,
+            ground_z=ground_z,
+            terrain_bounds=terrain_bounds,
+            level_id=level_id,
+            light_parent=parent,
+        )
+        stats.courtyard_blocks += len(cy_plan.blocks)
+        for z_osm in cy_plan.osm_zones:
+            _emit_courtyard_zone_geometry(builders, z_osm, ground_z, stats=stats)
+        for blk in cy_plan.blocks:
+            for z_blk in blk.zones:
+                _emit_courtyard_zone_geometry(builders, z_blk, ground_z, stats=stats)
+        stats.parking_spots.extend(sp.as_dict() for sp in cy_plan.parking_spots)
+        extra_scene_objects.extend(cy_plan.light_objects)
+        stats.night_lights_emitted += len(cy_plan.light_objects)
 
     # 4d. Rare Arterial Advertising City-Light Frames (>= 140 m spacing, strictly clear of sidewalks & sightlines)
     if prepared_sw_subruns:
@@ -4581,6 +4727,13 @@ def export_urban_dressing(
             generate_textures=generate_textures,
             tex_size=tex_size,
         )
+
+    if extra_scene_objects:
+        for extra_obj in extra_scene_objects:
+            if extra_obj.get("class") in ("BeamNGGameplayArea", "BeamNGPointOfInterest"):
+                stats.fuel_scene_nodes.append(extra_obj)
+            else:
+                stats.night_light_objects.append(extra_obj)
 
     return (objects, stats)
 
