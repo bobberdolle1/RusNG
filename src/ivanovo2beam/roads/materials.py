@@ -50,15 +50,17 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "persistentId": stable_uuid(level_id, "Material", "road_asphalt_2lane"),
             "Stages": [
                 {
-                    # Solid opaque WCA highway asphalt with feathered edges
+                    # Solid opaque weathered Russian highway asphalt harmonized with junction/terrain albedo
                     "ambientOcclusionMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt1_ao.data.dds",
-                    "baseColorFactor": [0.837110996, 0.837103009, 0.837103009, 1.0],
+                    "baseColorFactor": [0.78, 0.78, 0.77, 1.0],
                     "baseColorMap": "/assets/materials/decalroad/asphalt/road_rubber_sticky/t_road_asphalt1_b.color.dds",
                     "detailMap": "/assets/materials/tileable/road/road_asphalt_light/asphalt1_detail.data.dds",
                     "detailNormalMap": "/assets/materials/tileable/road/road_asphalt/t_asphalt_track_nm.normal.dds",
                     "detailScale": [5, 5],
+                    "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt1_nm.normal.dds",
                     "opacityMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt2_o.data.dds",
+                    "roughnessFactor": 0.88,
                     "roughnessMap": "/assets/materials/decalroad/asphalt/m_asphalt_02/t_asphalt1_r.data.dds",
                 },
                 {
@@ -248,28 +250,23 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "persistentId": stable_uuid(level_id, "Material", "m_line_white"),
             "Stages": [
                 {
-                    # Stage 0: solid white line texture (matte road paint; roughnessFactor >= 0.85 prevents blue sky glare)
+                    # Matte thermoplastic off-white road paint (#EAE8E0); Stage 1 AsphaltRoad_variation_01_d removed
+                    # to eliminate bluish sky-reflection glare on oblique driver views.
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
-                    "baseColorFactor": [0.96, 0.96, 0.95, 0.82],
+                    "baseColorFactor": [0.918, 0.910, 0.878, 0.94],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white/t_line_white_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
-                    "opacityFactor": 0.699999988,
+                    "opacityFactor": 0.90,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white/t_line_white_o.data.dds",
-                    "roughnessFactor": 0.90,
-                    "specular": [0.04, 0.04, 0.04, 1.0],
+                    "roughnessFactor": 0.88,
+                    "specular": [0.03, 0.03, 0.03, 1.0],
                 },
-                {
-                    # Stage 1: detail stripe used by ECA - required for proper mask (alphaRef 255)
-                    "baseColorFactor": [0.96, 0.96, 0.95, 0.699999988],
-                    "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/AsphaltRoad_variation_01_d.dds",
-                    "metallicFactor": 0.0,
-                    "roughnessFactor": 0.90,
-                },
+                {},
                 {},
                 {},
             ],
-            "alphaRef": 255,
+            "alphaRef": 96,
             "annotation": "SOLID_LINE",
             "castShadows": False,
             "groundType": "ASPHALT",
@@ -287,28 +284,22 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "persistentId": stable_uuid(level_id, "Material", "m_line_white_discontinue"),
             "Stages": [
                 {
-                    # Stage 0: dashed white line (matte road paint; roughnessFactor >= 0.85 prevents blue sky glare)
+                    # Dashed matte thermoplastic off-white paint (#EAE8E0); no Stage 1 sky-tinted variation DDS.
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_ao.data.dds",
-                    "baseColorFactor": [0.96, 0.96, 0.95, 0.82],
+                    "baseColorFactor": [0.918, 0.910, 0.878, 0.94],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_nm.normal.dds",
-                    "opacityFactor": 0.699999988,
+                    "opacityFactor": 0.90,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_o.data.dds",
-                    "roughnessFactor": 0.90,
-                    "specular": [0.04, 0.04, 0.04, 1.0],
+                    "roughnessFactor": 0.88,
+                    "specular": [0.03, 0.03, 0.03, 1.0],
                 },
-                {
-                    # Stage 1: detail stripe for dash pattern mask (alphaRef 255)
-                    "baseColorFactor": [0.96, 0.96, 0.95, 0.699999988],
-                    "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/AsphaltRoad_variation_01_d.dds",
-                    "metallicFactor": 0.0,
-                    "roughnessFactor": 0.90,
-                },
+                {},
                 {},
                 {},
             ],
-            "alphaRef": 255,
+            "alphaRef": 96,
             "annotation": "DASHED_LINE",
             "castShadows": False,
             "groundType": "ASPHALT",
@@ -327,25 +318,20 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
-                    "baseColorFactor": [0.941176534, 0.792156935, 0.274509817, 0.9],
+                    "baseColorFactor": [0.92, 0.74, 0.22, 0.94],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white/t_line_white_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
-                    "opacityFactor": 0.699999988,
+                    "opacityFactor": 0.90,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white/t_line_white_o.data.dds",
-                    "roughnessFactor": 0.90,
-                    "specular": [0.04, 0.04, 0.04, 1.0],
+                    "roughnessFactor": 0.88,
+                    "specular": [0.03, 0.03, 0.03, 1.0],
                 },
-                {
-                    "baseColorFactor": [0.96, 0.96, 0.95, 0.699999988],
-                    "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/AsphaltRoad_variation_01_d.dds",
-                    "metallicFactor": 0.0,
-                    "roughnessFactor": 0.90,
-                },
+                {},
                 {},
                 {},
             ],
-            "alphaRef": 255,
+            "alphaRef": 96,
             "annotation": "SOLID_LINE",
             "castShadows": False,
             "groundType": "ASPHALT",
@@ -364,25 +350,20 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_ao.data.dds",
-                    "baseColorFactor": [0.941176534, 0.792156935, 0.274509817, 0.9],
+                    "baseColorFactor": [0.92, 0.74, 0.22, 0.94],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_nm.normal.dds",
-                    "opacityFactor": 0.699999988,
+                    "opacityFactor": 0.90,
                     "opacityMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_o.data.dds",
-                    "roughnessFactor": 0.90,
-                    "specular": [0.04, 0.04, 0.04, 1.0],
+                    "roughnessFactor": 0.88,
+                    "specular": [0.03, 0.03, 0.03, 1.0],
                 },
-                {
-                    "baseColorFactor": [0.96, 0.96, 0.95, 0.699999988],
-                    "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/AsphaltRoad_variation_01_d.dds",
-                    "metallicFactor": 0.0,
-                    "roughnessFactor": 0.90,
-                },
+                {},
                 {},
                 {},
             ],
-            "alphaRef": 255,
+            "alphaRef": 96,
             "annotation": "SOLID_LINE",
             "castShadows": False,
             "groundType": "ASPHALT",
@@ -391,6 +372,167 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "specularStrength0": "0",
             "translucent": True,
             "translucentZWrite": True,
+            "version": 1.5,
+        },
+        # Verified BeamNG 0.41 surface wear, wheel-rut, crack, tar-joint & asphalt variation overlays
+        "m_asphalt_wear_ruts": {
+            "name": "m_asphalt_wear_ruts",
+            "mapTo": "m_asphalt_wear_ruts",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "m_asphalt_wear_ruts"),
+            "Stages": [
+                {
+                    "ambientOcclusionMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_ao.data.dds",
+                    "baseColorFactor": [0.68, 0.68, 0.67, 0.62],
+                    "baseColorMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_b.color.dds",
+                    "metallicFactor": 0.0,
+                    "normalMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_nm.normal.dds",
+                    "opacityFactor": 0.60,
+                    "opacityMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_o.data.dds",
+                    "roughnessFactor": 0.82,
+                    "roughnessMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_r.data.dds",
+                },
+                {},
+                {},
+                {},
+            ],
+            "alphaRef": 0,
+            "annotation": "ASPHALT",
+            "castShadows": False,
+            "groundType": "ASPHALT_OLD",
+            "materialTag0": "RoadAndPath",
+            "materialTag1": "beamng",
+            "specularStrength0": "0",
+            "translucent": True,
+            "translucentZWrite": False,
+            "version": 1.5,
+        },
+        "m_asphalt_cracks_overlay": {
+            "name": "m_asphalt_cracks_overlay",
+            "mapTo": "m_asphalt_cracks_overlay",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "m_asphalt_cracks_overlay"),
+            "Stages": [
+                {
+                    "ambientOcclusionMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_ao.data.dds",
+                    "baseColorFactor": [0.58, 0.58, 0.57, 0.68],
+                    "baseColorMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_b.color.dds",
+                    "metallicFactor": 0.0,
+                    "normalMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_nm.normal.dds",
+                    "opacityFactor": 0.65,
+                    "opacityMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_o.data.dds",
+                    "roughnessFactor": 0.90,
+                    "roughnessMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_r.data.dds",
+                },
+                {},
+                {},
+                {},
+            ],
+            "alphaRef": 0,
+            "annotation": "ASPHALT",
+            "castShadows": False,
+            "groundType": "ASPHALT_OLD",
+            "materialTag0": "RoadAndPath",
+            "materialTag1": "beamng",
+            "specularStrength0": "0",
+            "translucent": True,
+            "translucentZWrite": False,
+            "version": 1.5,
+        },
+        "m_asphalt_patch_strip": {
+            "name": "m_asphalt_patch_strip",
+            "mapTo": "m_asphalt_patch_strip",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "m_asphalt_patch_strip"),
+            "Stages": [
+                {
+                    "ambientOcclusionMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_ao.data.dds",
+                    "baseColorFactor": [0.64, 0.64, 0.63, 0.76],
+                    "baseColorMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_b.color.dds",
+                    "metallicFactor": 0.0,
+                    "normalMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_nm.normal.dds",
+                    "opacityFactor": 0.72,
+                    "opacityMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_o.data.dds",
+                    "roughnessFactor": 0.86,
+                    "roughnessMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_r.data.dds",
+                },
+                {},
+                {},
+                {},
+            ],
+            "alphaRef": 0,
+            "annotation": "ASPHALT",
+            "castShadows": False,
+            "groundType": "ASPHALT_OLD",
+            "materialTag0": "RoadAndPath",
+            "materialTag1": "beamng",
+            "specularStrength0": "0",
+            "translucent": True,
+            "translucentZWrite": False,
+            "version": 1.5,
+        },
+        "m_asphalt_variation_overlay": {
+            "name": "m_asphalt_variation_overlay",
+            "mapTo": "m_asphalt_variation_overlay",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "m_asphalt_variation_overlay"),
+            "Stages": [
+                {
+                    "ambientOcclusionMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_variation_01/t_asphalt_variation_01_ao.data.dds",
+                    "baseColorFactor": [0.74, 0.74, 0.73, 0.52],
+                    "baseColorMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_variation_01/t_asphalt_variation_01_b.color.dds",
+                    "metallicFactor": 0.0,
+                    "normalMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_variation_01/t_asphalt_variation_01_nm.normal.dds",
+                    "opacityFactor": 0.50,
+                    "opacityMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_variation_01/t_asphalt_variation_01_o.data.dds",
+                    "roughnessFactor": 0.88,
+                    "roughnessMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_variation_01/t_asphalt_variation_01_r.data.dds",
+                },
+                {},
+                {},
+                {},
+            ],
+            "alphaRef": 0,
+            "annotation": "ASPHALT",
+            "castShadows": False,
+            "groundType": "ASPHALT_OLD",
+            "materialTag0": "RoadAndPath",
+            "materialTag1": "beamng",
+            "specularStrength0": "0",
+            "translucent": True,
+            "translucentZWrite": False,
+            "version": 1.5,
+        },
+        "m_asphalt_damaged_overlay": {
+            "name": "m_asphalt_damaged_overlay",
+            "mapTo": "m_asphalt_damaged_overlay",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "m_asphalt_damaged_overlay"),
+            "Stages": [
+                {
+                    "ambientOcclusionMap": "/assets/materials/decalroad/asphalt/m_asphalt_damaged_01/t_asphalt_damaged_01_ao.data.dds",
+                    "baseColorFactor": [0.70, 0.70, 0.69, 0.64],
+                    "baseColorMap": "/assets/materials/decalroad/asphalt/m_asphalt_damaged_01/t_asphalt_damaged_01_b.color.dds",
+                    "metallicFactor": 0.0,
+                    "normalMap": "/assets/materials/decalroad/asphalt/m_asphalt_damaged_01/t_asphalt_damaged_01_nm.normal.dds",
+                    "opacityFactor": 0.62,
+                    "opacityMap": "/assets/materials/decalroad/asphalt/m_asphalt_damaged_01/t_asphalt_damaged_01_o.data.dds",
+                    "roughnessFactor": 0.90,
+                    "roughnessMap": "/assets/materials/decalroad/asphalt/m_asphalt_damaged_01/t_asphalt_damaged_01_r.data.dds",
+                },
+                {},
+                {},
+                {},
+            ],
+            "alphaRef": 0,
+            "annotation": "ASPHALT",
+            "castShadows": False,
+            "groundType": "ASPHALT_OLD",
+            "materialTag0": "RoadAndPath",
+            "materialTag1": "beamng",
+            "specularStrength0": "0",
+            "translucent": True,
+            "translucentZWrite": False,
             "version": 1.5,
         },
     }
@@ -416,8 +558,9 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
     return materials
 
 
-_GOST_WHITE_RGB = (234, 234, 230)
+_GOST_WHITE_RGB = (234, 232, 224)  # #EAE8E0 realistic matte thermoplastic off-white
 _GOST_YELLOW_RGB = (232, 174, 28)
+_GOST_ASPHALT_GAP_RGB = (58, 60, 64)  # Dark asphalt RGB in unpainted transparent regions prevents mipmap white-bleed
 
 _GOST_MARKING_SPECS: tuple[tuple[str, str, str], ...] = (
     ("m_line_white_double", "t_gost_1_3_double", "SOLID_LINE"),
@@ -455,14 +598,14 @@ def _build_gost_marking_material(
         "Stages": [
             {
                 "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
-                "baseColorFactor": [0.95, 0.95, 0.94, 0.92],
+                "baseColorFactor": [0.92, 0.91, 0.88, 0.96],
                 "baseColorMap": f"{tex_root}/{tex_stem}_b.png",
                 "metallicFactor": 0.0,
                 "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
-                "opacityFactor": 0.85,
+                "opacityFactor": 0.92,
                 "opacityMap": f"{tex_root}/{tex_stem}_o.png",
-                "roughnessFactor": 0.90,
-                "specular": [0.04, 0.04, 0.04, 1.0],
+                "roughnessFactor": 0.88,
+                "specular": [0.03, 0.03, 0.03, 1.0],
             },
             {},
             {},
@@ -509,6 +652,11 @@ def _apply_paint_wear(
 
     val_jitter = rng.integers(-6, 6, size=(h, w, 1), dtype=np.int16)
     rgb_worn = np.clip(color_rgb.astype(np.int16) + val_jitter, 0, 255).astype(np.uint8)
+    # Fill unpainted transparent gap pixels with neutral dark asphalt RGB so GPU mipmapping
+    # at oblique driver angles never bleeds white across 1.3 double-solid center gaps or dashes.
+    unpainted = mask_f < 0.05
+    if np.any(unpainted):
+        rgb_worn[unpainted] = np.asarray(_GOST_ASPHALT_GAP_RGB, dtype=np.uint8)
     rgba = np.dstack((rgb_worn, alpha_u8))
     return Image.fromarray(rgba, mode="RGBA"), Image.fromarray(alpha_u8, mode="L")
 
@@ -602,8 +750,10 @@ def _synthesize_gost_texture(tex_stem: str) -> tuple[Image.Image, Image.Image]:
         w, h = 128, 256
         rgb_img, mask_img, _, dm = _new_canvas(w, h)
         sw, sh = w * 2, h * 2
-        dm.rectangle([int(sw * 0.06), 0, int(sw * 0.36), sh], fill=255)
-        dm.rectangle([int(sw * 0.64), 0, int(sw * 0.94), sh], fill=255)
+        # Crisp high-contrast GOST 1.3 double solid: 26% left band, 40% dark asphalt gap (~16 cm),
+        # 26% right band so the two parallel lines stay unmistakably distinct at oblique eye distance.
+        dm.rectangle([int(sw * 0.04), 0, int(sw * 0.30), sh], fill=255)
+        dm.rectangle([int(sw * 0.70), 0, int(sw * 0.96), sh], fill=255)
     elif tex_stem == "t_gost_1_6_approach":
         w, h = 64, 256
         rgb_img, mask_img, _, dm = _new_canvas(w, h)

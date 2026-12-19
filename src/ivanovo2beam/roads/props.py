@@ -86,6 +86,11 @@ RUSNG_POLE_MATERIAL = "rusng_pole_atlas"
 RUSNG_POLE_LAMP_MATERIAL = "rusng_pole_lamp"
 POLE_ATLAS_SIZE = 512
 STREETLIGHT_SPOT_SPACING_M = 64.0
+DEFAULT_MAX_STREETLIGHT_SPOTS = 800
+
+_LAMP_COLOR_SODIUM: list[float] = [1.0, 0.78, 0.46, 1.0]
+_LAMP_COLOR_LED: list[float] = [0.92, 0.96, 1.0, 1.0]
+_LAMP_COLOR_COURTYARD: list[float] = [1.0, 0.80, 0.50, 1.0]
 
 _LIT_HIGHWAYS = frozenset({"motorway", "trunk", "primary", "primary_link", "secondary"})
 _UTILITY_POLE_HIGHWAYS = frozenset({"tertiary", "residential"})
@@ -459,8 +464,23 @@ def _make_streetlight_spotlight(
     y: float,
     z: float,
     parent: str,
+    lamp_kind: str = "sodium",
+    range_m: float = 30.0,
+    brightness: float = 2.4,
+    intensity: int = 2500,
 ) -> dict[str, Any]:
-    """Build a native BeamNG ``SpotLight`` aimed downward (-Z) with nightLight enabled."""
+    """Build a native BeamNG ``SpotLight`` aimed downward (-Z) aligned with RusNG Night Controller V1.
+
+    Supports ``lamp_kind`` in ``{"sodium", "led", "courtyard"}`` and keeps
+    ``nightLight="1"`` + ``castShadows=False`` for high RTX 3080 FPS and smooth
+    twilight/distance-culling control by ``rusng_<level>_night.lua``.
+    """
+    if lamp_kind == "led":
+        color = list(_LAMP_COLOR_LED)
+    elif lamp_kind == "courtyard":
+        color = list(_LAMP_COLOR_COURTYARD)
+    else:
+        color = list(_LAMP_COLOR_SODIUM)
     return {
         "name": key,
         "class": "SpotLight",
@@ -472,12 +492,12 @@ def _make_streetlight_spotlight(
         "nightLight": "1",
         "isEnabled": False,
         "castShadows": False,
-        "color": [1.0, 0.78, 0.46, 1.0],
+        "color": color,
         "innerAngle": 68,
         "outerAngle": 148,
-        "range": 30,
-        "brightness": 2.4,
-        "intensity": 2500,
+        "range": int(round(range_m)),
+        "brightness": float(brightness),
+        "intensity": int(intensity),
         "priority": 3,
     }
 
@@ -1189,8 +1209,21 @@ def _append_pole_instance(
         for iy in (-0.50, 0.0, 0.50):
             _append_pole_box(l0_p, l0_n, l0_u, l0_t, -0.03, 0.03, iy - 0.03, iy + 0.03, 7.09, 7.19, _POLE_UV_INSULATOR)
 
+        if kind == "pole_wood_lit":
+            # Authentic Russian urban residential pole with side-mounted cobra luminaire arm facing roadway (+X)
+            _append_pole_box(l0_p, l0_n, l0_u, l0_t, 0.04, 1.15, -0.03, 0.03, 6.45, 6.53, _POLE_UV_GALV)
+            _append_pole_box(
+                l0_p, l0_n, l0_u, l0_t, 1.05, 1.48, -0.11, 0.11, 6.44, 6.56, _POLE_UV_HOUSING,
+                bottom_uv_rect=_POLE_UV_LAMP, bottom_tri=(l0_lt if lod0_lamp_tri is not None else l0_t),
+            )
+
         _append_tapered_prism(l1_p, l1_n, l1_u, l1_t, z0=-0.25, z1=7.40, r_bot=0.12, r_top=0.10, sides=4, uv_rect=_POLE_UV_WOOD)
         _append_pole_box(l1_p, l1_n, l1_u, l1_t, -0.04, 0.04, -0.65, 0.65, 7.01, 7.09, _POLE_UV_GALV)
+        if kind == "pole_wood_lit":
+            _append_pole_box(
+                l1_p, l1_n, l1_u, l1_t, 1.05, 1.48, -0.11, 0.11, 6.44, 6.56, _POLE_UV_HOUSING,
+                bottom_uv_rect=_POLE_UV_LAMP, bottom_tri=(l1_lt if lod1_lamp_tri is not None else l1_t),
+            )
 
         _append_pole_box(c_p, c_n, c_u, c_t, -0.13, 0.13, -0.13, 0.13, 0.0, 7.20, _POLE_UV_WOOD)
 
@@ -1516,6 +1549,11 @@ def add_roadside_props_to_scene(
     chunk_size_m: float = DEFAULT_PROP_CHUNK_SIZE_M,
     batch_chunks: bool | None = None,
     emit_bus_shelters: bool = True,
+    config: Any = None,
+    streetlight_density: float | None = None,
+    max_spot_lights: int | None = None,
+    trolleybus_wires: bool | None = None,
+    placed_pole_xy_out: list[tuple[float, float]] | None = None,
 ) -> dict[str, int]:
     """Place Russian road signs, poles, bus stops, and W-beam guardrails.
 
@@ -2124,7 +2162,7 @@ def add_roadside_props_to_scene(
                     _emit_guardrail_run(np.asarray(run, dtype=np.float64), road, inward_side=-side_sign, tag=f"emb{road.osm_id}")
 
     if network_ir is not None:
-        # Place guardrails first so signs & poles reserve clear of them, then P4/P5 GOST signage
+        # Place guardrails first so signs & poles reserve clear of them, then P4/P5 GOST signage + overhead gantries
         _emit_all_guardrails()
         from ivanovo2beam.roads.signage import place_gost_signage_for_network
 
@@ -2140,48 +2178,161 @@ def add_roadside_props_to_scene(
             reservation_index=res_idx,
             chunk_size_m=chunk_size_m,
             batch_chunks=use_chunking,
+            config=config,
         )
         counts["signs"] += int(sig_stats.get("signs", 0))
         counts["sign_chunks"] += int(sig_stats.get("sign_chunks", 0))
+        if sig_stats.get("overhead_gantries"):
+            counts["overhead_gantries"] = int(sig_stats["overhead_gantries"])
 
     # 3. Streetlights & Utility Poles (step clear of signs, guardrails & bus stops via any_sep=5.0)
+    roads_cfg = getattr(config, "roads", config) if config is not None else None
+    eff_density = max(
+        0.25,
+        min(
+            2.0,
+            float(
+                streetlight_density
+                if streetlight_density is not None
+                else getattr(roads_cfg, "streetlight_density", 1.0)
+            ),
+        ),
+    )
+    eff_max_spots = int(
+        max_spot_lights
+        if max_spot_lights is not None
+        else getattr(roads_cfg, "max_streetlight_spots", DEFAULT_MAX_STREETLIGHT_SPOTS)
+    )
+    expand_res_spots = bool(getattr(roads_cfg, "urban_residential_spotlights", False))
+
+    # Index IR metadata per OSM way (in_settlement & explicit OSM lit=yes/no)
+    ir_lit_by_way: dict[int, bool | None] = {}
+    ir_urban_by_way: dict[int, bool] = {}
+    if network_ir is not None:
+        for seg_ir in network_ir.segments:
+            if seg_ir.lit is not None:
+                ir_lit_by_way[seg_ir.osm_way_id] = seg_ir.lit
+            if seg_ir.in_settlement:
+                ir_urban_by_way[seg_ir.osm_way_id] = True
+
     pole_chunks: dict[tuple[int, int], list[tuple[str, float, float, float, float]]] = {}
     wire_chunks: dict[tuple[int, int], list[tuple[tuple[float, float, float], tuple[float, float, float], float]]] = {}
+    placed_pole_coords: list[tuple[float, float]] = []
+
+    def _emit_lamp_spotlight(
+        *,
+        lamp_kind: str,
+        tag_id: str,
+        lx: float,
+        ly: float,
+        lz: float,
+        min_sep: float = STREETLIGHT_SPOT_SPACING_M,
+        range_m: float = 30.0,
+        brightness: float = 2.4,
+        intensity: int = 2500,
+    ) -> bool:
+        nonlocal spot_seq
+        if counts["spot_lights"] >= eff_max_spots:
+            return False
+        if not dedupe.allow("spot_light", lx, ly, min_sep):
+            return False
+        spot_seq += 1
+        prefix = {
+            "sodium": "rusng_lamp_sodium",
+            "led": "rusng_lamp_led",
+            "courtyard": "rusng_lamp_courtyard",
+        }.get(lamp_kind, "rusng_lamp")
+        tree.add_object(
+            group_path,
+            _make_streetlight_spotlight(
+                tree.level_id,
+                key=f"{prefix}_{tag_id}_{spot_seq}",
+                x=lx,
+                y=ly,
+                z=lz,
+                parent=parent_name,
+                lamp_kind=lamp_kind,
+                range_m=range_m,
+                brightness=brightness,
+                intensity=intensity,
+            ),
+        )
+        counts["spot_lights"] += 1
+        return True
+
     for road in drivable_roads:
         if road.bridge:
             continue
-        is_lit = road.highway in _LIT_HIGHWAYS
-        is_util = road.highway in _UTILITY_POLE_HIGHWAYS
+        explicit_lit = ir_lit_by_way.get(road.osm_id)
+        is_urban = ir_urban_by_way.get(road.osm_id, False)
+        is_lit = (road.highway in _LIT_HIGHWAYS) or (explicit_lit is True) or (
+            road.highway == "tertiary" and is_urban
+        )
+        is_util = (road.highway in _UTILITY_POLE_HIGHWAYS) and not is_lit
         if not is_lit and not is_util:
             continue
         pts = road.points
         _, cum = _polyline_cum_len(pts)
         total_len = float(cum[-1])
 
+        emit_spot_for_road = True
+        lamp_kind = "sodium"
         if road.highway == "residential":
-            if not road.name or road.width_m < 6.0 or total_len < 130.0:
-                continue
-            spacing = 60.0
-            dedupe_dist = 45.0
-            pole_cat = "pole_wood"
+            if explicit_lit is True:
+                if total_len < 65.0:
+                    continue
+                spacing = 48.0 / eff_density
+                dedupe_dist = 36.0 / eff_density
+                pole_cat = "pole_lit"
+                lamp_kind = "courtyard"
+                emit_spot_for_road = True
+            else:
+                if not road.name or road.width_m < 6.0 or total_len < 130.0:
+                    continue
+                spacing = 60.0 / eff_density
+                dedupe_dist = 45.0 / eff_density
+                # Named urban residential streets get emissive cobra luminaires on utility poles
+                pole_cat = "pole_wood_lit" if is_urban else "pole_wood"
+                lamp_kind = "courtyard"
+                emit_spot_for_road = expand_res_spots and is_urban
         elif road.highway == "tertiary":
-            if total_len < 85.0:
-                continue
-            spacing = 58.0
-            dedupe_dist = 44.0
-            pole_cat = "pole_wood"
+            if is_lit:
+                if total_len < 70.0:
+                    continue
+                spacing = 52.0 / eff_density
+                dedupe_dist = 40.0 / eff_density
+                pole_cat = "pole_lit"
+                lamp_kind = "led"
+                emit_spot_for_road = True
+            else:
+                if total_len < 85.0:
+                    continue
+                spacing = 58.0 / eff_density
+                dedupe_dist = 44.0 / eff_density
+                pole_cat = "pole_wood"
+                emit_spot_for_road = False
         elif road.highway == "secondary":
             if total_len < 100.0:
                 continue
-            spacing = 55.0
-            dedupe_dist = 42.0
+            spacing = 55.0 / eff_density
+            dedupe_dist = 42.0 / eff_density
             pole_cat = "pole_lit"
-        else:
+            lamp_kind = "sodium"
+        elif road.highway in _LIT_HIGHWAYS:
             if "_link" in road.highway and total_len < 75.0:
                 continue
-            spacing = 50.0
-            dedupe_dist = 38.0
+            spacing = 50.0 / eff_density
+            dedupe_dist = 38.0 / eff_density
             pole_cat = "pole_lit"
+            lamp_kind = "led" if road.highway in {"motorway", "trunk"} else "sodium"
+        else:
+            # Explicit lit=yes on unclassified / living_street / service
+            if total_len < 65.0:
+                continue
+            spacing = 52.0 / eff_density
+            dedupe_dist = 38.0 / eff_density
+            pole_cat = "pole_lit"
+            lamp_kind = "courtyard"
 
         if total_len < spacing:
             continue
@@ -2217,25 +2368,25 @@ def add_roadside_props_to_scene(
                     if _reserve_prop(pole_cat, f"pole_{road.osm_id}", sx, sy, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
                         ck = (math.floor(sx / chunk_size_m), math.floor(sy / chunk_size_m))
                         pole_chunks.setdefault(ck, []).append((pole_cat, sx, sy, gz, yaw))
+                        placed_pole_coords.append((sx, sy))
                         counts["poles"] += 1
-                        if pole_cat == "pole_lit":
-                            lx = sx + math.cos(yaw) * 1.78
-                            ly = sy + math.sin(yaw) * 1.78
-                            lz = gz + 7.85
-                            if dedupe.allow("spot_light", lx, ly, STREETLIGHT_SPOT_SPACING_M):
-                                spot_seq += 1
-                                tree.add_object(
-                                    group_path,
-                                    _make_streetlight_spotlight(
-                                        tree.level_id,
-                                        key=f"spot_{road.osm_id}_{spot_seq}",
-                                        x=lx,
-                                        y=ly,
-                                        z=lz,
-                                        parent=parent_name,
-                                    ),
-                                )
-                                counts["spot_lights"] += 1
+                        if emit_spot_for_road and pole_cat in {"pole_lit", "pole_wood_lit"}:
+                            arm_reach = 1.78 if pole_cat == "pole_lit" else 1.26
+                            lamp_z_off = 7.85 if pole_cat == "pole_lit" else 6.42
+                            lx = sx + math.cos(yaw) * arm_reach
+                            ly = sy + math.sin(yaw) * arm_reach
+                            lz = gz + lamp_z_off
+                            _emit_lamp_spotlight(
+                                lamp_kind=lamp_kind,
+                                tag_id=str(road.osm_id),
+                                lx=lx,
+                                ly=ly,
+                                lz=lz,
+                                min_sep=STREETLIGHT_SPOT_SPACING_M,
+                                range_m=(26.0 if lamp_kind == "courtyard" else 30.0),
+                                brightness=(2.0 if lamp_kind == "courtyard" else 2.4),
+                                intensity=(1800 if lamp_kind == "courtyard" else 2500),
+                            )
                         if prev_pole is not None:
                             p_cat, p_sx, p_sy, p_gz, p_yaw, p_ck, p_tx, p_ty = prev_pole
                             span_dist = math.hypot(sx - p_sx, sy - p_sy)
@@ -2257,7 +2408,11 @@ def add_roadside_props_to_scene(
                                     margin_m=0.25,
                                 )
                                 if clear_ok:
-                                    wire_offsets = ((-0.50, 7.19), (0.0, 7.19), (0.50, 7.19)) if pole_cat == "pole_wood" else ((0.0, 7.45),)
+                                    wire_offsets = (
+                                        ((-0.50, 7.19), (0.0, 7.19), (0.50, 7.19))
+                                        if pole_cat in {"pole_wood", "pole_wood_lit"}
+                                        else ((0.0, 7.45),)
+                                    )
                                     sag_nom = min(1.15, 0.014 * span_dist)
                                     safe_sag = sag_nom
                                     span_safe = True
@@ -2282,26 +2437,79 @@ def add_roadside_props_to_scene(
                                             wire_chunks.setdefault(p_ck, []).append((p0, p1, safe_sag))
                         prev_pole = (pole_cat, sx, sy, gz, yaw, ck, tx, ty)
                 elif _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
+                    placed_pole_coords.append((sx, sy))
                     counts["poles"] += 1
-                    if pole_cat == "pole_lit":
+                    if emit_spot_for_road and pole_cat in {"pole_lit", "pole_wood_lit"}:
                         lx = sx + math.cos(yaw) * 1.78
                         ly = sy + math.sin(yaw) * 1.78
                         lz = gz + 7.85
-                        if dedupe.allow("spot_light", lx, ly, STREETLIGHT_SPOT_SPACING_M):
-                            spot_seq += 1
-                            tree.add_object(
-                                group_path,
-                                _make_streetlight_spotlight(
-                                    tree.level_id,
-                                    key=f"spot_{road.osm_id}_{spot_seq}",
-                                    x=lx,
-                                    y=ly,
-                                    z=lz,
-                                    parent=parent_name,
-                                ),
-                            )
-                            counts["spot_lights"] += 1
+                        _emit_lamp_spotlight(
+                            lamp_kind=lamp_kind,
+                            tag_id=str(road.osm_id),
+                            lx=lx,
+                            ly=ly,
+                            lz=lz,
+                            min_sep=STREETLIGHT_SPOT_SPACING_M,
+                        )
             d += spacing
+
+    # 3b. Dedicated neutral-LED safety lighting at urban crosswalks & major urban intersections
+    if network_ir is not None and counts["spot_lights"] < eff_max_spots:
+        for cw in network_ir.crosswalks:
+            if not (cw.has_zebra or cw.has_signals):
+                continue
+            seg_cw = network_ir.get_segment(cw.segment_id)
+            if seg_cw is None or seg_cw.bridge or seg_cw.tunnel or not seg_cw.in_settlement:
+                continue
+            cwx, cwy = float(cw.xy[0]), float(cw.xy[1])
+            if not _in_terrain_bounds(cwx, cwy, build):
+                continue
+            cwz = _sample_z(cwx, cwy, build) + 7.4
+            _emit_lamp_spotlight(
+                lamp_kind="led",
+                tag_id=f"cw_{cw.crossing_id}",
+                lx=cwx,
+                ly=cwy,
+                lz=cwz,
+                min_sep=32.0,
+                range_m=24.0,
+                brightness=2.6,
+                intensity=2600,
+            )
+        for junc in network_ir.junctions:
+            if len(junc.approaches) < 3:
+                continue
+            any_urban_major = False
+            for app in junc.approaches:
+                s_app = network_ir.get_segment(app.segment_id)
+                if s_app is not None and s_app.in_settlement and not s_app.bridge and s_app.highway in {
+                    "trunk",
+                    "primary",
+                    "secondary",
+                    "tertiary",
+                }:
+                    any_urban_major = True
+                    break
+            if not any_urban_major:
+                continue
+            jx, jy = float(junc.xy[0]), float(junc.xy[1])
+            if not _in_terrain_bounds(jx, jy, build):
+                continue
+            jz = _sample_z(jx, jy, build) + 8.0
+            _emit_lamp_spotlight(
+                lamp_kind="led",
+                tag_id=f"junc_{junc.node_id}",
+                lx=jx,
+                ly=jy,
+                lz=jz,
+                min_sep=42.0,
+                range_m=32.0,
+                brightness=2.5,
+                intensity=2600,
+            )
+
+    if placed_pole_xy_out is not None:
+        placed_pole_xy_out.extend(placed_pole_coords)
 
     if use_chunking and level_dir is not None and pole_chunks:
         emit_rusng_pole_assets(level_dir, tree.level_id)
@@ -2318,7 +2526,7 @@ def add_roadside_props_to_scene(
                 wire_spans=wire_chunks.get((ix, iy), ()),
             )
             (props_out_dir / f"{chunk_name}.dae").write_text(xml, encoding="utf-8")
-            has_lit_poles = any(p[0] == "pole_lit" for p in p_list)
+            has_lit_poles = any(p[0] in {"pole_lit", "pole_wood_lit"} for p in p_list)
             extra_fields = (
                 {
                     "instanceColor": [0.0, 0.0, 0.0, 1.0],
@@ -2343,6 +2551,32 @@ def add_roadside_props_to_scene(
             )
             tree.add_object(group_path, obj)
             counts["pole_chunks"] += 1
+
+    # 3c. Procedural OSM Trolleybus Overhead Catenary (co-located with streetlights, config-toggleable)
+    if network_ir is not None and any(s.trolley_wire for s in network_ir.segments):
+        from ivanovo2beam.roads.trolleybus import export_trolleybus_catenary
+
+        tb_objs, tb_stats = export_trolleybus_catenary(
+            tree.level_id,
+            level_dir,
+            network_ir=network_ir,
+            osm_data=osm_data,
+            projection=projection,
+            build=build,
+            carriageway_index=idx,
+            reservation_index=res_idx,
+            existing_pole_positions=placed_pole_coords,
+            chunk_size_m=chunk_size_m,
+            parent=parent_name,
+            enabled=trolleybus_wires,
+            config=config,
+        )
+        for tb_obj in tb_objs:
+            tree.add_object(group_path, tb_obj)
+        if tb_objs:
+            counts["trolleybus_chunks"] = int(tb_stats.get("chunks", 0))
+            counts["trolleybus_poles"] = int(tb_stats.get("poles", 0))
+            counts["trolleybus_wire_spans"] = int(tb_stats.get("wire_spans", 0))
 
     if network_ir is None:
         _emit_all_guardrails()

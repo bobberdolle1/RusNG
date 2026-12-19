@@ -36,6 +36,7 @@ from ivanovo2beam.roads.semantics import (
     RoadNetworkIR,
     RoadSegmentIR,
     StopLineIR,
+    compute_incoming_stop_line_geometry,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -54,7 +55,11 @@ __all__ = [
     "MIN_ARROW_SEGMENT_LENGTH_M",
     "TRANSVERSE_MARKING_DECAL_BIAS",
     "TRANSVERSE_MARKING_RENDER_PRIORITY",
+    "WEAR_OVERLAY_DECAL_BIAS",
+    "WEAR_OVERLAY_RENDER_PRIORITY",
     "LongitudinalMarkingSpec",
+    "compute_incoming_stop_line_geometry",
+    "generate_asphalt_wear_overlays",
     "generate_bus_lane_decals",
     "generate_crosswalk_decal",
     "generate_island_decals",
@@ -71,8 +76,10 @@ __all__ = [
 EDGE_LINE_RENDER_PRIORITY = 1
 CENTER_LINE_RENDER_PRIORITY = 2
 TRANSVERSE_MARKING_RENDER_PRIORITY = 3
+WEAR_OVERLAY_RENDER_PRIORITY = 8
 
 #: Stratified decalBias above road surfaces (0.014..0.026) and wear overlays (0.029) so markings never Z-fight.
+WEAR_OVERLAY_DECAL_BIAS = 0.029
 LONGITUDINAL_MARKING_DECAL_BIAS = 0.034
 TRANSVERSE_MARKING_DECAL_BIAS = 0.040
 #: Minimum road segment length (m) eligible for 1.18 lane-turn arrows (suppresses noisy short-stub arrows).
@@ -794,6 +801,7 @@ def generate_segment_gost_markings(
     include_edge_lines: bool | None = None,
     include_arrows: bool = False,
     include_bus_symbols: bool = True,
+    include_wear_overlays: bool = False,
     has_start_junction_approach: bool = False,
     has_end_junction_approach: bool = False,
     start_clip_override_m: float | None = None,
@@ -1117,7 +1125,133 @@ def generate_segment_gost_markings(
             )
         )
 
+    if include_wear_overlays and not segment_ir.bridge:
+        markings.extend(
+            generate_asphalt_wear_overlays(
+                segment_ir,
+                level_id,
+                points_3d=clipped_pts,
+                parent_key=base_key,
+                parent=parent,
+            )
+        )
+
     return markings
+
+
+def generate_asphalt_wear_overlays(
+    segment_ir: RoadSegmentIR,
+    level_id: str,
+    *,
+    points_3d: np.ndarray | None = None,
+    z_sampler: Callable[[np.ndarray], np.ndarray] | None = None,
+    parent_key: str | None = None,
+    parent: str = "road_network",
+) -> list[dict[str, Any]]:
+    """Emit deterministic Russian asphalt wear, wheel-rut, crack, and patch overlays.
+
+    Overlays sit at ``renderPriority=8`` and ``decalBias=0.029``, strictly above
+    base asphalt decals (``0.014..0.026``) and strictly below GOST markings
+    (``0.034..0.040``). All referenced materials use verified BeamNG 0.41 DDS paths
+    defined in :mod:`ivanovo2beam.roads.materials`.
+    """
+    if (
+        not segment_ir.drivable
+        or not segment_ir.paved
+        or segment_ir.bridge
+        or segment_ir.tunnel
+        or segment_ir.surface not in {"asphalt", "paved"}
+    ):
+        return []
+
+    from ivanovo2beam.roads.build import finalize_decal_nodes_3d
+
+    pts = _segment_z_points(segment_ir, points_3d=points_3d, z_sampler=z_sampler)
+    if pts.shape[0] < 2:
+        return []
+    _, total_len = _polyline_cum_len_xy(pts)
+    if total_len < 20.0:
+        return []
+
+    base_key = parent_key or segment_ir.segment_id
+    out: list[dict[str, Any]] = []
+    seed = abs(int(segment_ir.osm_way_id) * 2654435761) & 0xFFFFFFFF
+
+    # 1. Wheel-rut / tonal asphalt variation along major carriageways (trimmed 6 m clear of junctions)
+    trim = min(6.0, total_len * 0.20)
+    run_pts = slice_polyline_by_arc_length(pts, trim, total_len - trim)
+    if run_pts.shape[0] >= 2:
+        clean_run = finalize_decal_nodes_3d(run_pts, min_spacing_m=1.0, min_nodes=2, min_arc_len_m=8.0)
+        if clean_run.shape[0] >= 2:
+            if segment_ir.highway in {"motorway", "trunk", "primary", "secondary"}:
+                mat = "m_asphalt_wear_ruts" if (seed % 3) != 0 else "m_asphalt_variation_overlay"
+                tex_len = 22.0 if mat == "m_asphalt_wear_ruts" else 28.0
+            elif segment_ir.highway in {"tertiary", "unclassified"}:
+                mat = "m_asphalt_cracks_overlay" if (seed % 2) == 0 else "m_asphalt_damaged_overlay"
+                tex_len = 16.0
+            else:
+                mat = "m_asphalt_variation_overlay"
+                tex_len = 24.0
+            wear_w = max(2.8, min(segment_ir.width_m * 0.86, segment_ir.width_m - 0.5))
+            obj = _make_marking_decal(
+                level_id,
+                key=f"{base_key}_wear_base",
+                nodes_xyz=clean_run,
+                width_m=wear_w,
+                material=mat,
+                texture_length=tex_len,
+                render_priority=WEAR_OVERLAY_RENDER_PRIORITY,
+                parent=parent,
+                bridge=False,
+                oneway=segment_ir.oneway,
+                improved_spline=False,
+                distance_fade=(135.0, 40.0),
+                decal_bias=WEAR_OVERLAY_DECAL_BIAS,
+            )
+            obj["startEndFade"] = [6.0, 6.0]
+            out.append(obj)
+
+    # 2. Periodic localized tar-sealed repair patches / crack strips on longer segments (>= 65 m)
+    if total_len >= 65.0 and segment_ir.highway in {
+        "trunk",
+        "primary",
+        "secondary",
+        "tertiary",
+        "unclassified",
+        "residential",
+    }:
+        patch_spacing = 55.0 + float(seed % 25)
+        s_cursor = 18.0 + float((seed >> 4) % 18)
+        p_idx = 0
+        while s_cursor + 12.0 <= total_len - 18.0 and p_idx < 6:
+            p_len = 9.0 + float(((seed >> (p_idx + 2)) % 6))
+            sub = slice_polyline_by_arc_length(pts, s_cursor, s_cursor + p_len)
+            clean_sub = finalize_decal_nodes_3d(sub, min_spacing_m=0.5, min_nodes=2, min_arc_len_m=4.0)
+            if clean_sub.shape[0] >= 2:
+                use_joint = ((seed + p_idx) % 2) == 0
+                p_mat = "m_asphalt_patch_strip" if use_joint else "m_asphalt_cracks_overlay"
+                p_w = max(1.8, min(segment_ir.width_m * 0.62, 4.2))
+                p_obj = _make_marking_decal(
+                    level_id,
+                    key=f"{base_key}_patch_{p_idx}",
+                    nodes_xyz=clean_sub,
+                    width_m=p_w,
+                    material=p_mat,
+                    texture_length=8.0 if use_joint else 12.0,
+                    render_priority=WEAR_OVERLAY_RENDER_PRIORITY,
+                    parent=parent,
+                    bridge=False,
+                    oneway=segment_ir.oneway,
+                    improved_spline=False,
+                    distance_fade=(110.0, 35.0),
+                    decal_bias=WEAR_OVERLAY_DECAL_BIAS,
+                )
+                p_obj["startEndFade"] = [2.0, 2.0]
+                out.append(p_obj)
+                p_idx += 1
+            s_cursor += patch_spacing
+
+    return out
 
 
 def _point_in_poly_or_near(x: float, y: float, poly_xy: Sequence[tuple[float, float]], margin_m: float = 0.35) -> bool:
@@ -1563,11 +1697,21 @@ def generate_stop_line_decal(
     from ivanovo2beam.roads.build import finalize_decal_nodes_3d
 
     is_bridge = bool(bridge_override) if bridge_override is not None else (bool(segment_ir.bridge) if segment_ir is not None else False)
-    max_w = segment_ir.width_m if segment_ir is not None else stop_line.width_m
-    half_span = max(1.1, min(float(stop_line.width_m), float(max_w)) * 0.5 - 0.12)
+    if segment_ir is not None:
+        # Always project onto incoming approach lanes ONLY (never bleeding across the centerline
+        # into oncoming traffic, even when StopLineIR.xy lies on the road centerline).
+        (bar_cx, bar_cy), bar_span_w = compute_incoming_stop_line_geometry(
+            segment_ir,
+            stop_line.xy,
+            stop_line.heading_xy,
+        )
+        half_span = max(0.55, bar_span_w * 0.5)
+    else:
+        bar_cx, bar_cy = float(stop_line.xy[0]), float(stop_line.xy[1])
+        half_span = max(1.1, float(stop_line.width_m) * 0.5 - 0.12)
     pts = _sample_transverse_ribbon(
-        float(stop_line.xy[0]),
-        float(stop_line.xy[1]),
+        bar_cx,
+        bar_cy,
         stop_line.heading_xy,
         half_span,
         bridge=is_bridge,

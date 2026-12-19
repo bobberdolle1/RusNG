@@ -86,6 +86,7 @@ __all__ = [
     "UrbanExportIR",
     "UrbanInfrastructureInterface",
     "build_road_network_ir",
+    "compute_incoming_stop_line_geometry",
     "load_rule_overrides",
     "parse_rule_overrides",
 ]
@@ -591,6 +592,10 @@ class RoadSegmentIR:
     access: str = ""
     service: str = ""
     markings_suppressed: bool = False
+    lit: bool | None = None
+    trolley_wire: bool = False
+    trolleybus_routes: tuple[str, ...] = ()
+    oneway_reversed: bool = False
     provenance: dict[str, RuleProvenance] = field(default_factory=dict)
 
     @property
@@ -1353,12 +1358,18 @@ class RoadNetworkIR:
         matches.sort(key=lambda s: _polygon_area_xy(s.polygon_xy))
         return matches[0]
 
+    def trolleybus_segments(self) -> tuple[RoadSegmentIR, ...]:
+        """Return all drivable road segments carrying trolleybus overhead wires."""
+        return tuple(seg for seg in self.segments if seg.trolley_wire and seg.drivable and not seg.tunnel)
+
     def to_summary_dict(self) -> dict[str, Any]:
         """Return deterministic telemetry summary counts."""
         return {
             "segments": len(self.segments),
             "drivable_segments": sum(1 for s in self.segments if s.drivable),
             "paved_segments": sum(1 for s in self.segments if s.paved),
+            "trolleybus_segments": sum(1 for s in self.segments if s.trolley_wire),
+            "lit_segments": sum(1 for s in self.segments if s.lit is True),
             "junctions": len(self.junctions),
             "signalized_junctions": sum(1 for j in self.junctions if j.signalized),
             "crosswalks": len(self.crosswalks),
@@ -1615,6 +1626,88 @@ def _compute_left_normals(pts: NDArray[np.float64]) -> NDArray[np.float64]:
 def _offset_polyline(pts: NDArray[np.float64], offset_left_m: float) -> NDArray[np.float64]:
     normals = _compute_left_normals(pts)
     return pts[:, :2] + offset_left_m * normals
+
+
+def compute_incoming_stop_line_geometry(
+    seg: RoadSegmentIR,
+    xy: tuple[float, float],
+    heading_xy: tuple[float, float],
+    *,
+    curb_inset_m: float = 0.15,
+    center_clearance_m: float = 0.20,
+    max_snap_dist_m: float | None = None,
+) -> tuple[tuple[float, float], float]:
+    """Compute stop/yield line midpoint ``(cx, cy)`` and span width strictly on incoming lanes.
+
+    Even when ``xy`` lies on the road centerline (for example from a junction
+    model that did not apply lateral lane offsetting), this projects ``xy`` onto
+    ``seg.points_xy``, determines whether ``heading_xy`` travels in the
+    segment's forward or backward direction, and returns the exact lateral
+    center and width spanning ONLY the incoming approach lanes (with
+    ``center_clearance_m`` clearance from the opposing-traffic centerline so
+    stop lines never bleed into oncoming lanes).
+    """
+    hx, hy = float(heading_xy[0]), float(heading_xy[1])
+    hlen = math.hypot(hx, hy)
+    if hlen > 1e-9:
+        hx, hy = hx / hlen, hy / hlen
+    else:
+        hx, hy = 1.0, 0.0
+
+    pts = np.asarray(seg.points_xy, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] < 2 or seg.width_m <= 0.0:
+        return (float(xy[0]), float(xy[1])), max(1.5, float(seg.width_m) * (1.0 if seg.oneway else 0.5))
+
+    _, cum = _polyline_cum_len(pts)
+    dist, _, cx, cy, ftx, fty = _project_point_to_polyline(float(xy[0]), float(xy[1]), pts, cum)
+    snap_lim = max(seg.width_m + 3.0, 12.0) if max_snap_dist_m is None else float(max_snap_dist_m)
+    if dist > snap_lim:
+        # Fallback when xy does not lie near seg.points_xy: orient relative to heading_xy
+        cx, cy = float(xy[0]), float(xy[1])
+        ftx, fty = hx, hy
+
+    # Forward left-normal: Russian right-hand traffic puts forward lanes on the RIGHT
+    # (negative along left-normal) and backward lanes on the LEFT (positive along left-normal).
+    lnx, lny = -fty, ftx
+    n_fwd = max(0, int(seg.lanes_forward))
+    n_bwd = max(0, int(seg.lanes_backward))
+    half_w = seg.half_width_m
+
+    if seg.oneway or n_bwd == 0 or (n_fwd == 1 and n_bwd == 0):
+        lo = -half_w + curb_inset_m
+        hi = half_w - curb_inset_m
+        if hi <= lo:
+            lo, hi = -max(0.75, half_w * 0.8), max(0.75, half_w * 0.8)
+        mid_off = 0.5 * (lo + hi)
+        span_w = max(1.2, hi - lo)
+        return (cx + mid_off * lnx, cy + mid_off * lny), span_w
+
+    total_lanes = max(1, n_fwd + n_bwd)
+    lane_w = seg.width_m / float(total_lanes)
+    # Lateral position of the opposing-traffic dividing line along forward left-normal:
+    # forward lanes occupy [-half_w, center_off], backward lanes occupy [center_off, +half_w].
+    center_off = half_w - n_bwd * lane_w
+
+    is_forward_approach = (hx * ftx + hy * fty) >= 0.0
+    if is_forward_approach:
+        lo = -half_w + curb_inset_m
+        hi = center_off - center_clearance_m
+        if hi - lo < 1.0:
+            # Narrow lane fallback: keep strictly <= center_off - 0.08 so zero bleed across centerline
+            hi = center_off - min(0.08, center_clearance_m)
+            lo = min(lo, hi - max(0.8, n_fwd * lane_w - 0.16))
+            lo = max(-half_w + 0.05, lo)
+    else:
+        lo = center_off + center_clearance_m
+        hi = half_w - curb_inset_m
+        if hi - lo < 1.0:
+            lo = center_off + min(0.08, center_clearance_m)
+            hi = max(hi, lo + max(0.8, n_bwd * lane_w - 0.16))
+            hi = min(half_w - 0.05, hi)
+
+    mid_off = 0.5 * (lo + hi)
+    span_w = max(0.8, hi - lo)
+    return (cx + mid_off * lnx, cy + mid_off * lny), span_w
 
 
 # --------------------------------------------------------------------------- #
@@ -2478,6 +2571,15 @@ def build_road_network_ir(
                     split_nodes.add(ref)
 
     # 3. Pre-collect OSM point features (crossings, bus stops, rail crossings, traffic signals)
+    #    and trolleybus route relations
+    trolleybus_routes_by_way: dict[int, set[str]] = {}
+    for rel in osm.relations:
+        if (rel.tags.get("route") or "").strip().lower() == "trolleybus":
+            r_label = (rel.tags.get("ref") or rel.tags.get("name") or f"rel{rel.id}").strip()
+            for mtype, ref_id, _ in rel.members:
+                if mtype == "way":
+                    trolleybus_routes_by_way.setdefault(ref_id, set()).add(r_label)
+
     crossing_nodes: list[tuple[int, float, float, dict[str, str]]] = []
     bus_stop_nodes: list[tuple[int, float, float, dict[str, str]]] = []
     level_crossing_nodes: list[tuple[int, float, float, dict[str, str]]] = []
@@ -2808,6 +2910,15 @@ def build_road_network_ir(
                     lanes_fwd = raw_lanes - raw_lanes // 2
                     lanes_bwd = raw_lanes // 2
                 prov["lanes"] = RuleProvenance("osm_tag", ConfidenceLevel.EXPLICIT if raw_lanes % 2 == 0 else ConfidenceLevel.INFERRED, f"lanes={raw_lanes} split {lanes_fwd}+{lanes_bwd}", way.id, {"lanes": tags["lanes"]})
+            elif turn_fwd is not None or turn_bwd is not None:
+                lanes_fwd = len(turn_fwd) if turn_fwd is not None else max(1, spec.lanes - spec.lanes // 2)
+                lanes_bwd = len(turn_bwd) if turn_bwd is not None else max(1, spec.lanes // 2)
+                prov["lanes"] = RuleProvenance(
+                    "osm_tag",
+                    ConfidenceLevel.INFERRED,
+                    f"Inferred asymmetric lanes={lanes_fwd}+{lanes_bwd} from turn:lanes:forward/backward",
+                    way.id,
+                )
             else:
                 lanes_fwd = max(1, spec.lanes - spec.lanes // 2)
                 lanes_bwd = max(0, spec.lanes // 2) if spec.lanes >= 2 else 0
@@ -3074,6 +3185,33 @@ def build_road_network_ir(
         road_ref = (tags.get("ref") or tags.get("old_ref") or "").strip()
         street_name = (tags.get("name") or "").strip()
 
+        # Street lighting (`lit=*`)
+        lit_raw = (tags.get("lit") or "").strip().lower()
+        lit_val: bool | None
+        if lit_raw in _TRUTHY or lit_raw in {"24/7", "automatic", "sunset-sunrise", "limited"}:
+            lit_val = True
+            prov["lit"] = RuleProvenance("osm_tag", ConfidenceLevel.EXPLICIT, f"lit={lit_raw}", way.id, {"lit": lit_raw})
+        elif lit_raw in _FALSY or lit_raw == "disused":
+            lit_val = False
+            prov["lit"] = RuleProvenance("osm_tag", ConfidenceLevel.EXPLICIT, f"lit={lit_raw}", way.id, {"lit": lit_raw})
+        else:
+            lit_val = None
+
+        # Trolleybus overhead catenary (`trolley_wire=*` or member of `route=trolleybus` relation)
+        tw_raw = (tags.get("trolley_wire") or "").strip().lower()
+        tb_routes = tuple(sorted(trolleybus_routes_by_way.get(way.id, ())))
+        has_trolley_wire = (tw_raw in _TRUTHY or tw_raw in {"both", "forward", "backward"}) or (
+            bool(tb_routes) and tw_raw not in _FALSY
+        )
+        if has_trolley_wire:
+            prov["trolley_wire"] = RuleProvenance(
+                "osm_tag" if tw_raw else "osm_relation",
+                ConfidenceLevel.EXPLICIT,
+                f"trolley_wire={tw_raw or 'route=trolleybus'}",
+                way.id,
+                {"trolley_wire": tw_raw} if tw_raw else {},
+            )
+
         seg_ir = RoadSegmentIR(
             segment_id=seg_id,
             osm_way_id=way.id,
@@ -3110,6 +3248,10 @@ def build_road_network_ir(
             access=access,
             service=service,
             markings_suppressed=markings_suppressed,
+            lit=lit_val,
+            trolley_wire=has_trolley_wire,
+            trolleybus_routes=tb_routes,
+            oneway_reversed=(oneway_raw == "-1"),
             provenance=prov,
         )
         segments.append(seg_ir)
@@ -3516,31 +3658,22 @@ def build_road_network_ir(
                     cw_clear = dist_cw + cw.width_m * 0.5 + 1.5
                     if stop_offset < cw_clear:
                         stop_offset = min(cw_clear, seg.length_m * 0.65)
-                sx = float(p0[0]) + ux * stop_offset
-                sy = float(p0[1]) + uy * stop_offset
-                if seg.oneway or (seg.lanes_forward == 1 and seg.lanes_backward == 0):
-                    sl_width = seg.width_m
-                else:
-                    total_l = max(1, seg.lanes_forward + seg.lanes_backward)
-                    lane_w = seg.width_m / float(total_l)
-                    center_off = seg.half_width_m - seg.lanes_backward * lane_w
-                    if at_end:
-                        lat_mid = center_off - 0.5 * seg.lanes_forward * lane_w
-                        sl_width = seg.lanes_forward * lane_w
-                        fwd_nx, fwd_ny = uy, -ux
-                    else:
-                        lat_mid = center_off + 0.5 * seg.lanes_backward * lane_w
-                        sl_width = seg.lanes_backward * lane_w
-                        fwd_nx, fwd_ny = -uy, ux
-                    sx += lat_mid * fwd_nx
-                    sy += lat_mid * fwd_ny
+                _, sl_cum = _polyline_cum_len(seg.points_xy)
+                s_sl = (seg.length_m - stop_offset) if at_end else stop_offset
+                cl_x, cl_y, ftx_sl, fty_sl = _sample_polyline(seg.points_xy, sl_cum, s_sl)
+                sl_heading = (ftx_sl, fty_sl) if at_end else (-ftx_sl, -fty_sl)
+                (sx, sy), sl_width = compute_incoming_stop_line_geometry(
+                    seg,
+                    (cl_x, cl_y),
+                    sl_heading,
+                )
                 gost_sl = "1.13" if ctrl == ControlType.YIELD.value else "1.12"
                 stop_lines.append(
                     StopLineIR(
                         stop_line_id=f"sl_{nid}_{seg.segment_id}",
                         segment_id=seg.segment_id,
                         xy=(sx, sy),
-                        heading_xy=(-ux, -uy),
+                        heading_xy=sl_heading,
                         width_m=sl_width,
                         gost_code=gost_sl,
                         offset_from_junction_m=stop_offset,
