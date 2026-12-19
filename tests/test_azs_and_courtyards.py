@@ -199,7 +199,8 @@ class TestAzsFacilitiesAndSuppression:
             assert len(area["rotationMatrix"]) == 9
 
         # Check Lua hook syntax & ZERO global setting mutations
-        assert res.lua_extension_path.name == "rusng_ivanovo_test_fuel.lua"
+        assert res.lua_extension_path.name == "rusngIvanovoTestFuel.lua"
+        assert "_" not in res.extension_stem
         lua_src = res.lua_extension_path.read_text(encoding="utf-8")
         _check_lua_balanced(lua_src)
         assert "onGetRawPoiListForLevel" in lua_src
@@ -207,15 +208,26 @@ class TestAzsFacilitiesAndSuppression:
         assert "settings.setValue" not in lua_src
         assert "saveSettings" not in lua_src
 
-        # Check contract #13 night light names
-        night_objs = build_azs_night_objects("ivanovo-test", sites[0], lambda _x, _y: 100.0)
-        lights = [o for o in night_objs if o["class"] == "SpotLight"]
-        lit = [o for o in night_objs if o["class"] == "TSStatic"]
+        # Check contract #13 night light names — no shapeless TSStatic emitted by default
+        night_objs_default = build_azs_night_objects("ivanovo-test", sites[0], lambda _x, _y: 100.0)
+        lights = [o for o in night_objs_default if o["class"] == "SpotLight"]
+        lit_default = [o for o in night_objs_default if o["class"] == "TSStatic"]
         assert len(lights) == 2
-        assert len(lit) == 1
+        assert len(lit_default) == 0
         azs_light_prefix = next(c.prefix for c in DEFAULT_LIGHT_CATEGORIES if c.role == "azs")
         assert all(o["name"].startswith(azs_light_prefix) for o in lights)
         assert all(o["isEnabled"] is False for o in lights)
+
+        # When a real shape_name is supplied, lit TSStatic includes it
+        night_objs = build_azs_night_objects(
+            "ivanovo-test",
+            sites[0],
+            lambda _x, _y: 100.0,
+            shape_name="/levels/ivanovo-test/art/shapes/urban/azs_fascia.dae",
+        )
+        lit = [o for o in night_objs if o["class"] == "TSStatic"]
+        assert len(lit) == 1
+        assert lit[0]["shapeName"] == "/levels/ivanovo-test/art/shapes/urban/azs_fascia.dae"
         assert any(lit[0]["name"].startswith(p) for p, role in DEFAULT_WINDOW_PREFIXES.items() if role == "azs")
         assert lit[0]["useInstanceRenderData"] is True
         assert lit[0]["rusngAllNight"] == "1"
@@ -362,7 +374,7 @@ class TestBlockLevelCourtyards:
         assert stats.night_lights_emitted >= 3
         assert (level_dir / "facilities" / "rusng_fuel.facilities.json").exists()
         assert (level_dir / "main" / "MissionGroup" / FUEL_STATIONS_GROUP / "items.level.json").exists()
-        assert (mod_root / "lua" / "ge" / "extensions" / "rusng_rusng_test_fuel.lua").exists()
+        assert (mod_root / "lua" / "ge" / "extensions" / "rusngRusngTestFuel.lua").exists()
         assert any(o.get("class") == "BeamNGGameplayArea" for o in stats.fuel_scene_nodes)
         assert any(o.get("class") == "BeamNGPointOfInterest" for o in stats.fuel_scene_nodes)
         assert any(o.get("name", "").startswith("rusng_azs_light_") for o in stats.night_light_objects)

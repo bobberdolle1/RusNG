@@ -294,12 +294,26 @@ def _load_local_overrides(config: ProjectConfig, level_id: str) -> dict[str, Any
     return None
 
 
-def _safe_lua_slug(level_id: str) -> str:
-    """Return a Lua-safe identifier stem derived from ``level_id``."""
+_LUA_EXTENSION_SUFFIXES = ("Night", "Fuel", "Navigation")
+
+
+def _lua_extension_prefix(level_id: str) -> str:
+    """Return an underscore-free camelCase Lua extension prefix (``rusng<PascalLevel>``).
+
+    BeamNG maps ``_`` in extension names to ``/`` directory separators, so flat
+    ``lua/ge/extensions/*.lua`` files must not contain underscores.
+    """
     import re
 
-    slug = re.sub(r"[^a-zA-Z0-9_]+", "_", str(level_id or "level").strip().lower()).strip("_")
-    return slug or "level"
+    parts = [p for p in re.split(r"[^a-zA-Z0-9]+", str(level_id or "level").strip()) if p]
+    pascal = "".join(p.capitalize() for p in parts) or "Level"
+    return f"rusng{pascal}"
+
+
+def _level_lua_extension_names(level_id: str) -> tuple[str, ...]:
+    """Return the exact camelCase ``*.lua`` extension filenames for ``level_id``."""
+    prefix = _lua_extension_prefix(level_id)
+    return tuple(f"{prefix}{suffix}.lua" for suffix in _LUA_EXTENSION_SUFFIXES)
 
 
 def render_unified_main_level_lua(extension_stems: Sequence[str]) -> str:
@@ -836,10 +850,10 @@ def fetch_level_osm(
 def package_level(build_dir: Path, level_id: str, output_zip: Path | None = None) -> Path:
     """Package a built level into a BeamNG mod zip.
 
-    Includes ``levels/<id>/...`` and any level-scoped Lua extensions under
-    ``lua/ge/extensions/rusng_<safe_slug>_*.lua``. Entries are written in
-    sorted order with a fixed timestamp so two builds of the same level produce
-    byte-identical archives.
+    Includes ``levels/<id>/...`` and any level-scoped camelCase Lua extensions
+    under ``lua/ge/extensions/rusng<PascalLevel>{Night,Fuel,Navigation}.lua``.
+    Entries are written in sorted order with a fixed timestamp so two builds of
+    the same level produce byte-identical archives.
     """
     level_root = build_dir / "levels" / level_id
     if not level_root.is_dir():
@@ -847,10 +861,10 @@ def package_level(build_dir: Path, level_id: str, output_zip: Path | None = None
     target = output_zip or (build_dir / f"{level_id}.zip")
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    safe_slug = _safe_lua_slug(level_id)
     lua_ext_dir = build_dir / "lua" / "ge" / "extensions"
+    expected_lua_names = set(_level_lua_extension_names(level_id))
     lua_files = (
-        sorted(p for p in lua_ext_dir.glob(f"rusng_{safe_slug}_*.lua") if p.is_file())
+        sorted(p for p in lua_ext_dir.iterdir() if p.is_file() and p.name in expected_lua_names)
         if lua_ext_dir.is_dir()
         else []
     )
@@ -2111,7 +2125,7 @@ def build_level(
 
     # -- Lua runtime emitters & unified mainLevel.lua ----------------------
     mod_root = config.build_dir
-    safe_slug = _safe_lua_slug(level.id)
+    ext_prefix = _lua_extension_prefix(level.id)
     lua_extensions_to_load: list[str] = []
 
     navgraph_stats: dict[str, Any] = {"enabled": False, "mode": config.navgraph_mode}
@@ -2141,7 +2155,7 @@ def build_level(
             warnings.append(f"navgraph export failed cleanly: {exc}")
 
     # Fuel POI Lua extension (already written by export_urban_dressing when fuel facilities emitted)
-    fuel_lua_path = mod_root / "lua" / "ge" / "extensions" / f"rusng_{safe_slug}_fuel.lua"
+    fuel_lua_path = mod_root / "lua" / "ge" / "extensions" / f"{ext_prefix}Fuel.lua"
     if config.enable_fuel_facilities and fuel_lua_path.is_file():
         lua_extensions_to_load.append(fuel_lua_path.stem)
 

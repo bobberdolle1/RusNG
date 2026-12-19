@@ -269,7 +269,7 @@ class TestOfflineEndToEnd:
         assert names
         assert all(
             n.startswith(f"levels/{config.level.id}/")
-            or n.startswith("lua/ge/extensions/rusng_")
+            or (n.startswith("lua/ge/extensions/rusng") and "_" not in Path(n).stem)
             for n in names
         ), names[:5]
         assert f"levels/{config.level.id}/info.json" in names

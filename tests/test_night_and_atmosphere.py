@@ -271,12 +271,13 @@ class TestNightLightingController:
         )
         result = emit_night_lighting_runtime(level_dir, spec)
 
-        assert result.extension_stem == "rusng_ivanovo_city_slice_night"
+        assert result.extension_stem == "rusngIvanovoCitySliceNight"
+        assert "_" not in result.extension_stem
         assert result.config_path.is_file()
         assert result.lua_extension_path.is_file()
         assert result.main_level_lua_path.is_file()
         assert result.lua_extension_path == (
-            tmp_path / "lua" / "ge" / "extensions" / "rusng_ivanovo_city_slice_night.lua"
+            tmp_path / "lua" / "ge" / "extensions" / "rusngIvanovoCitySliceNight.lua"
         ).resolve()
 
         # Verify JSON config structure

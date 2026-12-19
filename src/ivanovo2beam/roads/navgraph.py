@@ -136,20 +136,21 @@ def build_navigation_graph(
         if pair in seen_pairs:
             return
         seen_pairs.add(pair)
-        edges.append(
-            {
-                "from": u,
-                "to": v,
-                "kind": kind,
-                "oneWay": True,
-                "speedLimit": round(max(1.0, speed_mps), 3),
-                "drivability": round(drivability, 3),
-                "segment_id": segment_id,
-                "signal_id": signal_id,
-                "maneuver_id": maneuver_id,
-                "source": source,
-            }
-        )
+        edge: dict[str, Any] = {
+            "from": u,
+            "to": v,
+            "kind": kind,
+            "oneWay": True,
+            "speedLimit": round(max(1.0, speed_mps), 2),
+            "drivability": round(drivability, 2),
+            "segment_id": segment_id,
+            "source": source,
+        }
+        if signal_id is not None:
+            edge["signal_id"] = signal_id
+        if maneuver_id is not None:
+            edge["maneuver_id"] = maneuver_id
+        edges.append(edge)
 
     for seg in network.segments:
         if not seg.drivable or seg.points_xy.shape[0] < 2:
@@ -211,7 +212,7 @@ def build_navigation_graph(
                     nodes.append(
                         {
                             "id": nid,
-                            "position": [round(px, 3), round(py, 3), round(pz, 3)],
+                            "position": [round(px, 2), round(py, 2), round(pz, 2)],
                             "radius": lane_radius,
                             "segment_id": seg.segment_id,
                             "lane_index": lane.index,
@@ -646,7 +647,6 @@ def write_navigation_artifacts(
     """Write ``rusng_navigation.json``, ``rusng_map_index.json``, and Lua runtime under ``output_dir``."""
     base_dir = Path(output_dir)
     base_dir.mkdir(parents=True, exist_ok=True)
-    slug = safe_level_slug(level_id)
 
     graph = build_navigation_graph(
         network,
@@ -664,22 +664,25 @@ def write_navigation_artifacts(
 
     nav_path = base_dir / "rusng_navigation.json"
     index_path = base_dir / "rusng_map_index.json"
-    lua_rel = f"lua/ge/extensions/rusng_{slug}_navigation.lua"
+    parts = [p for p in re.split(r"[^a-zA-Z0-9]+", str(level_id or "level").strip()) if p]
+    pascal = "".join(p.capitalize() for p in parts) or "Level"
+    ext_name = f"rusng{pascal}Navigation"
+    lua_rel = f"lua/ge/extensions/{ext_name}.lua"
     lua_path = base_dir / lua_rel
     lua_path.parent.mkdir(parents=True, exist_ok=True)
 
     nav_path.write_text(
-        json.dumps(graph, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        json.dumps(graph, separators=(",", ":"), ensure_ascii=False, allow_nan=False),
         encoding="utf-8",
     )
     index_path.write_text(
-        json.dumps(map_index, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        json.dumps(map_index, separators=(",", ":"), ensure_ascii=False, allow_nan=False),
         encoding="utf-8",
     )
     lua_path.write_text(render_navigation_lua(level_id), encoding="utf-8")
 
     return {
-        "extension_name": f"rusng_{slug}_navigation".replace("_", "__"),
+        "extension_name": ext_name,
         "navigation_path": str(nav_path),
         "map_index_path": str(index_path),
         "lua_path": str(lua_path),
