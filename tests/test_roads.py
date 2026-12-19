@@ -944,9 +944,9 @@ class TestDecalRoadSafetyAndMaterials:
                 if isinstance(val, str) and val.startswith("/"):
                     assert val.endswith(".dds"), f"{key}: expected .dds, got {val}"
 
-        # Unified alphaRef on line markings
+        # Unified alphaRef on line markings (smooth edges)
         for key in ("m_line_white", "m_line_white_discontinue", "m_line_yellow", "m_line_yellow_double"):
-            assert mats[key]["alphaRef"] == 255
+            assert mats[key]["alphaRef"] == 96
             assert "alphaTest" not in mats[key]
         assert mats["m_line_white_discontinue"]["annotation"] == "DASHED_LINE"
 
