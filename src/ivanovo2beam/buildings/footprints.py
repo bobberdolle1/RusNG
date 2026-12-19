@@ -229,10 +229,11 @@ _TAG_TO_CLASS: dict[str, str] = {
     "church": "church",
     "cathedral": "church",
     "chapel": "church",
-    "mosque": "church",
-    "temple": "church",
-    "synagogue": "church",
+    "mosque": "yes",
+    "temple": "yes",
+    "synagogue": "yes",
     "monastery": "church",
+    "bell_tower": "church",
     "yes": "yes",
 }
 
@@ -335,7 +336,129 @@ _PRESERVED_TAG_KEYS: tuple[str, ...] = (
     "wikidata",
     "entrance",
     "heritage",
+    "religion",
+    "denomination",
+    "worship",
+    "building:architecture",
+    "tower:type",
 )
+
+
+#: Denominations accepted for Russian Orthodox church geometry.
+ORTHODOX_DENOMINATIONS: frozenset[str] = frozenset(
+    {
+        "orthodox",
+        "russian_orthodox",
+        "eastern_orthodox",
+        "old_believers",
+        "old_believer",
+        "starover",
+        "christian_orthodox",
+    }
+)
+
+#: Non-Orthodox building tags that MUST NEVER receive onion domes or Orthodox crosses.
+_NON_ORTHODOX_BUILDING_TAGS: frozenset[str] = frozenset(
+    {
+        "mosque",
+        "synagogue",
+        "temple",
+        "shrine",
+        "pagoda",
+        "gurdwara",
+        "kingdom_hall",
+        "basilica",
+        "kirk",
+    }
+)
+
+#: Explicit non-Orthodox name hints (RU/EN) guarding against untagged worship buildings.
+_NON_ORTHODOX_NAME_MARKERS: tuple[str, ...] = (
+    "мечеть",
+    "mosque",
+    "синагог",
+    "synagogue",
+    "костёл",
+    "костел",
+    "кирха",
+    "католич",
+    "catholic",
+    "лютеран",
+    "lutheran",
+    "протестант",
+    "protestant",
+    "баптист",
+    "baptist",
+    "будд",
+    "buddh",
+    "дацан",
+    "индуист",
+    "hindu",
+    "кришн",
+    "армянск",
+)
+
+#: Orthodox building / part tags qualifying when religion/denomination pass the guard.
+_ORTHODOX_BUILDING_TAGS: frozenset[str] = frozenset(
+    {"church", "cathedral", "chapel", "monastery", "bell_tower"}
+)
+
+#: Orthodox worship name markers (used only when religion/denomination are compatible).
+_ORTHODOX_NAME_MARKERS: tuple[str, ...] = (
+    "колокольн",
+    "звонниц",
+    "храм",
+    "церков",
+    "собор",
+    "часовн",
+    "монастыр",
+    "лавр",
+)
+
+
+def is_orthodox_church_footprint(fp: BuildingFootprint) -> bool:
+    """Return True ONLY when ``fp`` is safe to render with Russian Orthodox architecture.
+
+    Enforces a strict OSM tag guard on ``building``, ``religion``, ``denomination``,
+    ``amenity``, and name cues so mosques, synagogues, Buddhist/Hindu temples,
+    Catholic/Protestant churches, and other non-Orthodox ``place_of_worship``
+    buildings are NEVER converted into Orthodox churches.
+    """
+    btag = (fp.building_tag or fp.tags.get("building") or fp.tags.get("building:part") or "").strip().lower()
+    if not btag and fp.klass == "church":
+        btag = "church"
+    amenity = (fp.amenity or fp.tags.get("amenity") or "").strip().lower()
+    religion = (fp.religion or fp.tags.get("religion") or "").strip().lower()
+    denomination = (fp.denomination or fp.tags.get("denomination") or "").strip().lower()
+    tower_type = (fp.tags.get("tower:type") or "").strip().lower()
+    name_l = (fp.name or fp.tags.get("name") or "").strip().lower()
+
+    if btag in _NON_ORTHODOX_BUILDING_TAGS:
+        return False
+    if religion and religion not in {"christian", "orthodox", "russian_orthodox"}:
+        return False
+    if denomination and denomination not in ORTHODOX_DENOMINATIONS:
+        return False
+    if any(marker in name_l for marker in _NON_ORTHODOX_NAME_MARKERS):
+        return False
+
+    if btag in _ORTHODOX_BUILDING_TAGS:
+        return True
+    if tower_type == "bell_tower":
+        return True
+    if fp.part and btag in {"tower", "nave", "apse", "bell_tower"} and any(
+        m in name_l for m in _ORTHODOX_NAME_MARKERS
+    ):
+        return True
+    if amenity == "place_of_worship":
+        if religion in {"orthodox", "russian_orthodox"} or denomination in ORTHODOX_DENOMINATIONS:
+            return True
+        if religion == "christian" and not denomination:
+            return True
+        if not religion and not denomination and any(m in name_l for m in _ORTHODOX_NAME_MARKERS):
+            return True
+        return False
+    return False
 
 
 def parse_min_level(value: str | None) -> float | None:
@@ -455,6 +578,8 @@ class BuildingFootprint:
     source_relation_id: int | None = None
     entrances: tuple[tuple[float, float, str], ...] = ()
     landuse_zone: str = ""
+    religion: str = ""
+    denomination: str = ""
     tags: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -830,6 +955,8 @@ def extract_buildings(
                 source_relation_id=relation.id,
                 landuse_zone=relation.tags.get("landuse")
                 or _lookup_landuse_zone(exterior_ring, landuse_tree, landuse_items),
+                religion=relation.tags.get("religion", ""),
+                denomination=relation.tags.get("denomination", ""),
                 tags=preserved_tags,
             )
             buildings.append(footprint)
@@ -950,6 +1077,8 @@ def extract_buildings(
                 entrances=entrances,
                 landuse_zone=way.tags.get("landuse")
                 or _lookup_landuse_zone(ring, landuse_tree, landuse_items),
+                religion=way.tags.get("religion", ""),
+                denomination=way.tags.get("denomination", ""),
                 tags=preserved_tags,
             )
         )

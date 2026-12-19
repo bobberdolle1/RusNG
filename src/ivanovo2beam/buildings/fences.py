@@ -1447,6 +1447,33 @@ def emit_fence_segment_geometry(
             # bld_atlas_fence is doubleSided=True, so 1 quad (2 tris) renders cleanly from both sides
             builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, uvs=(uv00, uv10, uv11, uv01), material=material_name)
 
+            # 3D top horizontal rail / coping cap on solid fences so they never look like flat paper sheets
+            if segment.style in {
+                "fence_concrete_po2",
+                "fence_profnastil_green",
+                "fence_profnastil_red",
+                "fence_profnastil_galv",
+                "fence_wood_solid",
+            } and elen >= 1.5:
+                tx, ty = (wx1 - wx0) / elen, (wy1 - wy0) / elen
+                nx, ny = -ty, tx
+                cap_hw = 0.055 if segment.style == "fence_concrete_po2" else 0.032
+                cap_h = 0.06 if segment.style == "fence_concrete_po2" else 0.038
+                cap_mat = "bld_plinth_stone" if segment.style == "fence_concrete_po2" else (
+                    "bld_wood_shed" if segment.style == "fence_wood_solid" else "bld_roof_metal"
+                )
+                c0l = (lx0 + nx * cap_hw, ly0 + ny * cap_hw, gz0 + h)
+                c0r = (lx0 - nx * cap_hw, ly0 - ny * cap_hw, gz0 + h)
+                c1l = (lx1 + nx * cap_hw, ly1 + ny * cap_hw, gz1 + h)
+                c1r = (lx1 - nx * cap_hw, ly1 - ny * cap_hw, gz1 + h)
+                t0l = (c0l[0], c0l[1], gz0 + h + cap_h)
+                t0r = (c0r[0], c0r[1], gz0 + h + cap_h)
+                t1l = (c1l[0], c1l[1], gz1 + h + cap_h)
+                t1r = (c1r[0], c1r[1], gz1 + h + cap_h)
+                builder.add_quad(t0l, t1l, t1r, t0r, material=cap_mat)
+                builder.add_quad(c0l, c1l, t1l, t0l, material=cap_mat)
+                builder.add_quad(c1r, c0r, t0r, t1r, material=cap_mat)
+
             # Coarse Colmesh-1 wall for tall solid/structural fences (skip low 0.75 m lawn rails & soft hedges)
             if (
                 col_builder is not None
@@ -1457,14 +1484,45 @@ def emit_fence_segment_geometry(
             ):
                 col_builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, material="colmesh")
 
-    # Add gate posts only (fence texture already draws intermediate posts)
+    # Add 3D structural posts (periodic along straight runs + gate posts)
     if segment.has_gate:
-        post_hw = 0.07
+        post_hw = 0.075
         post_mat = "bld_plinth_stone" if segment.style == "fence_concrete_po2" else post_material
         for wx, wy in (sampled_pts[0], sampled_pts[-1]):
             gz = ground_z_fn(wx, wy)
             lx, ly = wx - ox, wy - oy
-            _add_box_prism(builder, lx, ly, gz - skirt, gz + h + 0.08, post_hw, post_hw, post_mat)
+            _add_box_prism(builder, lx, ly, gz - skirt, gz + h + 0.09, post_hw, post_hw, post_mat)
+    elif segment.style != "fence_hedge" and segment.style != "fence_yard_railing":
+        post_spacing = 4.0 if segment.style == "fence_concrete_po2" else 3.5
+        post_hw = 0.07 if segment.style == "fence_concrete_po2" else (0.05 if "wood" in segment.style else 0.04)
+        post_mat = (
+            "bld_plinth_stone"
+            if segment.style == "fence_concrete_po2"
+            else ("bld_wood_shed" if "wood" in segment.style else "bld_roof_metal")
+        )
+        post_pts: list[tuple[float, float]] = [sampled_pts[0]]
+        dist_since_post = 0.0
+        for i in range(len(sampled_pts) - 1):
+            wx0, wy0 = sampled_pts[i]
+            wx1, wy1 = sampled_pts[i + 1]
+            elen = math.hypot(wx1 - wx0, wy1 - wy0)
+            if elen < 0.2:
+                continue
+            rem = post_spacing - dist_since_post
+            if elen >= rem:
+                pos = rem
+                while pos <= elen - 0.8:
+                    t = pos / elen
+                    post_pts.append((wx0 + t * (wx1 - wx0), wy0 + t * (wy1 - wy0)))
+                    pos += post_spacing
+                dist_since_post = elen - (pos - post_spacing)
+            else:
+                dist_since_post += elen
+        if math.hypot(sampled_pts[-1][0] - post_pts[-1][0], sampled_pts[-1][1] - post_pts[-1][1]) >= 1.2:
+            post_pts.append(sampled_pts[-1])
+        for wx, wy in post_pts:
+            gz = ground_z_fn(wx, wy)
+            _add_box_prism(builder, wx - ox, wy - oy, gz - skirt, gz + h + 0.06, post_hw, post_hw, post_mat)
 
 
 def _add_box_prism(
