@@ -1053,9 +1053,51 @@ def roads_to_corridors(
                 material_key=road.material_key,
                 shoulder_material_key=shoulder_material,
                 key=f"way{road.osm_id}",
+                highway=road.highway,
+                name=road.name or "",
             )
         )
     return corridors
+
+
+def sync_decal_road_from_segment_ir(
+    obj: dict[str, Any],
+    segment_ir: RoadSegmentIR,
+) -> dict[str, Any]:
+    """Sync BeamNG DecalRoad traffic properties from :class:`RoadSegmentIR`."""
+    one_way = bool(segment_ir.oneway)
+    if one_way:
+        if segment_ir.oneway_reversed:
+            lanes_left = max(1, int(segment_ir.lanes_backward) if segment_ir.lanes_backward > 0 else int(segment_ir.total_lanes))
+            lanes_right = 0
+        else:
+            lanes_left = 0
+            lanes_right = max(1, int(segment_ir.lanes_forward) if segment_ir.lanes_forward > 0 else int(segment_ir.total_lanes))
+    else:
+        lanes_left = max(1, int(segment_ir.lanes_backward))
+        lanes_right = max(1, int(segment_ir.lanes_forward))
+
+    gated = bool(
+        segment_ir.access in {"private", "no"}
+        or segment_ir.service in {"driveway", "parking_aisle"}
+    )
+    if not segment_ir.drivable or segment_ir.access == "no":
+        drivability = 0.0
+    elif segment_ir.access in {"private", "restricted"} or segment_ir.service in {"driveway", "parking_aisle"}:
+        drivability = 0.25 if segment_ir.paved else 0.15
+    elif not segment_ir.paved:
+        drivability = 0.5
+    else:
+        drivability = 1.0
+
+    obj["oneWay"] = one_way
+    obj["autoLanes"] = False
+    obj["lanesLeft"] = lanes_left
+    obj["lanesRight"] = lanes_right
+    obj["speedLimit"] = round(max(5.0, float(segment_ir.speed_limit_kph)) / 3.6, 2)
+    obj["drivability"] = drivability
+    obj["gatedRoad"] = gated
+    return obj
 
 
 def road_to_decal_object(
@@ -1069,6 +1111,7 @@ def road_to_decal_object(
     points_3d: np.ndarray | None = None,
     parent: str = "road_network",
     start_end_fade: tuple[float, float] = (0.0, 0.0),
+    segment_ir: RoadSegmentIR | None = None,
 ) -> dict[str, object] | None:
     """Build a DecalRoad scene object for one road.
 
@@ -1204,6 +1247,9 @@ def road_to_decal_object(
             obj["improvedSpline"] = False
         obj["decalBias"] = surface_decal_bias_for(road)
 
+    if segment_ir is not None:
+        sync_decal_road_from_segment_ir(obj, segment_ir)
+
     return obj
 
 
@@ -1218,6 +1264,7 @@ def road_to_decal_objects(
     max_bbox_span_m: float = MAX_SEGMENT_BBOX_SPAN_M,
     parent: str = "road_network",
     start_end_fade: tuple[float, float] = (0.0, 0.0),
+    segment_ir: RoadSegmentIR | None = None,
 ) -> list[dict[str, object]]:
     """Build DecalRoad scene object(s) for a road, splitting by length and bbox span.
 
@@ -1276,6 +1323,7 @@ def road_to_decal_objects(
             key=f"way{road.osm_id}",
             parent=parent,
             start_end_fade=start_end_fade,
+            segment_ir=segment_ir,
         )
         return [obj] if obj is not None else []
 
@@ -1296,6 +1344,7 @@ def road_to_decal_objects(
             key=f"way{road.osm_id}_{seg_idx}",
             parent=parent,
             start_end_fade=seg_fade,
+            segment_ir=segment_ir,
         )
         if obj is not None:
             objects.append(obj)
@@ -1669,6 +1718,106 @@ def _clip_polyline_endpoints(
     return _sanitize_xyz_points(np.asarray(resampled_pts, dtype=np.float64))
 
 
+def _enforce_marking_slice_limits(
+    markings: Sequence[dict[str, Any]],
+    *,
+    level_id: str,
+    max_length_m: float = MAX_SEGMENT_LENGTH_M,
+    max_bbox_span_m: float = MAX_SEGMENT_BBOX_SPAN_M,
+    max_nodes: int = 400,
+) -> list[dict[str, Any]]:
+    """Split any marking DecalRoad exceeding safe arc length, bbox span, or vertex packing limits."""
+    from ivanovo2beam.beamng.level import build_road_object
+
+    result: list[dict[str, Any]] = []
+    for obj in markings:
+        nodes = obj.get("nodes")
+        if not isinstance(nodes, list) or len(nodes) < 2:
+            result.append(obj)
+            continue
+
+        is_bridge_mark = bool(obj.get("overObjects"))
+        eff_len = min(max_length_m, MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M) if is_bridge_mark else min(max_length_m, MAX_SEGMENT_LENGTH_M)
+        eff_bbox = min(max_bbox_span_m, MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M) if is_bridge_mark else min(max_bbox_span_m, MAX_SEGMENT_BBOX_SPAN_M)
+        eff_nodes = min(max_nodes, 48) if is_bridge_mark else max(2, max_nodes)
+
+        arr = np.asarray(nodes, dtype=np.float64)
+        pts_xyz = arr[:, :3]
+        widths = arr[:, 3] if arr.shape[1] >= 4 else np.full(arr.shape[0], 0.15, dtype=np.float64)
+        arc_len = _polyline_arc_length_xy(pts_xyz)
+        bbox_span = float(
+            max(
+                pts_xyz[:, 0].max() - pts_xyz[:, 0].min(),
+                pts_xyz[:, 1].max() - pts_xyz[:, 1].min(),
+                pts_xyz[:, 2].max() - pts_xyz[:, 2].min(),
+            )
+        )
+        if arc_len <= eff_len and bbox_span <= eff_bbox and len(nodes) <= eff_nodes:
+            result.append(obj)
+            continue
+
+        # Split by arc length and bbox span first, then enforce max vertex count per batch.
+        span_slices = _split_points_by_span(
+            pts_xyz,
+            eff_len,
+            eff_bbox,
+            min_tail_m=MIN_BRIDGE_SEGMENT_LENGTH_M if is_bridge_mark else 0.0,
+            min_tail_nodes=MIN_BRIDGE_NODES if is_bridge_mark else 2,
+        )
+        chunked_slices: list[list[list[float]]] = []
+        w_default = float(widths[0])
+        for sp in span_slices:
+            if sp.shape[0] < 2:
+                continue
+            if sp.shape[0] <= eff_nodes:
+                chunked_slices.append([[float(p[0]), float(p[1]), float(p[2]), w_default] for p in sp])
+            else:
+                step = max(2, eff_nodes - 1)
+                for start_i in range(0, sp.shape[0] - 1, step):
+                    end_i = min(sp.shape[0], start_i + eff_nodes)
+                    sub = sp[start_i:end_i]
+                    if sub.shape[0] >= 2:
+                        chunked_slices.append([[float(p[0]), float(p[1]), float(p[2]), w_default] for p in sub])
+                    if end_i >= sp.shape[0]:
+                        break
+
+        if len(chunked_slices) <= 1:
+            result.append(obj)
+            continue
+
+        base_name = str(obj.get("name") or "marking")
+        parent = str(obj.get("parentName") or "road_network")
+        material = str(obj.get("Material") or obj.get("material") or "m_line_white_discontinue")
+        drivability = float(obj.get("drivability", 0.0))
+        tex_len = float(obj.get("textureLength", _MARKING_TEXTURE_LENGTH))
+        prio = int(obj.get("renderPriority", CENTER_LINE_RENDER_PRIORITY))
+        break_ang = float(obj.get("breakAngle", 0.5 if is_bridge_mark else 1.0))
+        dist_fade = tuple(obj.get("distanceFade") or (115.0, 35.0))
+        for idx, sub_nodes in enumerate(chunked_slices):
+            sub_key = f"{base_name}_{idx}"
+            sub_obj: dict[str, Any] = build_road_object(
+                level_id,
+                key=sub_key,
+                nodes=sub_nodes,
+                material=material,
+                drivability=drivability,
+                parent=parent,
+                over_objects=is_bridge_mark,
+                gated_road=bool(obj.get("gatedRoad", False)),
+                texture_length=tex_len,
+                render_priority=prio,
+                break_angle=break_ang,
+                distance_fade=(float(dist_fade[0]), float(dist_fade[1])),
+                start_end_fade=(0.0, 0.0),
+            )
+            for extra_k in ("detail", "startTangent", "endTangent", "decalBias", "autoJunction", "autoLanes", "oneWay", "improvedSpline"):
+                if extra_k in obj:
+                    sub_obj[extra_k] = obj[extra_k]
+            sub_obj["name"] = sub_key
+            result.append(sub_obj)
+    return result
+
+
 def generate_lane_markings(
     road: Road,
     level_id: str,
@@ -1689,6 +1838,7 @@ def generate_lane_markings(
     s_window_m: tuple[float, float] | None = None,
     include_arrows: bool = False,
     include_bus_symbols: bool = True,
+    include_wear_overlays: bool = False,
     has_start_junction_approach: bool = False,
     has_end_junction_approach: bool = False,
     start_clip_override_m: float | None = None,
@@ -1738,14 +1888,17 @@ def generate_lane_markings(
     if segment_ir is not None:
         from ivanovo2beam.roads.markings import generate_segment_gost_markings
 
-        return generate_segment_gost_markings(
+        is_bridge_mark = bool(road.bridge or segment_ir.bridge)
+        eff_seg_len = min(max_segment_length_m, MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M) if is_bridge_mark else max_segment_length_m
+        eff_bbox_span = min(max_bbox_span_m, MAX_BRIDGE_MARKING_SEGMENT_LENGTH_M) if is_bridge_mark else max_bbox_span_m
+        gost_markings = generate_segment_gost_markings(
             segment_ir,
             level_id,
             points_3d,
             parent_key=parent_key or f"way{road.osm_id}",
             parent=parent,
-            max_segment_length_m=max_segment_length_m,
-            max_bbox_span_m=max_bbox_span_m,
+            max_segment_length_m=eff_seg_len,
+            max_bbox_span_m=eff_bbox_span,
             carriageway_index=carriageway_index,
             crossing_margin_m=crossing_margin_m,
             ignored_ids=ignored_ids,
@@ -1756,6 +1909,7 @@ def generate_lane_markings(
             include_edge_lines=include_edge_lines,
             include_arrows=include_arrows,
             include_bus_symbols=include_bus_symbols,
+            include_wear_overlays=include_wear_overlays,
             has_start_junction_approach=has_start_junction_approach,
             has_end_junction_approach=has_end_junction_approach,
             start_clip_override_m=start_clip_override_m,
@@ -1764,6 +1918,13 @@ def generate_lane_markings(
             stop_lines=stop_lines,
             crosswalks=crosswalks,
             islands=islands,
+        )
+        return _enforce_marking_slice_limits(
+            gost_markings,
+            level_id=level_id,
+            max_length_m=eff_seg_len,
+            max_bbox_span_m=eff_bbox_span,
+            max_nodes=48 if is_bridge_mark else 400,
         )
 
     if not _should_generate_markings(road):
@@ -2985,47 +3146,6 @@ def add_network_to_scene(
             cut_parallel_inside=True,
         )
 
-    for road in roads:
-        if road.points.shape[0] >= 2:
-            is_start_junc = _is_junction_endpoint(road.points[0], road)
-            is_end_junc = _is_junction_endpoint(road.points[-1], road)
-        else:
-            is_start_junc = False
-            is_end_junc = False
-        dead_fade = (
-            min(4.0, max(1.0, road.length_m * 0.25))
-            if road.highway in minor_stub_highways
-            else 2.0
-        )
-        start_fade = 0.0 if (is_start_junc or road.bridge) else dead_fade
-        end_fade = 0.0 if (is_end_junc or road.bridge) else dead_fade
-
-        objs = road_to_decal_objects(
-            road,
-            tree.level_id,
-            terrain_build=terrain_arg,
-            max_node_spacing_m=max_node_spacing_m,
-            parent=parent_name,
-            start_end_fade=(start_fade, end_fade),
-        )
-        if not objs:
-            skipped += 1
-            continue
-
-        for obj in objs:
-            tree.add_object(group_path, obj)
-            exported += 1
-            nodes += len(obj["nodes"])  # type: ignore[arg-type]
-            points_by_osm_id.setdefault(road.osm_id, []).append(
-                np.asarray(obj["nodes"], dtype=np.float64)[:, :3]
-            )
-        exported_bases.append((road, objs, is_start_junc, is_end_junc))
-
-    if not exported_bases:
-        return {"exported": exported, "skipped": skipped, "nodes": nodes}
-
-    carriageway_index = build_carriageway_index(roads, points_by_osm_id=points_by_osm_id)
-
     active_ir: RoadNetworkIR | None = network_ir
     if (
         active_ir is None
@@ -3043,6 +3163,94 @@ def add_network_to_scene(
             roads=roads,
             elevation_sampler=elev_fn,
         )
+
+    pending_bases: list[tuple[Road, list[dict[str, object]], bool, bool]] = []
+    for road in roads:
+        if road.points.shape[0] >= 2:
+            is_start_junc = _is_junction_endpoint(road.points[0], road)
+            is_end_junc = _is_junction_endpoint(road.points[-1], road)
+        else:
+            is_start_junc = False
+            is_end_junc = False
+        dead_fade = (
+            min(4.0, max(1.0, road.length_m * 0.25))
+            if road.highway in minor_stub_highways
+            else 2.0
+        )
+        start_fade = 0.0 if (is_start_junc or road.bridge) else dead_fade
+        end_fade = 0.0 if (is_end_junc or road.bridge) else dead_fade
+
+        ir_segs_for_road = active_ir.segments_by_osm_way.get(road.osm_id, ()) if active_ir is not None else ()
+        objs = road_to_decal_objects(
+            road,
+            tree.level_id,
+            terrain_build=terrain_arg,
+            max_node_spacing_m=max_node_spacing_m,
+            parent=parent_name,
+            start_end_fade=(start_fade, end_fade),
+            segment_ir=ir_segs_for_road[0] if len(ir_segs_for_road) == 1 else None,
+        )
+        if not objs:
+            skipped += 1
+            continue
+        if len(ir_segs_for_road) > 1:
+            from ivanovo2beam.roads.markings import match_segment_irs_for_piece
+
+            for obj in objs:
+                obj_pts = np.asarray(obj["nodes"], dtype=np.float64)[:, :3]
+                matched = match_segment_irs_for_piece(obj_pts, ir_segs_for_road)
+                if matched:
+                    sync_decal_road_from_segment_ir(obj, matched[0][0])
+        pending_bases.append((road, objs, is_start_junc, is_end_junc))
+
+    # Snap ground approach DecalRoad portal nodes tightly (<= 0.05 m) to bridge DecalRoad portal nodes
+    bridge_portal_pts: list[tuple[float, float]] = []
+    for road, objs, _, _ in pending_bases:
+        if not road.bridge or not objs:
+            continue
+        n0 = objs[0].get("nodes")
+        n1 = objs[-1].get("nodes")
+        if isinstance(n0, list) and n0:
+            bridge_portal_pts.append((float(n0[0][0]), float(n0[0][1])))
+        if isinstance(n1, list) and n1:
+            bridge_portal_pts.append((float(n1[-1][0]), float(n1[-1][1])))
+
+    if bridge_portal_pts:
+        for road, objs, _, _ in pending_bases:
+            if road.bridge or not objs:
+                continue
+            for obj_idx, node_idx in ((0, 0), (-1, -1)):
+                nodes_list = objs[obj_idx].get("nodes")
+                if not isinstance(nodes_list, list) or len(nodes_list) < 2:
+                    continue
+                nx = float(nodes_list[node_idx][0])
+                ny = float(nodes_list[node_idx][1])
+                best_pt: tuple[float, float] | None = None
+                best_d = 2.0
+                for bx, by in bridge_portal_pts:
+                    d = math.hypot(nx - bx, ny - by)
+                    if d <= best_d:
+                        best_d = d
+                        best_pt = (bx, by)
+                if best_pt is not None and best_d > 1e-4:
+                    nodes_list[node_idx][0] = best_pt[0]
+                    nodes_list[node_idx][1] = best_pt[1]
+                    objs[obj_idx]["autoJunction"] = True
+
+    for road, objs, is_start_junc, is_end_junc in pending_bases:
+        for obj in objs:
+            tree.add_object(group_path, obj)
+            exported += 1
+            nodes += len(obj["nodes"])  # type: ignore[arg-type]
+            points_by_osm_id.setdefault(road.osm_id, []).append(
+                np.asarray(obj["nodes"], dtype=np.float64)[:, :3]
+            )
+        exported_bases.append((road, objs, is_start_junc, is_end_junc))
+
+    if not exported_bases:
+        return {"exported": exported, "skipped": skipped, "nodes": nodes}
+
+    carriageway_index = build_carriageway_index(roads, points_by_osm_id=points_by_osm_id)
 
     bridge_portal_keys: set[tuple[int, int]] = set()
     junction_blockers_all: list[tuple[float, float, float]] = []
@@ -3227,6 +3435,13 @@ def add_network_to_scene(
             pending_overlay_decals,
             three_way_pts=three_way_pts,
             same_owner_only=False,
+        )
+        merged_overlays = _enforce_marking_slice_limits(
+            merged_overlays,
+            level_id=tree.level_id,
+            max_length_m=MAX_SEGMENT_LENGTH_M,
+            max_bbox_span_m=MAX_SEGMENT_BBOX_SPAN_M,
+            max_nodes=500,
         )
         for ov_obj in merged_overlays:
             tree.add_object(group_path, ov_obj)
