@@ -36,6 +36,7 @@ roads:
   junction_snap_m: 0.5
   corridor_half_width_m: 12.0
   max_grade: 0.08
+  verge_policy: bounded_verge
 
 level:
   id: ivanovo_golden_sector
@@ -48,6 +49,8 @@ level:
   ground_margin_m: 8.0
   time_of_day: 0.24
   axis_tilt: 23.44
+  weather_preset: partly_cloudy
+  season: summer
 
 buildings:
   enabled: true

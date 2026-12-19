@@ -1141,7 +1141,11 @@ def build_multiblock_level(
         report(0.42, f"building shared {parent_grid}x{parent_grid} terrain domain")
         corridors = roads_to_corridors(roads, config.roads)
         if config.railways_enabled and railways:
-            corridors.extend(railways_to_corridors(railways))
+            def _dem_rail_sampler(x: float, y: float) -> float:
+                lon, lat = config.projection.world_to_geo(x, y)
+                return float(dem.sample(lon, lat))
+
+            corridors.extend(railways_to_corridors(railways, ground_sampler=_dem_rail_sampler))
 
         landcover_polys: dict[str, list[Any]] = {}
         field_geoms = [v.to_polygon() for v in vegetation_areas if v.kind in {"scrub", "farmland"}]
@@ -1316,12 +1320,20 @@ def build_multiblock_level(
             emit_bridges_materials(level_dir, level.id)
 
     if config.railways_enabled and railways:
+        def _rail_ground_sampler(x: float, y: float) -> float:
+            return float(sample_points_z(np.array([[x, y]], dtype=np.float64), parent_build)[0])
+
         rw_objects, _ = export_railways(
             railways,
             level.id,
             level_dir,
             roads=roads,
-            chunk_size_m=float(config.sector_size_m),
+            ground_sampler=_rail_ground_sampler,
+            build=parent_build,
+            osm_data=osm_data,
+            projection=config.projection,
+            water_network=water_network,
+            chunk_size_m=float(getattr(config, "railways_chunk_size_m", 800.0)),
             batch_chunks=True,
             parent="railways",
         )

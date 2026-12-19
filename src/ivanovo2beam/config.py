@@ -192,6 +192,16 @@ class RoadSettings:
     simplify_tolerance_m: float = 0.75
     corridor_half_width_m: float = 12.0
     max_grade: float = 0.12
+    max_grade_by_class: dict[str, float] | None = None
+    cross_slope_limit: float = 0.06
+    bridge_ramp_grade: float = 0.05
+    verge_policy: str = "bounded_verge"
+    trolleybus_wires: bool = True
+    overhead_gantries: bool = True
+    streetlight_density: float = 1.0
+    max_streetlight_spots: int = 800
+    urban_residential_spotlights: bool = False
+    include_wear_overlays: bool = True
 
     def spec_for(self, highway: str | None) -> RoadClassSpec | None:
         """Return the class spec for an OSM ``highway`` tag value.
@@ -223,12 +233,29 @@ class RoadSettings:
                 "priority": spec.get("priority", base.priority if base else 0),
             }
             classes[key] = RoadClassSpec(**merged)
+        raw_mgbc = data.get("max_grade_by_class")
+        max_grade_by_class = (
+            {str(k): float(v) for k, v in raw_mgbc.items()}
+            if isinstance(raw_mgbc, dict)
+            else None
+        )
+        verge_policy = str(data.get("verge_policy", "bounded_verge")).strip().lower()
         return cls(
             classes=classes,
             junction_snap_m=float(data.get("junction_snap_m", 0.5)),
             simplify_tolerance_m=float(data.get("simplify_tolerance_m", 0.75)),
             corridor_half_width_m=float(data.get("corridor_half_width_m", 12.0)),
             max_grade=float(data.get("max_grade", 0.12)),
+            max_grade_by_class=max_grade_by_class,
+            cross_slope_limit=float(data.get("cross_slope_limit", 0.06)),
+            bridge_ramp_grade=float(data.get("bridge_ramp_grade", 0.05)),
+            verge_policy=verge_policy,
+            trolleybus_wires=bool(data.get("trolleybus_wires", True)),
+            overhead_gantries=bool(data.get("overhead_gantries", True)),
+            streetlight_density=float(data.get("streetlight_density", 1.0)),
+            max_streetlight_spots=int(data.get("max_streetlight_spots", 800)),
+            urban_residential_spotlights=bool(data.get("urban_residential_spotlights", False)),
+            include_wear_overlays=bool(data.get("include_wear_overlays", True)),
         )
 
 
@@ -273,6 +300,8 @@ class LevelSpec:
     spawn_lat: float | None = None
     time_of_day: float = 0.5
     axis_tilt: float = 23.44
+    weather_preset: str = "partly_cloudy"
+    season: str = "summer"
 
     def __post_init__(self) -> None:
         if not self.id or not self.id.replace("_", "").isalnum():
@@ -333,7 +362,64 @@ class LevelSpec:
             spawn_lat=None if spawn is None else float(spawn[1]),
             time_of_day=float(data.get("time_of_day", 0.5)),
             axis_tilt=float(data.get("axis_tilt", 23.44)),
+            weather_preset=str(data.get("weather_preset", "partly_cloudy")).strip().lower(),
+            season=str(data.get("season", "summer")).strip().lower(),
         )
+
+
+# ---------------------------------------------------------------------------
+# Quality Presets
+# ---------------------------------------------------------------------------
+
+QUALITY_PRESETS: dict[str, dict[str, Any]] = {
+    "performance": {
+        "interior_quality": "low",
+        "destructibles": False,
+        "vegetation_density": 0.5,
+        "lighting_quality": "low",
+        "traffic_density": 0.5,
+        "lod_distance": 0.65,
+    },
+    "balanced": {
+        "interior_quality": "medium",
+        "destructibles": True,
+        "vegetation_density": 0.75,
+        "lighting_quality": "medium",
+        "traffic_density": 0.8,
+        "lod_distance": 0.85,
+    },
+    "high": {
+        "interior_quality": "high",
+        "destructibles": True,
+        "vegetation_density": 1.0,
+        "lighting_quality": "high",
+        "traffic_density": 1.0,
+        "lod_distance": 1.0,
+    },
+    "ultra": {
+        "interior_quality": "ultra",
+        "destructibles": True,
+        "vegetation_density": 1.35,
+        "lighting_quality": "ultra",
+        "traffic_density": 1.25,
+        "lod_distance": 1.35,
+    },
+}
+
+
+def resolve_quality_settings(preset: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Resolve quality settings from a named preset plus optional YAML overrides."""
+    key = str(preset or "high").strip().lower()
+    if key not in QUALITY_PRESETS:
+        raise ConfigError(
+            f"quality_preset must be one of {sorted(QUALITY_PRESETS)}, got {preset!r}"
+        )
+    resolved = dict(QUALITY_PRESETS[key])
+    if overrides:
+        for k in ("interior_quality", "destructibles", "vegetation_density", "lighting_quality", "traffic_density", "lod_distance"):
+            if k in overrides and overrides[k] is not None:
+                resolved[k] = overrides[k]
+    return resolved
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +474,18 @@ class ProjectConfig:
     buildings_generate_fences: bool = True
     vegetation_max_trees: int = 45000
     asset_manifest: Path | None = None
+    weather_preset: str = "partly_cloudy"
+    season: str = "summer"
+    night_lighting_enabled: bool = True
+    night_max_active_lights: int = 48
+    railways_chunk_size_m: float = 800.0
+    enable_fuel_facilities: bool = True
+    enable_block_courtyards: bool = True
+    emit_navgraph: bool = True
+    navgraph_mode: str = "decalroad"
+    navgraph_spacing_m: float = 12.0
+    quality_preset: str = "high"
+    quality_settings: dict[str, Any] = field(default_factory=lambda: dict(QUALITY_PRESETS["high"]))
 
     # ------------------------------------------------------------- derived paths
 
@@ -523,6 +621,40 @@ class ProjectConfig:
             m_path = Path(str(raw_manifest))
             asset_manifest = (base / m_path) if not m_path.is_absolute() else m_path
 
+        weather_preset = str(
+            raw.get("weather_preset", level.weather_preset if level is not None else "partly_cloudy")
+        ).strip().lower()
+        season = str(
+            raw.get("season", level.season if level is not None else "summer")
+        ).strip().lower()
+        night_cfg = raw.get("night_lighting") or {}
+        night_lighting_enabled = bool(raw.get("night_lighting_enabled", night_cfg.get("enabled", True)))
+        night_max_active_lights = int(raw.get("night_max_active_lights", night_cfg.get("max_active_lights", 48)))
+        if night_max_active_lights < 0:
+            raise ConfigError(f"{source}: night_max_active_lights must be >= 0, got {night_max_active_lights}")
+        railways_cfg = raw.get("railways") or {}
+        railways_chunk_size_m = float(raw.get("railways_chunk_size_m", railways_cfg.get("chunk_size_m", 800.0)))
+        if not math.isfinite(railways_chunk_size_m) or railways_chunk_size_m <= 0.0:
+            raise ConfigError(f"{source}: railways_chunk_size_m must be > 0, got {railways_chunk_size_m!r}")
+        enable_fuel_facilities = bool(raw.get("enable_fuel_facilities", True))
+        enable_block_courtyards = bool(raw.get("enable_block_courtyards", True))
+        nav_cfg = raw.get("navigation") or {}
+        emit_navgraph = bool(raw.get("emit_navgraph", nav_cfg.get("emit_navgraph", True)))
+        navgraph_mode = str(raw.get("navgraph_mode", nav_cfg.get("mode", "decalroad"))).strip().lower()
+        if navgraph_mode not in {"decalroad", "lane_graph"}:
+            raise ConfigError(
+                f"{source}: navgraph_mode must be 'decalroad' or 'lane_graph', got {navgraph_mode!r}"
+            )
+        navgraph_spacing_m = float(raw.get("navgraph_spacing_m", nav_cfg.get("spacing_m", 12.0)))
+        if not math.isfinite(navgraph_spacing_m) or navgraph_spacing_m <= 0.0:
+            raise ConfigError(f"{source}: navgraph_spacing_m must be > 0, got {navgraph_spacing_m!r}")
+        quality_cfg = raw.get("quality") or {}
+        quality_preset = str(
+            raw.get("quality_preset", quality_cfg.get("preset", "high") if isinstance(quality_cfg, dict) else "high")
+        ).strip().lower()
+        quality_overrides = quality_cfg if isinstance(quality_cfg, dict) else None
+        quality_settings = resolve_quality_settings(quality_preset, overrides=quality_overrides)
+
         return cls(
             root=base,
             region_id=str(region.get("id", "region")),
@@ -536,7 +668,7 @@ class ProjectConfig:
             buildings_enabled=bool(buildings_cfg.get("enabled", True)),
             vegetation_enabled=bool(vegetation_cfg.get("enabled", False)),
             water_enabled=bool((raw.get("water") or {}).get("enabled", True)),
-            railways_enabled=bool((raw.get("railways") or {}).get("enabled", True)),
+            railways_enabled=bool(railways_cfg.get("enabled", True)),
             bridges_enabled=bool((raw.get("bridges") or {}).get("enabled", True)),
             level=level,
             cache_dir=(base / cache_dir) if not cache_dir.is_absolute() else cache_dir,
@@ -550,6 +682,18 @@ class ProjectConfig:
             buildings_generate_fences=generate_fences,
             vegetation_max_trees=vegetation_max,
             asset_manifest=asset_manifest,
+            weather_preset=weather_preset,
+            season=season,
+            night_lighting_enabled=night_lighting_enabled,
+            night_max_active_lights=night_max_active_lights,
+            railways_chunk_size_m=railways_chunk_size_m,
+            enable_fuel_facilities=enable_fuel_facilities,
+            enable_block_courtyards=enable_block_courtyards,
+            emit_navgraph=emit_navgraph,
+            navgraph_mode=navgraph_mode,
+            navgraph_spacing_m=navgraph_spacing_m,
+            quality_preset=quality_preset,
+            quality_settings=quality_settings,
         )
 
     # ------------------------------------------------------------------ helpers
