@@ -1,10 +1,11 @@
-"""BeamNG 0.39 scene object export for hydrology.
+"""BeamNG 0.41 scene object export for hydrology.
 
 Emits:
 - BeamNG ``River`` spline objects in ``("level_objects", "water")`` for linear
   waterways (rivers, canals, streams) with 8-tuple nodes ``[x, y, z_water, width, depth, 0, 0, 1]``,
-  physics flow, wave animation, and shared textures from
-  ``/assets/materials/tileable/water/...``.
+  physics flow, wave animation, verified 0.41 optical fields (``clarity``,
+  ``distortFullDepth``, ``underwaterColor``, ``viscosity``), and shared textures
+  verified present in BeamNG 0.41 ``/assets/materials/tileable/water/...``.
 - BeamNG ``WaterBlock`` objects in ``("level_objects", "water")`` for standing water
   (lakes, ponds, Volga reservoir).
 """
@@ -12,6 +13,7 @@ Emits:
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -24,25 +26,135 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ivanovo2beam.beamng.level import SceneTree
     from ivanovo2beam.water.extract import RiverChannel, WaterBody, WaterNetwork
 
+#: Verified BeamNG 0.41 shared water texture paths (confirmed in content/assets/materials/tileable.zip).
+VERIFIED_WATER_TEXTURES: dict[str, str] = {
+    "depth_ramp_river": "/assets/materials/tileable/water/depthcolor_ramp/depthcolor_ramp_italy_rivers_b.png",
+    "depth_ramp_river_alt": "/assets/materials/tileable/water/depthcolor_ramp/river_depthcolor_ramp_b.png",
+    "depth_ramp_mud": "/assets/materials/tileable/water/depthcolor_ramp/depthcolor_ramp_mud1_b.png",
+    "depth_ramp_default": "/assets/materials/tileable/water/depthcolor_ramp/depthcolor_ramp_b.png",
+    "foam_default": "/assets/materials/tileable/water/water_effects/foam2_b.color.dds",
+    "foam_suds": "/assets/materials/tileable/water/water_effects/riversuds_b.color.dds",
+    "ripple_calm": "/assets/materials/tileable/water/water_effects/ripple3_nm.normal.dds",
+    "ripple_fine": "/assets/materials/tileable/water/water_effects/ripple2_nm.normal.dds",
+    "ripple_medium": "/assets/materials/tileable/water/water_effects/ripple4_nm.normal.dds",
+}
+
 #: Standard shared BeamNG water texture paths
-DEFAULT_DEPTH_GRADIENT_TEX = "/assets/materials/tileable/water/depthcolor_ramp/depthcolor_ramp_italy_rivers_b.png"
-DEFAULT_FOAM_TEX = "/assets/materials/tileable/water/water_effects/foam2_b.color.dds"
-DEFAULT_RIPPLE_TEX = "/assets/materials/tileable/water/water_effects/ripple3_nm.normal.dds"
+DEFAULT_DEPTH_GRADIENT_TEX = VERIFIED_WATER_TEXTURES["depth_ramp_river"]
+DEFAULT_FOAM_TEX = VERIFIED_WATER_TEXTURES["foam_default"]
+DEFAULT_RIPPLE_TEX = VERIFIED_WATER_TEXTURES["ripple_calm"]
 DEFAULT_WATER_CUBEMAP = "BNG_Sky_02_cubemap"
 WATER_GROUP = ("level_objects", "water")
+
+
+@dataclass(frozen=True, slots=True)
+class WaterVisualProfile:
+    """Season-aware BeamNG 0.41 optical and hydrodynamic water visual preset."""
+
+    season: str
+    base_color: tuple[int, int, int, int]
+    underwater_color: tuple[int, int, int, int]
+    clarity: float
+    reflectivity: float
+    specular_power: float
+    water_fog_density: float
+    wet_darkening: float
+    wet_depth: float
+    viscosity: float
+    depth_gradient_tex: str
+    ripple_tex: str
+    foam_tex: str
+
+
+WATER_SEASON_PROFILES: dict[str, WaterVisualProfile] = {
+    "summer": WaterVisualProfile(
+        season="summer",
+        base_color=(44, 74, 60, 255),
+        underwater_color=(34, 58, 48, 240),
+        clarity=0.32,
+        reflectivity=0.55,
+        specular_power=650.0,
+        water_fog_density=1.15,
+        wet_darkening=0.42,
+        wet_depth=0.40,
+        viscosity=0.001,
+        depth_gradient_tex=DEFAULT_DEPTH_GRADIENT_TEX,
+        ripple_tex=DEFAULT_RIPPLE_TEX,
+        foam_tex=DEFAULT_FOAM_TEX,
+    ),
+    "autumn": WaterVisualProfile(
+        season="autumn",
+        base_color=(40, 62, 58, 255),
+        underwater_color=(32, 48, 46, 240),
+        clarity=0.28,
+        reflectivity=0.62,
+        specular_power=720.0,
+        water_fog_density=1.35,
+        wet_darkening=0.48,
+        wet_depth=0.45,
+        viscosity=0.0012,
+        depth_gradient_tex=VERIFIED_WATER_TEXTURES["depth_ramp_river_alt"],
+        ripple_tex=VERIFIED_WATER_TEXTURES["ripple_medium"],
+        foam_tex=DEFAULT_FOAM_TEX,
+    ),
+    "winter": WaterVisualProfile(
+        season="winter",
+        base_color=(34, 54, 68, 255),
+        underwater_color=(24, 42, 56, 240),
+        clarity=0.38,
+        reflectivity=0.72,
+        specular_power=900.0,
+        water_fog_density=0.95,
+        wet_darkening=0.50,
+        wet_depth=0.30,
+        viscosity=0.0018,
+        depth_gradient_tex=VERIFIED_WATER_TEXTURES["depth_ramp_default"],
+        ripple_tex=VERIFIED_WATER_TEXTURES["ripple_fine"],
+        foam_tex=VERIFIED_WATER_TEXTURES["foam_suds"],
+    ),
+    "spring": WaterVisualProfile(
+        season="spring",
+        base_color=(52, 72, 54, 255),
+        underwater_color=(42, 58, 44, 240),
+        clarity=0.22,
+        reflectivity=0.58,
+        specular_power=600.0,
+        water_fog_density=1.55,
+        wet_darkening=0.50,
+        wet_depth=0.50,
+        viscosity=0.0011,
+        depth_gradient_tex=VERIFIED_WATER_TEXTURES["depth_ramp_mud"],
+        ripple_tex=VERIFIED_WATER_TEXTURES["ripple_medium"],
+        foam_tex=VERIFIED_WATER_TEXTURES["foam_suds"],
+    ),
+}
+
+
+def resolve_water_visual_profile(season: str = "summer") -> WaterVisualProfile:
+    """Resolve the BeamNG 0.41 water visual profile for ``season``."""
+    key = (season or "summer").strip().lower()
+    if key not in WATER_SEASON_PROFILES:
+        valid = ", ".join(sorted(WATER_SEASON_PROFILES))
+        raise ValueError(f"Unsupported water season {season!r}; expected one of: {valid}")
+    return WATER_SEASON_PROFILES[key]
 
 
 def build_river_object(
     level_id: str,
     channel: RiverChannel,
     *,
-    depth_gradient_tex: str = DEFAULT_DEPTH_GRADIENT_TEX,
-    foam_tex: str = DEFAULT_FOAM_TEX,
-    ripple_tex: str = DEFAULT_RIPPLE_TEX,
+    depth_gradient_tex: str | None = None,
+    foam_tex: str | None = None,
+    ripple_tex: str | None = None,
     cubemap: str = DEFAULT_WATER_CUBEMAP,
     parent: str = "water",
+    season: str = "summer",
 ) -> dict[str, Any]:
-    """Construct a BeamNG ``River`` scene object from a :class:`RiverChannel`."""
+    """Construct a BeamNG 0.41 ``River`` scene object from a :class:`RiverChannel`."""
+    profile = resolve_water_visual_profile(season)
+    eff_depth_tex = depth_gradient_tex if depth_gradient_tex is not None else profile.depth_gradient_tex
+    eff_foam_tex = foam_tex if foam_tex is not None else profile.foam_tex
+    eff_ripple_tex = ripple_tex if ripple_tex is not None else profile.ripple_tex
     nodes = [
         [
             round(float(x), 5),
@@ -67,44 +179,48 @@ def build_river_object(
         "position": nodes[0][:3],
         "nodes": nodes,
         "subdivideLength": 4.0,
-        "baseColor": [44, 74, 60, 255],
+        "baseColor": list(profile.base_color),
+        "clarity": profile.clarity,
         "cubemap": cubemap,
         "depthGradientMax": 10.0,
-        "depthGradientTex": depth_gradient_tex,
-        "distortEndDist": 1.0,
+        "depthGradientTex": eff_depth_tex,
+        "distortEndDist": 10.0,
+        "distortFullDepth": 3.5,
         "flowMagnitudePhysics": round(float(channel.flow_speed), 2),
         "foamAmbientLerp": 0.8,
-        "foamMaxDepth": 0.4,
-        "foamRippleInfluence": 0.05,
-        "foamTex": foam_tex,
+        "foamMaxDepth": 0.35,
+        "foamRippleInfluence": 0.08,
+        "foamTex": eff_foam_tex,
         "fresnelBias": 0.12,
         "fresnelPower": 6.0,
         "fullReflect": False,
         "lowLODDistance": 80.0,
         "overallFoamOpacity": 0.0,
-        "overallRippleMagnitude": 0.15,
+        "overallRippleMagnitude": 0.20,
         "overallWaveMagnitude": 0.02,
-        "reflectivity": 0.55,
-        "rippleTex": ripple_tex,
-        "specularPower": 200.0,
+        "reflectivity": profile.reflectivity,
+        "rippleTex": eff_ripple_tex,
+        "specularPower": profile.specular_power,
+        "underwaterColor": list(profile.underwater_color),
         "useOcclusionQuery": False,
-        "waterFogDensity": 1.0,
-        "waterFogDensityOffset": 0.1,
-        "wetDarkening": 0.30,
-        "wetDepth": 0.45,
+        "viscosity": profile.viscosity,
+        "waterFogDensity": profile.water_fog_density,
+        "waterFogDensityOffset": 0.08,
+        "wetDarkening": profile.wet_darkening,
+        "wetDepth": profile.wet_depth,
         "Foam": [
-            {"foamDir": [0, -1], "foamSpeed": 0.075, "foamTexScale": [3, 3]},
-            {"foamDir": [0.4, 0], "foamSpeed": 0.075, "foamTexScale": [10, 10]},
+            {"foamDir": [0, -1], "foamSpeed": 0.06, "foamTexScale": [3, 3]},
+            {"foamDir": [0.4, 0], "foamSpeed": 0.04, "foamTexScale": [10, 10]},
         ],
         "Ripples (texture animation)": [
-            {"rippleDir": [0, -1], "rippleMagnitude": 0.6, "rippleSpeed": -1.0, "rippleTexScale": [0.5, 0.5]},
-            {"rippleDir": [0.5, 1], "rippleMagnitude": 0.4, "rippleSpeed": 0.06, "rippleTexScale": [7, 7]},
-            {"rippleDir": [-0.5, 1], "rippleMagnitude": 0.35, "rippleSpeed": 0.015, "rippleTexScale": [30, 50]},
+            {"rippleDir": [0.2, -1], "rippleMagnitude": 0.55, "rippleSpeed": -0.04, "rippleTexScale": [6, 6]},
+            {"rippleDir": [0.5, 1], "rippleMagnitude": 0.45, "rippleSpeed": 0.025, "rippleTexScale": [12, 14]},
+            {"rippleDir": [-0.4, 1], "rippleMagnitude": 0.40, "rippleSpeed": 0.012, "rippleTexScale": [30, 36]},
         ],
         "Waves (vertex undulation)": [
-            {"waveDir": [0, 1], "waveMagnitude": 0.05, "waveSpeed": 2.5},
-            {"waveDir": [0.707, 0.707], "waveMagnitude": 0.05, "waveSpeed": 1.5},
-            {"waveDir": [0.5, 0.86], "waveMagnitude": 0.05, "waveSpeed": 1.5},
+            {"waveDir": [0, 1], "waveMagnitude": 0.04, "waveSpeed": 2.0},
+            {"waveDir": [0.707, 0.707], "waveMagnitude": 0.04, "waveSpeed": 1.4},
+            {"waveDir": [0.5, 0.86], "waveMagnitude": 0.04, "waveSpeed": 1.4},
         ],
     }
 
@@ -122,15 +238,20 @@ def build_water_block_object(
     level_id: str,
     body: WaterBody,
     *,
-    depth_gradient_tex: str = DEFAULT_DEPTH_GRADIENT_TEX,
-    foam_tex: str = DEFAULT_FOAM_TEX,
-    ripple_tex: str = DEFAULT_RIPPLE_TEX,
+    depth_gradient_tex: str | None = None,
+    foam_tex: str | None = None,
+    ripple_tex: str | None = None,
     cubemap: str = DEFAULT_WATER_CUBEMAP,
     parent: str = "water",
     bounds_override: tuple[float, float, float, float] | None = None,
     name_suffix: str = "",
+    season: str = "summer",
 ) -> dict[str, Any]:
-    """Construct a BeamNG ``WaterBlock`` scene object from a :class:`WaterBody`."""
+    """Construct a BeamNG 0.41 ``WaterBlock`` scene object from a :class:`WaterBody`."""
+    profile = resolve_water_visual_profile(season)
+    eff_depth_tex = depth_gradient_tex if depth_gradient_tex is not None else profile.depth_gradient_tex
+    eff_foam_tex = foam_tex if foam_tex is not None else profile.foam_tex
+    eff_ripple_tex = ripple_tex if ripple_tex is not None else profile.ripple_tex
     min_x, min_y, max_x, max_y = bounds_override if bounds_override is not None else body.bounds
     size_x = max(2.0, max_x - min_x)
     size_y = max(2.0, max_y - min_y)
@@ -148,40 +269,45 @@ def build_water_block_object(
         "position": [round(center_x, 5), round(center_y, 5), round(body.z_water, 5)],
         "scale": [round(size_x, 5), round(size_y, 5), round(depth_z, 5)],
         "rotationMatrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-        "baseColor": [44, 74, 60, 255],
+        "baseColor": list(profile.base_color),
+        "clarity": round(max(0.15, profile.clarity - 0.04), 3),
         "cubemap": cubemap,
         "depthGradientMax": 30.0,
-        "depthGradientTex": depth_gradient_tex,
+        "depthGradientTex": eff_depth_tex,
+        "distortEndDist": 12.0,
+        "distortFullDepth": 4.0,
         "foamAmbientLerp": 0.8,
         "foamMaxDepth": 0.15,
         "foamRippleInfluence": 0.015,
-        "foamTex": foam_tex,
+        "foamTex": eff_foam_tex,
         "fresnelBias": 0.12,
         "fresnelPower": 6.0,
         "fullReflect": False,
         "gridElementSize": grid_element_size,
         "gridSize": 1,
         "overallFoamOpacity": 0.0,
-        "overallRippleMagnitude": 0.15,
+        "overallRippleMagnitude": 0.18,
         "overallWaveMagnitude": 0.015,
-        "reflectivity": 0.55,
-        "rippleTex": ripple_tex,
-        "specularPower": 200.0,
+        "reflectivity": profile.reflectivity,
+        "rippleTex": eff_ripple_tex,
+        "specularPower": profile.specular_power,
+        "underwaterColor": list(profile.underwater_color),
         "useOcclusionQuery": False,
-        "waterFogDensity": 1.0,
+        "viscosity": profile.viscosity,
+        "waterFogDensity": profile.water_fog_density,
         "waterFogDensityOffset": 0.1,
-        "wetDarkening": 0.35,
-        "wetDepth": 0.35,
+        "wetDarkening": profile.wet_darkening,
+        "wetDepth": profile.wet_depth,
         "Foam": [{}, {}],
         "Ripples (texture animation)": [
-            {"rippleDir": [0, 1], "rippleMagnitude": 0.6, "rippleSpeed": 0.001, "rippleTexScale": [12, 12]},
-            {"rippleDir": [0, 1], "rippleMagnitude": 0.4, "rippleSpeed": 0.02, "rippleTexScale": [6, 6]},
-            {"rippleDir": [0.7, -0.7], "rippleMagnitude": 0.8, "rippleSpeed": 0.02, "rippleTexScale": [3, 3]},
+            {"rippleDir": [0.1, 1], "rippleMagnitude": 0.55, "rippleSpeed": 0.004, "rippleTexScale": [14, 14]},
+            {"rippleDir": [-0.6, 0.8], "rippleMagnitude": 0.40, "rippleSpeed": 0.012, "rippleTexScale": [8, 9]},
+            {"rippleDir": [0.7, -0.7], "rippleMagnitude": 0.65, "rippleSpeed": 0.018, "rippleTexScale": [22, 24]},
         ],
         "Waves (vertex undulation)": [
-            {"waveDir": [0, 1], "waveMagnitude": 0.03, "waveSpeed": 1.0},
-            {"waveDir": [0.707, 0.707], "waveMagnitude": 0.03, "waveSpeed": 1.0},
-            {"waveDir": [0.5, 0.86], "waveMagnitude": 0.03, "waveSpeed": 1.0},
+            {"waveDir": [0, 1], "waveMagnitude": 0.025, "waveSpeed": 1.0},
+            {"waveDir": [0.707, 0.707], "waveMagnitude": 0.025, "waveSpeed": 1.0},
+            {"waveDir": [0.5, 0.86], "waveMagnitude": 0.025, "waveSpeed": 1.0},
         ],
     }
 
@@ -364,10 +490,11 @@ def export_water_to_scene(
     water_network: WaterNetwork,
     *,
     group_path: tuple[str, ...] = WATER_GROUP,
-    depth_gradient_tex: str = DEFAULT_DEPTH_GRADIENT_TEX,
-    foam_tex: str = DEFAULT_FOAM_TEX,
-    ripple_tex: str = DEFAULT_RIPPLE_TEX,
+    depth_gradient_tex: str | None = None,
+    foam_tex: str | None = None,
+    ripple_tex: str | None = None,
     clip_bounds: tuple[float, float, float, float] | None = None,
+    season: str = "summer",
 ) -> int:
     """Add all rivers and water bodies in `water_network` to the BeamNG `SceneTree`.
 
@@ -416,6 +543,7 @@ def export_water_to_scene(
                 foam_tex=foam_tex,
                 ripple_tex=ripple_tex,
                 parent=parent,
+                season=season,
             )
             tree.add_object(group_path, obj)
             count += 1
@@ -463,6 +591,7 @@ def export_water_to_scene(
                     parent=parent,
                     bounds_override=rect if multi else None,
                     name_suffix=suffix,
+                    season=season,
                 )
                 tree.add_object(group_path, obj)
                 count += 1
