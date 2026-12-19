@@ -129,19 +129,19 @@ class TestConfigAndQualityPresets:
 
 class TestUnifiedMainLevelAndPackaging:
     def test_unified_main_level_lua_decalroad_vs_lane_graph(self, tmp_path: Path) -> None:
-        stems_default = ["rusng_demo_night", "rusng_demo_fuel"]
+        stems_default = ["rusngDemoNight", "rusngDemoFuel"]
         lua_default = render_unified_main_level_lua(stems_default)
-        assert '"rusng_demo_night"' in lua_default
-        assert '"rusng_demo_fuel"' in lua_default
-        assert "navigation" not in lua_default
+        assert '"rusngDemoNight"' in lua_default
+        assert '"rusngDemoFuel"' in lua_default
+        assert "Navigation" not in lua_default
         assert "settings.setValue" not in lua_default
 
-        stems_lane = ["rusng_demo_night", "rusng_demo_fuel", "rusng_demo_navigation", "rusng_demo_night"]
+        stems_lane = ["rusngDemoNight", "rusngDemoFuel", "rusngDemoNavigation", "rusngDemoNight"]
         out = write_unified_main_level_lua(tmp_path, stems_lane)
         text = out.read_text(encoding="utf-8")
-        assert text.count('"rusng_demo_night"') == 1
-        assert '"rusng_demo_fuel"' in text
-        assert '"rusng_demo_navigation"' in text
+        assert text.count('"rusngDemoNight"') == 1
+        assert '"rusngDemoFuel"' in text
+        assert '"rusngDemoNavigation"' in text
         assert "onClientStartMission" in text
         assert "onClientEndMission" in text
 
@@ -154,39 +154,53 @@ class TestUnifiedMainLevelAndPackaging:
 
         lua_dir = tmp_path / "lua" / "ge" / "extensions"
         lua_dir.mkdir(parents=True)
-        (lua_dir / f"rusng_{level_id}_night.lua").write_text("return {}", encoding="utf-8")
-        (lua_dir / f"rusng_{level_id}_fuel.lua").write_text("return {}", encoding="utf-8")
-        (lua_dir / "rusng_other_level_night.lua").write_text("return {}", encoding="utf-8")
+        (lua_dir / "rusngDemoLevelNight.lua").write_text("return {}", encoding="utf-8")
+        (lua_dir / "rusngDemoLevelFuel.lua").write_text("return {}", encoding="utf-8")
+        (lua_dir / "rusngDemoLevelExtraNight.lua").write_text("return {}", encoding="utf-8")
+        (lua_dir / "rusngOtherLevelNight.lua").write_text("return {}", encoding="utf-8")
 
         zip_path = package_level(tmp_path, level_id)
         with zipfile.ZipFile(zip_path, "r") as zf:
             names = set(zf.namelist())
         assert f"levels/{level_id}/info.json" in names
         assert f"levels/{level_id}/mainLevel.lua" in names
-        assert f"lua/ge/extensions/rusng_{level_id}_night.lua" in names
-        assert f"lua/ge/extensions/rusng_{level_id}_fuel.lua" in names
-        assert "lua/ge/extensions/rusng_other_level_night.lua" not in names
+        assert "lua/ge/extensions/rusngDemoLevelNight.lua" in names
+        assert "lua/ge/extensions/rusngDemoLevelFuel.lua" in names
+        assert "lua/ge/extensions/rusngDemoLevelExtraNight.lua" not in names
+        assert "lua/ge/extensions/rusngOtherLevelNight.lua" not in names
 
-    def test_deploy_py_copies_lua_extensions(self, tmp_path: Path) -> None:
+    def test_deploy_py_copies_lua_extensions_and_no_double_mount(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         spec = importlib.util.spec_from_file_location("deploy_mod", REPO_ROOT / "scripts" / "deploy.py")
         assert spec and spec.loader
         deploy_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(deploy_mod)
 
-        level_id = "ivanovo_city_slice"
-        src_lua = tmp_path / "src_lua"
-        dst_lua = tmp_path / "dst_lua"
-        src_lua.mkdir()
-        (src_lua / f"rusng_{level_id}_night.lua").write_text("night", encoding="utf-8")
-        (src_lua / f"rusng_{level_id}_fuel.lua").write_text("fuel", encoding="utf-8")
-        (src_lua / "rusng_other_night.lua").write_text("other", encoding="utf-8")
+        # User folder resolution respects env var and explicit arg
+        monkeypatch.setenv("BEAMNG_USER_DIR", str(tmp_path / "env_user"))
+        assert deploy_mod.resolve_beamng_user_dir() == tmp_path / "env_user"
+        assert deploy_mod.resolve_beamng_user_dir(tmp_path / "arg_user") == tmp_path / "arg_user"
 
-        copied = deploy_mod.deploy_lua_extensions(level_id, src_lua, dst_lua)
-        assert {p.name for p in copied} == {
-            f"rusng_{level_id}_night.lua",
-            f"rusng_{level_id}_fuel.lua",
-        }
-        assert not (dst_lua / "rusng_other_night.lua").exists()
+        level_id = "ivanovo_city_slice"
+        build_dir = tmp_path / "build"
+        (build_dir / "levels" / level_id).mkdir(parents=True)
+        (build_dir / "levels" / level_id / "info.json").write_text("{}", encoding="utf-8")
+        (build_dir / f"{level_id}.zip").write_text("fakezip", encoding="utf-8")
+
+        src_lua = build_dir / "lua" / "ge" / "extensions"
+        src_lua.mkdir(parents=True)
+        (src_lua / "rusngIvanovoCitySliceNight.lua").write_text("night", encoding="utf-8")
+        (src_lua / "rusngIvanovoCitySliceFuel.lua").write_text("fuel", encoding="utf-8")
+        (src_lua / "rusngOtherNight.lua").write_text("other", encoding="utf-8")
+
+        user_dir = tmp_path / "user"
+        assert deploy_mod.deploy(level_id, user_dir=user_dir, build_dir=build_dir) is True
+        dst_lua = user_dir / "lua" / "ge" / "extensions"
+        assert (user_dir / "levels" / level_id / "info.json").is_file()
+        assert (dst_lua / "rusngIvanovoCitySliceNight.lua").is_file()
+        assert (dst_lua / "rusngIvanovoCitySliceFuel.lua").is_file()
+        assert not (dst_lua / "rusngOtherNight.lua").exists()
+        # No double-mount: zip must NOT be copied into mods/ by default
+        assert not (user_dir / "mods" / f"{level_id}.zip").exists()
 
 
 class TestRailwaysAndPipelineWiring:

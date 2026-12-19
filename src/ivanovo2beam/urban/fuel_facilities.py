@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -44,7 +45,6 @@ from ivanovo2beam.beamng.level import stable_uuid
 from ivanovo2beam.beamng.night_lighting import (
     make_lit_tsstatic_fields,
     make_night_light_object,
-    sanitize_level_id,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -818,8 +818,13 @@ def build_azs_night_objects(
     *,
     parent: str = FUEL_STATIONS_GROUP,
     include_lit_marker: bool = True,
+    shape_name: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Build contract-#13 night canopy downlights (``rusng_azs_light_*``) and lit fascia metadata."""
+    """Build contract-#13 night canopy downlights (``rusng_azs_light_*``) and lit fascia metadata.
+
+    Only emits a ``rusng_azs_lit_*_fascia`` ``TSStatic`` when ``shape_name`` is
+    provided, avoiding BeamNG ``TSStatic::_createShape No shape name!`` errors.
+    """
     objs: list[dict[str, Any]] = []
     gz = ground_z(site.x, site.y)
     # Canopy downlights: crisp white all-night SpotLights spaced across islands
@@ -844,7 +849,7 @@ def build_azs_night_objects(
                 color_rgb=(0.96, 0.98, 1.00),
             )
         )
-    if include_lit_marker:
+    if include_lit_marker and shape_name:
         # Optional metadata/marker fields aligned with DEFAULT_WINDOW_PREFIXES["rusng_azs_lit_"]
         lit_fields = make_lit_tsstatic_fields(
             role="azs",
@@ -855,6 +860,7 @@ def build_azs_night_objects(
             {
                 "name": f"rusng_azs_lit_{site.facility_id}_fascia",
                 "class": "TSStatic",
+                "shapeName": shape_name,
                 "persistentId": stable_uuid(level_id, "azs_lit", site.facility_id),
                 "__parent": parent,
                 "position": [round(site.x, 4), round(site.y, 4), round(gz + 4.85, 4)],
@@ -988,8 +994,9 @@ def emit_fuel_station_facilities(
     """Write ``rusng_fuel.facilities.json``, scene items JSONL, and level-scoped Lua hook."""
     resolved_level = Path(level_dir).resolve()
     resolved_root = Path(mod_root).resolve() if mod_root is not None else resolved_level.parent.parent
-    safe_level = sanitize_level_id(level_id)
-    extension_stem = f"rusng_{safe_level}_fuel"
+    parts = [p for p in re.split(r"[^a-zA-Z0-9]+", str(level_id or "level").strip()) if p]
+    pascal = "".join(p.capitalize() for p in parts) or "Level"
+    extension_stem = f"rusng{pascal}Fuel"
 
     gas_stations, scene_nodes = build_fuel_facilities_payload(
         level_id, sites, ground_z=ground_z, parent=parent,

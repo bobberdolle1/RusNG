@@ -320,8 +320,14 @@ class NightLightingSpec:
 
     @property
     def extension_stem(self) -> str:
-        """Lua GE extension filename stem (without ``.lua``)."""
-        return f"rusng_{self.safe_level}_night"
+        """Underscore-free camelCase Lua GE extension stem (without ``.lua``).
+
+        BeamNG maps ``_`` in extension names to ``/`` directory separators, so
+        flat ``lua/ge/extensions/*.lua`` files must not contain underscores.
+        """
+        parts = [p for p in re.split(r"[^a-zA-Z0-9]+", str(self.level_id or "level").strip()) if p]
+        pascal = "".join(p.capitalize() for p in parts) or "Level"
+        return f"rusng{pascal}Night"
 
     @property
     def config_vfs_path(self) -> str:
