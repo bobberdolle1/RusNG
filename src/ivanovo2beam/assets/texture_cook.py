@@ -23,9 +23,10 @@ import os
 import shutil
 import struct
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
@@ -449,6 +450,38 @@ def is_ispc_texcomp_available() -> bool:
         return False
 
 
+def resolve_seasonal_texture_path(src_path: Path, season: str | None) -> Path:
+    """Resolve an optional seasonal DDS override without mutating summer assets.
+
+    Supports both CCD's ``(season)_<filename>`` sibling convention and
+    subdirectory overlays ``<parent>/<season>/<filename>``. Falls back cleanly
+    to ``src_path`` when ``season`` is ``None``/``"summer"`` or no override exists.
+    """
+    src = Path(src_path)
+    if not season:
+        return src
+    s_low = season.strip().lower()
+    if not s_low or s_low == "summer":
+        return src
+
+    for cand in (
+        src.with_name(f"({s_low})_{src.name}"),
+        src.parent / s_low / src.name,
+    ):
+        if cand.is_file():
+            return cand
+        parent = cand.parent
+        if parent.is_dir():
+            target_low = cand.name.lower()
+            try:
+                for child in parent.iterdir():
+                    if child.name.lower() == target_low and child.is_file():
+                        return child
+            except OSError:
+                continue
+    return src
+
+
 def cook_texture(
     src_path: Path,
     dest_dir: Path,
@@ -457,14 +490,17 @@ def cook_texture(
     normal: bool = False,
     fallback: str = "png",
     cache: ArtifactCache | None = None,
+    season: str | None = None,
 ) -> CookedTextureResult:
     """Stage or cook ``src_path`` into ``dest_dir``.
 
     - Existing ``.dds`` sources are copied verbatim (never lossily re-encoded).
     - Non-DDS sources use ``ispc-texcomp`` BC7_UNORM DDS when available and
       ``cook_bc7_dds=True``, or fall back safely to ``rgba8_dds`` or ``png``.
+    - When ``season`` is provided (``autumn``/``winter``/``spring``), uses a
+      matching seasonal texture override if present.
     """
-    src = Path(src_path)
+    src = resolve_seasonal_texture_path(Path(src_path), season)
     if not src.is_file():
         raise FileNotFoundError(f"source texture not found: {src}")
     dest_dir.mkdir(parents=True, exist_ok=True)

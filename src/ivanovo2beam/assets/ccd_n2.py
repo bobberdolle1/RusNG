@@ -10,6 +10,7 @@ canonical Z-up :class:`ExternalAssetIR` with ``det = +1``
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import math
 import re
@@ -59,6 +60,88 @@ _NTCL_TOKEN_RE = re.compile(
     """,
     re.VERBOSE,
 )
+
+# Dummy/placeholder texture basenames bound by CCD exporters when a map slot is unused.
+_DUMMY_TEXTURE_RE = re.compile(
+    r"^no_(?:bump|emissive|emission|normal|spec|specular|mask|gloss)(?:_|\b|\.)",
+    re.IGNORECASE,
+)
+
+# Common CCD shader alias groups (lowercased, stripped of path & extension).
+CCD_LUMINESCENT_SHADERS: frozenset[str] = frozenset(
+    {"solidluminescent", "trafficlightlamp", "luminescent", "traffic_light"}
+)
+CCD_BILLBOARD_HELPER_SHADERS: frozenset[str] = frozenset(
+    {"trafficlight_billboard", "stolb_bilboard", "lampstandlight"}
+)
+CCD_FOLIAGE_SHADERS: frozenset[str] = frozenset({"treeleaf", "leaf", "foliage"})
+CCD_ALPHA_TEST_SHADERS: frozenset[str] = frozenset(
+    {"static_atest", "flora_atest", "treeleaf", "leaf", "foliage"}
+)
+CCD_BUILDING_SHADERS: frozenset[str] = frozenset(
+    {"building", "buildinglighted", "universal", "house"}
+)
+
+#: BeamNG 0.41 translucent blend enum (``"Lerp"`` reads back as ``None``).
+BEAMNG_TRANSLUCENT_BLEND_OP = "LerpAlpha"
+
+
+def normalize_ccd_shader_name(raw_shader: str | None) -> str:
+    """Normalize a CCD shader reference (e.g. ``shaders:Building.fx`` -> ``building``)."""
+    if not raw_shader:
+        return ""
+    s = raw_shader.strip().replace("\\", "/")
+    if ":" in s:
+        s = s.rsplit(":", 1)[-1]
+    if "/" in s:
+        s = s.rsplit("/", 1)[-1]
+    low = s.lower()
+    if low.endswith(".fx"):
+        low = low[:-3]
+    return low
+
+
+def is_dummy_ccd_texture(ref_or_path: str | Path | None) -> bool:
+    """Return True if ``ref_or_path`` is a CCD dummy placeholder texture.
+
+    Matches names like ``no_bump.JPG``, ``no_bump.tga.dds``, ``no_emissive.jpg``.
+    """
+    if ref_or_path is None:
+        return False
+    raw = str(ref_or_path).strip().replace("\\", "/")
+    if not raw:
+        return False
+    name = raw.rsplit("/", 1)[-1]
+    if ":" in name:
+        name = name.rsplit(":", 1)[-1]
+    return bool(_DUMMY_TEXTURE_RE.match(name))
+
+
+def normalize_mat_diffuse(
+    vec: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """Normalize CCD ``MatDiffuse`` from ``0..255`` to ``0..1`` when any channel > 1.0."""
+    if any(c > 1.0 for c in vec):
+        return tuple(max(0.0, min(1.0, float(c) / 255.0)) for c in vec)  # type: ignore[return-value]
+    return (float(vec[0]), float(vec[1]), float(vec[2]), float(vec[3]))
+
+
+def normalize_beamng_blend_op(op: str) -> str:
+    """Enforce BeamNG 0.41 blend enum compliance (``Lerp`` -> ``LerpAlpha``)."""
+    if op.strip().lower() == "lerp":
+        return BEAMNG_TRANSLUCENT_BLEND_OP
+    return op
+
+
+def mat3_to_column_major(mat3: Any) -> list[float]:
+    """Flatten a 3x3 matrix to column-major order for BeamNG ``rotationMatrix`` notes/helpers.
+
+    Note:
+        BeamNG ``items.level.json`` stores ``rotationMatrix`` in column-major layout
+        ``[m00, m10, m20, m01, m11, m21, m02, m12, m22]``.
+    """
+    arr = np.asarray(mat3, dtype=np.float64).reshape((3, 3))
+    return [float(arr[r, c]) for c in range(3) for r in range(3)]
 
 
 class CcdFormatError(ValueError):
@@ -192,6 +275,8 @@ class N2Node:
     shader: str | None = None
     textures: dict[str, str] = field(default_factory=dict)
     vectors: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
+    floats: dict[str, float] = field(default_factory=dict)
+    ints: dict[str, int] = field(default_factory=dict)
 
     def walk(self):
         yield self
@@ -259,6 +344,12 @@ def parse_n2_script(text: str, *, source_name: str = "<n2>") -> N2Node:
                     float(args[3]),
                     float(args[4]),
                 )
+            elif cmd == "setfloat" and len(args) >= 2:
+                with contextlib.suppress(ValueError):
+                    current.floats[args[0]] = float(args[1])
+            elif cmd == "setint" and len(args) >= 2:
+                with contextlib.suppress(ValueError):
+                    current.ints[args[0]] = int(float(args[1]))
             elif cmd == "setposition" and len(args) >= 3:
                 current.position = (float(args[0]), float(args[1]), float(args[2]))
             elif cmd == "setquat" and len(args) >= 4:
@@ -271,7 +362,42 @@ def parse_n2_script(text: str, *, source_name: str = "<n2>") -> N2Node:
     return root
 
 
-def _resolve_ccd_virtual_path(raw_ref: str, *, base_dir: Path, ccd_root: Path | None) -> Path:
+def _find_case_insensitive_file(candidate: Path) -> Path | None:
+    """Return existing file matching ``candidate`` name case-insensitively."""
+    if candidate.is_file():
+        return candidate
+    parent = candidate.parent
+    if not parent.is_dir():
+        return None
+    target_low = candidate.name.lower()
+    try:
+        for child in parent.iterdir():
+            if child.name.lower() == target_low and child.is_file():
+                return child
+    except OSError:
+        return None
+    return None
+
+
+def _apply_season_override(path: Path, season: str | None) -> Path:
+    """Return ``(season)_<name>`` sibling texture if it exists."""
+    if not season:
+        return path
+    s_low = season.strip().lower()
+    if not s_low or s_low == "summer":
+        return path
+    seasonal_cand = path.with_name(f"({s_low})_{path.name}")
+    found = _find_case_insensitive_file(seasonal_cand)
+    return found if found is not None else path
+
+
+def _resolve_ccd_virtual_path(
+    raw_ref: str,
+    *,
+    base_dir: Path,
+    ccd_root: Path | None,
+    season: str | None = None,
+) -> Path:
     ref = raw_ref.strip().replace("\\", "/")
     if ref.startswith("home:"):
         rel = ref[5:].lstrip("/")
@@ -293,16 +419,25 @@ def _resolve_ccd_virtual_path(raw_ref: str, *, base_dir: Path, ccd_root: Path | 
             ):
                 p = (root_cand / rel).resolve()
                 if p.is_file():
-                    return p
-                dds_p = p.with_suffix(".dds")
-                if dds_p.is_file():
-                    return dds_p
+                    return _apply_season_override(p, season)
+                # CCD preserves original extension before appending .dds
+                # (e.g. stolbik.tga -> stolbik.tga.dds).
+                appended_dds = Path(f"{p}.dds")
+                found = _find_case_insensitive_file(appended_dds)
+                if found is not None:
+                    return _apply_season_override(found, season)
+                # Fallback to replaced suffix only if appended .dds does not exist.
+                if p.suffix.lower() != ".dds":
+                    replaced_dds = p.with_suffix(".dds")
+                    found = _find_case_insensitive_file(replaced_dds)
+                    if found is not None:
+                        return _apply_season_override(found, season)
         return (base_dir / rel).resolve()
     cand = (base_dir / ref).resolve()
     if cand.is_file():
-        return cand
+        return _apply_season_override(cand, season)
     if ccd_root is not None:
-        return (ccd_root / ref).resolve()
+        return _apply_season_override((ccd_root / ref).resolve(), season)
     return cand
 
 
@@ -331,6 +466,8 @@ def parse_ccd_n2(
     asset_id: str | None = None,
     ccd_root: Path | None = None,
     emissive_lit_suffix: str = "_LIT",
+    season: str | None = None,
+    skip_billboard_helpers: bool = False,
 ) -> ExternalAssetIR:
     """Import a CCD ``.n2`` scene graph and its ``.nvx2`` mesh into :class:`ExternalAssetIR`."""
     n2_path = Path(path)
@@ -353,6 +490,7 @@ def parse_ccd_n2(
     nvx_cache: dict[Path, Nvx2Data] = {}
     submeshes: list[MeshSubPartIR] = []
     materials: dict[str, MaterialIR] = {}
+    light_anchors: list[dict[str, Any]] = []
 
     def _walk_accum(
         node: N2Node,
@@ -408,25 +546,76 @@ def parse_ccd_n2(
                     - grp.vertex_first
                 ).astype(np.int32)
 
+                shader_norm = normalize_ccd_shader_name(node.shader)
+                is_billboard = shader_norm in CCD_BILLBOARD_HELPER_SHADERS
+                if is_billboard and pos_world.shape[0] > 0:
+                    centroid = pos_world.mean(axis=0)
+                    light_anchors.append(
+                        {
+                            "name": node.name,
+                            "shader": shader_norm,
+                            "position": [
+                                float(centroid[0]),
+                                float(centroid[1]),
+                                float(centroid[2]),
+                            ],
+                        }
+                    )
+                    if skip_billboard_helpers:
+                        for ch in node.children:
+                            _walk_accum(ch, w_pos, w_rot, w_scale)
+                        return
+
                 diff_ref = node.textures.get("DiffMap0")
                 norm_ref = node.textures.get("BumpMap0")
-                emit_ref = node.textures.get("EmissiveMap") or node.textures.get("MaskMap")
+                bump_scale = node.floats.get("BumpScale")
+                if norm_ref and (is_dummy_ccd_texture(norm_ref) or bump_scale == 0.0):
+                    norm_ref = None
+
+                emit_ref = (
+                    node.textures.get("EmissiveMap")
+                    or node.textures.get("MaskMap")
+                    or node.textures.get("DiffMap2")
+                )
+                if emit_ref and is_dummy_ccd_texture(emit_ref):
+                    emit_ref = None
+
+                is_foliage = shader_norm in CCD_FOLIAGE_SHADERS
+                if is_foliage:
+                    emit_ref = None
+
                 albedo_p = (
-                    _resolve_ccd_virtual_path(diff_ref, base_dir=n2_path.parent, ccd_root=inferred_root)
-                    if diff_ref
+                    _resolve_ccd_virtual_path(
+                        diff_ref, base_dir=n2_path.parent, ccd_root=inferred_root, season=season
+                    )
+                    if diff_ref and not is_dummy_ccd_texture(diff_ref)
                     else None
                 )
                 normal_p = (
-                    _resolve_ccd_virtual_path(norm_ref, base_dir=n2_path.parent, ccd_root=inferred_root)
+                    _resolve_ccd_virtual_path(
+                        norm_ref, base_dir=n2_path.parent, ccd_root=inferred_root, season=season
+                    )
                     if norm_ref
                     else None
                 )
                 lit_p = (
-                    _resolve_ccd_virtual_path(emit_ref, base_dir=n2_path.parent, ccd_root=inferred_root)
+                    _resolve_ccd_virtual_path(
+                        emit_ref, base_dir=n2_path.parent, ccd_root=inferred_root, season=season
+                    )
                     if emit_ref
                     else None
                 )
-                if lit_p is None and albedo_p is not None and emissive_lit_suffix:
+                if lit_p is not None and is_dummy_ccd_texture(lit_p):
+                    lit_p = None
+                if normal_p is not None and is_dummy_ccd_texture(normal_p):
+                    normal_p = None
+
+                if (
+                    lit_p is None
+                    and not is_foliage
+                    and albedo_p is not None
+                    and emissive_lit_suffix
+                ):
                     cand_lit = albedo_p.with_name(
                         f"{albedo_p.stem}{emissive_lit_suffix}{albedo_p.suffix}"
                     )
@@ -434,17 +623,36 @@ def parse_ccd_n2(
                         lit_p = cand_lit
 
                 mat_slug = re.sub(r"[^A-Za-z0-9_]+", "_", f"{aid}_{node.name}").strip("_")
-                is_lum = (node.shader or "").lower() in {"solidluminescent", "trafficlightlamp"}
-                diff_col = node.vectors.get("MatDiffuse", (1.0, 1.0, 1.0, 1.0))
-                emit_col = (1.0, 1.0, 1.0) if (is_lum or lit_p is not None) else (0.0, 0.0, 0.0)
+                is_lum = (not is_foliage) and (shader_norm in CCD_LUMINESCENT_SHADERS)
+                raw_diff_col = node.vectors.get("MatDiffuse", (1.0, 1.0, 1.0, 1.0))
+                diff_col = normalize_mat_diffuse(raw_diff_col)
+                emit_col = (
+                    (0.0, 0.0, 0.0)
+                    if is_foliage
+                    else ((1.0, 1.0, 1.0) if (is_lum or lit_p is not None) else (0.0, 0.0, 0.0))
+                )
+                alpha_test = (
+                    node.ints.get("AlphaTestEnable", 0) == 1
+                    or shader_norm in CCD_ALPHA_TEST_SHADERS
+                )
+                alpha_ref = int(max(0, min(255, node.ints.get("AlphaRef", 128))))
+                double_sided = node.ints.get("CullMode") == 1
+
                 if mat_slug not in materials:
                     materials[mat_slug] = MaterialIR(
                         name=mat_slug,
                         albedo_path=albedo_p,
-                        lit_emissive_path=lit_p if lit_p is not None else (albedo_p if is_lum else None),
+                        lit_emissive_path=(
+                            None
+                            if is_foliage
+                            else (lit_p if lit_p is not None else (albedo_p if is_lum else None))
+                        ),
                         normal_path=normal_p,
                         base_color_factor=diff_col,
                         emissive_factor=emit_col,
+                        alpha_test=alpha_test,
+                        alpha_ref=alpha_ref,
+                        double_sided=double_sided,
                         ac_shader="ksPerPixelNM" if normal_p else "ksPerPixel",
                     )
 
@@ -457,6 +665,7 @@ def parse_ccd_n2(
                         uvs=uvs,
                         indices=tri_idx,
                         is_collision=False,
+                        double_sided=double_sided,
                     )
                 )
 
@@ -480,7 +689,11 @@ def parse_ccd_n2(
         up_axis_source="Y_UP",
         materials=materials,
         submeshes=submeshes,
-        metadata={"nvx2_files": [str(p) for p in nvx_cache]},
+        metadata={
+            "nvx2_files": [str(p) for p in nvx_cache],
+            "light_anchors": light_anchors,
+            "season": season or "summer",
+        },
     )
     ir.recompute_bounds()
     return ir
