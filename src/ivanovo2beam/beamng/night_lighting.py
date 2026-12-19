@@ -1,0 +1,1371 @@
+"""Solar-driven BeamNG 0.41 night lighting controller for RusNG levels.
+
+Clean-room level-scoped Lua runtime and Python authoring API that brings
+Russian cities, courtyards, streets, churches, and AZS fuel stations to life
+after dusk at near-zero FPS cost:
+
+1. **Zero-FPS-cost Building Windows (``Stages[1]`` + ``instanceOpacity``)**:
+   - Drives ``TSStatic.instanceColor`` alpha (``[0, 1]`` quantized to 8-bit) and
+     calls ``updateInstanceRenderData()`` ONLY when a quantized alpha byte
+     changes — never calling ``material:reload()`` per frame.
+   - Deterministic per-building / per-chunk staggered schedules hashed from
+     object name and world ``(x, y)`` (or explicit ``rusngNightGroup`` dynamic
+     field): dusk turn-on wave (approx. 20:30-22:00 summer Ivanovo), partial
+     late-night quiet-down (23:18-01:30 for ~62% of residential flats),
+     warm-amber vs neutral/cool room tints, commercial showcase dimming,
+     industrial shift glow, and 24/7 full-brightness AZS stations.
+
+2. **Distance-Culled Streetlights, Courtyard Lamps & AZS Canopy Downlights**:
+   - Discovers ``SpotLight`` / ``PointLight`` objects matching RusNG prefixes
+     (``rusng_azs_light_*``, ``rusng_lamp_sodium_*``, ``rusng_lamp_led_*``,
+     ``rusng_lamp_courtyard_*``, ``rusng_lamp_*``) and enforces a strict
+     camera-distance active light budget (default 48 nearest prioritized lights)
+     plus smooth twilight brightness fading.
+   - Smoothly drives emissive luminaire globes/poles (``rusng_pole_chunk_*``,
+     ``rusng_lamp_globe_*``, ``rusng_azs_canopy_*``) via ``instanceColor`` RGB,
+     fully compatible with ``roads/props.py`` ``rusng_pole_lamp`` and
+     ``nightEmissiveColor``.
+
+3. **Strict Isolation & SkyCycle Compatibility**:
+   - Reads BeamNG 0.41 ``core_environment.getTimeOfDay()`` and
+     ``core_solarTimeOfDay`` passively — never locks time-of-day and NEVER
+     mutates any global BeamNG user settings.
+   - Emits a level-scoped extension ``lua/ge/extensions/rusng_<safe_level>_night.lua``,
+     data file ``levels/<id>/night_lighting.json``, and ``levels/<id>/mainLevel.lua``
+     autoload/unload hook that restores modified scene objects cleanly on exit.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ivanovo2beam.beamng.level import stable_uuid
+from ivanovo2beam.beamng.seasons import DEFAULT_SEASON, get_season_profile
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from collections.abc import Sequence
+
+#: Schema version written to ``night_lighting.json`` and verified by Lua runtime.
+NIGHT_LIGHTING_SCHEMA_VERSION: int = 1
+
+#: Canonical TSStatic name prefixes mapped to window-lighting roles.
+DEFAULT_WINDOW_PREFIXES: dict[str, str] = {
+    "rusng_bldg_lit_": "residential",
+    "rusng_shop_lit_": "commercial",
+    "rusng_ind_lit_": "industrial",
+    "rusng_landmark_lit_": "landmark",
+    "rusng_azs_lit_": "azs",
+}
+
+#: Canonical luminaire globe/pole TSStatic prefixes driven via instanceColor RGB.
+DEFAULT_GLOBE_PREFIXES: tuple[str, ...] = (
+    "rusng_pole_chunk_",
+    "rusng_lamp_globe_",
+    "rusng_azs_canopy_",
+)
+
+#: Default building window materials carrying a ``Stages[1]`` emissive window layer.
+DEFAULT_WINDOW_MATERIALS: tuple[str, ...] = (
+    "bld_atlas_facade",
+    "bld_atlas_strips",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class NightGroupSchedule:
+    """Deterministic twilight & late-night lighting schedule for one building role.
+
+    All turn-on/turn-off offsets are in local minutes relative to astronomical
+    sunset/sunrise computed by BeamNG's ``core_solarTimeOfDay``.
+
+    Attributes:
+        role: Role key (``"residential"``, ``"commercial"``, ``"industrial"``,
+            ``"landmark"``, ``"azs"``).
+        turn_on_offset_min_range: ``(min_offset, max_offset)`` minutes relative
+            to sunset across which instances stagger their turn-on.
+        ramp_duration_min_range: ``(min_dur, max_dur)`` smoothstep ramp length
+            in minutes.
+        late_off_fraction: Deterministic fraction ``[0, 1]`` of instances that
+            dim to ``late_min_alpha`` during late-night hours.
+        late_off_hour_range: ``(start_hour, end_hour)`` in local civil hours
+            (values ``>= 24`` wrap cleanly past midnight, e.g. ``25.5`` = 01:30).
+        late_min_alpha: Target emissive alpha for instances that dim late at
+            night (``0.0`` = lights out, ``0.25`` = shop showcase, ``1.0`` = 24/7).
+        dawn_off_offset_min_range: ``(min_offset, max_offset)`` minutes relative
+            to sunrise when lights fade back off.
+        palette_rgb: Deterministic RGB room/glow tint palette ``(r, g, b)`` in
+            ``[0, 1]`` used when an instance has no custom pre-authored tint.
+    """
+
+    role: str
+    turn_on_offset_min_range: tuple[float, float]
+    ramp_duration_min_range: tuple[float, float]
+    late_off_fraction: float
+    late_off_hour_range: tuple[float, float]
+    late_min_alpha: float
+    dawn_off_offset_min_range: tuple[float, float]
+    palette_rgb: tuple[tuple[float, float, float], ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialise for ``night_lighting.json``."""
+        return {
+            "role": self.role,
+            "turn_on_min": [self.turn_on_offset_min_range[0], self.turn_on_offset_min_range[1]],
+            "ramp_min": [self.ramp_duration_min_range[0], self.ramp_duration_min_range[1]],
+            "late_off_fraction": self.late_off_fraction,
+            "late_off_hours": [self.late_off_hour_range[0], self.late_off_hour_range[1]],
+            "late_min_alpha": self.late_min_alpha,
+            "dawn_off_min": [self.dawn_off_offset_min_range[0], self.dawn_off_offset_min_range[1]],
+            "palette_rgb": [[round(c, 4) for c in rgb] for rgb in self.palette_rgb],
+        }
+
+
+#: Built-in Russian urban night lighting schedules per architectural role.
+DEFAULT_ROLE_SCHEDULES: dict[str, NightGroupSchedule] = {
+    "residential": NightGroupSchedule(
+        role="residential",
+        # Staggered dusk wave spanning ~66 minutes (approx 20:30-22:00 summer Ivanovo).
+        turn_on_offset_min_range=(-18.0, 48.0),
+        ramp_duration_min_range=(12.0, 24.0),
+        late_off_fraction=0.62,
+        late_off_hour_range=(23.3, 25.5),
+        late_min_alpha=0.0,
+        dawn_off_offset_min_range=(-25.0, 15.0),
+        palette_rgb=(
+            (1.00, 0.78, 0.48),  # warm incandescent
+            (1.00, 0.85, 0.62),  # warm white LED
+            (1.00, 0.72, 0.40),  # cozy amber lamp
+            (0.95, 0.94, 0.92),  # neutral daylight LED
+            (0.86, 0.92, 1.00),  # cool kitchen / TV glow
+        ),
+    ),
+    "commercial": NightGroupSchedule(
+        role="commercial",
+        turn_on_offset_min_range=(-28.0, 10.0),
+        ramp_duration_min_range=(8.0, 16.0),
+        late_off_fraction=0.75,
+        late_off_hour_range=(22.75, 23.75),
+        late_min_alpha=0.25,
+        dawn_off_offset_min_range=(-15.0, 15.0),
+        palette_rgb=(
+            (0.98, 0.95, 0.88),
+            (0.92, 0.96, 1.00),
+            (1.00, 0.86, 0.66),
+        ),
+    ),
+    "industrial": NightGroupSchedule(
+        role="industrial",
+        turn_on_offset_min_range=(-22.0, 14.0),
+        ramp_duration_min_range=(10.0, 18.0),
+        late_off_fraction=0.25,
+        late_off_hour_range=(23.5, 25.0),
+        late_min_alpha=0.75,
+        dawn_off_offset_min_range=(-20.0, 12.0),
+        palette_rgb=(
+            (0.84, 0.93, 1.00),  # cool workshop fluorescent
+            (1.00, 0.82, 0.54),  # sodium yard glow
+            (0.92, 0.95, 0.98),
+        ),
+    ),
+    "landmark": NightGroupSchedule(
+        role="landmark",
+        turn_on_offset_min_range=(-16.0, 8.0),
+        ramp_duration_min_range=(10.0, 16.0),
+        late_off_fraction=0.45,
+        late_off_hour_range=(24.5, 25.5),
+        late_min_alpha=0.35,
+        dawn_off_offset_min_range=(-20.0, 10.0),
+        palette_rgb=(
+            (1.00, 0.84, 0.56),  # warm golden facade / church window
+            (1.00, 0.89, 0.70),
+        ),
+    ),
+    "azs": NightGroupSchedule(
+        role="azs",
+        # AZS canopies, kiosks & price pylons turn on early and stay at FULL 1.0 all night.
+        turn_on_offset_min_range=(-32.0, -18.0),
+        ramp_duration_min_range=(6.0, 10.0),
+        late_off_fraction=0.0,
+        late_off_hour_range=(24.0, 24.0),
+        late_min_alpha=1.0,
+        dawn_off_offset_min_range=(10.0, 22.0),
+        palette_rgb=(
+            (0.96, 0.98, 1.00),  # crisp canopy white
+            (1.00, 0.94, 0.82),  # warm kiosk accent
+        ),
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LightCategorySpec:
+    """Dynamic ``SpotLight`` / ``PointLight`` category rules for distance culling."""
+
+    prefix: str
+    role: str
+    default_rgb: tuple[float, float, float]
+    cull_distance_m: float
+    priority: int
+    dusk_lead_min: float = 20.0
+    dawn_tail_min: float = 14.0
+    all_night: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "prefix": self.prefix,
+            "role": self.role,
+            "default_rgb": [round(c, 4) for c in self.default_rgb],
+            "cull_distance_m": round(self.cull_distance_m, 2),
+            "priority": self.priority,
+            "dusk_lead_min": self.dusk_lead_min,
+            "dawn_tail_min": self.dawn_tail_min,
+            "all_night": self.all_night,
+        }
+
+
+#: Ordered longest-prefix-first dynamic light categories.
+DEFAULT_LIGHT_CATEGORIES: tuple[LightCategorySpec, ...] = (
+    LightCategorySpec(
+        prefix="rusng_azs_light_",
+        role="azs",
+        default_rgb=(0.96, 0.98, 1.00),
+        cull_distance_m=280.0,
+        priority=100,
+        dusk_lead_min=28.0,
+        dawn_tail_min=18.0,
+        all_night=True,
+    ),
+    LightCategorySpec(
+        prefix="rusng_lamp_sodium_",
+        role="sodium",
+        default_rgb=(1.00, 0.72, 0.36),
+        cull_distance_m=220.0,
+        priority=80,
+        dusk_lead_min=20.0,
+        dawn_tail_min=14.0,
+        all_night=True,
+    ),
+    LightCategorySpec(
+        prefix="rusng_lamp_led_",
+        role="led",
+        default_rgb=(0.92, 0.96, 1.00),
+        cull_distance_m=220.0,
+        priority=80,
+        dusk_lead_min=20.0,
+        dawn_tail_min=14.0,
+        all_night=True,
+    ),
+    LightCategorySpec(
+        prefix="rusng_lamp_courtyard_",
+        role="courtyard",
+        default_rgb=(1.00, 0.80, 0.50),
+        cull_distance_m=120.0,
+        priority=45,
+        dusk_lead_min=18.0,
+        dawn_tail_min=12.0,
+        all_night=True,
+    ),
+    LightCategorySpec(
+        prefix="rusng_lamp_",
+        role="generic",
+        default_rgb=(1.00, 0.78, 0.46),
+        cull_distance_m=180.0,
+        priority=60,
+        dusk_lead_min=20.0,
+        dawn_tail_min=14.0,
+        all_night=True,
+    ),
+)
+
+
+def sanitize_level_id(level_id: str) -> str:
+    """Normalise a level identifier into a safe Lua extension filename stem."""
+    cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", str(level_id).strip()).strip("_").lower()
+    if not cleaned:
+        raise ValueError(f"level_id {level_id!r} cannot be sanitized into a valid Lua identifier")
+    if cleaned[0].isdigit():
+        cleaned = f"lvl_{cleaned}"
+    return cleaned
+
+
+@dataclass(frozen=True, slots=True)
+class NightLightingSpec:
+    """Configuration for generating a level's solar-driven night lighting runtime."""
+
+    level_id: str
+    season: str = DEFAULT_SEASON
+    max_active_lights: int = 48
+    cull_interval_s: float = 0.25
+    solar_interval_s: float = 0.50
+    num_window_phase_buckets: int = 12
+    window_materials: tuple[str, ...] = DEFAULT_WINDOW_MATERIALS
+    window_prefixes: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_WINDOW_PREFIXES))
+    globe_prefixes: tuple[str, ...] = DEFAULT_GLOBE_PREFIXES
+    role_schedules: dict[str, NightGroupSchedule] = field(
+        default_factory=lambda: dict(DEFAULT_ROLE_SCHEDULES)
+    )
+    light_categories: tuple[LightCategorySpec, ...] = DEFAULT_LIGHT_CATEGORIES
+    explicit_window_objects: tuple[dict[str, Any], ...] = ()
+    explicit_lights: tuple[dict[str, Any], ...] = ()
+    explicit_globes: tuple[dict[str, Any], ...] = ()
+
+    @property
+    def safe_level(self) -> str:
+        """Sanitized alphanumeric/underscore level token."""
+        return sanitize_level_id(self.level_id)
+
+    @property
+    def extension_stem(self) -> str:
+        """Lua GE extension filename stem (without ``.lua``)."""
+        return f"rusng_{self.safe_level}_night"
+
+    @property
+    def config_vfs_path(self) -> str:
+        """In-game BeamNG VFS path to ``night_lighting.json``."""
+        return f"/levels/{self.level_id}/night_lighting.json"
+
+
+@dataclass(frozen=True, slots=True)
+class NightLightingEmitResult:
+    """Summary returned by :func:`emit_night_lighting_runtime`."""
+
+    extension_stem: str
+    config_path: Path
+    lua_extension_path: Path
+    main_level_lua_path: Path
+    config_vfs_path: str
+
+
+# ---------------------------------------------------------------------------
+# Authoring helpers for buildings, props, churches & AZS
+# ---------------------------------------------------------------------------
+
+
+def make_window_emissive_stage(
+    *,
+    emissive_map: str,
+    opacity_map: str | None = None,
+    base_color_map: str | None = None,
+    emissive_factor: tuple[float, float, float] = (1.0, 0.86, 0.62),
+    emissive_intensity_nits: float = 180.0,
+) -> dict[str, Any]:
+    """Build a BeamNG 0.41 ``Stages[1]`` emissive window overlay definition.
+
+    Designed for ``bld_atlas_facade``, ``bld_atlas_strips``, church windows,
+    storefronts, and AZS kiosks. Leaving ``Stages[0]`` as the unlit daytime
+    facade ensures zero daytime glow while ``TSStatic.instanceColor`` alpha
+    smoothly scales window emission at night via ``instanceOpacity``.
+    """
+    return {
+        "baseColorMap": base_color_map or emissive_map,
+        "emissive": True,
+        "emissiveFactor": [round(float(c), 4) for c in emissive_factor],
+        "emissiveIntensityNits": round(float(emissive_intensity_nits), 2),
+        "emissiveMap": emissive_map,
+        "instanceEmissive": True,
+        "instanceOpacity": True,
+        "opacityFactor": 1.0,
+        "opacityMap": opacity_map or emissive_map,
+    }
+
+
+def make_lit_tsstatic_fields(
+    role: str = "residential",
+    *,
+    group_index: int | None = None,
+    tint_rgb: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    all_night: bool = False,
+) -> dict[str, Any]:
+    """Return the exact TSStatic fields required by the RusNG night controller."""
+    role_key = str(role).strip().lower()
+    fields: dict[str, Any] = {
+        "useInstanceRenderData": True,
+        "instanceColor": [
+            round(float(tint_rgb[0]), 4),
+            round(float(tint_rgb[1]), 4),
+            round(float(tint_rgb[2]), 4),
+            0.0,
+        ],
+        "rusngNightRole": role_key,
+    }
+    if group_index is not None:
+        fields["rusngNightGroup"] = str(int(group_index))
+    if all_night or role_key == "azs":
+        fields["rusngAllNight"] = "1"
+    return fields
+
+
+def make_night_light_object(
+    level_id: str,
+    *,
+    key: str,
+    name: str,
+    parent: str,
+    position: Sequence[float],
+    category: str = "sodium",
+    light_class: str = "SpotLight",
+    brightness: float = 1.15,
+    radius: float = 18.0,
+    inner_angle: float = 65.0,
+    outer_angle: float = 115.0,
+    cast_shadows: bool = False,
+    color_rgb: tuple[float, float, float] | None = None,
+) -> dict[str, Any]:
+    """Build a BeamNG ``SpotLight`` or ``PointLight`` adhering to RusNG naming.
+
+    Note: deliberately starts disabled (``isEnabled: False``) and omits binary
+    ``nightLight="1"`` so the RusNG solar controller owns smooth twilight fades
+    and camera-distance budgeting without fighting ``core_environment``.
+    """
+    prefix_by_cat = {
+        "azs": "rusng_azs_light_",
+        "sodium": "rusng_lamp_sodium_",
+        "led": "rusng_lamp_led_",
+        "courtyard": "rusng_lamp_courtyard_",
+        "generic": "rusng_lamp_",
+    }
+    default_rgb_by_cat = {c.role: c.default_rgb for c in DEFAULT_LIGHT_CATEGORIES}
+    cat_key = str(category).strip().lower()
+    if cat_key not in prefix_by_cat:
+        raise ValueError(f"Unknown light category {category!r}; expected one of {sorted(prefix_by_cat)}")
+    if light_class not in ("SpotLight", "PointLight"):
+        raise ValueError(f"Unsupported light_class {light_class!r}; expected 'SpotLight' or 'PointLight'")
+
+    prefix = prefix_by_cat[cat_key]
+    obj_name = name if name.startswith(prefix) else f"{prefix}{name}"
+    rgb = color_rgb if color_rgb is not None else default_rgb_by_cat[cat_key]
+
+    obj: dict[str, Any] = {
+        "name": obj_name,
+        "class": light_class,
+        "persistentId": stable_uuid(level_id, light_class, key),
+        "__parent": parent,
+        "position": [round(float(position[0]), 4), round(float(position[1]), 4), round(float(position[2]), 4)],
+        "color": [round(float(rgb[0]), 4), round(float(rgb[1]), 4), round(float(rgb[2]), 4), 1.0],
+        "brightness": round(float(brightness), 4),
+        "radius": round(float(radius), 3),
+        "castShadows": bool(cast_shadows),
+        "isEnabled": False,
+    }
+    if light_class == "SpotLight":
+        # Rx(+90 deg) aims local +Y SpotLight cone straight downward (-Z).
+        obj["rotationMatrix"] = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0]
+        obj["innerAngle"] = round(float(inner_angle), 2)
+        obj["outerAngle"] = round(float(outer_angle), 2)
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# Runtime JSON & Lua generation
+# ---------------------------------------------------------------------------
+
+
+def build_night_lighting_config(spec: NightLightingSpec) -> dict[str, Any]:
+    """Build the JSON payload written to ``levels/<id>/night_lighting.json``."""
+    season_profile = get_season_profile(spec.season)
+    return {
+        "schema_version": NIGHT_LIGHTING_SCHEMA_VERSION,
+        "level_id": spec.level_id,
+        "extension_stem": spec.extension_stem,
+        "season": season_profile.name,
+        "season_early_bias_min": season_profile.foliage_and_buildings.night_window_early_bias_min,
+        "max_active_lights": int(spec.max_active_lights),
+        "cull_interval_s": float(spec.cull_interval_s),
+        "solar_interval_s": float(spec.solar_interval_s),
+        "num_window_phase_buckets": int(spec.num_window_phase_buckets),
+        "window_materials": list(spec.window_materials),
+        "window_prefixes": dict(spec.window_prefixes),
+        "globe_prefixes": list(spec.globe_prefixes),
+        "role_schedules": {k: v.to_dict() for k, v in sorted(spec.role_schedules.items())},
+        "light_categories": [cat.to_dict() for cat in spec.light_categories],
+        "explicit_window_objects": [dict(row) for row in spec.explicit_window_objects],
+        "explicit_lights": [dict(row) for row in spec.explicit_lights],
+        "explicit_globes": [dict(row) for row in spec.explicit_globes],
+    }
+
+
+def render_night_lighting_lua(spec: NightLightingSpec) -> str:
+    """Render the level-scoped BeamNG 0.41 Lua GE extension source."""
+    return (
+        _NIGHT_LUA_TEMPLATE.replace("__CONFIG_VFS_PATH__", json.dumps(spec.config_vfs_path))
+        .replace("__LEVEL_ID__", json.dumps(spec.level_id))
+        .replace("__EXTENSION_STEM__", json.dumps(spec.extension_stem))
+    )
+
+
+def render_main_level_lua(spec: NightLightingSpec) -> str:
+    """Render ``levels/<id>/mainLevel.lua`` hooking extension load/unload cleanly."""
+    return _MAIN_LEVEL_LUA_TEMPLATE.replace("__EXTENSION_STEM__", json.dumps(spec.extension_stem))
+
+
+def emit_night_lighting_runtime(
+    level_dir: Path,
+    spec: NightLightingSpec,
+    *,
+    mod_root: Path | None = None,
+) -> NightLightingEmitResult:
+    """Write ``night_lighting.json``, GE Lua extension, and ``mainLevel.lua``.
+
+    Args:
+        level_dir: Level directory (e.g. ``build/levels/<level_id>``).
+        spec: Night lighting specification.
+        mod_root: Root mod directory containing ``levels/`` and
+            ``lua/ge/extensions/``. Defaults to ``level_dir.parent.parent``.
+
+    Returns:
+        :class:`NightLightingEmitResult` with absolute paths written.
+    """
+    resolved_level = Path(level_dir).resolve()
+    resolved_root = Path(mod_root).resolve() if mod_root is not None else resolved_level.parent.parent
+
+    config_path = resolved_level / "night_lighting.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_data = build_night_lighting_config(spec)
+    config_path.write_text(json.dumps(config_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    lua_ext_path = resolved_root / "lua" / "ge" / "extensions" / f"{spec.extension_stem}.lua"
+    lua_ext_path.parent.mkdir(parents=True, exist_ok=True)
+    lua_ext_path.write_text(render_night_lighting_lua(spec), encoding="utf-8")
+
+    main_level_path = resolved_level / "mainLevel.lua"
+    main_level_path.write_text(render_main_level_lua(spec), encoding="utf-8")
+
+    return NightLightingEmitResult(
+        extension_stem=spec.extension_stem,
+        config_path=config_path,
+        lua_extension_path=lua_ext_path,
+        main_level_lua_path=main_level_path,
+        config_vfs_path=spec.config_vfs_path,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Embedded Lua templates (LuaJIT 2.1 / Lua 5.1 compatible, zero global mutations)
+# ---------------------------------------------------------------------------
+
+_MAIN_LEVEL_LUA_TEMPLATE = r'''-- RusNG level autoload hook for solar-driven night lighting.
+-- Level-scoped only: never modifies global BeamNG user settings.
+
+local M = {}
+
+local EXT_NAME = __EXTENSION_STEM__
+local loadedForMission = false
+
+local function getExt()
+  return extensions and extensions[EXT_NAME] or nil
+end
+
+local function ensureExtensionLoaded()
+  if not extensions then return nil end
+  local ext = getExt()
+  if not ext then
+    extensions.load(EXT_NAME)
+    ext = getExt()
+  end
+  return ext
+end
+
+function M.onClientPreStartMission(levelPath)
+  loadedForMission = false
+  ensureExtensionLoaded()
+end
+
+function M.onClientPostStartMission(levelPath)
+  local ext = ensureExtensionLoaded()
+  if ext and ext.load then
+    ext.load()
+    loadedForMission = true
+  end
+end
+
+function M.onUpdate(dtReal, dtSim, dtRaw)
+  if loadedForMission then return end
+  if not scenetree or not scenetree.tod then return end
+  local ext = ensureExtensionLoaded()
+  if ext and ext.load then
+    ext.load()
+    loadedForMission = true
+  end
+end
+
+function M.onClientEndMission(levelPath)
+  loadedForMission = false
+  if extensions and getExt() then
+    extensions.unload(EXT_NAME)
+  end
+end
+
+return M
+'''
+
+
+_NIGHT_LUA_TEMPLATE = r'''-- RusNG Solar-Driven Night Lighting Controller (BeamNG 0.41)
+-- Level-scoped GE extension: drives building windows via per-instance alpha
+-- (TSStatic.instanceColor + updateInstanceRenderData, zero material reload per
+-- frame), luminaire globes via instanceColor RGB, and camera-distance-culled
+-- streetlights / courtyard lamps / AZS canopy downlights.
+-- NEVER modifies any global BeamNG user settings.
+
+local M = {}
+
+local CONFIG_PATH = __CONFIG_VFS_PATH__
+local LEVEL_ID = __LEVEL_ID__
+local EXT_STEM = __EXTENSION_STEM__
+local MINUTES_PER_DAY = 1440.0
+
+local config = nil
+local windows = {}
+local lights = {}
+local globes = {}
+local materialBackups = {}
+local solarCache = nil
+local solarState = {}
+local solarTimer = 0.0
+local cullTimer = 0.0
+local lastTodTime = nil
+
+local solarKeys = {'latitude', 'longitude', 'year', 'month', 'day', 'utcOffset', 'dstRule'}
+
+local function mod(a, m)
+  return ((a % m) + m) % m
+end
+
+local function clamp(x, lo, hi)
+  if x < lo then return lo end
+  if x > hi then return hi end
+  return x
+end
+
+local function smoothstep01(x)
+  local t = clamp(x, 0.0, 1.0)
+  return t * t * (3.0 - 2.0 * t)
+end
+
+-- Deterministic pure-LuaJIT 31-bit string hash (no bitwise op dependency).
+local function hashString(str)
+  local h = 5381
+  for i = 1, #str do
+    h = (h * 33 + string.byte(str, i)) % 2147483647
+  end
+  return h
+end
+
+local function hashUnit(seed, salt)
+  local h = hashString(tostring(seed) .. '#' .. tostring(salt))
+  return (h % 100003) / 100003.0
+end
+
+local function readDynOrField(obj, fieldName)
+  if not obj then return nil end
+  if obj.getDynDataFieldbyName then
+    local v = obj:getDynDataFieldbyName(fieldName, 0)
+    if v ~= nil and v ~= '' then return tostring(v) end
+  end
+  if obj.getField then
+    local v = obj:getField(fieldName, 0)
+    if v ~= nil and v ~= '' then return tostring(v) end
+  end
+  return nil
+end
+
+local function parseColorTokens(text)
+  if not text or text == '' then return nil end
+  local nums = {}
+  for token in tostring(text):gmatch('[^%s,]+') do
+    local n = tonumber(token)
+    if n then nums[#nums + 1] = n end
+  end
+  if #nums < 3 then return nil end
+  local scale = 1.0
+  if nums[1] > 1.0 or nums[2] > 1.0 or nums[3] > 1.0 then
+    scale = 255.0
+  end
+  return {
+    clamp(nums[1] / scale, 0.0, 1.0),
+    clamp(nums[2] / scale, 0.0, 1.0),
+    clamp(nums[3] / scale, 0.0, 1.0),
+    nums[4] ~= nil and clamp(nums[4] / (nums[4] > 1.0 and 255.0 or 1.0), 0.0, 1.0) or 1.0,
+  }
+end
+
+local function readInstanceColor(obj)
+  if obj.instanceColor then
+    if obj.instanceColor.toTable then
+      local ok, tbl = pcall(obj.instanceColor.toTable, obj.instanceColor)
+      if ok and tbl and tbl[1] and tbl[2] and tbl[3] then
+        return {
+          tonumber(tbl[1]) or 1.0,
+          tonumber(tbl[2]) or 1.0,
+          tonumber(tbl[3]) or 1.0,
+          tonumber(tbl[4]) or 1.0,
+        }
+      end
+    elseif obj.instanceColor.r ~= nil then
+      return {
+        tonumber(obj.instanceColor.r) or 1.0,
+        tonumber(obj.instanceColor.g) or 1.0,
+        tonumber(obj.instanceColor.b) or 1.0,
+        tonumber(obj.instanceColor.a) or 1.0,
+      }
+    end
+  end
+  return parseColorTokens(obj:getField('instanceColor', 0)) or {1.0, 1.0, 1.0, 0.0}
+end
+
+local function readPosition(obj)
+  if obj.getPosition then
+    local ok, p = pcall(obj.getPosition, obj)
+    if ok and p and p.x then
+      return p.x, p.y, p.z
+    end
+  end
+  local field = obj.getField and obj:getField('position', 0) or nil
+  if field then
+    local nums = {}
+    for token in tostring(field):gmatch('[^%s,]+') do
+      local n = tonumber(token)
+      if n then nums[#nums + 1] = n end
+    end
+    if #nums >= 3 then
+      return nums[1], nums[2], nums[3]
+    end
+  end
+  return 0.0, 0.0, 0.0
+end
+
+local function getTimeOfDayState()
+  if core_environment and core_environment.getTimeOfDay then
+    local tod = core_environment.getTimeOfDay()
+    if tod and tod.time ~= nil then return tod end
+  end
+  local todObj = scenetree and scenetree.tod or nil
+  if todObj and todObj.time ~= nil then
+    return {
+      time = todObj.time,
+      latitude = todObj.latitude,
+      longitude = todObj.longitude,
+      year = todObj.year,
+      month = todObj.month,
+      day = todObj.day,
+      utcOffset = todObj.utcOffset,
+      dstRule = todObj.dstRule,
+    }
+  end
+  return nil
+end
+
+-- Exact inverse of core/solarTimeOfDay.lua timeFromMinutes:
+-- tod.time = 0.0 -> 12:00 (720 min), 0.25 -> 18:00 (1080 min), 0.50 -> 00:00 (0 min).
+local function minutesFromTodTime(todTime)
+  return mod((todTime + 0.5) * MINUTES_PER_DAY, MINUTES_PER_DAY)
+end
+
+local function refreshSolarCache(tod)
+  local changed = (solarCache == nil)
+  for _, key in ipairs(solarKeys) do
+    if solarState[key] ~= tod[key] then
+      changed = true
+    end
+  end
+  if not changed then return solarCache end
+
+  for _, key in ipairs(solarKeys) do
+    solarState[key] = tod[key]
+  end
+
+  local events = nil
+  local values = nil
+  if core_solarTimeOfDay then
+    if core_solarTimeOfDay.getSolarTimeOfDayEvents then
+      events = core_solarTimeOfDay.getSolarTimeOfDayEvents(tod)
+    end
+    if core_solarTimeOfDay.getSolarTimeOfDayValues then
+      values = core_solarTimeOfDay.getSolarTimeOfDayValues(tod)
+    end
+  end
+
+  local sunsetMin = events and events.sunset or nil
+  local sunriseMin = events and events.sunrise or nil
+  if sunsetMin == nil and values and values.sunset ~= nil then
+    sunsetMin = minutesFromTodTime(values.sunset)
+  end
+  if sunriseMin == nil and values and values.sunrise ~= nil then
+    sunriseMin = minutesFromTodTime(values.sunrise)
+  end
+
+  solarCache = {
+    polar = events and events.polar or nil,
+    sunsetMin = sunsetMin or (20.5 * 60.0),
+    sunriseMin = sunriseMin or (4.5 * 60.0),
+    astronomical = (sunsetMin ~= nil and sunriseMin ~= nil),
+  }
+  return solarCache
+end
+
+-- Map localMin onto a monotonic timeline t anchored at sunset (t = 0) through
+-- sunrise (t = nightSpan), with the wrap seam placed safely at solar noon.
+local function sunsetTimelineMinutes(localMin, solar)
+  local nightSpan = mod(solar.sunriseMin - solar.sunsetMin, MINUTES_PER_DAY)
+  local daySpan = MINUTES_PER_DAY - nightSpan
+  local t = mod(localMin - solar.sunsetMin, MINUTES_PER_DAY)
+  if t >= nightSpan + daySpan * 0.5 then
+    t = t - MINUTES_PER_DAY
+  end
+  return t, nightSpan
+end
+
+-- Compute continuous dusk-to-dawn night envelope in [0, 1] for one schedule entry.
+local function evaluateWindowEntry(entry, localMin, solar)
+  if solar.polar then
+    return solar.polar == 'night' and 1.0 or 0.0
+  end
+
+  local t, nightSpan = sunsetTimelineMinutes(localMin, solar)
+  local ramp = math.max(entry.rampMin, 1.0)
+  local onStart = entry.turnOnOffsetMin
+  local offEnd = nightSpan + entry.dawnOffsetMin
+  local offStart = offEnd - ramp
+
+  if t <= onStart or t >= offEnd then
+    return 0.0
+  end
+
+  local rise = smoothstep01((t - onStart) / ramp)
+  local fall = 1.0 - smoothstep01((t - offStart) / ramp)
+  local baseAlpha = math.min(rise, fall)
+  if baseAlpha <= 0.0 then
+    return 0.0
+  end
+
+  -- Apply deterministic late-night dim/lights-out (never applied to allNight / AZS).
+  if entry.goesOffLate and not entry.allNight then
+    local civilHour = localMin / 60.0
+    if civilHour < 12.0 then civilHour = civilHour + 24.0 end
+    local lateStart = entry.lateOffHour
+    local lateRampHours = math.max(ramp / 60.0, 0.15)
+    if civilHour >= lateStart then
+      local dimT = smoothstep01((civilHour - lateStart) / lateRampHours)
+      local target = 1.0 - dimT * (1.0 - entry.lateMinAlpha)
+      baseAlpha = baseAlpha * target
+    end
+  end
+
+  return clamp(baseAlpha, 0.0, 1.0)
+end
+
+-- Compute smooth twilight intensity [0, 1] for streetlights, globes & AZS lights.
+local function evaluateLampFactor(localMin, solar, leadMin, tailMin)
+  if solar.polar then
+    return solar.polar == 'night' and 1.0 or 0.0
+  end
+
+  local t, nightSpan = sunsetTimelineMinutes(localMin, solar)
+  local ramp = 16.0
+  local onStart = -leadMin
+  local offEnd = nightSpan + tailMin
+  local offStart = offEnd - ramp
+
+  if t <= onStart or t >= offEnd then
+    return 0.0
+  end
+
+  local rise = smoothstep01((t - onStart) / ramp)
+  local fall = 1.0 - smoothstep01((t - offStart) / ramp)
+  return clamp(math.min(rise, fall), 0.0, 1.0)
+end
+
+local function matchWindowRole(objName, dynRole)
+  if dynRole and config.role_schedules[dynRole] then
+    return dynRole
+  end
+  if dynRole == 'apartments' or dynRole == 'house' then return 'residential' end
+  if dynRole == 'shop' or dynRole == 'storefront' then return 'commercial' end
+  if dynRole == 'church' then return 'landmark' end
+
+  local lower = string.lower(objName or '')
+  for prefix, role in pairs(config.window_prefixes or {}) do
+    if string.sub(lower, 1, #prefix) == string.lower(prefix) then
+      return role
+    end
+  end
+  return nil
+end
+
+local function matchGlobePrefix(objName)
+  local lower = string.lower(objName or '')
+  for _, prefix in ipairs(config.globe_prefixes or {}) do
+    if string.sub(lower, 1, #prefix) == string.lower(prefix) then
+      return true
+    end
+  end
+  return false
+end
+
+local function matchLightCategory(objName)
+  local lower = string.lower(objName or '')
+  for _, cat in ipairs(config.light_categories or {}) do
+    local pfx = string.lower(cat.prefix or '')
+    if pfx ~= '' and string.sub(lower, 1, #pfx) == pfx then
+      return cat
+    end
+  end
+  return nil
+end
+
+local function setLightEnabledSafe(lightObj, enabled)
+  if not lightObj then return end
+  if lightObj.setLightEnabled then
+    lightObj:setLightEnabled(enabled)
+  elseif lightObj.obj and lightObj.obj.setLightEnabled then
+    lightObj.obj:setLightEnabled(enabled)
+  end
+end
+
+local function bindWindowMaterialsOnce()
+  materialBackups = {}
+  for _, matName in ipairs(config.window_materials or {}) do
+    local mat = scenetree and scenetree.findObject and scenetree.findObject(matName) or nil
+    if mat and mat.getField then
+      local emissiveMap = mat:getField('emissiveMap', 1)
+      if emissiveMap and emissiveMap ~= '' then
+        local origInstOp = mat:getField('instanceOpacity', 1)
+        local origOpFac = mat:getField('opacityFactor', 1)
+        local changed = false
+        if origInstOp ~= '1' and origInstOp ~= 'true' then
+          mat:setField('instanceOpacity', 1, '1')
+          changed = true
+        end
+        if tonumber(origOpFac) ~= 1 then
+          mat:setField('opacityFactor', 1, '1')
+          changed = true
+        end
+        if changed and mat.reload then
+          mat:reload()
+        end
+        materialBackups[matName] = {
+          obj = mat,
+          origInstOp = origInstOp,
+          origOpFac = origOpFac,
+          writtenInstOp = mat:getField('instanceOpacity', 1),
+          writtenOpFac = mat:getField('opacityFactor', 1),
+        }
+      end
+    end
+  end
+end
+
+local function registerWindowObject(obj, role, explicitGroup, explicitAllNight)
+  local schedule = config.role_schedules[role] or config.role_schedules['residential']
+  if not schedule then return end
+
+  local name = obj.getName and obj:getName() or tostring(obj:getID())
+  local x, y, _ = readPosition(obj)
+  local groupField = explicitGroup or readDynOrField(obj, 'rusngNightGroup')
+  local seed = groupField and (role .. ':' .. tostring(groupField))
+    or (name .. ':' .. tostring(math.floor(x * 0.1)) .. ':' .. tostring(math.floor(y * 0.1)))
+
+  local uOn = hashUnit(seed, 'on')
+  local uRamp = hashUnit(seed, 'ramp')
+  local uLate = hashUnit(seed, 'late')
+  local uLateHr = hashUnit(seed, 'late_hr')
+  local uDawn = hashUnit(seed, 'dawn')
+  local uTint = hashUnit(seed, 'tint')
+
+  local bias = (role == 'residential' or role == 'commercial') and (config.season_early_bias_min or 0.0) or 0.0
+  local turnOn = schedule.turn_on_min[1] + uOn * (schedule.turn_on_min[2] - schedule.turn_on_min[1]) + bias
+  local rampMin = schedule.ramp_min[1] + uRamp * (schedule.ramp_min[2] - schedule.ramp_min[1])
+  local goesOffLate = (uLate < (schedule.late_off_fraction or 0.0))
+  local lateOffHour = schedule.late_off_hours[1] + uLateHr * (schedule.late_off_hours[2] - schedule.late_off_hours[1])
+  local dawnOff = schedule.dawn_off_min[1] + uDawn * (schedule.dawn_off_min[2] - schedule.dawn_off_min[1])
+
+  local origField = obj:getField('instanceColor', 0)
+  local rgba = readInstanceColor(obj)
+  local r, g, b = rgba[1], rgba[2], rgba[3]
+
+  -- If daytime instanceColor RGB is unauthored (near white or black), assign deterministic palette tint.
+  local isUnauthored = ((r > 0.98 and g > 0.98 and b > 0.98) or (r < 0.02 and g < 0.02 and b < 0.02))
+  if isUnauthored and schedule.palette_rgb and #schedule.palette_rgb > 0 then
+    local idx = math.floor(uTint * #schedule.palette_rgb) + 1
+    if idx > #schedule.palette_rgb then idx = #schedule.palette_rgb end
+    local pal = schedule.palette_rgb[idx]
+    r, g, b = pal[1], pal[2], pal[3]
+  end
+
+  local allNightDyn = readDynOrField(obj, 'rusngAllNight')
+  local allNight = explicitAllNight or (role == 'azs') or (allNightDyn == '1' or allNightDyn == 'true')
+
+  windows[#windows + 1] = {
+    id = obj:getID(),
+    name = name,
+    role = role,
+    original = origField,
+    written = nil,
+    rgbStr = string.format('%.5f %.5f %.5f', r, g, b),
+    turnOnOffsetMin = turnOn,
+    rampMin = rampMin,
+    goesOffLate = goesOffLate,
+    lateOffHour = lateOffHour,
+    lateMinAlpha = schedule.late_min_alpha or 0.0,
+    dawnOffsetMin = dawnOff,
+    allNight = allNight,
+    lastByte = -1,
+  }
+end
+
+local function registerGlobeObject(obj, explicitRgb)
+  local name = obj.getName and obj:getName() or tostring(obj:getID())
+  local origField = obj:getField('instanceColor', 0)
+  local rgb = explicitRgb
+  if not rgb then
+    local nightCol = readDynOrField(obj, 'nightEmissiveColor')
+    if nightCol then
+      rgb = parseColorTokens(nightCol)
+    end
+  end
+  if not rgb then
+    local lower = string.lower(name)
+    if string.find(lower, 'azs', 1, true) then
+      rgb = {0.96, 0.98, 1.00, 1.0}
+    elseif string.find(lower, 'led', 1, true) then
+      rgb = {0.92, 0.96, 1.00, 1.0}
+    else
+      rgb = {1.00, 0.78, 0.46, 1.0}
+    end
+  end
+  globes[#globes + 1] = {
+    id = obj:getID(),
+    name = name,
+    original = origField,
+    written = nil,
+    r = rgb[1],
+    g = rgb[2],
+    b = rgb[3],
+    a = rgb[4] or 1.0,
+    isAzs = string.find(string.lower(name), 'azs', 1, true) ~= nil,
+    lastByte = -1,
+  }
+end
+
+local function registerLightObject(obj, cat)
+  local x, y, z = readPosition(obj)
+  local baseBrightness = tonumber(obj:getField('brightness', 0)) or 1.0
+  lights[#lights + 1] = {
+    id = obj:getID(),
+    name = obj.getName and obj:getName() or tostring(obj:getID()),
+    role = cat.role,
+    x = x,
+    y = y,
+    z = z,
+    cullDistSq = (cat.cull_distance_m or 180.0) * (cat.cull_distance_m or 180.0),
+    priority = cat.priority or 50,
+    duskLeadMin = cat.dusk_lead_min or 20.0,
+    dawnTailMin = cat.dawn_tail_min or 14.0,
+    baseBrightness = baseBrightness,
+    enabled = false,
+    lastStep = -1,
+  }
+  setLightEnabledSafe(obj, false)
+end
+
+local function applyWindowsAndGlobes(localMin, solar)
+  for _, entry in ipairs(windows) do
+    local alpha = evaluateWindowEntry(entry, localMin, solar)
+    local byte = math.floor(alpha * 255.0 + 0.5)
+    if byte ~= entry.lastByte then
+      local obj = scenetree.findObjectById(entry.id)
+      if obj then
+        local colorStr = string.format('%s %.6f', entry.rgbStr, byte / 255.0)
+        obj:setField('instanceColor', 0, colorStr)
+        if obj.updateInstanceRenderData then
+          obj:updateInstanceRenderData()
+        end
+        entry.written = obj:getField('instanceColor', 0)
+        entry.lastByte = byte
+      end
+    end
+  end
+
+  local streetFactor = evaluateLampFactor(localMin, solar, 20.0, 14.0)
+  local azsFactor = evaluateLampFactor(localMin, solar, 28.0, 18.0)
+
+  for _, globe in ipairs(globes) do
+    local factor = globe.isAzs and azsFactor or streetFactor
+    local byte = math.floor(factor * 255.0 + 0.5)
+    if byte ~= globe.lastByte then
+      local obj = scenetree.findObjectById(globe.id)
+      if obj then
+        local f = byte / 255.0
+        local colorStr = string.format('%.5f %.5f %.5f %.5f', globe.r * f, globe.g * f, globe.b * f, globe.a)
+        obj:setField('instanceColor', 0, colorStr)
+        if obj.updateInstanceRenderData then
+          obj:updateInstanceRenderData()
+        end
+        globe.written = obj:getField('instanceColor', 0)
+        globe.lastByte = byte
+      end
+    end
+  end
+end
+
+local function updateCulledLights(localMin, solar)
+  if #lights == 0 then return end
+
+  local camPos = core_camera and core_camera.getPosition and core_camera.getPosition() or nil
+  local cx = camPos and camPos.x or 0.0
+  local cy = camPos and camPos.y or 0.0
+  local cz = camPos and camPos.z or 0.0
+
+  local candidates = {}
+  for _, light in ipairs(lights) do
+    local factor = evaluateLampFactor(localMin, solar, light.duskLeadMin, light.dawnTailMin)
+    if factor > 0.01 then
+      local dx = light.x - cx
+      local dy = light.y - cy
+      local dz = light.z - cz
+      local d2 = dx * dx + dy * dy + dz * dz
+      if d2 <= light.cullDistSq then
+        candidates[#candidates + 1] = {light = light, factor = factor, distSq = d2}
+      end
+    end
+  end
+
+  table.sort(candidates, function(a, b)
+    if a.light.priority ~= b.light.priority then
+      return a.light.priority > b.light.priority
+    end
+    return a.distSq < b.distSq
+  end)
+
+  local budget = config.max_active_lights or 48
+  local activeSet = {}
+  local limit = math.min(#candidates, budget)
+  for i = 1, limit do
+    local item = candidates[i]
+    local light = item.light
+    activeSet[light.id] = true
+    local step = math.floor(item.factor * 32.0 + 0.5)
+    local obj = scenetree.findObjectById(light.id)
+    if obj then
+      if step ~= light.lastStep then
+        obj:setField('brightness', 0, string.format('%.4f', light.baseBrightness * (step / 32.0)))
+        if obj.postApply then obj:postApply() end
+        light.lastStep = step
+      end
+      if not light.enabled then
+        setLightEnabledSafe(obj, true)
+        light.enabled = true
+      end
+    end
+  end
+
+  for _, light in ipairs(lights) do
+    if light.enabled and not activeSet[light.id] then
+      local obj = scenetree.findObjectById(light.id)
+      if obj then
+        setLightEnabledSafe(obj, false)
+      end
+      light.enabled = false
+    end
+  end
+end
+
+function M.load()
+  if config then M.onExtensionUnloaded() end
+  if not jsonReadFile then return end
+  config = jsonReadFile(CONFIG_PATH)
+  if not config or config.schema_version ~= 1 then
+    config = nil
+    return
+  end
+
+  windows, lights, globes, materialBackups = {}, {}, {}, {}
+  solarCache, solarState, solarTimer, cullTimer, lastTodTime = nil, {}, 0.0, 0.0, nil
+
+  local seenWindowIds = {}
+  local seenGlobeIds = {}
+  local seenLightIds = {}
+
+  -- 1. Register explicit window/globe/light entries from night_lighting.json
+  for _, row in ipairs(config.explicit_window_objects or {}) do
+    local obj = scenetree.findObject(row.name)
+    if obj and not seenWindowIds[obj:getID()] then
+      seenWindowIds[obj:getID()] = true
+      registerWindowObject(obj, row.role or 'residential', row.group, row.all_night == true)
+    end
+  end
+
+  for _, row in ipairs(config.explicit_globes or {}) do
+    local obj = scenetree.findObject(row.name)
+    if obj and not seenGlobeIds[obj:getID()] then
+      seenGlobeIds[obj:getID()] = true
+      registerGlobeObject(obj, row.rgb)
+    end
+  end
+
+  for _, row in ipairs(config.explicit_lights or {}) do
+    local obj = scenetree.findObject(row.name)
+    if obj and not seenLightIds[obj:getID()] then
+      seenLightIds[obj:getID()] = true
+      local cat = matchLightCategory(row.name) or config.light_categories[#config.light_categories]
+      if cat then registerLightObject(obj, cat) end
+    end
+  end
+
+  -- 2. Auto-discover prefix & dynamic-field scene objects once on level load
+  if scenetree and scenetree.findClassObjects then
+    for _, objName in ipairs(scenetree.findClassObjects('TSStatic') or {}) do
+      local obj = scenetree.findObject(objName)
+      if obj then
+        local id = obj:getID()
+        if not seenWindowIds[id] then
+          local dynRole = readDynOrField(obj, 'rusngNightRole')
+          local role = matchWindowRole(objName, dynRole)
+          if role then
+            seenWindowIds[id] = true
+            registerWindowObject(obj, role, nil, false)
+          end
+        end
+        if not seenGlobeIds[id] and matchGlobePrefix(objName) then
+          seenGlobeIds[id] = true
+          registerGlobeObject(obj, nil)
+        end
+      end
+    end
+
+    for _, cls in ipairs({'SpotLight', 'PointLight'}) do
+      for _, objName in ipairs(scenetree.findClassObjects(cls) or {}) do
+        local obj = scenetree.findObject(objName)
+        if obj and not seenLightIds[obj:getID()] then
+          local cat = matchLightCategory(objName)
+          if cat then
+            seenLightIds[obj:getID()] = true
+            registerLightObject(obj, cat)
+          end
+        end
+      end
+    end
+  end
+
+  bindWindowMaterialsOnce()
+
+  local tod = getTimeOfDayState()
+  if tod and tod.time ~= nil then
+    local solar = refreshSolarCache(tod)
+    local localMin = minutesFromTodTime(tod.time)
+    lastTodTime = tod.time
+    applyWindowsAndGlobes(localMin, solar)
+    updateCulledLights(localMin, solar)
+  end
+end
+
+function M.onUpdate(dtReal, dtSim, dtRaw)
+  if not config then return end
+  local dt = tonumber(dtReal) or 0.016
+  solarTimer = solarTimer + dt
+  cullTimer = cullTimer + dt
+
+  local tod = getTimeOfDayState()
+  if not tod or tod.time == nil then return end
+
+  local timeJumped = (lastTodTime == nil) or (math.abs(tod.time - lastTodTime) > 0.0002)
+  if timeJumped or solarTimer >= (config.solar_interval_s or 0.5) then
+    solarTimer = 0.0
+    lastTodTime = tod.time
+    local solar = refreshSolarCache(tod)
+    local localMin = minutesFromTodTime(tod.time)
+    applyWindowsAndGlobes(localMin, solar)
+    if timeJumped or cullTimer >= (config.cull_interval_s or 0.25) then
+      cullTimer = 0.0
+      updateCulledLights(localMin, solar)
+    end
+  elseif cullTimer >= (config.cull_interval_s or 0.25) then
+    cullTimer = 0.0
+    local solar = refreshSolarCache(tod)
+    local localMin = minutesFromTodTime(tod.time)
+    updateCulledLights(localMin, solar)
+  end
+end
+
+function M.snapshot()
+  local activeWindows = 0
+  local roleCounts = {}
+  for _, entry in ipairs(windows) do
+    roleCounts[entry.role] = (roleCounts[entry.role] or 0) + 1
+    if entry.lastByte > 0 then
+      activeWindows = activeWindows + 1
+    end
+  end
+  local activeLights = 0
+  for _, light in ipairs(lights) do
+    if light.enabled then
+      activeLights = activeLights + 1
+    end
+  end
+  return {
+    loaded = (config ~= nil),
+    levelId = LEVEL_ID,
+    extension = EXT_STEM,
+    todTime = lastTodTime,
+    solar = solarCache,
+    windowCount = #windows,
+    activeWindowCount = activeWindows,
+    lightCount = #lights,
+    activeLightCount = activeLights,
+    globeCount = #globes,
+    roleBreakdown = roleCounts,
+  }
+end
+
+function M.onExtensionUnloaded()
+  if config then
+    for _, entry in ipairs(windows) do
+      local obj = scenetree and scenetree.findObjectById(entry.id) or nil
+      if obj and entry.written and obj:getField('instanceColor', 0) == entry.written then
+        obj:setField('instanceColor', 0, entry.original)
+        if obj.updateInstanceRenderData then obj:updateInstanceRenderData() end
+      end
+    end
+    for _, globe in ipairs(globes) do
+      local obj = scenetree and scenetree.findObjectById(globe.id) or nil
+      if obj and globe.written and obj:getField('instanceColor', 0) == globe.written then
+        obj:setField('instanceColor', 0, globe.original)
+        if obj.updateInstanceRenderData then obj:updateInstanceRenderData() end
+      end
+    end
+    for _, light in ipairs(lights) do
+      local obj = scenetree and scenetree.findObjectById(light.id) or nil
+      if obj then
+        obj:setField('brightness', 0, string.format('%.4f', light.baseBrightness))
+        if obj.postApply then obj:postApply() end
+        setLightEnabledSafe(obj, false)
+      end
+    end
+    for matName, backup in pairs(materialBackups) do
+      local mat = scenetree and scenetree.findObject(matName) or nil
+      if mat and mat == backup.obj then
+        local changed = false
+        if mat:getField('instanceOpacity', 1) == backup.writtenInstOp and backup.origInstOp ~= nil then
+          mat:setField('instanceOpacity', 1, backup.origInstOp)
+          changed = true
+        end
+        if mat:getField('opacityFactor', 1) == backup.writtenOpFac and backup.origOpFac ~= nil then
+          mat:setField('opacityFactor', 1, backup.origOpFac)
+          changed = true
+        end
+        if changed and mat.reload then mat:reload() end
+      end
+    end
+  end
+  config = nil
+  windows, lights, globes, materialBackups = {}, {}, {}, {}
+  solarCache, solarState, lastTodTime = nil, {}, nil
+end
+
+M.onClientEndMission = M.onExtensionUnloaded
+
+return M
+'''

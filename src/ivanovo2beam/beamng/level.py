@@ -35,11 +35,19 @@ Objects created here:
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from ivanovo2beam.beamng.seasons import (
+    DEFAULT_SEASON,
+    SeasonProfile,
+    get_season_profile,
+    resolve_season_from_config,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Iterable, Sequence
@@ -355,6 +363,7 @@ def build_info_json(
     road_rules: dict[str, bool] | None = None,
     spawn_points: Sequence[dict[str, Any]] | dict[str, Any] | None = None,
     default_spawn_point_name: str | None = "spawn_default",
+    season: str | None = None,
 ) -> dict[str, Any]:
     """Build a level's ``info.json``.
 
@@ -404,9 +413,19 @@ def build_info_json(
     preview_list = [str(p) for p in previews] if previews is not None else [f"{level_id}_preview.png"]
     primary_preview = preview_list[0] if preview_list else f"{level_id}_preview.png"
 
+    resolved_date = (
+        default_date
+        if default_date is not None
+        else (
+            get_season_profile(season).default_date_dict()
+            if season is not None
+            else {"year": 2026, "month": 6, "day": 20}
+        )
+    )
+
     size = round(extent_m)
     info: dict[str, Any] = {
-        "defaultDate": default_date or {"year": 2026, "month": 6, "day": 20},
+        "defaultDate": resolved_date,
         "title": title,
         "description": description,
         "previews": preview_list,
@@ -438,6 +457,506 @@ def build_info_json(
     return info
 
 
+# ---------------------------------------------------------------------------
+# BeamNG 0.41 Atmosphere, Sky, Multi-Layer Clouds, Fog & Wind Presets
+# ---------------------------------------------------------------------------
+
+#: Verified BeamNG 0.41 base-game sky gradient files (shipped in gameengine.zip).
+DEFAULT_SKY_GRADIENTS: dict[str, str] = {
+    "ambientScaleGradientFile": "art/sky_gradients/default/gradient_ambient.png",
+    "colorizeGradientFile": "art/sky_gradients/default/gradient_colorize.png",
+    "fogScaleGradientFile": "art/sky_gradients/default/gradient_fog.png",
+    "sunScaleGradientFile": "art/sky_gradients/default/gradient_sunscale.png",
+    "nightGradientFile": "art/sky_gradients/default/gradient_nightColor.png",
+    "nightFogGradientFile": "art/sky_gradients/default/gradient_nightFogColor.png",
+}
+
+#: Verified BeamNG 0.41 official CloudLayer normal maps (shipped in east_coast_usa.zip).
+PRIMARY_CLOUD_TEXTURE = "levels/east_coast_usa/art/skies/SkyNormals_05.dds"
+HIGH_CLOUD_TEXTURE = "levels/east_coast_usa/art/skies/SkyNormals_03.dds"
+
+#: Official BeamNG 0.41 CloudLayer property allowlist (verified in
+#: snowy_mountain.zip, east_coast_usa.zip, and core/environment.lua).
+VALID_CLOUD_LAYER_KEYS: frozenset[str] = frozenset(
+    {
+        "name",
+        "class",
+        "persistentId",
+        "__parent",
+        "position",
+        "rotationMatrix",
+        "Textures",
+        "altitudeKm",
+        "baseColor",
+        "cirrusAltitudeKm",
+        "cirrusCoverage",
+        "cirrusDensity",
+        "coverage",
+        "exposure",
+        "height",
+        "texture",
+        "windDirection",
+        "windSpeed",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AtmospherePreset:
+    """BeamNG 0.41 atmosphere, cloud, fog, and wind preset for RusNG levels."""
+
+    name: str
+    title: str
+    time_of_day: float
+    azimuth: float
+    elevation: float
+    sun_scale: tuple[float, float, float, float]
+    ambient_scale: tuple[float, float, float, float]
+    colorize: tuple[float, float, float, float]
+    fog_scale: tuple[float, float, float, float]
+    mie_scattering: float
+    rayleigh_scattering: float
+    sky_brightness: float
+    exposure: float
+    sun_size: float
+    shadow_distance: float
+    over_dark_factor: tuple[float, float, float, float]
+    moon_enabled: bool
+    moon_scale: float
+    moon_light_color: tuple[float, float, float, float]
+    night_color: tuple[float, float, float, float]
+    night_fog_color: tuple[float, float, float, float]
+    fog_color: tuple[float, float, float, float]
+    fog_density: float
+    fog_density_offset: float
+    fog_atmosphere_height: float
+    visible_distance_m: float
+    cloud_coverage: float
+    cloud_height: float
+    cloud_altitude_km: float
+    cloud_exposure: float
+    cloud_base_color: tuple[float, float, float, float]
+    cloud_wind_speed: float
+    cloud_wind_direction: tuple[float, float]
+    cirrus_coverage: float
+    cirrus_density: float
+    cirrus_altitude_km: float
+    high_cloud_coverage: float
+    high_cloud_height: float
+    high_cloud_altitude_km: float
+    high_cloud_wind_speed: float
+    wind_strength: float
+    wind_gust_strength: float
+    wind_gust_frequency: float
+
+
+#: Six canonical Central Russian (Ivanovo Oblast) BeamNG 0.41 weather presets.
+WEATHER_PRESETS: dict[str, AtmospherePreset] = {
+    "clear_day": AtmospherePreset(
+        name="clear_day",
+        title="Crisp Clear Russian Summer Day",
+        time_of_day=0.08,
+        azimuth=205.0,
+        elevation=46.0,
+        sun_scale=(1.0, 0.95, 0.89, 1.0),
+        ambient_scale=(0.94, 0.93, 0.90, 1.0),
+        colorize=(0.20, 0.36, 0.64, 1.0),
+        fog_scale=(0.45, 0.70, 0.98, 1.0),
+        mie_scattering=0.00052,
+        rayleigh_scattering=0.0030,
+        sky_brightness=42.0,
+        exposure=1.0,
+        sun_size=0.22,
+        shadow_distance=1800.0,
+        over_dark_factor=(2000.0, 1000.0, 500.0, 100.0),
+        moon_enabled=True,
+        moon_scale=0.06,
+        moon_light_color=(0.82, 0.87, 0.96, 1.0),
+        night_color=(0.04, 0.05, 0.09, 1.0),
+        night_fog_color=(0.03, 0.04, 0.07, 1.0),
+        fog_color=(0.72, 0.83, 0.96, 1.0),
+        fog_density=0.00022,
+        fog_density_offset=180.0,
+        fog_atmosphere_height=290.0,
+        visible_distance_m=14000.0,
+        cloud_coverage=0.36,
+        cloud_height=3.4,
+        cloud_altitude_km=1.8,
+        cloud_exposure=1.25,
+        cloud_base_color=(0.996, 0.992, 0.985, 0.92),
+        cloud_wind_speed=0.14,
+        cloud_wind_direction=(0.93969, 0.34202),
+        cirrus_coverage=0.24,
+        cirrus_density=0.04,
+        cirrus_altitude_km=7.0,
+        high_cloud_coverage=0.22,
+        high_cloud_height=7.0,
+        high_cloud_altitude_km=6.2,
+        high_cloud_wind_speed=0.08,
+        wind_strength=1.1,
+        wind_gust_strength=0.10,
+        wind_gust_frequency=0.08,
+    ),
+    "partly_cloudy": AtmospherePreset(
+        name="partly_cloudy",
+        title="Central Russian Summer Partly Cloudy (Ivanovo Default)",
+        time_of_day=0.20,
+        azimuth=254.0,
+        elevation=31.0,
+        sun_scale=(1.0, 0.91, 0.82, 1.0),
+        ambient_scale=(0.95, 0.92, 0.87, 1.0),
+        colorize=(0.22, 0.37, 0.65, 1.0),
+        fog_scale=(0.44, 0.69, 0.97, 1.0),
+        mie_scattering=0.00066,
+        rayleigh_scattering=0.0034,
+        sky_brightness=40.0,
+        exposure=1.0,
+        sun_size=0.24,
+        shadow_distance=1600.0,
+        over_dark_factor=(2000.0, 1000.0, 500.0, 100.0),
+        moon_enabled=True,
+        moon_scale=0.06,
+        moon_light_color=(0.82, 0.87, 0.96, 1.0),
+        night_color=(0.04, 0.05, 0.09, 1.0),
+        night_fog_color=(0.03, 0.04, 0.07, 1.0),
+        fog_color=(0.74, 0.83, 0.95, 1.0),
+        fog_density=0.00032,
+        fog_density_offset=140.0,
+        fog_atmosphere_height=260.0,
+        visible_distance_m=12000.0,
+        cloud_coverage=0.96,
+        cloud_height=3.0,
+        cloud_altitude_km=1.5,
+        cloud_exposure=1.30,
+        cloud_base_color=(0.992, 0.988, 0.976, 0.96),
+        cloud_wind_speed=0.20,
+        cloud_wind_direction=(0.92388, 0.38268),
+        cirrus_coverage=0.45,
+        cirrus_density=0.06,
+        cirrus_altitude_km=6.5,
+        high_cloud_coverage=0.42,
+        high_cloud_height=6.5,
+        high_cloud_altitude_km=5.6,
+        high_cloud_wind_speed=0.11,
+        wind_strength=1.5,
+        wind_gust_strength=0.14,
+        wind_gust_frequency=0.10,
+    ),
+    "overcast": AtmospherePreset(
+        name="overcast",
+        title="Central Russian Silver-Grey Overcast",
+        time_of_day=0.14,
+        azimuth=232.0,
+        elevation=38.0,
+        sun_scale=(0.84, 0.86, 0.90, 1.0),
+        ambient_scale=(0.92, 0.94, 0.98, 1.0),
+        colorize=(0.30, 0.36, 0.46, 1.0),
+        fog_scale=(0.58, 0.66, 0.78, 1.0),
+        mie_scattering=0.00092,
+        rayleigh_scattering=0.0028,
+        sky_brightness=34.0,
+        exposure=0.96,
+        sun_size=0.34,
+        shadow_distance=1400.0,
+        over_dark_factor=(1800.0, 900.0, 450.0, 90.0),
+        moon_enabled=True,
+        moon_scale=0.05,
+        moon_light_color=(0.72, 0.78, 0.88, 1.0),
+        night_color=(0.05, 0.06, 0.08, 1.0),
+        night_fog_color=(0.04, 0.05, 0.07, 1.0),
+        fog_color=(0.72, 0.76, 0.82, 1.0),
+        fog_density=0.00048,
+        fog_density_offset=95.0,
+        fog_atmosphere_height=310.0,
+        visible_distance_m=10000.0,
+        cloud_coverage=1.18,
+        cloud_height=2.5,
+        cloud_altitude_km=1.15,
+        cloud_exposure=1.12,
+        cloud_base_color=(0.84, 0.86, 0.90, 0.98),
+        cloud_wind_speed=0.28,
+        cloud_wind_direction=(0.86603, 0.50000),
+        cirrus_coverage=0.72,
+        cirrus_density=0.12,
+        cirrus_altitude_km=5.8,
+        high_cloud_coverage=0.68,
+        high_cloud_height=5.5,
+        high_cloud_altitude_km=4.8,
+        high_cloud_wind_speed=0.16,
+        wind_strength=2.4,
+        wind_gust_strength=0.24,
+        wind_gust_frequency=0.14,
+    ),
+    "morning_fog": AtmospherePreset(
+        name="morning_fog",
+        title="Uvod River Valley Morning Mist",
+        time_of_day=0.80,
+        azimuth=86.0,
+        elevation=17.0,
+        sun_scale=(1.0, 0.89, 0.76, 1.0),
+        ambient_scale=(0.94, 0.92, 0.90, 1.0),
+        colorize=(0.28, 0.42, 0.64, 1.0),
+        fog_scale=(0.64, 0.76, 0.90, 1.0),
+        mie_scattering=0.00115,
+        rayleigh_scattering=0.0036,
+        sky_brightness=38.0,
+        exposure=1.0,
+        sun_size=0.30,
+        shadow_distance=1400.0,
+        over_dark_factor=(1800.0, 900.0, 450.0, 90.0),
+        moon_enabled=True,
+        moon_scale=0.05,
+        moon_light_color=(0.80, 0.85, 0.94, 1.0),
+        night_color=(0.04, 0.05, 0.09, 1.0),
+        night_fog_color=(0.04, 0.05, 0.08, 1.0),
+        fog_color=(0.80, 0.84, 0.90, 1.0),
+        fog_density=0.00135,
+        fog_density_offset=45.0,
+        fog_atmosphere_height=145.0,
+        visible_distance_m=9000.0,
+        cloud_coverage=0.88,
+        cloud_height=2.8,
+        cloud_altitude_km=1.25,
+        cloud_exposure=1.22,
+        cloud_base_color=(0.97, 0.95, 0.92, 0.94),
+        cloud_wind_speed=0.10,
+        cloud_wind_direction=(0.96593, 0.25882),
+        cirrus_coverage=0.35,
+        cirrus_density=0.06,
+        cirrus_altitude_km=6.2,
+        high_cloud_coverage=0.36,
+        high_cloud_height=6.2,
+        high_cloud_altitude_km=5.4,
+        high_cloud_wind_speed=0.06,
+        wind_strength=0.7,
+        wind_gust_strength=0.06,
+        wind_gust_frequency=0.06,
+    ),
+    "sunset": AtmospherePreset(
+        name="sunset",
+        title="Central Russian Golden-Hour Sunset",
+        time_of_day=0.24,
+        azimuth=278.0,
+        elevation=18.5,
+        sun_scale=(1.0, 0.82, 0.66, 1.0),
+        ambient_scale=(0.96, 0.88, 0.78, 1.0),
+        colorize=(0.24, 0.36, 0.64, 1.0),
+        fog_scale=(0.52, 0.68, 0.92, 1.0),
+        mie_scattering=0.00086,
+        rayleigh_scattering=0.0038,
+        sky_brightness=40.0,
+        exposure=1.02,
+        sun_size=0.28,
+        shadow_distance=1600.0,
+        over_dark_factor=(2000.0, 1000.0, 500.0, 100.0),
+        moon_enabled=True,
+        moon_scale=0.06,
+        moon_light_color=(0.82, 0.87, 0.96, 1.0),
+        night_color=(0.04, 0.05, 0.09, 1.0),
+        night_fog_color=(0.03, 0.04, 0.07, 1.0),
+        fog_color=(0.80, 0.80, 0.88, 1.0),
+        fog_density=0.00034,
+        fog_density_offset=120.0,
+        fog_atmosphere_height=240.0,
+        visible_distance_m=12000.0,
+        cloud_coverage=0.94,
+        cloud_height=3.1,
+        cloud_altitude_km=1.6,
+        cloud_exposure=1.32,
+        cloud_base_color=(0.996, 0.960, 0.910, 0.94),
+        cloud_wind_speed=0.18,
+        cloud_wind_direction=(0.90631, 0.42262),
+        cirrus_coverage=0.55,
+        cirrus_density=0.08,
+        cirrus_altitude_km=6.8,
+        high_cloud_coverage=0.48,
+        high_cloud_height=6.8,
+        high_cloud_altitude_km=6.0,
+        high_cloud_wind_speed=0.10,
+        wind_strength=1.3,
+        wind_gust_strength=0.12,
+        wind_gust_frequency=0.09,
+    ),
+    "night": AtmospherePreset(
+        name="night",
+        title="Central Russian Summer Night (Moonlit & Starry)",
+        time_of_day=0.50,
+        azimuth=0.0,
+        elevation=-22.0,
+        sun_scale=(1.0, 0.86, 0.76, 1.0),
+        ambient_scale=(0.90, 0.88, 0.84, 1.0),
+        colorize=(0.20, 0.34, 0.62, 1.0),
+        fog_scale=(0.40, 0.62, 0.94, 1.0),
+        mie_scattering=0.00060,
+        rayleigh_scattering=0.0032,
+        sky_brightness=40.0,
+        exposure=1.0,
+        sun_size=0.24,
+        shadow_distance=1600.0,
+        over_dark_factor=(2000.0, 1000.0, 500.0, 100.0),
+        moon_enabled=True,
+        moon_scale=0.08,
+        moon_light_color=(0.78, 0.85, 0.98, 1.0),
+        night_color=(0.04, 0.05, 0.10, 1.0),
+        night_fog_color=(0.03, 0.04, 0.08, 1.0),
+        fog_color=(0.68, 0.78, 0.92, 1.0),
+        fog_density=0.00030,
+        fog_density_offset=110.0,
+        fog_atmosphere_height=220.0,
+        visible_distance_m=12000.0,
+        cloud_coverage=0.55,
+        cloud_height=3.2,
+        cloud_altitude_km=1.7,
+        cloud_exposure=1.18,
+        cloud_base_color=(0.90, 0.92, 0.96, 0.86),
+        cloud_wind_speed=0.14,
+        cloud_wind_direction=(0.92388, 0.38268),
+        cirrus_coverage=0.28,
+        cirrus_density=0.04,
+        cirrus_altitude_km=6.8,
+        high_cloud_coverage=0.25,
+        high_cloud_height=6.8,
+        high_cloud_altitude_km=6.0,
+        high_cloud_wind_speed=0.08,
+        wind_strength=0.9,
+        wind_gust_strength=0.08,
+        wind_gust_frequency=0.07,
+    ),
+}
+
+#: Friendly aliases mapping alternate preset names onto canonical presets.
+WEATHER_PRESET_ALIASES: dict[str, str] = {
+    "russian_summer_partly_cloudy": "partly_cloudy",
+    "default": "partly_cloudy",
+    "golden_hour": "sunset",
+    "clear_crisp": "clear_day",
+}
+
+
+def get_weather_preset(name: str | None = None) -> AtmospherePreset:
+    """Resolve a canonical or aliased :class:`AtmospherePreset`.
+
+    Args:
+        name: Preset name or alias (defaults to ``"partly_cloudy"``).
+
+    Returns:
+        The matching :class:`AtmospherePreset`.
+
+    Raises:
+        ValueError: If ``name`` is not recognized.
+    """
+    raw = "partly_cloudy" if name is None else str(name).strip().lower()
+    canonical = WEATHER_PRESET_ALIASES.get(raw, raw)
+    if canonical not in WEATHER_PRESETS:
+        known = sorted((*WEATHER_PRESETS.keys(), *WEATHER_PRESET_ALIASES.keys()))
+        raise ValueError(f"Unknown weather preset {name!r}; expected one of {known}")
+    return WEATHER_PRESETS[canonical]
+
+
+def resolve_weather_preset_from_config(cfg: Any, fallback: str | None = None) -> str | None:
+    """Extract an optional weather preset name from a project/level config object."""
+    if cfg is None:
+        return fallback
+    for attr in ("weather_preset", "atmosphere_preset"):
+        val = getattr(cfg, attr, None)
+        if val:
+            return str(val)
+    level_cfg = getattr(cfg, "level", None)
+    if level_cfg is not None:
+        for attr in ("weather_preset", "atmosphere_preset"):
+            val = getattr(level_cfg, attr, None)
+            if val:
+                return str(val)
+    return fallback
+
+
+def _tint_rgba(
+    base: tuple[float, float, float, float],
+    tint: tuple[float, float, float, float],
+) -> list[float]:
+    """Multiply two RGBA tuples, clamping channels to ``[0, 1]``."""
+    return [round(min(max(b * t, 0.0), 1.0), 6) for b, t in zip(base, tint, strict=True)]
+
+
+def build_cloud_layer(
+    level_id: str,
+    *,
+    name: str = "clouds",
+    elevation_m: float = 120.0,
+    z_offset: float = 800.0,
+    coverage: float = 0.96,
+    height: float = 3.0,
+    altitude_km: float = 1.5,
+    exposure: float = 1.30,
+    base_color: tuple[float, float, float, float] = (0.992, 0.988, 0.976, 0.96),
+    wind_speed: float = 0.20,
+    wind_direction: tuple[float, float] = (0.92388, 0.38268),
+    cirrus_coverage: float = 0.45,
+    cirrus_density: float = 0.06,
+    cirrus_altitude_km: float = 6.5,
+    texture: str = PRIMARY_CLOUD_TEXTURE,
+    textures: Sequence[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build an official BeamNG 0.41 ``CloudLayer`` scene object.
+
+    Every emitted property is verified against BeamNG 0.41 official levels
+    (``east_coast_usa``, ``snowy_mountain``) and ``core/environment.lua``.
+    """
+    layer_textures = (
+        [dict(t) for t in textures]
+        if textures is not None
+        else [
+            {"texDirection": [0.5, 0.5], "texScale": 1.5, "texSpeed": 0.002},
+            {"texDirection": [0.8, 0.2], "texScale": 3.0, "texSpeed": 0.018},
+            {"texDirection": [0.2, 0.5], "texScale": 4.0, "texSpeed": 0.028},
+        ]
+    )
+    return {
+        "name": name,
+        "class": "CloudLayer",
+        "persistentId": stable_uuid(level_id, "CloudLayer", name),
+        "position": [0, 0, round(elevation_m + z_offset, 4)],
+        "Textures": layer_textures,
+        "altitudeKm": round(float(altitude_km), 4),
+        "baseColor": [round(float(c), 6) for c in base_color],
+        "cirrusAltitudeKm": round(float(cirrus_altitude_km), 4),
+        "cirrusCoverage": round(float(cirrus_coverage), 4),
+        "cirrusDensity": round(float(cirrus_density), 4),
+        "coverage": round(float(coverage), 4),
+        "exposure": round(float(exposure), 4),
+        "height": round(float(height), 4),
+        "texture": texture,
+        "windDirection": [round(float(wind_direction[0]), 6), round(float(wind_direction[1]), 6)],
+        "windSpeed": round(float(wind_speed), 4),
+    }
+
+
+def build_forest_wind_emitter(
+    tree: SceneTree,
+    group_path: Sequence[str],
+    *,
+    elevation_m: float = 120.0,
+    strength: float = 1.5,
+    gust_strength: float = 0.14,
+    gust_frequency: float = 0.10,
+    name: str = "forest_wind",
+) -> dict[str, Any]:
+    """Add an official BeamNG 0.41 ``ForestWindEmitter`` (verified in ``snowy_mountain``)."""
+    return tree.add_object(
+        group_path,
+        {
+            "name": name,
+            "class": "ForestWindEmitter",
+            "persistentId": stable_uuid(tree.level_id, "ForestWindEmitter", name),
+            "position": [0, 0, round(elevation_m + 20.0, 4)],
+            "gustFrequency": round(float(gust_frequency), 4),
+            "gustStrength": round(float(gust_strength), 4),
+            "hasMount": "0",
+            "strength": round(float(strength), 4),
+        },
+    )
+
+
 def build_sun_and_sky(
     tree: SceneTree,
     group_path: Sequence[str],
@@ -445,68 +964,220 @@ def build_sun_and_sky(
     latitude: float,
     longitude: float,
     elevation_m: float,
-    time_of_day: float = 0.24,
-    axis_tilt: float = 23.44,
-    visible_distance_m: float = 12000.0,
-    fog_density: float = 0.00016,
+    time_of_day: float | None = None,
+    axis_tilt: float | None = None,
+    visible_distance_m: float | None = None,
+    fog_density: float | None = None,
     gravity: float = -9.81,
-    cloud_coverage: float = 0.35,
+    cloud_coverage: float | None = None,
+    weather_preset: str | None = None,
+    season: str | None = None,
+    cfg: Any = None,
+    multi_layer_clouds: bool | None = None,
+    include_wind_emitter: bool | None = None,
+    wind_group_path: Sequence[str] | None = None,
 ) -> None:
-    """Add sun, atmosphere and time-of-day objects to the scene.
+    """Add BeamNG 0.41 sun, atmosphere, multi-layer clouds, fog, and wind objects.
 
-    The sky gradients are base-game assets referenced by path. ``TimeOfDay`` is
-    configured with BeamNG v2 solar geometry for the region's real latitude,
-    longitude, and UTC+3 offset so the sun tracks the actual sky over Ivanovo.
-    Defaults model warm late-afternoon Central Russian golden summer daylight
-    (``time_of_day=0.24``), directional shadows, soft cumulus/cirrus clouds, and
-    gentle valley aerial perspective haze.
+    Supports six selectable Central Russian weather presets (``clear_day``,
+    ``partly_cloudy``, ``overcast``, ``morning_fog``, ``sunset``, ``night``,
+    plus aliases ``russian_summer_partly_cloudy``, ``golden_hour``,
+    ``clear_crisp``) and seasonal overrides via :mod:`ivanovo2beam.beamng.seasons`.
+
+    When called without ``weather_preset``, ``season``, or ``cfg`` (legacy call
+    signature), preserves backward-compatible defaults (``time_of_day=0.24``,
+    ``fog_density=0.00016``, ``cloud_coverage=0.35``, four scene objects in
+    ``group_path``) while upgrading ``ScatterSky``, ``TimeOfDay``, ``LevelInfo``,
+    and ``CloudLayer`` with verified BeamNG 0.41 night-sky, moon, gradient, and
+    wind-direction fields.
 
     Args:
         tree: Scene to populate.
-        group_path: Group that should own the objects.
+        group_path: Group that should own the sky/atmosphere objects.
         latitude: Real latitude of the level centre, degrees north.
         longitude: Real longitude of the level centre, degrees east.
         elevation_m: Representative ground elevation in metres.
         time_of_day: Initial time as a BeamNG v2 day fraction (0.0 is solar noon,
-            0.24 is warm late-afternoon golden daylight before 0.25 sunset/dusk).
-        axis_tilt: Axial tilt in degrees (+23.44 for summer in Northern Hemisphere).
+            0.24 is late-afternoon golden daylight, 0.50 is midnight).
+        axis_tilt: Axial tilt in degrees (defaults to +23.44 or season tilt).
         visible_distance_m: Far clip distance in metres.
-        fog_density: Atmospheric fog density.
+        fog_density: Atmospheric fog density override.
         gravity: Gravity in m/s^2.
-        cloud_coverage: Cloud coverage fraction (0.35 for soft summer clouds).
+        cloud_coverage: Primary cloud layer coverage override.
+        weather_preset: Optional weather preset name or alias.
+        season: Optional season name (``"summer"``, ``"autumn"``, ``"winter"``,
+            ``"spring"``).
+        cfg: Optional project/level config object inspected via ``getattr`` for
+            ``weather_preset`` and ``season``.
+        multi_layer_clouds: When True, emit a secondary high-altitude cirrus/alto
+            ``CloudLayer`` (``clouds_high``) in addition to primary ``clouds``.
+            Defaults to True when a preset/season is active, False for legacy calls.
+        include_wind_emitter: When True, emit a ``ForestWindEmitter`` for subtle
+            foliage sway. Defaults to True when a preset/season is active, False
+            for legacy calls.
+        wind_group_path: Optional target group for ``ForestWindEmitter`` (defaults
+            to ``group_path``).
     """
     origin_z = elevation_m
+    cfg_preset = resolve_weather_preset_from_config(cfg)
+    cfg_season: str | None = None
+    if cfg is not None:
+        cfg_season = getattr(cfg, "season", None) or getattr(getattr(cfg, "level", None), "season", None)
 
-    tree.add_object(
-        group_path,
-        {
-            "name": "sunsky",
-            "class": "ScatterSky",
-            "persistentId": stable_uuid(tree.level_id, "ScatterSky", "sunsky"),
-            "position": [0, 0, origin_z + 1000.0],
-            "azimuth": 274.0,
-            "elevation": 22.0,
-            "colorize": [0.227450982, 0.376470596, 0.65882355, 1],
-            "colorizeGradientFile": "art/sky_gradients/default/gradient_colorize.png",
-            "ambientScale": [0.96, 0.90, 0.82, 1.0],
-            "ambientScaleGradientFile": "art/sky_gradients/default/gradient_ambient.png",
-            "fogScale": [0.4627451, 0.701960802, 0.980392158, 1],
-            "fogScaleGradientFile": "art/sky_gradients/default/gradient_fog.png",
-            "sunScale": [1.0, 0.86, 0.76, 1.0],
-            "sunScaleGradientFile": "art/sky_gradients/default/gradient_sunscale.png",
-            "enableFogFallBack": False,
-            "flareScale": 5,
-            "flareType": "BNG_Sunflare_3",
-            "skyBrightness": 40,
-            "mieScattering": 0.00068,
-            "occlusionScale": 0.025,
-            "shadowDistance": 1600.0,
-            "shadowDarkenColor": [0, 0, 0, 0],
-            "sunSize": 0.25,
-            "moonEnabled": False,
-            "starVisibility": 1,
-        },
+    effective_preset_name = weather_preset or cfg_preset
+    effective_season_name = season or cfg_season
+    preset_mode = effective_preset_name is not None or effective_season_name is not None
+
+    season_profile: SeasonProfile = (
+        resolve_season_from_config(cfg, fallback=effective_season_name or DEFAULT_SEASON)
+        if effective_season_name is not None or cfg is not None
+        else get_season_profile(DEFAULT_SEASON)
     )
+    atmo_override = season_profile.atmosphere
+    date_year, date_month, date_day = atmo_override.default_date
+
+    if preset_mode:
+        preset = get_weather_preset(effective_preset_name or atmo_override.default_weather_preset)
+        resolved_tod = preset.time_of_day if time_of_day is None else float(time_of_day)
+        resolved_tilt = atmo_override.axis_tilt if axis_tilt is None else float(axis_tilt)
+        resolved_visible_dist = (
+            preset.visible_distance_m if visible_distance_m is None else float(visible_distance_m)
+        )
+        resolved_fog_density = (
+            round(preset.fog_density * atmo_override.fog_density_scale, 6)
+            if fog_density is None
+            else float(fog_density)
+        )
+        resolved_fog_offset = preset.fog_density_offset
+        resolved_fog_height = preset.fog_atmosphere_height
+        resolved_fog_color = _tint_rgba(preset.fog_color, atmo_override.fog_color_tint)
+        resolved_sun_scale = _tint_rgba(preset.sun_scale, atmo_override.sun_scale_tint)
+        resolved_ambient_scale = _tint_rgba(preset.ambient_scale, atmo_override.ambient_scale_tint)
+        resolved_coverage = (
+            round(min(max(preset.cloud_coverage + atmo_override.cloud_coverage_bias, 0.05), 1.35), 4)
+            if cloud_coverage is None
+            else float(cloud_coverage)
+        )
+        resolved_wind_speed = round(preset.cloud_wind_speed * atmo_override.wind_strength_scale, 4)
+        emit_high_clouds = True if multi_layer_clouds is None else bool(multi_layer_clouds)
+        emit_wind = True if include_wind_emitter is None else bool(include_wind_emitter)
+        sun_azimuth = preset.azimuth
+        sun_elevation = preset.elevation
+        colorize = list(preset.colorize)
+        fog_scale = list(preset.fog_scale)
+        mie_scattering = preset.mie_scattering
+        rayleigh_scattering = preset.rayleigh_scattering
+        sky_brightness = preset.sky_brightness
+        sky_exposure = preset.exposure
+        sun_size = preset.sun_size
+        shadow_distance = preset.shadow_distance
+        over_dark_factor = list(preset.over_dark_factor)
+        moon_enabled = preset.moon_enabled
+        moon_scale = preset.moon_scale
+        moon_light_color = list(preset.moon_light_color)
+        night_color = list(preset.night_color)
+        night_fog_color = list(preset.night_fog_color)
+        cloud_height = preset.cloud_height
+        cloud_altitude_km = preset.cloud_altitude_km
+        cloud_exposure = preset.cloud_exposure
+        cloud_base_color = preset.cloud_base_color
+        cloud_wind_dir = preset.cloud_wind_direction
+        cirrus_coverage = preset.cirrus_coverage
+        cirrus_density = preset.cirrus_density
+        cirrus_altitude_km = preset.cirrus_altitude_km
+        high_cloud_coverage = preset.high_cloud_coverage
+        high_cloud_height = preset.high_cloud_height
+        high_cloud_altitude_km = preset.high_cloud_altitude_km
+        high_cloud_wind_speed = round(preset.high_cloud_wind_speed * atmo_override.wind_strength_scale, 4)
+        wind_strength = round(preset.wind_strength * atmo_override.wind_strength_scale, 4)
+        wind_gust_strength = round(preset.wind_gust_strength * atmo_override.wind_strength_scale, 4)
+        wind_gust_freq = preset.wind_gust_frequency
+        temp_curve = list(atmo_override.temperature_curve_c)
+    else:
+        resolved_tod = 0.24 if time_of_day is None else float(time_of_day)
+        resolved_tilt = 23.44 if axis_tilt is None else float(axis_tilt)
+        resolved_visible_dist = 12000.0 if visible_distance_m is None else float(visible_distance_m)
+        resolved_fog_density = 0.00016 if fog_density is None else float(fog_density)
+        resolved_fog_offset = 120.0
+        resolved_fog_height = 240.0
+        resolved_fog_color = [0.737254918, 0.831372559, 0.949019611, 1.0]
+        resolved_sun_scale = [1.0, 0.86, 0.76, 1.0]
+        resolved_ambient_scale = [0.96, 0.90, 0.82, 1.0]
+        resolved_coverage = 0.35 if cloud_coverage is None else float(cloud_coverage)
+        resolved_wind_speed = 0.16
+        emit_high_clouds = bool(multi_layer_clouds) if multi_layer_clouds is not None else False
+        emit_wind = bool(include_wind_emitter) if include_wind_emitter is not None else False
+        sun_azimuth = 274.0
+        sun_elevation = 22.0
+        colorize = [0.227450982, 0.376470596, 0.65882355, 1.0]
+        fog_scale = [0.4627451, 0.701960802, 0.980392158, 1.0]
+        mie_scattering = 0.00068
+        rayleigh_scattering = 0.0034
+        sky_brightness = 40.0
+        sky_exposure = 1.0
+        sun_size = 0.25
+        shadow_distance = 1600.0
+        over_dark_factor = [2000.0, 1000.0, 500.0, 100.0]
+        moon_enabled = True
+        moon_scale = 0.06
+        moon_light_color = [0.82, 0.87, 0.96, 1.0]
+        night_color = [0.04, 0.05, 0.09, 1.0]
+        night_fog_color = [0.03, 0.04, 0.07, 1.0]
+        cloud_height = 3.2
+        cloud_altitude_km = 1.6
+        cloud_exposure = 1.35
+        cloud_base_color = (0.992156863, 0.984313725, 0.964705882, 0.88)
+        cloud_wind_dir = (0.92388, 0.38268)
+        cirrus_coverage = 0.25
+        cirrus_density = 0.06
+        cirrus_altitude_km = 6.5
+        high_cloud_coverage = 0.38
+        high_cloud_height = 6.5
+        high_cloud_altitude_km = 5.6
+        high_cloud_wind_speed = 0.10
+        wind_strength = 1.4
+        wind_gust_strength = 0.12
+        wind_gust_freq = 0.10
+        temp_curve = [0, 22, 0.24, 21, 0.5, 13, 0.78, 15, 1, 22]
+
+    scatter_sky_obj: dict[str, Any] = {
+        "name": "sunsky",
+        "class": "ScatterSky",
+        "persistentId": stable_uuid(tree.level_id, "ScatterSky", "sunsky"),
+        "position": [0, 0, origin_z + 1000.0],
+        "azimuth": sun_azimuth,
+        "elevation": sun_elevation,
+        "colorize": colorize,
+        "ambientScale": resolved_ambient_scale,
+        "fogScale": fog_scale,
+        "sunScale": resolved_sun_scale,
+        "enableFogFallBack": False,
+        "exposure": sky_exposure,
+        "flareScale": 5,
+        "flareType": "BNG_Sunflare_3",
+        "meteorRate": 0.15,
+        "mieScattering": mie_scattering,
+        "rayleighScattering": rayleigh_scattering,
+        "skyBrightness": sky_brightness,
+        "occlusionScale": 0.025,
+        "overDarkFactor": over_dark_factor,
+        "shadowDistance": shadow_distance,
+        "shadowDarkenColor": [0, 0, 0, 0],
+        "sunSize": sun_size,
+        "moonAngularSize": 0.67,
+        "moonEnabled": moon_enabled,
+        "moonLightColor": moon_light_color,
+        "moonMat": "Moon_Glow_Mat",
+        "moonScale": moon_scale,
+        "nightColor": night_color,
+        "nightCubemap": "nightCubemap",
+        "nightFogColor": night_fog_color,
+        "useNightCubemap": True,
+        "starLatitude": round(math.radians(latitude), 6),
+        "starVisibility": 1.0,
+    }
+    scatter_sky_obj.update(DEFAULT_SKY_GRADIENTS)
+    tree.add_object(group_path, scatter_sky_obj)
 
     tree.add_object(
         group_path,
@@ -519,15 +1190,17 @@ def build_sun_and_sky(
             "play": False,
             "version": 2,
             "enableStartTimeFallBack": False,
-            "day": 20,
+            "year": date_year,
+            "month": date_month,
+            "day": date_day,
             "utcOffset": "3",
             "dstRule": "none",
             # Real solar geometry for the mapped area.
             "latitude": round(latitude, 5),
             "longitude": round(longitude, 5),
-            "axisTilt": round(axis_tilt, 2),
-            "startTime": time_of_day,
-            "time": time_of_day,
+            "axisTilt": round(resolved_tilt, 2),
+            "startTime": resolved_tod,
+            "time": resolved_tod,
         },
     )
 
@@ -539,41 +1212,77 @@ def build_sun_and_sky(
             "persistentId": stable_uuid(tree.level_id, "LevelInfo", "theLevelInfo"),
             "enabled": "1",
             "gravity": gravity,
-            "visibleDistance": visible_distance_m,
+            "visibleDistance": resolved_visible_dist,
             "canvasClearColor": "black",
-            "fogColor": [0.737254918, 0.831372559, 0.949019611, 1],
-            "fogDensity": fog_density,
-            "fogAtmosphereHeight": 240.0,
+            "fogColor": resolved_fog_color,
+            "fogDensity": resolved_fog_density,
+            "fogDensityOffset": resolved_fog_offset,
+            "fogAtmosphereHeight": resolved_fog_height,
             "globalEnviromentMap": "BNG_Sky_02_cubemap",
             "decalBias": 0.0005,
-            "temperatureCurveC": [0, 22, 0.24, 21, 0.5, 13, 0.78, 15, 1, 22],
+            "temperatureCurveC": temp_curve,
         },
     )
 
     tree.add_object(
         group_path,
-        {
-            "name": "clouds",
-            "class": "CloudLayer",
-            "persistentId": stable_uuid(tree.level_id, "CloudLayer", "clouds"),
-            "position": [0, 0, origin_z + 800.0],
-            "Textures": [
-                {"texDirection": [0.5, 0.5], "texScale": 1.5, "texSpeed": 0.002},
-                {"texDirection": [0.8, 0.2], "texScale": 3.0, "texSpeed": 0.015},
-                {"texDirection": [0.2, 0.5], "texScale": 4.0, "texSpeed": 0.025},
-            ],
-            "altitudeKm": 1.6,
-            "baseColor": [0.992156863, 0.984313725, 0.964705882, 0.88],
-            "coverage": cloud_coverage,
-            "exposure": 1.35,
-            "height": 3.2,
-            "cirrusCoverage": 0.25,
-            "cirrusDensity": 0.35,
-            "cirrusAltitudeKm": 6.5,
-            "texture": "/levels/east_coast_usa/art/skies/SkyNormals_05.dds",
-            "windSpeed": 0.16,
-        },
+        build_cloud_layer(
+            tree.level_id,
+            name="clouds",
+            elevation_m=origin_z,
+            z_offset=800.0,
+            coverage=resolved_coverage,
+            height=cloud_height,
+            altitude_km=cloud_altitude_km,
+            exposure=cloud_exposure,
+            base_color=cloud_base_color,
+            wind_speed=resolved_wind_speed,
+            wind_direction=cloud_wind_dir,
+            cirrus_coverage=cirrus_coverage,
+            cirrus_density=cirrus_density,
+            cirrus_altitude_km=cirrus_altitude_km,
+            texture=PRIMARY_CLOUD_TEXTURE,
+        ),
     )
+
+    if emit_high_clouds:
+        # Secondary high-altitude thin cirrus/alto layer with distinct tile & drift.
+        high_dir = (round(-cloud_wind_dir[1], 6), round(cloud_wind_dir[0], 6))
+        tree.add_object(
+            group_path,
+            build_cloud_layer(
+                tree.level_id,
+                name="clouds_high",
+                elevation_m=origin_z,
+                z_offset=1600.0,
+                coverage=high_cloud_coverage,
+                height=high_cloud_height,
+                altitude_km=high_cloud_altitude_km,
+                exposure=round(cloud_exposure * 0.92, 4),
+                base_color=(0.985, 0.988, 0.996, 0.58),
+                wind_speed=high_cloud_wind_speed,
+                wind_direction=high_dir,
+                cirrus_coverage=cirrus_coverage,
+                cirrus_density=round(cirrus_density * 0.8, 4),
+                cirrus_altitude_km=round(cirrus_altitude_km + 1.2, 4),
+                texture=HIGH_CLOUD_TEXTURE,
+                textures=[
+                    {"texDirection": [0.3, 0.7], "texScale": 0.9, "texSpeed": 0.0012},
+                    {"texDirection": [0.6, 0.4], "texScale": 2.0, "texSpeed": 0.008},
+                    {"texDirection": [0.4, 0.6], "texScale": 3.2, "texSpeed": 0.014},
+                ],
+            ),
+        )
+
+    if emit_wind:
+        build_forest_wind_emitter(
+            tree,
+            wind_group_path if wind_group_path is not None else group_path,
+            elevation_m=origin_z,
+            strength=wind_strength,
+            gust_strength=wind_gust_strength,
+            gust_frequency=wind_gust_freq,
+        )
 
 
 def add_spawn_point(
