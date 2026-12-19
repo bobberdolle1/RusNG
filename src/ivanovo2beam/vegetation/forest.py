@@ -54,7 +54,17 @@ from ivanovo2beam.beamng.materials import DEFAULT_MATERIAL_ORDER
 from ivanovo2beam.vegetation.extract import TreePoint, VegetationArea
 from ivanovo2beam.vegetation.groundcover import (
     EXCLUDED_TERRAIN_LAYERS,
+    VALID_SEASONS,
     export_groundcover,
+)
+from ivanovo2beam.world_constraints import (
+    DEFAULT_FLOOD_MARGIN_M,
+    DEFAULT_FLOOD_SEARCH_RADIUS_M,
+    DEFAULT_WATER_BANK_MARGIN_M,
+    WaterElevationGuard,
+    build_water_keepout_polygons,
+    extract_polygon_list,
+    extract_water_polygons,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -121,6 +131,8 @@ _SIGHTLINE_ARM_M = 12.0
 _CROSSWALK_KEEPOUT_M = 6.0
 #: Minimum clearance (m) from emitted urban hardscape (sidewalks, walkways, bus pads, driveways, aprons, AZS).
 _URBAN_HARDSCAPE_KEEPOUT_MARGIN_M = 0.9
+#: Default outward clearance (m) around caller-supplied exclusion polygons (AZS, playgrounds, parking, plazas).
+_DEFAULT_EXCLUSION_MARGIN_M = 1.0
 #: Urban park / square target densities (stems / ha).
 _PARK_CANOPY_DENSITY_PER_HA = 85.0
 _PARK_SHRUB_DENSITY_PER_HA = 45.0
@@ -136,8 +148,18 @@ _URBAN_RELAXED_TERRAIN_LAYERS = frozenset({"Concrete", "Asphalt_worn"})
 #: Rural highway shelterbelt (лесополоса) road classes and minimum road clearance (m).
 _SHELTERBELT_ROAD_CLASSES = frozenset({"trunk", "primary", "secondary"})
 _SHELTERBELT_MIN_ROAD_CLEARANCE_M = 8.5
-#: Terrain material names that represent open water and must never receive vegetation.
-_WATER_TERRAIN_LAYER_NAMES = frozenset({"water", "riverwater", "lake", "ocean"})
+#: Terrain material names (lowercased) that represent water or wet riverbeds and must never receive trees.
+#: Matches real ``DEFAULT_MATERIAL_ORDER`` layer names (``RiverbankSoil``) as well as Water / WaterBed.
+_WATER_TERRAIN_LAYER_NAMES = frozenset(
+    {
+        "water",
+        "waterbed",
+        "riverwater",
+        "riverbanksoil",
+        "lake",
+        "ocean",
+    }
+)
 
 #: Minimum groundcover fern spacing (m) and minimum clearance from woody trunks (m).
 _FERN_SPACING_M = 0.9
@@ -790,6 +812,133 @@ SHELTERBELT_SHRUB_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
 ]
 
 
+#: Riparian bank woodland mix (Ivanovo rivers/lakes: birch, alder/willow-like broadleaves & moist shrubs).
+RIPARIAN_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
+    ("tree_aspen_forest_a", 0.18),
+    ("tree_aspen_forest_b", 0.14),
+    ("tree_aspen_large_a", 0.12),
+    ("tree_aspen_small_a", 0.14),
+    ("tree_beech_forest_a", 0.10),
+    ("tree_beech_small_b", 0.12),
+    ("tree_beech_bush_a", 0.08),
+    ("tree_aspen_bush_a", 0.07),
+    ("tree_oak_sml_a", 0.05),
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ForestSeasonPalette:
+    """Season-aware vegetation composition and foliage material tint profile.
+
+    Provides clean architectural hooks for ``summer``, ``autumn``, ``winter``,
+    and ``spring`` while preserving BeamNG ``groundType`` contracts for
+    ``Snow Anywhere`` mod compatibility.
+    """
+
+    season: str
+    groundcover_season: str
+    foliage_tint_by_category: dict[str, tuple[float, float, float, float]] = field(
+        default_factory=dict
+    )
+    conifer_weight_mult: float = 1.0
+    deciduous_weight_mult: float = 1.0
+    bush_density_mult: float = 1.0
+    fern_density_mult: float = 1.0
+    snow_anywhere_compatible: bool = True
+
+
+FOREST_SEASON_PALETTES: dict[str, ForestSeasonPalette] = {
+    "summer": ForestSeasonPalette(
+        season="summer",
+        groundcover_season="summer",
+        foliage_tint_by_category={},
+        conifer_weight_mult=1.0,
+        deciduous_weight_mult=1.0,
+        bush_density_mult=1.0,
+        fern_density_mult=1.0,
+        snow_anywhere_compatible=True,
+    ),
+    "autumn": ForestSeasonPalette(
+        season="autumn",
+        groundcover_season="autumn",
+        foliage_tint_by_category={
+            "birch": (1.16, 0.94, 0.44, 1.0),
+            "beech": (1.12, 0.78, 0.40, 1.0),
+            "oak": (1.08, 0.72, 0.36, 1.0),
+            "conifer": (0.90, 0.94, 0.88, 1.0),
+            "fern": (1.12, 0.84, 0.46, 1.0),
+        },
+        conifer_weight_mult=1.05,
+        deciduous_weight_mult=1.0,
+        bush_density_mult=0.92,
+        fern_density_mult=0.75,
+        snow_anywhere_compatible=True,
+    ),
+    "winter": ForestSeasonPalette(
+        season="winter",
+        groundcover_season="winter",
+        foliage_tint_by_category={
+            "birch": (0.76, 0.76, 0.78, 1.0),
+            "beech": (0.72, 0.70, 0.72, 1.0),
+            "oak": (0.70, 0.66, 0.66, 1.0),
+            "conifer": (0.84, 0.88, 0.90, 1.0),
+            "fern": (0.74, 0.72, 0.70, 1.0),
+            "bark": (0.92, 0.94, 0.96, 1.0),
+        },
+        conifer_weight_mult=1.35,
+        deciduous_weight_mult=0.80,
+        bush_density_mult=0.40,
+        fern_density_mult=0.0,
+        snow_anywhere_compatible=True,
+    ),
+    "spring": ForestSeasonPalette(
+        season="spring",
+        groundcover_season="spring",
+        foliage_tint_by_category={
+            "birch": (1.04, 1.08, 0.86, 1.0),
+            "beech": (1.02, 1.06, 0.84, 1.0),
+            "oak": (1.02, 1.05, 0.86, 1.0),
+            "conifer": (0.98, 1.02, 0.94, 1.0),
+            "fern": (1.02, 1.06, 0.88, 1.0),
+        },
+        conifer_weight_mult=1.0,
+        deciduous_weight_mult=1.0,
+        bush_density_mult=0.88,
+        fern_density_mult=0.60,
+        snow_anywhere_compatible=True,
+    ),
+}
+
+
+def resolve_forest_season_palette(season: str = "summer") -> ForestSeasonPalette:
+    """Resolve the :class:`ForestSeasonPalette` for ``season``."""
+    key = (season or "summer").strip().lower()
+    if key not in FOREST_SEASON_PALETTES:
+        valid = ", ".join(VALID_SEASONS)
+        raise ValueError(f"Unsupported forest season {season!r}; expected one of: {valid}")
+    return FOREST_SEASON_PALETTES[key]
+
+
+def _material_foliage_category(mat_key: str, spec: dict[str, Any]) -> str | None:
+    """Classify a stock tree material key for seasonal tint modulation."""
+    if spec.get("collisionProxy"):
+        return None
+    low = mat_key.lower()
+    if "bark" in low or "trunk" in low or "branch" in low:
+        return "bark"
+    if "birch" in low:
+        return "birch"
+    if "beech" in low:
+        return "beech"
+    if "oak" in low or "moss" in low:
+        return "oak"
+    if "fir" in low or "pine" in low:
+        return "conifer"
+    if "forest_vegetation" in low:
+        return "fern"
+    return None
+
+
 def _is_bush_species(sp_key: str) -> bool:
     """Return True if ``sp_key`` is a shrub/bush forest item rather than a canopy tree."""
     return "bush" in sp_key
@@ -1245,6 +1394,8 @@ class VegetationExportStats:
     skipped_road: int = 0
     skipped_building: int = 0
     skipped_water: int = 0
+    skipped_flooded: int = 0
+    skipped_exclusion: int = 0
     skipped_sightline: int = 0
     skipped_spacing: int = 0
     skipped_budget: int = 0
@@ -1267,6 +1418,8 @@ class VegetationExportStats:
             "skipped_road": self.skipped_road,
             "skipped_building": self.skipped_building,
             "skipped_water": self.skipped_water,
+            "skipped_flooded": self.skipped_flooded,
+            "skipped_exclusion": self.skipped_exclusion,
             "skipped_sightline": self.skipped_sightline,
             "skipped_spacing": self.skipped_spacing,
             "skipped_budget": self.skipped_budget,
@@ -1363,6 +1516,7 @@ class _RasterCanvas:
     """Unified raster canvas supporting PIL (if available) with pure-NumPy fallback."""
 
     def __init__(self, sz: int) -> None:
+        self._sz = sz
         if _HAS_PIL and Image is not None and ImageDraw is not None:
             self._img: Any | None = Image.new("1", (sz, sz), 0)
             self._draw: Any | None = ImageDraw.Draw(self._img)
@@ -1383,6 +1537,49 @@ class _RasterCanvas:
             self._draw.polygon(pts, fill=1)
         elif self._mask is not None:
             _rasterize_polygon(self._mask, pts)
+
+    def polygon_with_holes(
+        self,
+        ext_pts: list[tuple[float, float]],
+        hole_pts_list: Sequence[list[tuple[float, float]]],
+    ) -> None:
+        """Rasterize a polygon with interior holes without erasing prior canvas marks."""
+        if not hole_pts_list:
+            self.polygon(ext_pts)
+            return
+        if len(ext_pts) < 3:
+            return
+        xs = [p[0] for p in ext_pts]
+        ys = [p[1] for p in ext_pts]
+        c0 = max(0, math.floor(min(xs)) - 1)
+        r0 = max(0, math.floor(min(ys)) - 1)
+        c1 = min(self._sz, math.ceil(max(xs)) + 2)
+        r1 = min(self._sz, math.ceil(max(ys)) + 2)
+        w = c1 - c0
+        h = r1 - r0
+        if w <= 0 or h <= 0:
+            return
+
+        shifted_ext = [(p[0] - c0, p[1] - r0) for p in ext_pts]
+        shifted_holes = [[(p[0] - c0, p[1] - r0) for p in hole] for hole in hole_pts_list if len(hole) >= 3]
+
+        if self._img is not None and Image is not None and ImageDraw is not None:
+            local_img = Image.new("1", (w, h), 0)
+            local_draw = ImageDraw.Draw(local_img)
+            local_draw.polygon(shifted_ext, fill=1)
+            for hole in shifted_holes:
+                local_draw.polygon(hole, fill=0)
+            # OR-paste local mask onto main canvas so holes never clear prior roads/buildings
+            self._img.paste(1, (c0, r0), local_img)
+        elif self._mask is not None:
+            local = np.zeros((h, w), dtype=bool)
+            _rasterize_polygon(local, shifted_ext)
+            if shifted_holes:
+                hole_mask = np.zeros((h, w), dtype=bool)
+                for hole in shifted_holes:
+                    _rasterize_polygon(hole_mask, hole)
+                local &= ~hole_mask
+            self._mask[r0:r1, c0:c1] |= local
 
     def to_mask(self) -> np.ndarray:
         if self._img is not None:
@@ -1508,15 +1705,49 @@ def _is_urban_road(
     return len(bld_tree.query(line.buffer(urban_radius_m))) > 0
 
 
+def _rasterize_shapely_polygon(
+    canvas: _RasterCanvas,
+    poly: Polygon,
+    to_pixel: Any,
+) -> None:
+    """Rasterize a Shapely Polygon onto ``canvas``, preserving interior holes."""
+    if poly.is_empty or poly.area <= 0.0:
+        return
+    ext_pts = [to_pixel(float(c[0]), float(c[1])) for c in poly.exterior.coords]
+    hole_pts = [
+        [to_pixel(float(c[0]), float(c[1])) for c in ring.coords]
+        for ring in poly.interiors
+        if len(ring.coords) >= 4
+    ]
+    canvas.polygon_with_holes(ext_pts, hole_pts)
+
+
 def _road_keepout_half_width(road: Any, *, is_urban: bool) -> float:
-    """Return half-width (m) for road keepout: tighter in urban corridors, +6.5m rural/bridge."""
+    """Return half-width (m) for road keepout including shoulders/sidewalks: tighter urban, +6.5m rural/bridge."""
     width_m = float(getattr(road, "width_m", 6.0) or 6.0)
     half_w = float(getattr(road, "half_width_m", None) or (width_m * 0.5))
+    shoulder_m = float(getattr(road, "shoulder_width_m", 0.0) or 0.0)
+    sidewalk_m = float(getattr(road, "sidewalk_width_m", 0.0) or 0.0)
+    base_hw = half_w + shoulder_m + sidewalk_m
     if getattr(road, "bridge", False):
-        return half_w + _RURAL_ROAD_KEEPOUT_MARGIN_M
+        return base_hw + _RURAL_ROAD_KEEPOUT_MARGIN_M
     if is_urban:
-        return half_w + _URBAN_ROAD_KEEPOUT_MARGIN_M
-    return half_w + _RURAL_ROAD_KEEPOUT_MARGIN_M
+        return base_hw + _URBAN_ROAD_KEEPOUT_MARGIN_M
+    return base_hw + _RURAL_ROAD_KEEPOUT_MARGIN_M
+
+
+def _collect_exclusion_polygons(
+    exclusion_polygons: Sequence[Any] | None,
+    *,
+    margin_m: float = _DEFAULT_EXCLUSION_MARGIN_M,
+) -> list[Polygon]:
+    """Convert caller-supplied exclusion polygons (AZS, playgrounds, parking, plazas) into Polygons."""
+    if not exclusion_polygons:
+        return []
+    out: list[Polygon] = []
+    for item in exclusion_polygons:
+        out.extend(extract_polygon_list(item, margin_m=margin_m))
+    return out
 
 
 def _collect_urban_hardscape_polygons(
@@ -1534,8 +1765,8 @@ def _collect_urban_hardscape_polygons(
         geom: Any = None
         if isinstance(item, (Polygon, MultiPolygon)) or hasattr(item, "geom_type"):
             geom = item
-        elif hasattr(item, "polygon") and getattr(item, "polygon") is not None:
-            geom = getattr(item, "polygon")
+        elif hasattr(item, "polygon") and item.polygon is not None:
+            geom = item.polygon
         else:
             ring = getattr(item, "ring", None)
             if ring is None:
@@ -1562,6 +1793,10 @@ def _collect_keepout_shapes(
     water: Sequence[Any] | None,
     railways: Sequence[Any] | None,
     urban_hardscape_geoms: Sequence[Any] | None = None,
+    exclusion_polygons: Sequence[Any] | None = None,
+    *,
+    water_bank_margin_m: float = DEFAULT_WATER_BANK_MARGIN_M,
+    exclusion_margin_m: float = _DEFAULT_EXCLUSION_MARGIN_M,
 ) -> list[Any]:
     """Build world-space Shapely polygons for rasterio keep-out rasterization."""
     shapes: list[Any] = []
@@ -1587,7 +1822,10 @@ def _collect_keepout_shapes(
                 pts = rail
             if pts is None or len(pts) < 2:
                 continue
-            geom = LineString([(float(p[0]), float(p[1])) for p in pts]).buffer(4.0)
+            rail_w = float(getattr(rail, "width_m", 0.0) or 0.0)
+            geom = LineString([(float(p[0]), float(p[1])) for p in pts]).buffer(
+                max(4.5, rail_w * 0.5 + 2.5)
+            )
             if not geom.is_empty:
                 shapes.append(geom)
 
@@ -1606,28 +1844,13 @@ def _collect_keepout_shapes(
                 shapes.append(geom)
 
     if water:
-        for w in water:
-            ring = getattr(w, "ring", None)
-            if ring is None and isinstance(w, np.ndarray):
-                ring = w
-            if ring is not None and len(ring) >= 3:
-                poly_w: Any = Polygon(ring)
-                if not poly_w.is_valid:
-                    poly_w = make_valid(poly_w)
-                geom = poly_w.buffer(2.0)
-                if not geom.is_empty:
-                    shapes.append(geom)
-            pts = getattr(w, "points", None)
-            if pts is not None and len(pts) >= 2:
-                width_m = float(getattr(w, "width_m", 8.0) or 8.0)
-                geom = LineString([(float(p[0]), float(p[1])) for p in pts]).buffer(
-                    (width_m + 4.0) / 2.0
-                )
-                if not geom.is_empty:
-                    shapes.append(geom)
+        shapes.extend(build_water_keepout_polygons(water, bank_margin_m=water_bank_margin_m))
 
     if urban_hardscape_geoms:
         shapes.extend(_collect_urban_hardscape_polygons(urban_hardscape_geoms))
+
+    if exclusion_polygons:
+        shapes.extend(_collect_exclusion_polygons(exclusion_polygons, margin_m=exclusion_margin_m))
 
     return shapes
 
@@ -1640,6 +1863,9 @@ def build_keepout_mask(
     railways: Sequence[Any] | None = None,
     *,
     urban_hardscape_geoms: Sequence[Any] | None = None,
+    exclusion_polygons: Sequence[Any] | None = None,
+    water_bank_margin_m: float = DEFAULT_WATER_BANK_MARGIN_M,
+    exclusion_margin_m: float = _DEFAULT_EXCLUSION_MARGIN_M,
     grid_size: int | None = None,
     cell_size_m: float | None = None,
     origin_x: float | None = None,
@@ -1647,10 +1873,12 @@ def build_keepout_mask(
 ) -> tuple[np.ndarray, float, float, float]:
     """Build a fast 2D boolean keep-out mask raster (True = keep out).
 
-    Burns road corridors + shoulders, railways, water bodies (+2m shoreline buffer),
-    building footprints (+2m wall clearance), and urban hardscape polygons (+0.8m
-    clearance) into a boolean raster mask for O(1) clearance checks. Uses
-    ``PIL.ImageDraw``, ``rasterio.features.rasterize``, or a pure-NumPy scanline fallback.
+    Burns road corridors + shoulders + sidewalks, railways, water bodies
+    (respecting ``outer_ring`` and preserving dry ``inner_rings`` islands with
+    shoreline buffer), linear rivers, building footprints (+2 m wall clearance),
+    urban hardscape polygons (+0.9 m), and custom ``exclusion_polygons`` (AZS,
+    playgrounds, sports pitches, parking lots, hardscape plazas) into a boolean
+    raster mask for O(1) clearance checks.
     """
     sz, ox, oy, cell = _resolve_grid_params(
         build,
@@ -1667,6 +1895,9 @@ def build_keepout_mask(
             water,
             railways,
             urban_hardscape_geoms=urban_hardscape_geoms,
+            exclusion_polygons=exclusion_polygons,
+            water_bank_margin_m=water_bank_margin_m,
+            exclusion_margin_m=exclusion_margin_m,
         )
         if not shapes:
             mask = np.zeros((sz, sz), dtype=bool)
@@ -1714,7 +1945,8 @@ def build_keepout_mask(
                 pts = rail
             if pts is None or len(pts) < 2:
                 continue
-            width_px = max(1, round(8.0 / cell))
+            rail_w = float(getattr(rail, "width_m", 0.0) or 0.0)
+            width_px = max(1, round(max(9.0, rail_w + 5.0) / cell))
             pix_pts = [to_pixel(float(p[0]), float(p[1])) for p in pts]
             canvas.line(pix_pts, width=width_px)
 
@@ -1728,28 +1960,20 @@ def build_keepout_mask(
                 continue
             _rasterize_buffered_ring(canvas, np.asarray(ring, dtype=np.float64), to_pixel, 2.0)
 
-    # 4. Water (+2m shoreline buffer on polygons, +4m on rivers)
+    # 4. Water (outer_ring + inner_rings island holes + shoreline buffer, plus rivers)
     if water:
-        for w in water:
-            ring = getattr(w, "ring", None)
-            if ring is None and isinstance(w, np.ndarray):
-                ring = w
-            if ring is not None and len(ring) >= 3:
-                _rasterize_buffered_ring(
-                    canvas, np.asarray(ring, dtype=np.float64), to_pixel, 2.0
-                )
-            pts = getattr(w, "points", None)
-            if pts is not None and len(pts) >= 2:
-                width_m = float(getattr(w, "width_m", 8.0) or 8.0)
-                width_px = max(1, round((width_m + 4.0) / cell))
-                pix_pts = [to_pixel(float(p[0]), float(p[1])) for p in pts]
-                canvas.line(pix_pts, width=width_px)
+        for w_poly in build_water_keepout_polygons(water, bank_margin_m=water_bank_margin_m):
+            _rasterize_shapely_polygon(canvas, w_poly, to_pixel)
 
-    # 5. Urban hardscape (sidewalks, walkways, bus pads, driveways, aprons, AZS forecourts +0.8m)
+    # 5. Urban hardscape (sidewalks, walkways, bus pads, driveways, aprons, AZS forecourts +0.9m)
     if urban_hardscape_geoms:
         for poly in _collect_urban_hardscape_polygons(urban_hardscape_geoms):
-            pix_pts = [to_pixel(float(c[0]), float(c[1])) for c in poly.exterior.coords]
-            canvas.polygon(pix_pts)
+            _rasterize_shapely_polygon(canvas, poly, to_pixel)
+
+    # 6. Custom exclusion polygons (AZS sites, playgrounds, sports pitches, parking lots, plazas)
+    if exclusion_polygons:
+        for poly in _collect_exclusion_polygons(exclusion_polygons, margin_m=exclusion_margin_m):
+            _rasterize_shapely_polygon(canvas, poly, to_pixel)
 
     mask = canvas.to_mask()
     _mask_excluded_terrain_layers(mask, build)
@@ -1918,8 +2142,9 @@ def build_managed_item_data_json(
     return out
 
 
-def build_forest_materials_json() -> dict[str, Any]:
-    """Generate ``art/forest/main.materials.json`` for tree textures."""
+def build_forest_materials_json(*, season: str = "summer") -> dict[str, Any]:
+    """Generate ``art/forest/main.materials.json`` for tree textures (season-aware)."""
+    palette = resolve_forest_season_palette(season)
     out: dict[str, Any] = {}
     for key, spec in sorted(STOCK_TREE_MATERIALS.items()):
         mat_id = str(uuid.uuid5(_FOREST_NS, f"mat_{key}"))
@@ -1942,8 +2167,18 @@ def build_forest_materials_json() -> dict[str, Any]:
             stage["baseColorMap"] = spec["baseColorMap"]
         elif "colorMap" in spec:
             stage["baseColorMap"] = spec["colorMap"]
+        cat = _material_foliage_category(key, spec)
+        tint = palette.foliage_tint_by_category.get(cat) if cat is not None else None
         if "baseColorFactor" in spec:
-            stage["baseColorFactor"] = list(spec["baseColorFactor"])
+            base_f = list(spec["baseColorFactor"])
+            if tint is not None:
+                stage["baseColorFactor"] = [
+                    round(min(1.0, max(0.0, base_f[i] * tint[i])), 6) for i in range(4)
+                ]
+            else:
+                stage["baseColorFactor"] = base_f
+        elif tint is not None:
+            stage["baseColorFactor"] = [round(min(1.0, max(0.0, tint[i])), 6) for i in range(4)]
         if "normalMap" in spec:
             stage["normalMap"] = spec["normalMap"]
         if "roughnessMap" in spec:
@@ -2047,20 +2282,16 @@ def _sample_building_anchors(
 
 
 def _iter_water_geoms(water: Sequence[Any] | None) -> list[Any]:
-    """Extract valid river LineStrings and water-body boundary geometries."""
+    """Extract valid river LineStrings and water-body Polygons (reading outer_ring + inner_rings)."""
     geoms: list[Any] = []
     if not water:
         return geoms
+    seen_ids: set[int] = set()
     for w in water:
-        ring = getattr(w, "ring", None)
-        if ring is None and isinstance(w, np.ndarray):
-            ring = w
-        if ring is not None and len(ring) >= 3:
-            poly_w: Any = Polygon(ring)
-            if not poly_w.is_valid:
-                poly_w = make_valid(poly_w)
-            if not poly_w.is_empty and poly_w.area > 0:
-                geoms.append(poly_w)
+        if w is None or id(w) in seen_ids:
+            continue
+        seen_ids.add(id(w))
+        geoms.extend(extract_water_polygons(w))
         pts = getattr(w, "points", None)
         if pts is not None and len(pts) >= 2:
             line = LineString([(float(p[0]), float(p[1])) for p in pts])
@@ -2303,18 +2534,56 @@ def _normalize_distribution(
     return keys, weights
 
 
+def _apply_season_species_weights(
+    dist: Sequence[tuple[str, float]],
+    active_species: dict[str, dict[str, Any]],
+    season_palette: ForestSeasonPalette | None = None,
+) -> tuple[list[str], np.ndarray]:
+    """Normalize a species distribution with optional seasonal conifer/deciduous weighting."""
+    if season_palette is None or (
+        season_palette.conifer_weight_mult == 1.0 and season_palette.deciduous_weight_mult == 1.0
+    ):
+        return _normalize_distribution(dist, active_species)
+    adjusted: list[tuple[str, float]] = []
+    for k, w in dist:
+        spec = active_species.get(k)
+        if spec is None:
+            continue
+        cat = str(spec.get("category", "")).lower()
+        mult = (
+            season_palette.conifer_weight_mult
+            if "conifer" in cat
+            else season_palette.deciduous_weight_mult
+        )
+        adjusted.append((k, w * mult))
+    return _normalize_distribution(adjusted, active_species)
+
+
 def _select_forest_canopy_mix(
     leaf_type: str | None,
     active_species: dict[str, dict[str, Any]],
+    *,
+    area_name: str | None = None,
+    season_palette: ForestSeasonPalette | None = None,
 ) -> tuple[list[str], np.ndarray]:
-    """Select canopy species mix respecting ``leaf_type`` and available linked conifers."""
+    """Select canopy species mix respecting ``leaf_type``, riparian biome, and seasonal palette."""
     has_conifers = any(k in active_species for k in ("tree_douglasfir_large_a", "scots_pine_tree"))
     lt = (leaf_type or "").strip().lower()
+    if lt == "riparian" or (area_name or "").strip().lower() == "riparian woodland":
+        return _apply_season_species_weights(
+            RIPARIAN_SPECIES_DISTRIBUTION, active_species, season_palette
+        )
     if has_conifers and lt == "needleleaved":
-        return _normalize_distribution(FOREST_NEEDLE_DISTRIBUTION, active_species)
+        return _apply_season_species_weights(
+            FOREST_NEEDLE_DISTRIBUTION, active_species, season_palette
+        )
     if has_conifers and lt != "broadleaved":
-        return _normalize_distribution(FOREST_MIXED_CONIFER_DISTRIBUTION, active_species)
-    return _normalize_distribution(FOREST_SPECIES_DISTRIBUTION, active_species)
+        return _apply_season_species_weights(
+            FOREST_MIXED_CONIFER_DISTRIBUTION, active_species, season_palette
+        )
+    return _apply_season_species_weights(
+        FOREST_SPECIES_DISTRIBUTION, active_species, season_palette
+    )
 
 
 def _select_sapling_mix(
@@ -2575,7 +2844,7 @@ def _build_junction_sightline_geoms(
 
 
 class _KeepoutContext:
-    """Exact geometric + terrain-layer keepout & sightline validator with diagnostics."""
+    """Exact geometric, flooded-bank elevation, and terrain-layer keepout validator."""
 
     def __init__(
         self,
@@ -2591,6 +2860,10 @@ class _KeepoutContext:
         railways: Sequence[Any] | None = None,
         crosswalks: Sequence[tuple[float, float]] | None = None,
         urban_hardscape_geoms: Sequence[Any] | None = None,
+        exclusion_polygons: Sequence[Any] | None = None,
+        exclusion_margin_m: float = _DEFAULT_EXCLUSION_MARGIN_M,
+        water_bank_margin_m: float = DEFAULT_WATER_BANK_MARGIN_M,
+        flood_margin_m: float = DEFAULT_FLOOD_MARGIN_M,
         stats: VegetationExportStats,
     ) -> None:
         self.mask = mask
@@ -2599,6 +2872,12 @@ class _KeepoutContext:
         self.cell = cell
         self.n_mask = int(mask.shape[0])
         self.stats = stats
+        self.water_bank_margin_m = max(0.0, float(water_bank_margin_m))
+        self.flood_margin_m = float(flood_margin_m)
+        self.exclusion_margin_m = max(0.0, float(exclusion_margin_m))
+
+        self.elevations: Any = getattr(build, "elevations", None) if build is not None else None
+        self.g_sz, self.g_ox, self.g_oy, self.g_cell = _resolve_grid_params(build)
 
         layers = getattr(build, "layers", None) if build is not None else None
         materials = getattr(build, "materials", None) if build is not None else None
@@ -2633,25 +2912,14 @@ class _KeepoutContext:
             self.water_layer_indices = np.empty(0, dtype=np.int64)
             self._water_layer_set = frozenset()
 
-        # Water keepout geometries (pre-buffered +2.0m shoreline / channel margin)
-        water_geoms: list[Polygon] = []
-        if water:
-            for w in water:
-                ring = getattr(w, "ring", None)
-                if ring is None and isinstance(w, np.ndarray):
-                    ring = w
-                if ring is not None and len(ring) >= 3:
-                    pw: Any = Polygon(ring)
-                    if not pw.is_valid:
-                        pw = make_valid(pw)
-                    water_geoms.extend(_geom_to_polygons(pw.buffer(2.0)))
-                pts = getattr(w, "points", None)
-                if pts is not None and len(pts) >= 2:
-                    wm = float(getattr(w, "width_m", 8.0) or 8.0)
-                    line = LineString([(float(p[0]), float(p[1])) for p in pts])
-                    if not line.is_empty and line.length > 0:
-                        water_geoms.extend(_geom_to_polygons(line.buffer(wm * 0.5 + 2.0)))
+        # Water keepout geometries (outer_ring + preserved inner_rings islands + bank margin, plus rivers)
+        water_geoms = build_water_keepout_polygons(water, bank_margin_m=self.water_bank_margin_m)
         self.water_tree = STRtree(water_geoms) if water_geoms else None
+        self.water_elev_guard = WaterElevationGuard(
+            water,
+            flood_margin_m=self.flood_margin_m,
+            search_radius_m=DEFAULT_FLOOD_SEARCH_RADIUS_M,
+        )
 
         # Building geometries (unbuffered; queried via C-level dwithin for exact margin clearance)
         bld_polys: list[Polygon] = []
@@ -2693,13 +2961,16 @@ class _KeepoutContext:
                     continue
                 width_m = float(getattr(road, "width_m", 6.0) or 6.0)
                 half_w = float(getattr(road, "half_width_m", None) or (width_m * 0.5))
+                shoulder_m = float(getattr(road, "shoulder_width_m", 0.0) or 0.0)
+                sidewalk_m = float(getattr(road, "sidewalk_width_m", 0.0) or 0.0)
+                eff_hw = half_w + shoulder_m + sidewalk_m
                 is_br = bool(getattr(road, "bridge", False))
-                max_road_hw = max(max_road_hw, half_w)
+                max_road_hw = max(max_road_hw, eff_hw)
                 road_lines.append(line)
-                road_halves.append(half_w)
+                road_halves.append(eff_hw)
                 road_is_bridge.append(is_br)
                 u_margin = _RURAL_ROAD_KEEPOUT_MARGIN_M if is_br else _BOULEVARD_CURB_CLEARANCE_M
-                urban_road_bufs.extend(_geom_to_polygons(line.buffer(half_w + u_margin)))
+                urban_road_bufs.extend(_geom_to_polygons(line.buffer(eff_hw + u_margin)))
 
         rail_lines: list[LineString] = []
         if railways:
@@ -2712,7 +2983,8 @@ class _KeepoutContext:
                 line = LineString([(float(p[0]), float(p[1])) for p in pts])
                 if not line.is_empty and line.length > 0:
                     rail_lines.append(line)
-                    urban_road_bufs.extend(_geom_to_polygons(line.buffer(4.0)))
+                    rail_w = float(getattr(rail, "width_m", 0.0) or 0.0)
+                    urban_road_bufs.extend(_geom_to_polygons(line.buffer(max(4.5, rail_w * 0.5 + 2.5))))
 
         self.road_tree = STRtree(road_lines) if road_lines else None
         self.road_arr = np.asarray(road_lines, dtype=object) if road_lines else None
@@ -2726,6 +2998,70 @@ class _KeepoutContext:
 
         hardscape_polys = _collect_urban_hardscape_polygons(urban_hardscape_geoms, margin_m=0.0)
         self.hardscape_tree = STRtree(hardscape_polys) if hardscape_polys else None
+
+        exclusion_polys = _collect_exclusion_polygons(exclusion_polygons, margin_m=0.0)
+        self.exclusion_tree = STRtree(exclusion_polys) if exclusion_polys else None
+
+    def _sample_min_elev(self, x: float, y: float) -> float:
+        """Return minimum of nearest-cell and bilinear terrain Z to catch sagging shoreline DEMs."""
+        if self.elevations is None:
+            return math.inf
+        fx = (x - self.g_ox) / self.g_cell
+        fy = (y - self.g_oy) / self.g_cell
+        max_idx = self.g_sz - 1
+        c_near = int(np.clip(round(fx), 0, max_idx))
+        r_near = int(np.clip(round(fy), 0, max_idx))
+        z_near = float(self.elevations[r_near, c_near])
+
+        c0 = int(np.clip(math.floor(fx), 0, max_idx))
+        r0 = int(np.clip(math.floor(fy), 0, max_idx))
+        c1 = min(max_idx, c0 + 1)
+        r1 = min(max_idx, r0 + 1)
+        tx = min(1.0, max(0.0, fx - c0))
+        ty = min(1.0, max(0.0, fy - r0))
+        z00 = float(self.elevations[r0, c0])
+        z10 = float(self.elevations[r0, c1])
+        z01 = float(self.elevations[r1, c0])
+        z11 = float(self.elevations[r1, c1])
+        z_bi = (
+            z00 * (1.0 - tx) * (1.0 - ty)
+            + z10 * tx * (1.0 - ty)
+            + z01 * (1.0 - tx) * ty
+            + z11 * tx * ty
+        )
+        return min(z_near, z_bi)
+
+    def _sample_min_elev_batch(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        """Vectorized minimum of nearest-cell and bilinear terrain elevation."""
+        if self.elevations is None:
+            return np.full(xs.shape, math.inf, dtype=np.float64)
+        fx = (xs - self.g_ox) / self.g_cell
+        fy = (ys - self.g_oy) / self.g_cell
+        max_idx = self.g_sz - 1
+        c_near = np.clip(np.rint(fx).astype(np.int64), 0, max_idx)
+        r_near = np.clip(np.rint(fy).astype(np.int64), 0, max_idx)
+        z_near = np.asarray(self.elevations[r_near, c_near], dtype=np.float64)
+
+        c0 = np.clip(np.floor(fx).astype(np.int64), 0, max_idx)
+        r0 = np.clip(np.floor(fy).astype(np.int64), 0, max_idx)
+        c1 = np.minimum(max_idx, c0 + 1)
+        r1 = np.minimum(max_idx, r0 + 1)
+        tx = np.clip(fx - c0, 0.0, 1.0)
+        ty = np.clip(fy - r0, 0.0, 1.0)
+        z_bi = (
+            np.asarray(self.elevations[r0, c0], dtype=np.float64) * (1.0 - tx) * (1.0 - ty)
+            + np.asarray(self.elevations[r0, c1], dtype=np.float64) * tx * (1.0 - ty)
+            + np.asarray(self.elevations[r1, c0], dtype=np.float64) * (1.0 - tx) * ty
+            + np.asarray(self.elevations[r1, c1], dtype=np.float64) * tx * ty
+        )
+        return np.minimum(z_near, z_bi)
+
+    def is_flooded_bank(self, x: float, y: float) -> bool:
+        """Return True if ``(x, y)`` lies near water with terrain Z <= local_water_z + flood_margin."""
+        if self.elevations is None or not self.water_elev_guard.has_surfaces:
+            return False
+        z_min = self._sample_min_elev(x, y)
+        return self.water_elev_guard.is_flooded(x, y, z_min)
 
     def is_in_bounds(self, x: float, y: float) -> bool:
         col = round((x - self.ox) / self.cell)
@@ -2820,6 +3156,19 @@ class _KeepoutContext:
                 self.stats.skipped_water += 1
             return False
 
+        if self.is_flooded_bank(x, y):
+            if count_rejection:
+                self.stats.skipped_water += 1
+                self.stats.skipped_flooded += 1
+            return False
+
+        if self.exclusion_tree is not None:
+            ex_d = max(0.0, self.exclusion_margin_m - 1e-9)
+            if len(self.exclusion_tree.query(pt, predicate="dwithin", distance=ex_d)) > 0:
+                if count_rejection:
+                    self.stats.skipped_exclusion += 1
+                return False
+
         if self.bld_tree is not None:
             bld_d = max(0.0, float(bld_margin_m) - 1e-9)
             if len(self.bld_tree.query(pt, predicate="dwithin", distance=bld_d)) > 0:
@@ -2866,7 +3215,7 @@ class _KeepoutContext:
                             self.stats.skipped_road += 1
                         return False
 
-        if self.rail_tree is not None and len(self.rail_tree.query(pt, predicate="dwithin", distance=4.0 - 1e-9)) > 0:
+        if self.rail_tree is not None and len(self.rail_tree.query(pt, predicate="dwithin", distance=4.5 - 1e-9)) > 0:
             if count_rejection:
                 self.stats.skipped_road += 1
             return False
@@ -2932,6 +3281,29 @@ class _KeepoutContext:
                 idx_cur = np.flatnonzero(keep)
                 pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
 
+        if idx_cur.size > 0 and self.elevations is not None and self.water_elev_guard.has_surfaces:
+            z_mins = self._sample_min_elev_batch(cand_xs[idx_cur], cand_ys[idx_cur])
+            dry = self.water_elev_guard.filter_dry_batch(
+                cand_xs[idx_cur], cand_ys[idx_cur], z_mins
+            )
+            if not np.all(dry):
+                n_flood = int((~dry).sum())
+                self.stats.skipped_water += n_flood
+                self.stats.skipped_flooded += n_flood
+                keep[idx_cur[~dry]] = False
+                idx_cur = np.flatnonzero(keep)
+                pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+
+        if self.exclusion_tree is not None and idx_cur.size > 0:
+            ex_d = max(0.0, self.exclusion_margin_m - 1e-9)
+            hits = self.exclusion_tree.query(pts, predicate="dwithin", distance=ex_d)
+            if hits.shape[1] > 0:
+                bad_local = np.unique(hits[0])
+                self.stats.skipped_exclusion += int(bad_local.size)
+                keep[idx_cur[bad_local]] = False
+                idx_cur = np.flatnonzero(keep)
+                pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+
         if self.bld_tree is not None and idx_cur.size > 0:
             bld_d = max(0.0, float(bld_margin_m) - 1e-9)
             hits = self.bld_tree.query(pts, predicate="dwithin", distance=bld_d)
@@ -2974,6 +3346,83 @@ class _KeepoutContext:
                 n_bad = int(bad_road.sum())
                 self.stats.skipped_road += n_bad
                 keep[idx_cur[bad_road]] = False
+
+        return keep
+
+    def filter_exact_water_and_exclusions_batch(
+        self,
+        cand_xs: np.ndarray,
+        cand_ys: np.ndarray,
+    ) -> np.ndarray:
+        """Exact vectorized check for waterbodies, flooded banks, and custom exclusion polygons.
+
+        Applied on the raster-mask placement path as well so coarse 4 m terrain cells
+        never leak trunks into water, onto sagging banks (``z <= water_z + 0.35 m``),
+        or inside AZS/playground/parking exclusion polygons.
+        """
+        n = cand_xs.size
+        keep = np.ones(n, dtype=bool)
+        if n == 0:
+            return keep
+        idx_cur = np.flatnonzero(keep)
+
+        if self.water_tree is not None and idx_cur.size > 0:
+            pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+            hits = self.water_tree.query(pts, predicate="intersects")
+            if hits.shape[1] > 0:
+                bad = np.unique(hits[0])
+                self.stats.skipped_water += int(bad.size)
+                keep[idx_cur[bad]] = False
+                idx_cur = np.flatnonzero(keep)
+
+        if idx_cur.size > 0 and self.elevations is not None and self.water_elev_guard.has_surfaces:
+            z_mins = self._sample_min_elev_batch(cand_xs[idx_cur], cand_ys[idx_cur])
+            dry = self.water_elev_guard.filter_dry_batch(
+                cand_xs[idx_cur], cand_ys[idx_cur], z_mins
+            )
+            if not np.all(dry):
+                n_flood = int((~dry).sum())
+                self.stats.skipped_water += n_flood
+                self.stats.skipped_flooded += n_flood
+                keep[idx_cur[~dry]] = False
+                idx_cur = np.flatnonzero(keep)
+
+        if self.exclusion_tree is not None and idx_cur.size > 0:
+            pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+            ex_d = max(0.0, self.exclusion_margin_m - 1e-9)
+            hits = self.exclusion_tree.query(pts, predicate="dwithin", distance=ex_d)
+            if hits.shape[1] > 0:
+                bad = np.unique(hits[0])
+                self.stats.skipped_exclusion += int(bad.size)
+                keep[idx_cur[bad]] = False
+                idx_cur = np.flatnonzero(keep)
+
+        if self.hardscape_tree is not None and idx_cur.size > 0:
+            pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+            hs_d = max(0.0, _URBAN_HARDSCAPE_KEEPOUT_MARGIN_M - 1e-9)
+            hits = self.hardscape_tree.query(pts, predicate="dwithin", distance=hs_d)
+            if hits.shape[1] > 0:
+                bad = np.unique(hits[0])
+                self.stats.skipped_road += int(bad.size)
+                keep[idx_cur[bad]] = False
+                idx_cur = np.flatnonzero(keep)
+
+        if self.bld_tree is not None and idx_cur.size > 0:
+            pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+            hits = self.bld_tree.query(pts, predicate="dwithin", distance=2.0 - 1e-9)
+            if hits.shape[1] > 0:
+                bad = np.unique(hits[0])
+                self.stats.skipped_building += int(bad.size)
+                keep[idx_cur[bad]] = False
+                idx_cur = np.flatnonzero(keep)
+
+        if self.urban_road_buf_tree is not None and idx_cur.size > 0:
+            pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+            hits = self.urban_road_buf_tree.query(pts, predicate="intersects")
+            if hits.shape[1] > 0:
+                bad = np.unique(hits[0])
+                self.stats.skipped_road += int(bad.size)
+                keep[idx_cur[bad]] = False
 
         return keep
 
@@ -3138,6 +3587,12 @@ def _populate_polygon(
             cand_ys = cand_ys[inside]
 
             if keepout_ctx is not None:
+                exact_ok = keepout_ctx.filter_exact_water_and_exclusions_batch(cand_xs, cand_ys)
+                if not np.any(exact_ok):
+                    continue
+                cand_xs = cand_xs[exact_ok]
+                cand_ys = cand_ys[exact_ok]
+
                 sight_ok = keepout_ctx.filter_sightlines_batch(cand_xs, cand_ys)
                 if not np.any(sight_ok):
                     continue
@@ -3187,23 +3642,32 @@ def _populate_polygon(
 
             pick_weights = species_weights
             if has_clusters:
-                grove = math.sin(cx_f * 0.023 + cy_f * 0.017) * math.cos(
-                    cx_f * 0.013 - cy_f * 0.029
+                grove = (
+                    0.65 * math.sin(cx_f * 0.023 + cy_f * 0.017) * math.cos(cx_f * 0.013 - cy_f * 0.029)
+                    + 0.35 * math.sin(cx_f * 0.0085 - cy_f * 0.011 + 1.2)
                 )
-                if grove > 0.15:
+                if grove > 0.14:
                     w_mod = np.where(
-                        birch_oak_mask, 1.45, np.where(conifer_beech_mask, 0.68, 1.0)
+                        birch_oak_mask, 1.55, np.where(conifer_beech_mask, 0.62, 1.0)
                     )
                     pick_weights = species_weights * w_mod
                     pick_weights /= pick_weights.sum()
-                elif grove < -0.15:
+                elif grove < -0.14:
                     w_mod = np.where(
-                        conifer_beech_mask, 1.45, np.where(birch_oak_mask, 0.68, 1.0)
+                        conifer_beech_mask, 1.55, np.where(birch_oak_mask, 0.62, 1.0)
                     )
                     pick_weights = species_weights * w_mod
                     pick_weights /= pick_weights.sum()
 
             sp_key = str(rng.choice(species_keys, p=pick_weights))
+            # Natural age-cohort scale modulation (prevents flat tabletop canopy heights)
+            s_min, s_max = scale_range
+            cohort_u = float(0.5 * (rng.random() + rng.random()))
+            local_height_mod = 0.06 * math.sin(cx_f * 0.019 - cy_f * 0.021)
+            natural_scale = min(
+                s_max,
+                max(s_min, s_min + (s_max - s_min) * min(1.0, max(0.0, cohort_u + local_height_mod))),
+            )
             _emit_tree_instance(
                 cx_f,
                 cy_f,
@@ -3218,6 +3682,7 @@ def _populate_polygon(
                 spacing_cells=spacing_cells,
                 min_spacing_m=min_spacing_m,
                 trees_by_type=trees_by_type,
+                explicit_scale=natural_scale,
             )
             placed += 1
             if placed >= n_target:
@@ -3272,6 +3737,8 @@ def _append_zone_tier_jobs(
     canopy_taper_mode: str = "none",
     shrub_taper_mode: str = "none",
     min_canopy: int = 0,
+    bush_density_mult: float = 1.0,
+    fern_density_mult: float = 1.0,
 ) -> None:
     """Append canopy, sapling, bush, and fern jobs for one distance band."""
     if area_ha <= 0.0:
@@ -3311,8 +3778,8 @@ def _append_zone_tier_jobs(
                     zone_tier=zone_tier,
                 )
             )
-    if bush_density > 0.0 and bush_keys:
-        n_bush = round(area_ha * bush_density * density_scale)
+    if bush_density > 0.0 and bush_density_mult > 0.0 and bush_keys:
+        n_bush = round(area_ha * bush_density * density_scale * bush_density_mult)
         if n_bush > 0:
             jobs.append(
                 _PlacementJob(
@@ -3329,8 +3796,8 @@ def _append_zone_tier_jobs(
                     zone_tier=zone_tier,
                 )
             )
-    if has_ferns and fern_density > 0.0 and fern_keys:
-        n_fern = round(area_ha * fern_density * density_scale)
+    if has_ferns and fern_density > 0.0 and fern_density_mult > 0.0 and fern_keys:
+        n_fern = round(area_ha * fern_density * density_scale * fern_density_mult)
         if n_fern > 0:
             jobs.append(
                 _PlacementJob(
@@ -3355,12 +3822,24 @@ def _build_forest_zone_jobs(
     density_scale: float,
     corridor_tree: STRtree | None,
     corridor_arr: np.ndarray | None,
+    *,
+    season_palette: ForestSeasonPalette | None = None,
 ) -> list[_PlacementJob]:
     """Split a forest polygon into multi-tier canopy, sapling, edge-shrub, and backdrop jobs."""
-    canopy_keys, canopy_weights = _select_forest_canopy_mix(area.leaf_type, active_species)
+    canopy_keys, canopy_weights = _select_forest_canopy_mix(
+        area.leaf_type,
+        active_species,
+        area_name=area.name,
+        season_palette=season_palette,
+    )
     sapling_keys, sapling_weights = _select_sapling_mix(area.leaf_type, active_species)
     bush_keys, bush_weights = _select_undergrowth_mix(active_species, woody_only=True)
-    has_ferns = any(k in active_species for k in ("lush_ferns_01_a", "lush_ferns_02_a"))
+    fern_mult = season_palette.fern_density_mult if season_palette is not None else 1.0
+    bush_mult = season_palette.bush_density_mult if season_palette is not None else 1.0
+    has_ferns = (
+        fern_mult > 0.0
+        and any(k in active_species for k in ("lush_ferns_01_a", "lush_ferns_02_a"))
+    )
     fern_keys, fern_weights = _select_undergrowth_mix(
         active_species, prefer_ferns=has_ferns
     )
@@ -3392,6 +3871,8 @@ def _build_forest_zone_jobs(
         "fern_weights": fern_weights,
         "has_ferns": has_ferns,
         "density_scale": density_scale,
+        "bush_density_mult": bush_mult,
+        "fern_density_mult": fern_mult,
     }
 
     # 1. Edge perimeter band (<=35m from forest boundary / clearings):
@@ -3571,20 +4052,26 @@ def _build_riparian_woodland_areas(
     water: Sequence[Any] | None,
     existing_areas: Sequence[VegetationArea],
     bounds: tuple[float, float, float, float],
+    *,
+    water_bank_margin_m: float = DEFAULT_WATER_BANK_MARGIN_M,
 ) -> list[VegetationArea]:
-    """Create narrow riverside/lakeshore woodland strips outside water keepout."""
+    """Create narrow riverside/lakeshore woodland strips outside water keepout.
+
+    Reads ``WaterBody.outer_ring`` and preserves ``inner_rings`` dry island banks
+    while keeping the entire water surface + shoreline margin strictly tree-free.
+    """
     if not water:
         return []
+    inner_bank_m = max(3.0, float(water_bank_margin_m) + 0.5)
+    outer_bank_m = inner_bank_m + 23.0
     strip_geoms: list[Any] = []
+    seen_ids: set[int] = set()
     for w in water:
-        ring = getattr(w, "ring", None)
-        if ring is None and isinstance(w, np.ndarray):
-            ring = w
-        if ring is not None and len(ring) >= 3:
-            poly_w: Any = Polygon(ring)
-            if not poly_w.is_valid:
-                poly_w = make_valid(poly_w)
-            band = poly_w.buffer(26.0).difference(poly_w.buffer(3.0))
+        if w is None or id(w) in seen_ids:
+            continue
+        seen_ids.add(id(w))
+        for poly_w in extract_water_polygons(w):
+            band = poly_w.buffer(outer_bank_m).difference(poly_w.buffer(inner_bank_m))
             if not band.is_empty:
                 strip_geoms.append(band)
 
@@ -3593,7 +4080,7 @@ def _build_riparian_woodland_areas(
             width_m = float(getattr(w, "width_m", 8.0) or 8.0)
             line = LineString([(float(p[0]), float(p[1])) for p in pts])
             if not line.is_empty and line.length > 0:
-                inner_r = max(2.5, width_m * 0.5 + 3.0)
+                inner_r = max(2.5, width_m * 0.5 + inner_bank_m)
                 outer_r = inner_r + 23.0
                 band = line.buffer(outer_r, cap_style="flat").difference(
                     line.buffer(inner_r, cap_style="flat")
@@ -5121,7 +5608,12 @@ def export_vegetation(
     rivers: Sequence[Any] | None = None,
     waterbodies: Sequence[Any] | None = None,
     urban_hardscape_geoms: Sequence[Any] | None = None,
+    exclusion_polygons: Sequence[Any] | None = None,
+    exclusion_margin_m: float = _DEFAULT_EXCLUSION_MARGIN_M,
+    water_bank_margin_m: float = DEFAULT_WATER_BANK_MARGIN_M,
+    flood_margin_m: float = DEFAULT_FLOOD_MARGIN_M,
     include_shelterbelts: bool = True,
+    season: str = "summer",
 ) -> tuple[list[dict[str, Any]], VegetationExportStats]:
     """Generate BeamNG .forest4.json, managedItemData.json, materials, and scene objects.
 
@@ -5135,7 +5627,14 @@ def export_vegetation(
     4c. Urban open-block / lawn sightline screen groves (35-55 stems/ha);
     4d. Rural highway & railway shelterbelts (лесополосы, 9-26m with 80-160m clearings);
     5. Riparian riverbanks & rural forests/scrub/meadows.
+
+    Enforces strict keepouts against roads (carriageway + shoulders + sidewalks),
+    buildings, railways, standing waterbodies (``outer_ring`` + dry ``inner_rings``),
+    flooded/sagging shoreline banks (``z <= local_water_z + flood_margin_m``),
+    urban hardscape, and custom ``exclusion_polygons`` (AZS sites, playgrounds,
+    sports pitches, parking lots, hardscape plazas).
     """
+    season_palette = resolve_forest_season_palette(season)
     stats = VegetationExportStats()
     forest_dir = level_dir / "forest"
     art_forest_dir = level_dir / "art" / "forest"
@@ -5166,18 +5665,22 @@ def export_vegetation(
     stats.bytes_written += len(mid_text)
 
     mat_path = art_forest_dir / "main.materials.json"
-    mat_data = build_forest_materials_json()
+    mat_data = build_forest_materials_json(season=season_palette.season)
     mat_text = json.dumps(mat_data, indent=2, ensure_ascii=False)
     mat_path.write_text(mat_text, encoding="utf-8")
     stats.files_written += 1
     stats.bytes_written += len(mat_text)
 
-    if rivers or waterbodies:
-        merged_water: list[Any] = list(water or ())
-        if rivers:
-            merged_water.extend(rivers)
-        if waterbodies:
-            merged_water.extend(waterbodies)
+    if water or rivers or waterbodies:
+        merged_water: list[Any] = []
+        seen_water_ids: set[int] = set()
+        for seq in (water, rivers, waterbodies):
+            if not seq:
+                continue
+            for item in seq:
+                if item is not None and id(item) not in seen_water_ids:
+                    seen_water_ids.add(id(item))
+                    merged_water.append(item)
         water = merged_water
 
     eff_tree_points = (
@@ -5204,6 +5707,9 @@ def export_vegetation(
         water=water,
         railways=railways,
         urban_hardscape_geoms=urban_hardscape_geoms,
+        exclusion_polygons=exclusion_polygons,
+        water_bank_margin_m=water_bank_margin_m,
+        exclusion_margin_m=exclusion_margin_m,
     )
     n_mask = mask.shape[0]
     elevations = getattr(build, "elevations", None) if build is not None else None
@@ -5220,6 +5726,10 @@ def export_vegetation(
         railways=railways,
         crosswalks=eff_crosswalks,
         urban_hardscape_geoms=urban_hardscape_geoms,
+        exclusion_polygons=exclusion_polygons,
+        exclusion_margin_m=exclusion_margin_m,
+        water_bank_margin_m=water_bank_margin_m,
+        flood_margin_m=flood_margin_m,
         stats=stats,
     )
 
@@ -5253,7 +5763,12 @@ def export_vegetation(
     all_rural_areas = list(rural_base_areas)
     if water:
         all_rural_areas.extend(
-            _build_riparian_woodland_areas(water, vegetation_areas, terrain_bounds)
+            _build_riparian_woodland_areas(
+                water,
+                vegetation_areas,
+                terrain_bounds,
+                water_bank_margin_m=water_bank_margin_m,
+            )
         )
 
     # Urban-core priority grid & exclusion polygons (never double-plant forests or intrude farmland)
@@ -5639,6 +6154,7 @@ def export_vegetation(
                         density_scale,
                         corridor_tree,
                         corridor_arr,
+                        season_palette=season_palette,
                     )
                 else:
                     if area.kind == "scrub":
@@ -5793,6 +6309,7 @@ def export_vegetation(
             terrain_materials=active_mats,
             beamng_dir=resolved_beamng,
             parent="vegetation",
+            season=season_palette.groundcover_season,
         )
         scene_objects.extend(gc_objects)
         stats.groundcover_layers = gc_stats.layers

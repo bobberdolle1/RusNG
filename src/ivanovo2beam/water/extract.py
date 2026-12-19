@@ -113,6 +113,23 @@ class RiverChannel:
         deltas = np.diff(self.points, axis=0)
         return float(np.hypot(deltas[:, 0], deltas[:, 1]).sum())
 
+    @property
+    def water_z(self) -> NDArray[np.float64]:
+        """Alias for ``z_water`` elevation profile."""
+        return self.z_water
+
+    def water_z_at(self, x: float, y: float) -> float:
+        """Interpolate local water surface elevation at the closest point along the channel."""
+        line = LineString([(float(p[0]), float(p[1])) for p in self.points])
+        if line.is_empty or line.length <= 0.0:
+            return float(self.z_water[0])
+        deltas = np.diff(self.points, axis=0)
+        cum_s = np.concatenate(([0.0], np.cumsum(np.hypot(deltas[:, 0], deltas[:, 1]))))
+        from shapely.geometry import Point
+
+        s = float(line.project(Point(float(x), float(y))))
+        return float(np.interp(s, cum_s, self.z_water))
+
 
 @dataclass(slots=True)
 class WaterBody:
@@ -143,11 +160,32 @@ class WaterBody:
         if outer.ndim != 2 or outer.shape[1] != 2:
             raise ValueError(f"outer_ring must be (N, 2), got {outer.shape}")
         self.outer_ring = outer
+        cleaned_inners: list[NDArray[np.float64]] = []
+        for inner in self.inner_rings:
+            arr = np.asarray(inner, dtype=np.float64)
+            if arr.ndim == 2 and arr.shape[1] >= 2 and arr.shape[0] >= 3:
+                cleaned_inners.append(arr[:, :2])
+        self.inner_rings = cleaned_inners
         min_x = float(outer[:, 0].min())
         max_x = float(outer[:, 0].max())
         min_y = float(outer[:, 1].min())
         max_y = float(outer[:, 1].max())
         self.bounds = (min_x, min_y, max_x, max_y)
+
+    @property
+    def water_z(self) -> float:
+        """Alias for flat ``z_water`` water surface elevation."""
+        return self.z_water
+
+    def to_polygon(self) -> Polygon:
+        """Return a Shapely Polygon with ``outer_ring`` exterior and ``inner_rings`` island holes."""
+        holes = [h for h in self.inner_rings if len(h) >= 4]
+        poly = Polygon(self.outer_ring, holes=holes)
+        if not poly.is_valid:
+            repaired = poly.buffer(0)
+            if isinstance(repaired, Polygon) and not repaired.is_empty:
+                return repaired
+        return poly
 
     @property
     def area_m2(self) -> float:
@@ -370,20 +408,25 @@ def compute_lake_water_elevation(
     projection: RegionProjection,
     dem: DemSampler | None,
     *,
+    inner_rings: list[NDArray[np.float64]] | None = None,
     default_elevation_m: float = 120.0,
 ) -> float:
     """Compute level water surface z_water for a lake/reservoir.
 
-    Samples DEM across the interior basin (falling back to the perimeter ring for
-    narrow polygons) and selects the 25th percentile so standing water sits cleanly
-    inside its basin without floating above low banks or dropping below flat water.
+    Samples DEM across the open-water interior basin (excluding island holes and
+    falling back to the perimeter ring for narrow polygons) and selects the 25th
+    percentile so standing water sits cleanly inside its basin without floating
+    above low banks or being pulled upward by high islands.
     """
     if dem is None or outer_ring.shape[0] < 3:
         return default_elevation_m
 
     import shapely
 
-    poly = Polygon(outer_ring)
+    holes = [h for h in (inner_rings or ()) if len(h) >= 4]
+    poly = Polygon(outer_ring, holes=holes)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
     if poly.is_valid and not poly.is_empty:
         minx, miny, maxx, maxy = poly.bounds
         span = max(maxx - minx, maxy - miny)
@@ -564,7 +607,9 @@ def _append_water_bodies(
             for ring in tp.interiors
             if len(ring.coords) >= 4
         ]
-        z_water = compute_lake_water_elevation(outer_coords, projection, dem)
+        z_water = compute_lake_water_elevation(
+            outer_coords, projection, dem, inner_rings=inner_coords_list
+        )
         water_bodies.append(
             WaterBody(
                 osm_id=_part_osm_id(base_id, part_offset + added),
@@ -716,14 +761,22 @@ def extract_water(
                 water_bodies=water_bodies,
             )
 
-    # 3. Multipolygon relations with natural=water, etc.
+    # 3. Multipolygon relations with natural=water, landuse=reservoir, waterway=riverbank
     for rel in all_relations:
         if rel.tags.get("type") != "multipolygon":
             continue
         natural = rel.tags.get("natural")
         water = rel.tags.get("water")
+        waterway = rel.tags.get("waterway")
         landuse = rel.tags.get("landuse")
-        if not (natural == "water" or water is not None or landuse in ("reservoir", "basin")):
+        if not (
+            natural == "water"
+            or water is not None
+            or waterway in ("riverbank", "dock")
+            or landuse in ("reservoir", "basin")
+        ):
+            continue
+        if _is_dry_water_feature(rel.tags):
             continue
 
         outer_ways_pts: list[list[tuple[float, float]]] = []
