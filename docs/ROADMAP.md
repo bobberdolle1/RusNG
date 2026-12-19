@@ -1,201 +1,244 @@
 # RusNG — Russian World Generator: Long-Term Roadmap
 
 **Project:** **RusNG** (*Russian World Generator*, internal compatible package `ivanovo2beam`; [`migration plan`](migration_rusng.md)) — reproducible 1:1 GIS → BeamNG.drive (and future Assetto Corsa) generator across Russian regions  
-**Initial Regional Profile:** **Ivanovo Oblast** — `ivanovo_shuya_v2` (`8192 × 8192 @ 4.0 m`, `32.764 × 32.764 km`, `1,073.5 km²`, Single `TerrainBlock`, shared Transverse Mercator origin `[40.97393, 56.99987]`)  
-**Regression Baseline:** `ivanovo_golden_sector` (`4096 × 4096 @ 1.0 m`, `4.095 × 4.095 km`, Kokhma SE / Р152 Uvod crossing)
+**Target Engine Baseline:** **BeamNG.drive 0.41.0.0.332972** (North Cascades / `snowy_mountain.zip` audited in [`research/beamng_041_audit.md`](research/beamng_041_audit.md))  
+**Benchmark Profiles:**
+1. **Golden Sector:** `ivanovo_golden_sector` (`configs/golden_sector.yaml`, `4096 × 4096 @ 1.0 m`, `4.095 × 4.095 km`, Kokhma SE / Р152 Uvod crossing)
+2. **Ivanovo City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml`, `4096 × 4096 @ 1.0 m`, dense downtown Ivanovo iteration lab)
+3. **Ivanovo–Shuya Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml`, `8192 × 8192 @ 4.0 m`, `32.764 × 32.764 km`, `1,073.5 km²`, shared Transverse Mercator origin `[40.97393, 56.99987]`)
+
+**Execution Backlog:** See [`BACKLOG.md`](BACKLOG.md) for milestone IDs, module ownership, and acceptance criteria across all 6 tiers.
 
 ---
 
 ## Architectural Anchor (Proven Empirical Baseline)
 
-Live D3D12 benchmarking across four terrain architectures ([`p3_scaling_study.md`](p3_scaling_study.md), [`p2_multiblock_experiment.md`](p2_multiblock_experiment.md)) established the foundation that all subsequent phases build upon:
+Live D3D12 benchmarking across four terrain architectures ([`p3_scaling_study.md`](p3_scaling_study.md), [`p2_multiblock_experiment.md`](p2_multiblock_experiment.md)) and the BeamNG 0.41 engine audit ([`research/beamng_041_audit.md`](research/beamng_041_audit.md)) established the foundation that all subsequent phases build upon:
 
-1. **Metric 1:1 Projection (`gis/projection.py`):** Transverse Mercator centered on `central_meridian = 41.10`, `latitude_of_origin = 57.00`, `origin = [40.97393, 56.99987]` (`~10.65 m / 100 km` worst-case geodesic error across `220 × 145 km`), ensuring every city, corridor, and future Oblast sector aligns byte-for-byte.
-2. **Single `TerrainBlock` Ceiling (`8192 × 8192`):** Torque3D binds `core_terrain`, `castRayStatic`, `GroundCover`, and `DecalRoad` projection exclusively to block 0, and `.ter` v9 caps grids at `8192 × 8192`. Within a single level, `8192 × 8192 @ 4.0 m` (`32.764 km`) delivers smooth 5-channel `TerrainMaterial` blending, 8 native `GroundCover` layers, zero-copy `.link` forests, and superior FPS/VRAM/collision efficiency over baked Collada ground meshes.
-3. **One-Way Pipeline Boundaries (`src/ivanovo2beam/`):** `gis` / `osm` / `terrain` / `water` / `roads` / `buildings` / `vegetation` emit engine-neutral spatial primitives assembled by `build.py` and serialized by `beamng/`. Future subsystems (architecture, full PDD, urban environment, traffic, multi-sector federation, Assetto Corsa) plug into this same layered boundary.
+1. **Metric 1:1 Projection (`gis/projection.py`):** Transverse Mercator centered on `central_meridian = 41.10`, `latitude_of_origin = 57.00`, `origin = [40.97393, 56.99987]` (`~10.65 m / 100 km` worst-case geodesic error across `220 × 145 km`), ensuring every city, corridor, override, and future Oblast streaming sector aligns byte-for-byte.
+2. **Single `TerrainBlock` Ceiling (`8192 × 8192`):** Torque3D binds `core_terrain`, `castRayStatic`, `GroundCover`, and `DecalRoad` projection exclusively to block 0, and `.ter` v9 caps grids at `8192 × 8192`. Within a single static level, `8192 × 8192 @ 4.0 m` (`32.764 km`) delivers smooth `TerrainMaterial` blending, native `GroundCover`, zero-copy `.link` forests, and strong FPS/VRAM efficiency; scaling beyond a single sector to the full Oblast requires dynamic seamless streaming + Floating Origin (see **Tier 5**).
+3. **One-Way Pipeline & Single-Source-of-Truth IR (`src/ivanovo2beam/`):** `gis` / `osm` / `terrain` / `water` / `roads` (`RoadNetworkIR`) / `buildings` / `vegetation` / `urban` / `assets` (`ExternalAssetIR`) converge toward a unified **`WorldFeatureIR`** and shared **`SpatialKeepoutIndex`** (`world_constraints.py`) before serialization by `beamng/`. `RoadNetworkIR` is the single source of truth for road geometry, markings, signs, signals, and AI navigation.
+4. **Strict Modding & Licensing Isolation:** Never modify the BeamNG installation directory (`NOTE_FOR_MODDERS.md`) or global BeamNG user settings. Never commit or redistribute proprietary third-party assets (e.g., City Car Driving) in git or public releases.
 
 ---
 
-## 8-Phase Long-Term Roadmap
+## Completed Foundation & V1 Milestones (Historical Record)
 
-| Phase | Name | Primary Scope | Key Output |
+All completed V1/V2 milestones remain preserved as verified checkpoints (see [`STATUS.md`](STATUS.md) for measured telemetry):
+
+| Phase | Milestone | Primary Scope | Verified Output |
 |---|---|---|---|
-| **1** | Corridor Stabilization & Optimization | Fix `DecalRoad` packing errors, cut bloat/hitches, verify unbroken round-trip driveability, clean level picker | **Done (`b8025a2`)** + `way493492348` / `0` bridge errors (`3fb0cd2`) |
-| **2** | Procedural Realistic Russian Architecture | Parametrized Russian houses (`наличники`), `хрущёвки`/`брежневки`, brick factories, fences, courtyards, landmark hooks | **V1 Done (`93f4635`, `7da9984`)**: `buildings/` grammar, PBR atlases, fences, `assets/` `ExternalAssetIR` |
-| **3** | Full Russian Road System (PDD & GOST) | Complete GOST markings, Cyrillic signs, overhead gantries, traffic lights, turn lanes, intersection priorities | **V1 Live-Verified (`9d9a681`)**: `RoadNetworkIR`, GOST markings (`0` bridge errors), P4/P5 signs, live cycling signals (`846` props, RED→GREEN→RED); `urban_ivanovo` `73.69%` FPS delta + AI obedience in Phase 6 |
-| **4** | Urban & Highway Infrastructure + Urban Environment | Sidewalks, physical & dropped curbs (`бордюры`), parking pockets, embankments, bus bays, lighting, power/catenary lines | **V1 Live-Verified (`9d9a681`)**: `urban/dressing.py` (`758` chunks), `-0.20 m` curb gutters, dropped curbs, АЗС, `2,654` night `SpotLight`s (`209.84 FPS`), `natural=tree`/`tree_row` |
-| **5** | Street Names, Settlement Labels & POI Markers | Settlement entry boards, river plates, street plaques, in-game POI / BigMap / QuickTravel markers | **GOST `5.23`/`6.10.2` Done**; BigMap / QuickTravel POI markers next |
-| **6** | Realistic AI Traffic | Lane-level PDD `navgraph`, speed/yield/signal rules, Russian traffic fleet hooks, scheduled transit buses | Realistic urban + Р152 highway traffic |
-| **7** | Full 220 × 145 km Ivanovo Oblast 1:1 Scaling | Multi-sector `8192 × 8192` level federation with seamless border handoff across all Oblast cities | Seamless full-Oblast road network |
-| **8** | Assetto Corsa Export & Russian World Generator | Decoupled `WorldIR`, Assetto Corsa `.kn5`/CSP exporter, generalized multi-region Russian World Generator | Cross-sim `world_ir` + regional presets |
+| **V1-1** | Corridor Stabilization & Optimization | Fix `DecalRoad` packing errors, cut bloat/hitches, verify unbroken round-trip driveability, clean level picker | **Done (`b8025a2`)** + `way493492348` / `0` bridge errors (`3fb0cd2`) |
+| **V1-2** | Procedural Russian Architecture V1 | Parametrized Russian houses (`наличники`), `хрущёвки`/`брежневки`, brick factories, fences, courtyards, landmark hooks | **V1 Done (`93f4635`, `7da9984`)**: `buildings/` grammar (`31,986` buildings), PBR atlases, `assets/` `ExternalAssetIR` |
+| **V1-3** | Russian Road System V1 (PDD & GOST) | GOST markings, Cyrillic signs, traffic lights, turn lanes, intersection priorities | **V1 Live-Verified (`9d9a681`)**: `RoadNetworkIR`, GOST markings (`0` bridge errors), P4/P5 signs, live cycling signals (`846` props) |
+| **V1-4** | Urban Infrastructure & City Realism V2 | Sidewalks, physical & dropped curbs (`бордюры`), urban canopy, OSM fences, `P.1` dedup, bridge/urban collision fixes | **V2 Live-Verified (`75be232`, `1cc32c2`)**: `1,080` pytest passed, `10/10` validate on all 3 profiles, `42.45 stems/ha` Ivanovo canopy, `17,212` OSM fences, `0.0` damage on previously broken urban/golden-sector routes |
 
 ---
 
-### Phase 1 — Corridor Stabilization & Performance Optimization *(Current Session)*
+## 6-Tier Expanded Roadmap (22-Section Architecture)
 
-**Goal:** Bring `ivanovo_shuya_v2` (`32.764 × 32.764 km`) to rock-solid, stutter-free daily-driver quality with zero engine errors and clean level management.
-
-- **Zero `DecalRoad` Batch Errors & Reduced Bloat:** Eliminate all `SceneStaticDecalRoadManager` `2048 m / inf` packing overflow errors; drastically trim redundant edge-blend decals on narrow/minor streets while preserving visual shoulders.
-- **Hydrology & Terrain Polish:** Clip and coalesce out-of-bounds `WaterBlock` tiling (`9,764` → ~`1,000–2,000` tiles), eliminate `4.0 m` grid grass-through-asphalt bleed in towns, and soften `Field`/`Meadow`/`ForestFloor` transitions.
-- **Draw-Call, Collision & Camera-Spin Freeze Elimination:** Thin/cull redundant wooden utility poles on minor dead-ends, swap `Visible Mesh Final` high-poly prop collisions for lightweight `Colmesh`/box proxies or LOD culling, fix bridge guardrail placement, and eliminate fast 360° camera-spin frame spikes.
-- **Unbroken Round-Trip Driveability:** Diagnose and resolve the AI Leg 2 crash, verify all 82 bridges and rural/urban surfaces, and pass a continuous unbroken **Ivanovo → Kokhma → Shuya → Kokhma → Ivanovo** drive at realistic speeds with `damageSum = 0`.
-- **Level Picker Cleanup & Previews:** Human-friendly titles/descriptions, real in-game `preview.png` thumbnails (`src/ivanovo2beam/beamng/level.py`), and `scripts/cleanup_beamng_levels.py` to remove obsolete experimental builds while preserving `ivanovo_golden_sector` and `ivanovo_shuya_v2`.
-
----
-
-### Phase 2 — Procedural Realistic Russian Architecture
-
-**Goal:** Replace untextured prism extrusions with recognizable Central Russian urban, suburban, and village architecture that scales across every settlement while supporting custom hero landmarks.
-
-- **Private Houses (`частный сектор` / `избы`):**
-  - Timber log/clapboard and brick single-story / attic dwellings (`1–2` floors) parameterized by OSM footprint aspect ratio, `building=house/detached`, and `building:material`.
-  - Procedural **carved window casings (`резные наличники`)** with regional Ivanovo/Shuya motif variants, multi-pane wooden/PVC windows with sills and shutters, hipped/gabled corrugated-metal (`профнастил`) and slate (`шифер`) roofs, brick chimneys, and covered porches (`крыльцо`).
-  - Plot-level perimeter **fences (`заборы`)** (painted picket, corrugated steel sheet, concrete slabs), sheds/garages, and backyard garden textures.
-- **Panel & Brick Apartment Blocks (`хрущёвки`, `брежневки`, modern infill):**
-  - Parametric facade grammar keyed on `building:levels` and footprint dimensions: 5-story brick/panel `хрущёвки` (1-447 / 1-464 series), 9-story `брежневки` (111-90 / 1-515), recessed & glazed **balconies (`балконы`/`лоджии`)** with randomized glazing/awning variation, stairwell window columns, entrance canopies (`козырьки подъездов`), concrete entry steps, and rooftop elevator/ventilation penthouses.
-  - Ground-floor commercial plinths (`первые этажи`) along major streets (`shop=*`, `amenity=*`) with glazed storefronts, fascia signboards, and service doors.
-- **Industrial & Civic Heritage:**
-  - Red-brick **Ivanovo textile mills (`краснокирпичные мануфактуры`)** with tall arched/segmented industrial glazing, brick pilasters, clerestory/sawtooth roofs, and concrete `ПО-2` perimeter fences.
-  - Garage cooperatives (`ГСК` — rows of sheet-metal/brick garage boxes), warehouses, and Soviet public buildings (schools, clinics, houses of culture).
-- **Cross-Settlement Reusability & Dedicated Landmark Hooks:**
-  - Shared PBR **Architectural Material & Trim Atlas** (`buildings/atlas.py`) instanced across all settlements to minimize VRAM and draw calls, still batched into spatial chunks (`250–500 m`).
-  - **Landmark Override & External Asset Hooks (`src/ivanovo2beam/assets/`, `asset_manifest.yaml`):** matches OSM `wikidata`, `name`, `aeroway`, or way/relation ID to substitute bespoke `.dae`/external hero models + LODs (e.g., Ivanovo-South Airport `UUBI` terminal/tower, Ivanovo & Shuya railway stations, Resurrection Cathedral belltower, historic river bridges) cleanly into the scene tree. See [`research/asset_reuse.md`](research/asset_reuse.md).
+| Tier | Name | Primary Scope | Gating Rule |
+|---|---|---|---|
+| **Tier 1** | **Mandatory Fixes (World Integrity & Core Physics)** | Road asphalt physics & grades, Railway V2 (`Z=0` fix), PDD/markings/overhead/trolleybus catenary, native AZS refueling & canopy clearance, water/road/sidewalk keepouts, stock AI Traffic | Must pass offline pytest + live BeamNG 0.41 verification on all 3 benchmark profiles |
+| **Tier 2** | **Core Quality Overhaul** | Official-map-grade visuals/atmosphere/clouds/fog, deterministic per-building/window night lighting, Seasons & Snow Anywhere architecture, Russian Architecture V2 & multi-typology Orthodox churches, block-level OSM courtyards, Hybrid CCD local profile, `WorldFeatureIR` & Quality Presets | Must pass matched before/after day & night screenshots + RTX 3080 telemetry budgets |
+| **Tier 3** | **Extended Gameplay, Navigation, Audio & Editor** | Maps/BigMap/Companion navigation, Living World & 0.41 spatial audio, Career/Gameplay/Driving School, persistent World Inspector → World Editor overrides | Manual edits must survive full world regeneration |
+| **Tier 4** | **Experimental Prototypes (Opt-In)** | Living Windows (Interior Mapping / POM), Interactive Environment with strict Physics LOD | Gated behind config flags; must not regress RTX 3080 frame times |
+| **Tier 5** | **Final Stage: Full Seamless 1:1 Ivanovo Oblast** | Generator universality on new Oblast cities → `BeamNG.Earth` Floating Origin & dynamic streaming research → 2-sector seamless streaming prototype → Full 1:1 seamless Oblast (**NO portals**) | **Strictly AFTER Tiers 1–2** and ONLY after 2-sector seamless prototype succeeds |
+| **Tier 6** | **Long-Term Content Expansion & Multi-Sim** | Simulator-agnostic `WorldIR` / `WorldFeatureIR`, Assetto Corsa `.kn5`/CSP exporter, generalized multi-region Russian World Generator | Reuses same region YAML + OSM/DEM pipeline |
 
 ---
 
-### Phase 3 — Full Russian Road System (PDD & GOST Fidelity)
+## Tier 1 — Mandatory Fixes (World Integrity, Roads, Railways V2, PDD, AZS & Traffic)
 
-**Goal:** Bring road geometry, markings, signage, and intersection control up to authentic Russian **ПДД** and **ГОСТ Р 52289 / 51256 / 52290** standards.
+### 1.1 Roads, Asphalt Physics, Grades & GroundModel Integrity
+- **Bounded `RoadVerge` Compromise (NOT Universal):** Introduce `RoadVerge` (`groundModelName: "ASPHALT_OLD"` / `"ASPHALT"`, visual trimmed roadside verge, excluded from all `GroundCover` layers) strictly on `TerrainBlock` boundary quads intersecting paved carriageways on coarse grids (`>= 2.0 m`). **`RoadVerge` is a technical compromise, never a blanket paint**: it must never turn large lawns, parks, or courtyards into physical asphalt.
+- **Optional Local Collision Road Mesh Ribbons:** On coarse grids (`>= 2.0 m`, e.g., `ivanovo_shuya_v2 @ 4.0 m`) where `TerrainBlock` quad resolution cannot cleanly isolate narrow/diagonal urban streets, support optional lightweight `Colmesh-1` road collider slabs carrying native `ASPHALT` groundModel.
+- **Configurable Per-Class Grade Limits Respecting Real Relief:** Replace uniform `8%–12%` caps with per-class Russian road limits (`motorway/trunk <= 4.5%`, `primary/secondary <= 5.5%`, `tertiary/unclassified <= 6.5%`, `residential/service <= 7.5%`, `track <= 10%`) configurable in YAML so authentic relief is respected without artificial cliffs or roller-coaster jumps.
+- **Continuous Profile Smoothing & Post-Junction/Bridge Relaxation:** Chain contiguous collinear OSM segments before profile smoothing, run iterative `pin_junction_profiles()` + `enforce_max_grade()` relaxation across short intersection and bridgehead approaches (`DECK_MAX_GRADE <= 4.5%`), control transverse cross-slope (`<= 4%`), and verify actual wheel `groundModel` and final geometry live in BeamNG.
 
-- **Complete GOST Markings:**
-  - Full taxonomy: `1.1` solid, `1.2` edge, `1.3` double solid, `1.5`/`1.6` dashed lane/approach lines, `1.11` pass-one-side, `1.12` stop line, `1.13` yield triangles, `1.14.1`/`1.14.2` zebra crosswalks (white + high-visibility yellow background), `1.16` channelizing islands, `1.18` lane-turn arrows, `1.20` yield-ahead markings, `1.23.1` bus lane `А`, and railway crossing boxes.
-- **Full GOST R 52290 Road Signs & Overhead Gantries:**
-  - Priority (`2.1 Главная дорога`, `2.4 Уступите дорогу`, `2.5 Движение без остановки запрещено`), prohibition (`3.24` speed limits, `3.20` no overtaking), mandatory (`4.1.x`), special (`5.19` crosswalks, `5.16` bus stops, `5.5/5.7` one-way), and warning (`1.x` curves, rail crossings, pedestrian zones).
-  - **Dynamic Cyrillic Destination Plates & Overhead Gantries (`рамные опоры`):** procedural texture-atlas / UV-mapped blue (`6.10.1` intercity: `Шуя`, `Иваново`, `Владимир`, `Кинешма`) and white (`6.10.2` urban streets) signs mounted on arterial truss/cantilever gantries at Р152 interchanges.
-- **Traffic Lights (`светофоры`) & Intersection Priorities:**
-  - Russian 3-aspect vehicle heads (`Т.1`), additional turn-arrow sections, and pedestrian countdown heads (`П.1`) placed from OSM `highway=traffic_signals` and major arterial junctions.
-  - Explicit intersection topology graph exporting both visual priority rules and BeamNG signal/yield state for AI traffic.
-- **Lane Geometry:**
-  - Left/right turn pockets, acceleration/deceleration tapers at Р152 interchanges, splitter islands, and multi-lane roundabout geometry (`кольцевое движение`).
+### 1.2 Railway System V2 (Issue #7 Fix + Full 1520 mm Russian Railways)
+- **Root Cause Fixed (`.scratch/railways_audit.json`):** `build.py:1480` called `export_railways()` without `ground_sampler` (exporting every `rail_chunk_*.dae` at `Z = 0.0`, 100–130 m underground), and `build.py:1056` called `railways_to_corridors()` without `build` (skipping `3.5%` grade smoothing). Guard `export_railways()` so silent `Z = 0` export can never regress.
+- **1520 mm Track Geometry, Sleepers, LOD & Safe Collision:** Chain-connected smooth embankments (`<= 3.5%` mainline), non-overlapping parallel double tracks, concrete/wooden sleepers (`шпалы`), R65 steel rails using verified BeamNG 0.41 PBR textures, `500–1000 m` spatial chunks, `detail_lod0`/`detail_lod1` far-LOD silhouettes, and lightweight `Colmesh-1` (eliminating `4 km` `Visible Mesh Final` physics cost).
+- **Bridges, Drivable Level Crossings & OSM Rail Infrastructure:** Steel-girder/concrete railway bridges with piers over rivers/roads; flush rubberized/concrete level crossing decks (`переездной настил`, `damage = 0` at `40–60 km/h`) with GOST `1.3.1`/`1.3.2` St. Andrew's Cross signs, red-white signal masts, and shlagbaum barriers cleanly outside lanes; OSM `railway=platform`, `railway=signal`, turnout/switch ballast cleanup, electrified-only overhead catenary (`electrified=True`), and `railways_map.json` export.
+
+### 1.3 PDD, Markings, Overhead Gantries & Trolleybus Overhead Catenary
+- **`RoadNetworkIR` Single Source of Truth:** All road geometry, GOST markings, signs, overhead gantries, traffic signals, and AI navigation derive deterministically from `RoadNetworkIR` + `IntersectionModelIR`.
+- **Markings & Surface Realism:**
+  - Fix stop-line (`1.12`/`1.13`) lateral span strictly to **incoming lanes only** (zero oncoming-lane overlap).
+  - High-contrast double-solid `1.3` (`0.48 m` wide, crisp center gap) clearly distinct from single `1.1` at distance; eliminate low-sun bluish marking glare; crisp `1.18` lane arrows and `1.25` speed-bump markings.
+  - Variable asphalt wear, patches, cracks, wheel ruts, and smooth junction `startEndFade` referencing verified BeamNG 0.41 textures.
+- **GOST Signage & Overhead Gantries:**
+  - Priority focus on curve/T-junction chevron boards **`1.34.1`–`1.34.3`**, dynamic lane-direction boards **`5.15.1`/`5.15.2`** rendered from `LaneSpec.turn_allowances`, fluorescent-framed crosswalk **`5.19.1`/`5.19.2`**, and Cyrillic destination boards **`6.10.1`/`6.10.2`** mounted on G-arm cantilevers and P-frame gantries.
+  - Retroreflective sign fronts, galvanized backs with mounting clamps, delineator posts `С1`/`С2` and guardrail reflectors, and strict keepout ensuring **zero signs or poles inside driving lanes**.
+- **Procedural Trolleybus Overhead Catenary (`roads/trolleybus.py`):**
+  - Generated directly from real OSM data (`trolley_wire=yes` and `route=trolleybus` relations — `875` segments and `20` routes in Ivanovo).
+  - Config-toggleable (`roads.trolleybus_wires: true`), visual-only for now (`LOD0` batched without `Colmesh-1` physics overhead), with verified wire height (`~5.75 m`, `0.60 m` pair spacing), realistic span-wire/pole placement, clean intersection wire crossings, and zero geometry overlaps.
+
+### 1.4 Native BeamNG AZS Refueling & Forecourt Clearance
+- **Zero Buildings Inside Fuel Pumps:** Extract OSM `amenity=fuel` nodes/polygons *before* building export and suppress overlapping `amenity=fuel` / `building=roof` / `building=canopy` / small intruding boxes inside the `canopy_clear_zone`, while preserving real adjacent shop buildings without duplicate procedural kiosks.
+- **Native BeamNG 0.41 Refueling (Zero Global Settings Mutation):** Export `levels/<id>/facilities/facilities.facilities.json` (`gasStations` with `energyTypes`, `pumps`, `prices`), native `BeamNGGameplayArea` stall boxes, `BeamNGPointOfInterest` icons, and a level-scoped Lua hook so refueling works out-of-the-box in freeroam **without modifying any global BeamNG user settings**.
+
+### 1.5 World Integrity, Water Visuals & Shared Keepouts (`world_constraints.py`)
+- **Shared `SpatialKeepoutIndex` (`src/ivanovo2beam/world_constraints.py`):** Unified spatial constraint registry enforcing zero illegal overlaps across roads, sidewalks, railways, waterbodies, buildings, AZS canopies/forecourts, playgrounds, parking entrances, and intersection sight triangles.
+- **100% Fix for Trees in Water & Grass on Roads/Sidewalks:**
+  - Fix all 5 `WaterBody.outer_ring` (replacing broken `.ring`) lookups in `vegetation/forest.py`, honoring `inner_rings` islands above water, `+3.0 m` bank buffers, flooded-bank `z <= water_z + 0.35 m` guards, and `_WATER_TERRAIN_LAYER_NAMES`.
+  - Keep `Asphalt`, `RoadVerge`, and `Water` strictly blocked on coarse grids (`>= 3.0 m`), stamp hardscape terrain layers under sidewalks/plazas/AZS, exclude `RoadVerge` from `GroundCover`, tighten `UrbanTurf` `clumpRadius`, and upgrade `water/export.py` with verified BeamNG 0.41 water textures.
+
+### 1.6 Stock BeamNG Traffic Compatibility
+- Synchronize `DecalRoad` directional lanes (`oneway=-1` reversal, asymmetric `2+1`/`3+2` `lanesLeft`/`lanesRight`, `speedLimit`, `drivability`, bridge portal continuity `<= 0.05 m`) and `signals.json` stop-line position/direction vectors with `RoadNetworkIR`.
+- Support lane-level directed navigation graph (`roads/navgraph.py`, clean-room adapted from verified `ccd2beam` `map.reset(nodes)` patterns) with config switch `traffic.navgraph_mode: decalroad | lane_graph`, live-verified with stock BeamNG **Spawn Traffic** (lane discipline, bridge crossings, red-light obedience, FPS impact).
 
 ---
 
-### Phase 4 — Infrastructure & Urban Beautification
+## Tier 2 — Core Quality Overhaul (Visuals, Night, Seasons, Architecture V2, Courtyards & Hybrid CCD)
 
-**Goal:** Transform bare road ribbons and building boxes into complete, lived-in Russian urban and highway corridors.
+### 2.1 Official-Map-Grade Atmosphere, Sky, Clouds & Fog (Eliminate "Roblox" Feel)
+- Upgrade `beamng/level.py` to official BeamNG 0.41 / North Cascades quality:
+  - Verified 0.41 `CloudLayer` (`altitudeKm`, `cirrusCoverage`, `cirrusDensity`, `coverage`, `SkyNormals_05.dds`, multi-layer cumulus + high cirrus).
+  - Verified 0.41 `ScatterSky` (day + night gradients, `nightCubemap`, `moonMat: "Moon_Glow_Mat"`, `starVisibility`, natural `mieScattering`/`rayleighScattering`), `TimeOfDay` v2 pinned to Ivanovo coordinates (`57.00°N, 41.00°E`), `ForestWindEmitter`, and `LevelInfo` aerial-perspective fog + temperature curve.
+  - **6 selectable weather presets:** `clear_day`, `partly_cloudy` (default), `overcast`, `morning_fog`, `sunset`, `night`.
+- Eliminate plastic terrain/facade shading via weathered PBR roughness/macro tuning, realistic Russian facade atlases (vertical grime/AO gradients, panel joints, realistic windows with reflections/curtains, varied Soviet balcony glazing, roof superstructures, muted Cyrillic storefronts), and natural multi-species vegetation.
 
-- **Nighttime & Street Lighting:** Emissive luminaire materials + distance-culled BeamNG dynamic `SpotLight`/`PointLight` pools along Р152, bridges, crosswalks, and city avenues, synchronized with `TimeOfDay`.
-- **Overhead Power Lines & Catenary Networks:** Catenary-sagging wires (`ЛЭП` 0.4/10 kV along rural corridors and Ivanovo trolleybus contact wires with span poles and cross-arms) rendered as ultra-light LOD line/ribbon meshes without collision.
-- **Bus Stops, Parking & Highway Service:** Detailed Russian bus-stop shelters (`остановочные павильоны`), roadside rest bays, fuel stations, crash cushions, and bridge/embankment W-beam guardrails.
-- **Urban Beautification:** Street trees in sidewalk pits, park benches, trash receptacles, pedestrian guardrails (`пешеходные ограждения` near crosswalks per GOST), billboards, and courtyard play/utility zones.
+### 2.2 Deterministic Night Lighting (`beamng/night_lighting.py`)
+- Clean-room solar-driven level-scoped Lua controller reading `core_solarTimeOfDay` / `tod.time` and updating `Stages[1]` `emissiveMap` + `instanceOpacity` via `updateInstanceRenderData()` at ~0 FPS overhead.
+- **Deterministic Per-Building & Per-Window Variation (No Repeating Patterns):** Staggered dusk turn-on waves across building chunks/groups, late-night partial lights-out, warm amber (`2700K–3400K`) vs cool white/TV room tints, all-night AZS/storefront/stairwell illumination, and warm sodium + neutral LED street/courtyard luminaires.
+- **Mandatory Live Night Verification:** Verify night lighting live across **courtyards, small residential streets, AZS stations, and rural highways** (visual atmosphere + FPS/frametime budget).
+
+### 2.3 Seasonal Architecture & Mod Compatibility (`beamng/seasons.py`)
+- Clean architectural groundwork for future **`summer` / `autumn` / `winter` / `spring`** profiles (sky/fog/temperature overrides, foliage/roof/road seasonal material hooks, native BeamNG 0.41 `SNOW`/`SNOW_PACKED`/`SNOWBANK`/`ICE`/`SLUSH`/`ASPHALT_WET` groundmodels).
+- Strict compatibility with **Snow Anywhere** and **SkyCycle** mods (standard BeamNG `groundModelName` contracts, non-destructive `TimeOfDay`/`ScatterSky` wiring).
+
+### 2.4 Russian Architecture V2 & Multi-Typology Orthodox Churches
+- **Deep Visual Quality Overhaul** (not just adding more props):
+  - Multi-typology procedural **Russian Orthodox churches** (`buildings/mesh.py`, `buildings/materials.py`): `bld_dome_gold`, `bld_dome_blue`, `bld_dome_green` PBR materials; main `четверик` with arched windows and apse; cylindrical/octagonal drums; true 3D lathe onion domes (`луковичные купола`) with spheres and 8-pointed Orthodox crosses; 5-dome cathedrals (`пятиглавие`); tiered bell towers (including accurate heights such as Shuya's ~106 m Resurrection Cathedral bell tower); recognizable far-LOD silhouettes (`LOD1`).
+  - **Strict Typology Guard:** Parse `amenity=place_of_worship`, `religion=*`, `denomination=*`, `building=church|cathedral|chapel|monastery` so **non-Orthodox religious buildings are never auto-converted into Orthodox churches**.
+  - Dedicated Soviet garage cooperatives (`ГСК` — varied weathered metal doors, zero residential windows), red-brick Ivanovo textile mills, 3D entrance groups (`подъезды`), real 3D balconies/loggias, and `наличники` private houses.
+
+### 2.5 Block / Quarter-Level Courtyard System
+- Replace simplistic wall-adjacent prop rectangles with **block/quarter-level courtyard planning**:
+  - Prioritize real OSM objects first: `leisure=playground` (`162` in Ivanovo–Shuya), `leisure=pitch` (`116`), `amenity=parking` (`618`), courtyard drives (`service=driveway`), and building entrances (`entrance=*`).
+  - Procedurally fill **only missing gaps** (benches, bins, dumpster enclosures, drying racks, footpaths, courtyard lamps) aligned to nearest facade/path edges with per-corner terrain height sampling and zero entrance/sidewalk/tree collisions.
+
+### 2.6 Hybrid City Car Driving (CCD) Local Asset Profile
+- Complete inventory (`.scratch/ccd_full_inventory.md`) and integration of suitable local CCD assets (`F:\SteamLibrary\steamapps\common\City Car Driving\export`) and clean-room technical patterns from `F:\Projects\ccd2beam` (PDD signs `1.34`/`5.15.2`/`5.19`, traffic lights, streetlights/gantries, railway barriers/signals/platforms, bus stops, kiosks, AZS canopies, garages, courtyard props, selected church hero).
+- **Local-Default / Public-Clean Split:** Local config (`assets_external/ccd_ivanovo.yaml`, gitignored) is enabled by default for local developer builds with cached `.dae`/BC7 `.dds` cooking, while the **public repository and default open build remain 100% independent of CCD** and never commit or bundle proprietary files.
+
+### 2.7 Unified `WorldFeatureIR` & Quality Presets
+- Evolve intermediate representations into a unified **`WorldFeatureIR`** spanning roads, railways, buildings, courtyards, water, vegetation, and geo-pinned external assets.
+- Expose 4 clean **Quality Presets** (`Performance`, `Balanced`, `High`, `Ultra`) governing chunk LOD distances, vegetation/courtyard density, dynamic light budgets, and optional local collision ribbons so maps scale cleanly across hardware tiers while targeting RTX 3080 10 GB as the reference tier.
 
 ---
 
-### Dedicated Architectural Section: Procedural Urban Environment Subsystem (`src/ivanovo2beam/urban/`)
+## Tier 3 — Extended Gameplay, Maps/Navigation, Living World & World Editor Trajectory
 
-Because `TerrainBlock` at `2.0–4.0 m` grid spacing cannot resolve `15 cm` vertical curbs, `1.5–3.0 m` sidewalks, or crisp courtyard cutouts, urban hardscape must be generated by a dedicated **Procedural Urban Environment Subsystem** rather than forced into heightmap cells or `DecalRoad` hacks.
+### 3.1 Maps, Navigation, POI Markers & Companion Integration
+- Complete GOST settlement entry/exit boards (`5.23`/`5.25`), bridge river plates (`р. Уводь`, `р. Теза`), and corner street plaques (`6.10.2`).
+- Rich BeamNG BigMap / `QuickTravel` `SpawnSphere` network, street/district labels, exported `railways_map.json` and bus-route layers, and clean JSON/WebSocket hooks for an optional **RusNG Maps / Companion** navigation view.
 
-#### 1. Subsystem Scope & Generated Elements
+### 3.2 Living World & BeamNG 0.41 Spatial Audio
+- Native BeamNG 0.41 `dynamicAudioEmitters` (`forestData.audioSFX.json` for forests/wind, `ribbonData.audioSFX.json` for rivers and major arteries), `SFXEmitter` urban/industrial/rail ambient zones, `ForestWindEmitter`, scheduled transit bus loops (`busLine`), and ambient urban life.
+
+### 3.3 Gameplay, Career & Russian PDD Driving School
+- Native BeamNG 0.41 gameplay/career hooks: `freeformDelivery`, `delivery`, `parking.lua`, `speedTraps.lua`, `taxi.lua`, `police`/`pursuit`, `rally` (rural gravel stages), `career/modules/fuel.lua`, and Russian PDD **Driving School** scenarios (intersections, rail crossings, parking, night/weather driving).
+
+### 3.4 World Inspector → World Editor Trajectory (Persistent Geographic Overrides)
+- Start with the interactive **World Inspector / Reality Audit** (`scripts/road_reality_audit.py` — self-contained Leaflet overlay of `RoadNetworkIR` / `WorldFeatureIR` over OSM/imagery with external links to Mapillary / Panoramax / Yandex Panoramas; zero tile scraping or redistribution).
+- Evolve into a **World Editor & Persistent Override Layer** (`configs/overrides/<region>/`):
+  - Persistent geographic overrides pinned to **OSM ID and metric coordinates** (`lat/lon` + Transverse Mercator anchor).
+  - Local fixes for buildings (heights, roofs, materials), roads (lanes, turn rules, grades, signs, signals), and infrastructure/courtyards.
+  - Unique hero model replacements (`ExternalAssetIR`) and **incremental rebuild of changed areas** without regenerating the entire sector.
+  - Explicit **data source & license provenance tracking** per override, enabling future geometry/texture refinement from user-permitted photos or panoramas.
+  - **Core Guarantee:** All manual edits and overrides survive full procedural regeneration.
+
+---
+
+## Tier 4 — Experimental Prototypes (Opt-In, Performance-Gated)
+
+### 4.1 Living Windows (Interior Mapping / Parallax Occlusion)
+- Experimental shader/material prototype adding 3D room depth behind apartment and storefront windows via **Interior Mapping / POM** (referencing Humus Interior Mapping, ArtStation architectural POM techniques, and BeamNG's shader/material stage capabilities) combined with deterministic night room lighting — zero extra building geometry triangles.
+
+### 4.2 Interactive Environment & Physics LOD
+- Opt-in prototype for physically interactive roadside elements (flexible delineators, breakable wooden fences, yieldable signposts, courtyard bollards) governed by strict **Physics LOD** (sleeping/static beyond near radius, pooled active rigid bodies) to keep frametimes flat under stock Traffic.
+
+---
+
+## Tier 5 — Final Scaling Stage: Full Seamless 1:1 Ivanovo Oblast (`~220 × 145 km`)
+
+> [!IMPORTANT]
+> **Architectural Decision — Portal-Based Level Federation (Variant A) Is REJECTED as Target Architecture.**  
+> Highway `BeamNGTrigger` portals that reload separate sector levels with loading screens will **not** be the target architecture for Ivanovo Oblast.
+
+### Target Architecture: True Seamless 1:1 Open World (Zero Loading Screens)
+- **Single Continuous World:** Drive across the entire `~220 × 145 km` (`~31,900 km²`) Ivanovo Oblast at true `1:1` scale with **no loading screens and no level switching while driving**.
+- **Pre-Generated Sectors as Storage Format:** Pre-generated metric sectors (anchored to the shared Ivanovo Oblast Transverse Mercator projection) are used as the **on-disk storage and build cache format**, dynamically streamed in and unloaded within one continuous game world.
+
+### Mandatory Research Track: `https://github.com/TecnaGamer/BeamNG.Earth`
+Before implementing Oblast scaling, RusNG will formally research and document [`TecnaGamer/BeamNG.Earth`](https://github.com/TecnaGamer/BeamNG.Earth) to design a clean-room local streaming runtime covering:
+1. **Floating Origin:** Dynamic world-origin rebasing as the vehicle travels so coordinates stay near `(0, 0)` and float32 physics/rendering precision jitter is eliminated beyond 40–60 km.
+2. **Dynamic Physical Surface:** Streaming collidable terrain/road surfaces seamlessly around the player without hitting single-`TerrainBlock` limits.
+3. **Geometry, Object & Vegetation Streaming:** Async loading/unloading of building chunks, road/railway meshes, urban props, and forest instances per active sector ring.
+4. **Velocity-Based Prefetching:** Predictive sector loading along the vehicle's velocity vector and road heading.
+5. **Multi-Tier LOD Management:** Far-horizon terrain/landmark proxy meshes transitioning cleanly into full-detail nearby sectors.
+6. **Dynamic `navgraph` Updates:** Updating AI road/lane navigation and traffic spawning seamlessly as sectors stream in and out.
+7. **Vehicle State Preservation Across Origin Shifts:** Preserving vehicle position/velocity, suspension/wheel physics, damage, fuel, camera, and nearby AI traffic seamlessly across Floating Origin shifts.
+8. **Local Pre-Generated Sector Cache:** Replacing live internet tile fetches with fast local pre-generated RusNG sector packs.
+
+### Strict 4-Step Execution Sequence (No Shortcuts)
+1. **Step 1 — Finish Procedural Quality (Tiers 1–2):** Complete and live-verify all quality, physics, railway, PDD, AZS, night, church, courtyard, and traffic phases on `ivanovo_golden_sector`, `ivanovo_city_slice`, and `ivanovo_shuya_v2`.
+2. **Step 2 — Verify Generator Universality Across New Oblast Cities:** Run the unchanged generator on several distinct Ivanovo Oblast cities (**Kineshma, Plyos, Vichuga, Palekh, Teikovo, Yuryevets**) to prove regional generalization (Volga riverfronts, hilly Plyos terrain, historic centers, rural corridors) and fix any Ivanovo-specific assumptions.
+3. **Step 3 — Experimental 2-Sector Seamless Streaming Prototype:** Build and live-test a 2-sector seamless streaming prototype (e.g., `ivanovo_shuya_v2` + adjacent sector) proving Floating Origin, dynamic surface/object/vegetation streaming, navgraph continuity, and zero-hitch vehicle state preservation.
+4. **Step 4 — Full Ivanovo Oblast Build (Gated):** Execute the full `~220 × 145 km` Ivanovo Oblast build **ONLY after Step 3's 2-sector seamless streaming prototype succeeds** in live BeamNG verification.
+
+---
+
+## Tier 6 — Long-Term Content Expansion & Multi-Sim Russian World Generator
+
+- **Simulator-Agnostic `WorldIR` / `WorldFeatureIR` Layer:** Decouple geodata ingestion, procedural synthesis, and persistent overrides from BeamNG-specific formats.
+- **Assetto Corsa Exporter (`src/ivanovo2beam/exporters/assettocorsa/`):** Export sector-rebased Y-up (`(x, z, -y)`) road/curb/terrain meshes (`1ROAD_*`, `1WALL_*`, `GRASS`/`GRAVEL`), `ksPerPixel*`/`ksTree` shaders, `.fbx`/`.kn5` packs, `fast_lane.ai`/`surfaces.ini`, and CSP `GrassFX`/`RainFX`/`LightsFX`.
+- **Generalized Russian World Generator:** Package regional biome presets (Central Plain, Volga Riverfront, Northern Taiga, Steppe), regional architectural trim packs, and GOST rule sets so generating any Russian city or Oblast requires only a YAML region config (`configs/regions/<name>.yaml`) and open OSM/DEM inputs.
+
+---
+
+## Iterative QA & Benchmark Policy
+
+Every milestone in Tiers 1–5 follows strict, empirical verification:
+
+1. **Three Standardized Benchmark Profiles:**
+   - `ivanovo_golden_sector` (`configs/golden_sector.yaml`, `4096 × 4096 @ 1.0 m`) — fast physics, bridge, railway, and visual regression lab.
+   - `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml`, `4096 × 4096 @ 1.0 m`) — dense urban Ivanovo streets, courtyards, churches, night lighting, and traffic lab.
+   - `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml`, `8192 × 8192 @ 4.0 m`, `32.764 km`) — full-corridor production stress test (coarse-grid physics, VRAM/RAM ceilings, long-distance driving).
+2. **Offline + Mandatory Live BeamNG Gates:**
+   - Offline: `pytest -m "not network"` (`0` failures) + level validation (`10/10` checks, `0` warnings).
+   - Live BeamNG.drive 0.41+: mandatory in-game testing (never rely solely on offline tests for physics, visuals, night lighting, AZS refueling, or AI Traffic).
+3. **Reference Target Hardware:** **AMD Ryzen 5 7500F / NVIDIA GeForce RTX 3080 10 GB / 32 GB RAM** (`1920 × 1080` Ultra D3D12 reference).
+4. **Required Measured Metrics:** Real **avg FPS**, **1% low FPS**, **frametime (ms)**, **VRAM (DXGI & `nvidia-smi`)**, **process RAM**, **cold/warm load time**, **stock Traffic FPS**, live **wheel `groundModel` probes** (road center & outer edges), and **pixel-matched before/after screenshots** (day + night).
+5. **Zero-Fabrication Rule:** Never claim performance numbers, visual quality, or physics fixes without real measured telemetry and live verification.
+
+---
+
+## Dedicated Architectural Reference: Procedural Urban Environment Subsystem (`src/ivanovo2beam/urban/`)
+
+Because `TerrainBlock` at `2.0–4.0 m` grid spacing cannot resolve `15 cm` vertical curbs, `1.5–3.0 m` sidewalks, or crisp courtyard cutouts, urban hardscape is generated by a dedicated **Procedural Urban Environment Subsystem** unified with `WorldFeatureIR` and `SpatialKeepoutIndex`:
+
 | Element | Russian Term | Geometry & Placement Rules |
 |---|---|---|
 | **Sidewalks** | `тротуары` | Continuous paved ribbons (`1.5–4.0 m` wide) offset from urban carriageway edges and OSM `highway=footway/sidewalk`, paved with asphalt or concrete pavers (`плитка`). |
 | **Physical Curbs** | `бордюры` | Extruded granite/concrete curb profiles (`height = 0.12–0.15 m`, `width = 0.15 m`) bounding carriageways, traffic islands, and green medians. |
-| **Dropped Curbs** | `пониженные бордюры` | Smooth `1.0–1.5 m` sloped curb transitions (`0.00–0.02 m` lip) automatically spliced wherever pedestrian crosswalks (`crossing=*`), courtyard driveways, or parking aprons intersect a curbline, paired with yellow tactile paving plates. |
-| **Urban Lawns** | `газоны` | Polygonal turf strips (`придорожные газоны` between curb and sidewalk + inner courtyard lawns) suppressed from wild forest/tall-weed layers and seeded with trimmed lawn `GroundCover`. |
-| **Courtyard Driveways** | `дворовые проезды` | `3.5–5.5 m` intra-block asphalt lanes linking arterial streets to apartment entrances (`addr:*` / `service=driveway`) with dropped-curb aprons. |
-| **Parking Pockets** | `парковочные карманы` | Recessed parallel or angled (`45°`/`90°`) bays carved beside carriageways and commercial blocks with painted stall lines and wheel stops. |
-| **Pedestrian Paths** | `пешеходные дорожки` | Park, square, and courtyard footpaths connecting building entrances to bus stops and crosswalks. |
-| **Riverfront Embankments** | `набережные` | Terraced stone/concrete retaining walls, upper promenade decks, stairs, and pedestrian railings along urban Uvod & Teza riverfronts. |
+| **Dropped Curbs** | `пониженные бордюры` | Smooth `1.0–1.5 m` sloped curb transitions (`0.00–0.02 m` lip) spliced at crosswalks (`crossing=*`), courtyard driveways, and parking aprons with yellow tactile plates. |
+| **Urban Lawns** | `газоны` | Polygonal turf strips suppressed from wild forest/tall-weed layers and seeded with trimmed lawn `GroundCover` (never turned into blanket asphalt). |
+| **Courtyard Infrastructure** | `дворовая среда` | Block/quarter-level planner prioritizing real OSM `leisure=playground`, `leisure=pitch`, `amenity=parking`, `service=driveway`, and `entrance=*`, filling only missing gaps procedurally. |
+| **Riverfront Embankments** | `набережные` | Terraced stone/concrete retaining walls, upper promenade decks, stairs, and pedestrian railings along urban riverfronts. |
 | **Bus-Stop Pads** | `посадочные площадки` | Widened pull-out pockets (`заездные карманы`) with raised `0.18 m` boarding platforms, tactile edge strips, and shelter foundations. |
 
-#### 2. Integration Contracts (Upstream & Downstream)
-```
-  roads/network.py (carriageways, widths, junctions, radii) ──┐
-  roads/pdd.py     (crosswalks, stop lines, bus bays)        ──┼──► urban/layout.py (planar 2D urban polygons & curblines)
-  buildings/       (footprints, entrances, courtyards)       ──┤         │
-  water/extract.py (urban riverbanks)                        ──┘         ▼
-                                                                 urban/mesh.py (height-sampled 3D curbs, sidewalks, skirts)
-                                                                         │
-                                          ┌──────────────────────────────┴──────────────────────────────┐
-                                          ▼                                                             ▼
-                        urban/export.py (batched chunk .dae + LOD + Colmesh)         terrain/builder.py (urban mask: suppress wild GroundCover/trees)
-```
-
-- **With Road Graph:** Reads exact carriageway edge polylines (including intersection fillet radii) so sidewalks/curbs never overlap asphalt lanes.
-- **With Russian PDD:** Queries crosswalk centerlines, bus-stop zones, and driveway junctions to carve dropped curbs (`пониженные бордюры`), align zebra aprons, and keep sign/traffic-light poles cleanly inside the sidewalk utility strip (`0.5 m` behind curb face).
-- **With Buildings & Infrastructure:** Clips sidewalks and courtyard driveways against building footprints (`buildings/footprints.py`), connects entrance nodes (`entrance=*`), and provides exact Z-elevated anchor pads for shelters, streetlights, benches, and railings.
-
-#### 3. LOD, Spatial Batching & Collision Optimization
-To avoid repeating the `TSStatic` / `Visible Mesh Final` bottleneck seen in naive per-prop exports:
-- **Spatial Chunk Batching:** All urban meshes inside a `250 m × 250 m` (or `500 m × 500 m` building-aligned) urban tile are merged into **at most 2–3 draw-call-batched `.dae` objects** per tile (e.g., `urban_hardscape`, `urban_curbs`, `urban_furniture_static`) sharing one PBR trim-sheet material library.
-- **Explicit 3-Tier LOD:**
-  - `LOD0` (`0–120 m`): full curb chamfer, tactile paving strips, retaining-wall coping, embankment railings.
-  - `LOD1` (`120–400 m`): flat-sided curb ribbons, railings & small bollards culled.
-  - `LOD2` (`> 400 m`): culled (`null` detail); underlying `TerrainMaterial` urban asphalt/lawn base keeps distant vistas seamless.
-- **Optimized Collision (`Colmesh-1`):**
-  - Sidewalks, driveways, parking pockets, and bus-stop pads emit simple planar quad collision strips (`Colmesh-1`) rather than `Visible Mesh Final`.
-  - Curbs use simplified single-bevel collision boxes (`3` faces instead of high-poly rounded profiles), and dropped curbs use smooth ramp triangles so vehicle wheels mount driveways/crosswalks cleanly without suspension spikes.
-  - Embankment railings/bollards either share coarse box colliders or use `collisionType="None"` for thin decorative bars when backed by a continuous parapet collider.
-- **Anti-Bleed Skirts & Z-Fighting Discipline:** Sidewalk/curb outer edges include a `-0.30 m` downward skirt into the `4.0 m` terrain grid so grass/soil slopes never expose floating edges, and surfaces maintain deterministic `>= 2 cm` / `decalBias` separation from `DecalRoad` layers.
+- **LOD, Spatial Batching & Collision Optimization:** `250–500 m` spatial chunks (`<= 2–3` batched `.dae` objects per tile), 3-tier LOD (`LOD0 0–120 m`, `LOD1 120–400 m`, `LOD2 > 400 m` culled), `Colmesh-1` planar/single-bevel collision (no `Visible Mesh Final`), and `-0.30 m` anti-bleed skirts.
 
 ---
 
-### Dedicated Architectural Section: Universal External Asset Import & Geo-Pinned Replacement (`src/ivanovo2beam/assets/`)
+## Dedicated Architectural Reference: Universal External Asset Import & Hybrid Local Profiles (`src/ivanovo2beam/assets/`)
 
-Alongside procedural architecture and urban hardscape, [`research/asset_reuse.md`](research/asset_reuse.md) specifies how externally authored Russian assets (e.g., local-only City Car Driving / `ccd2beam` prop/PDD libraries and X-Plane 12 `UUBI_Ivanovo` airport/city sceneries located inside `ivanovo_shuya_v2` bounds, or future open-licensed Blender/CC-BY packs) integrate without polluting git or licensing:
+Alongside procedural generation, [`research/asset_reuse.md`](research/asset_reuse.md) specifies how externally authored Russian assets (local City Car Driving / `ccd2beam` packs, X-Plane 12 `UUBI_Ivanovo` sceneries, or open-licensed CC-BY packs) integrate cleanly:
 
-1. **Strict License Isolation & Local-Only Distribution Gate:**
-   - All third-party/proprietary source assets live strictly under a gitignored `assets_external/` directory governed by `asset_manifest.yaml` (SHA-256 checksums + explicit `allow_redistribute` flag). Proprietary assets are never committed to git or bundled into public `.zip` releases; local developer builds resolve them cleanly via manifest lookup.
-2. **Pre-Chunk Geo-Pinned Procedural Suppression:**
-   - Before `buildings/export.py` batches `500 m` building chunks or `roads/props.py` places stock signs/shelters/poles, registered manifest entries suppress overlapping OSM way/relation IDs or footprint polygons so hero landmarks (`UUBI` terminal/control tower, historic stations, custom PDD gantries) replace generic extrusions with zero double-geometry overlap.
-3. **Transform, Material & Collision Normalization:**
-   - **Placement:** WGS84 → Transverse Mercator geo-pinning (`auto_osm_obb` yaw alignment) with `terrain_max_corner` elevation sampling and automatic `3.0 m` foundation skirts for sloped ground.
-   - **Cooking & LOD:** `(x, -z, y)` `det=+1` axis alignment, BC7_UNORM DDS + `_LIT` emissive night maps, and Torque3D `detail_*` LOD tiers (`meshCulling`).
-   - **Safe Collision (`Colmesh-1`):** High-poly imported meshes never default to `Visible Mesh Final`; instead the importer generates or binds `proxy_boxes` / `proxy_hull` `Colmesh-1` colliders (`<= 256` tris), preventing physics/camera-spin stalls.
-4. **Shared `ExternalAssetIR` for Multi-Sim Export:** Normalizing imports into `ExternalAssetIR` allows the exact same geo-pinned catalog to target both BeamNG `.dae`/`items.level.json` and Phase 8 Assetto Corsa `FBX`/`KN5` (`1ROAD_*`/`1WALL_*`, `ksPerPixel*`).
-
----
-
-### Phase 5 — Street Names, Settlement Labels, Landmarks & In-Game POI / Map Markers
-
-**Goal:** Give the driver full spatial orientation and Russian geographic identity inside BeamNG.drive.
-
-- **Settlement Entry/Exit Signs:** GOST `5.23.1`/`5.25` white-background urban boards (`Иваново`, `Кохма`, `Шуя`) and `5.23.2`/`5.24.2` blue-background village boards (`Китово`, `Егорий`, `Клочково`) placed from OSM `place=city/town/village` boundaries.
-- **Bridge River Plates & Street Plaques:** River crossing signs (`р. Уводь`, `р. Теза`, `р. Талка`) at bridge portals; street name plates (`ул. Лежневская`, `Кохомское шоссе`, `ул. Свердлова`) on major intersections and corner facades.
-- **In-Game POI & BigMap Navigation:** Curated `SpawnSphere` / `QuickTravel` network covering city centers, railway stations, industrial landmarks, and highway interchanges; road-name & district annotations exported into BeamNG `map.json` / `info.json` / mission POI hooks for BigMap navigation.
-
----
-
-### Phase 6 — Realistic AI Traffic
-
-**Goal:** Enable believable, rule-abiding Russian road traffic across both dense urban streets and the 33 km Р152 highway.
-
-- **Lane-Level Topology & PDD Constraints:** Export directional `oneway`, lane count, turn-only constraints, settlement/sign speed limits (`60 km/h` urban, `90 km/h` rural Р152, `40 km/h` school/bridge zones), and intersection priority (`main` vs `yield` vs `stop` vs signalized) into BeamNG `navgraph` metadata.
-- **Traffic Density & Zone Profiles:** Dynamic spawn zoning so multi-lane city arterials (`Кохомское шоссе`, `Шуя`) carry steady urban flow while narrow village tracks see sparse local traffic.
-- **Vehicle Mix & Transit Routes:** Configurable vehicle-group hooks supporting period-appropriate / Russian & European car pools (sedans, Lada-class hatchbacks, commercial vans, trucks) plus scheduled bus loops stopping at `s_busstop` pads.
-
----
-
-### Phase 7 — Full 220 × 145 km Ivanovo Oblast 1:1 Scaling (Seamless Travel)
-
-**Goal:** Scale from the 33 km Ivanovo–Shuya corridor to the entire `220 × 145 km` Ivanovo Oblast (`~31,900 km²`) while preserving `1:1` scale and seamless road travel.
-
-- **Multi-Sector `8192 × 8192` Level Federation:**
-  - Respecting BeamNG's hard `8192 × 8192` `.ter` limit and single-`TerrainBlock` constraint, partition the Oblast into an overlapping grid of `8192 × 8192 @ 4.0 m` (`32.764 × 32.764 km`) sector levels anchored to the **exact same Oblast Transverse Mercator frame** (`origin = [40.97393, 56.99987]`).
-  - Priority corridor sectors: (1) Ivanovo–Kokhma–Shuya (active), (2) Ivanovo–Furmanov–Privolzhsk–Plyos (Volga), (3) Shuya–Palekh–Yuzha, (4) Ivanovo–Vichuga–Kineshma–Navoloki, (5) Kineshma–Yuryevets, (6) Ivanovo–Teikovo–Gavrilov Posad.
-- **Seamless Border Overlap & Lua State Handoff:**
-  - Each sector carries a `2–4 km` overlapping road/terrain buffer beyond its logical border so horizons never end in a cliff or void.
-  - Highway border triggers invoke a lightweight BeamNG Lua gateway module that captures vehicle state (velocity vector, yaw, steering, gear, fuel, damage, active route destination), loads the adjacent sector level at the exact metric border coordinate, and restores momentum seamlessly—giving uninterrupted Oblast-wide road trips (e.g., Ivanovo → Plyos or Ivanovo → Kineshma → Yuryevets).
-
----
-
-### Phase 8 — Assetto Corsa Export & Generalized Russian World Generator
-
-**Goal:** Decouple geodata ingestion and procedural world synthesis from BeamNG-specific formats so the generator supports multiple simulators and any Russian region.
-
-- **Simulator-Agnostic `WorldIR` Layer:** Refactor `terrain/`, `roads/`, `urban/`, `buildings/`, `water/`, `vegetation/`, and `assets/` (`ExternalAssetIR`) to emit a clean intermediate representation (`WorldIR`: metric heightfield/road ribbons, PDD graph, procedural building/urban instances, geo-pinned external assets, biome masks, material IDs).
-- **Assetto Corsa Exporter (`src/ivanovo2beam/exporters/assettocorsa/`):**
-  - Export sector-rebased Y-up (`(x, z, -y)`) road/curb/terrain mesh strips with `1ROAD_*`, `1WALL_*`, and `GRASS`/`GRAVEL` collider naming plus `ksPerPixel*` (`txMaps`) / `ksTree` shaders into `.fbx`/`.kn5` sector packs.
-  - Generate `fast_lane.ai` / `pit_lane.ai` / `surfaces.ini` splines directly from `roads/network.py`, CSP `GrassFX`, `RainFX`, `LightsFX`, and `ui_track.json` for long-distance freeroam / Russian highway driving (e.g., Kokhma–Shuya–Plyos).
-- **Generalized Russian World Generator:**
-  - Package regional biome presets (Central Plain, Volga Riverfront, Northern Taiga, Steppe), regional architectural trim packs, and GOST rule sets so generating any Russian city or Oblast requires only a YAML region config (`configs/regions/<name>.yaml`) and open OSM/DEM inputs.
+1. **Strict License Isolation & Local-Default / Public-Clean Gate:** Proprietary third-party assets live strictly under gitignored `assets_external/` governed by `asset_manifest.yaml` (SHA-256 checksums + `allow_redistribute` flag). Local developer builds enable the hybrid CCD profile by default via local config; public repos and builds remain **100% independent of CCD** with zero proprietary assets committed or bundled.
+2. **Pre-Chunk Geo-Pinned Suppression:** Registered manifest entries suppress overlapping OSM way/relation IDs or footprints before building/prop chunking so hero landmarks and CCD replacements produce zero double-geometry overlap.
+3. **Transform, Material & Safe Collision Normalization:** WGS84 → Transverse Mercator geo-pinning (`auto_osm_obb` yaw, `3.0 m` foundation skirts), `(x, -z, y)` `det=+1` axis alignment, cached BC7 DDS + `_LIT` night emissive maps, Torque3D `detail_*` LODs, and `Colmesh-1` (`proxy_boxes` / `proxy_hull`, `<= 256` tris — never `Visible Mesh Final`).
+4. **Shared `ExternalAssetIR` / `WorldFeatureIR`:** Same geo-pinned catalog targets BeamNG `.dae`/`items.level.json` and future Tier 6 Assetto Corsa export.
