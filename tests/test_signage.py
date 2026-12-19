@@ -967,16 +967,16 @@ class TestSignageBatchingWindingAndReadability:
             pack_cyrillic_boards,
         )
 
-        # 1. P4 atlas galvanized cell (7, 7) must be matte dark-grey metal, not blank white
+        # 1. P4 atlas galvanized cell (7, 7) must be matte light galvanized steel, not blank white
         base_img, rough_img, _metal_img = build_gost_p4_atlas_images()
         gx0 = _GALV_CELL[0] * 256 + 16
         gy0 = _GALV_CELL[1] * 256 + 16
         r, g, b, a = base_img.getpixel((gx0, gy0))
         assert a == 255
-        assert 65 <= r <= 115 and 65 <= g <= 115 and 65 <= b <= 115
-        assert rough_img.getpixel((gx0, gy0)) >= 150
+        assert 175 <= r <= 225 and 180 <= g <= 230 and 185 <= b <= 235
+        assert rough_img.getpixel((gx0, gy0)) >= 95
 
-        # 2. P5 Cyrillic atlas galvanized swatch must also be dark-grey metal
+        # 2. P5 Cyrillic atlas galvanized swatch must also be matte light galvanized steel
         board = CyrillicBoardSpec(
             board_id="back_chk",
             gost_code="6.10.1",
@@ -993,7 +993,7 @@ class TestSignageBatchingWindingAndReadability:
         py_sw = int((1.0 - (sv0 + sv1) * 0.5) * P5_ATLAS_HEIGHT)
         pr, pg, pb, pa = packed.pages[slot.page_index].getpixel((px_sw, py_sw))
         assert pa == 255
-        assert 65 <= pr <= 115 and 65 <= pg <= 115 and 65 <= pb <= 115
+        assert 175 <= pr <= 225 and 180 <= pg <= 230 and 185 <= pb <= 235
 
         # 3. Both P4 & P5 plates emit back-facing quads at y=-0.032 with UVs inside steel_uv_rect
         p4_spec = GOST_SIGN_CATALOG["5.19.1"]
