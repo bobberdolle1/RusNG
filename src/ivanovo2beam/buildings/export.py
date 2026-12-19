@@ -906,207 +906,243 @@ def _export_buildings_chunked(
     def ground_fn(wx: float, wy: float) -> float:
         return _sample_ground(build, wx, wy)
 
+    from ivanovo2beam.beamng.night_lighting import DEFAULT_ROLE_SCHEDULES, make_lit_tsstatic_fields
+    from ivanovo2beam.buildings.grammar import deterministic_unit
+
+    _role_prefix_and_buckets: dict[str, tuple[str, int]] = {
+        "residential": ("rusng_bldg_lit", 6),
+        "commercial": ("rusng_shop_lit", 3),
+        "industrial": ("rusng_ind_lit", 2),
+        "landmark": ("rusng_landmark_lit", 2),
+        "none": ("chunk", 1),
+    }
+
     for ix, iy in all_chunk_keys:
-        chunk_name = f"chunk_{ix}_{iy}"
         chunk_cx = (ix + 0.5) * chunk_size_m
         chunk_cy = (iy + 0.5) * chunk_size_m
         offset = np.array([chunk_cx, chunk_cy], dtype=np.float64)
 
-        lod0_b = MeshBuilder()
-        lod1_b = MeshBuilder()
-        lod2_b = MeshBuilder()
-        col_b = MeshBuilder()
+        # Partition buildings by (night_role, phase_bucket) adhering to sky-night contract #13
+        sub_buckets: dict[tuple[str, int], list[tuple[BuildingFootprint, BuildingGrammar, bool]]] = {}
+        for item in chunks_bld.get((ix, iy), ()):
+            fp_i, gram_i, _ = item
+            role = getattr(gram_i, "night_role", "residential") or "residential"
+            if role not in _role_prefix_and_buckets:
+                role = "residential"
+            _pfx, n_buckets = _role_prefix_and_buckets[role]
+            b_idx = int(deterministic_unit(fp_i.osm_id, 409) * n_buckets) % n_buckets if n_buckets > 1 else 0
+            sub_buckets.setdefault((role, b_idx), []).append(item)
 
-        for footprint, gram, is_lod0 in chunks_bld.get((ix, iy), ()):
-            cx, cy = footprint.centroid
-            ground_z = _sample_ground(build, cx, cy)
-            ring_local = footprint.ring - offset
-            holes_local = [h - offset for h in footprint.holes]
+        has_nonlit_items = bool(
+            chunks_fences.get((ix, iy)) or chunks_pads.get((ix, iy)) or chunks_outblds.get((ix, iy))
+        )
+        if not sub_buckets and has_nonlit_items:
+            sub_buckets[("none", 0)] = []
 
-            # Sample corners + edge midpoints to prevent uphill burial and downhill floating
-            sample_pts = list(footprint.ring[:-1])
-            for k in range(footprint.ring.shape[0] - 1):
-                sample_pts.append(0.5 * (footprint.ring[k] + footprint.ring[k + 1]))
-            corner_zs = [_sample_ground(build, float(pt[0]), float(pt[1])) for pt in sample_pts]
-            min_corner = min(corner_zs) if corner_zs else ground_z
-            max_corner = max(corner_zs) if corner_zs else ground_z
-            # Anchor near centroid / downhill ground so sloped buildings never expose 4-6 m blank concrete skirts,
-            # while capping uphill embed so low 1-storey houses stay cleanly proud of the hillside.
-            target_anchor = min(ground_z, min_corner + 1.15)
-            max_uphill_embed = min(3.2, max(0.45, footprint.height_m - 2.6))
-            anchor_z = max(target_anchor, max_corner - max_uphill_embed)
-            anchor_z = max(min_corner - 0.05, min(anchor_z, max_corner))
-            skirt_depth = max(3.0, (anchor_z - min_corner) + 2.0)
+        # Attach fences, pads, and synthesized outbuildings to the non-lit bucket if present,
+        # otherwise to the first emitted lit bucket so a 1-house chunk stays strictly 1 TSStatic.
+        sorted_keys = sorted(sub_buckets.keys(), key=lambda rk: (0 if rk[0] == "none" else 1, rk[0], rk[1]))
+        misc_target_key = sorted_keys[0] if (sorted_keys and has_nonlit_items) else None
 
-            blocked_edges = (
-                _compute_blocked_edges(footprint.ring, road_keepout_tree, road_keepout_geoms)
-                if is_lod0
-                else set()
+        for role, b_idx in sorted_keys:
+            pfx, _n_b = _role_prefix_and_buckets[role]
+            chunk_name = f"chunk_{ix}_{iy}" if role == "none" else f"{pfx}_{ix}_{iy}_g{b_idx}"
+            dae_stem = (
+                f"chunk_{ix}_{iy}"
+                if (len(sorted_keys) == 1 or role == "none")
+                else f"chunk_{ix}_{iy}_{role}_g{b_idx}"
             )
 
-            try:
-                b_cx = _centre(ring_local[:, 0])
-                b_cy = _centre(ring_local[:, 1])
+            lod0_b = MeshBuilder()
+            lod1_b = MeshBuilder()
+            lod2_b = MeshBuilder()
+            col_b = MeshBuilder()
 
-                m1 = build_procedural_building_mesh(
-                    ring_local,
-                    grammar=gram,
-                    height_m=footprint.height_m,
-                    holes=holes_local,
-                    min_height_m=footprint.min_height_m,
-                    skirt_depth_m=skirt_depth,
-                    lod=1,
+            for footprint, gram, is_lod0 in sub_buckets[(role, b_idx)]:
+                cx, cy = footprint.centroid
+                ground_z = _sample_ground(build, cx, cy)
+                ring_local = footprint.ring - offset
+                holes_local = [h - offset for h in footprint.holes]
+
+                sample_pts = list(footprint.ring[:-1])
+                for k in range(footprint.ring.shape[0] - 1):
+                    sample_pts.append(0.5 * (footprint.ring[k] + footprint.ring[k + 1]))
+                corner_zs = [_sample_ground(build, float(pt[0]), float(pt[1])) for pt in sample_pts]
+                min_corner = min(corner_zs) if corner_zs else ground_z
+                max_corner = max(corner_zs) if corner_zs else ground_z
+                target_anchor = min(ground_z, min_corner + 1.15)
+                max_uphill_embed = min(3.2, max(0.45, footprint.height_m - 2.6))
+                anchor_z = max(target_anchor, max_corner - max_uphill_embed)
+                anchor_z = max(min_corner - 0.05, min(anchor_z, max_corner))
+                skirt_depth = max(3.0, (anchor_z - min_corner) + 2.0)
+
+                blocked_edges = (
+                    _compute_blocked_edges(footprint.ring, road_keepout_tree, road_keepout_geoms)
+                    if is_lod0
+                    else set()
                 )
-                if is_lod0:
-                    m0 = build_procedural_building_mesh(
+
+                try:
+                    b_cx = _centre(ring_local[:, 0])
+                    b_cy = _centre(ring_local[:, 1])
+
+                    m1 = build_procedural_building_mesh(
                         ring_local,
                         grammar=gram,
                         height_m=footprint.height_m,
                         holes=holes_local,
                         min_height_m=footprint.min_height_m,
                         skirt_depth_m=skirt_depth,
-                        lod=0,
-                        blocked_edges=blocked_edges,
-                        entrance_points_local=[
-                            (ex - chunk_cx, ey - chunk_cy, ek) for ex, ey, ek in footprint.entrances
-                        ],
-                        ground_z_fn=lambda lx, ly, _cx=chunk_cx, _cy=chunk_cy, _az=anchor_z: (
-                            _sample_ground(build, lx + _cx, ly + _cy) - _az
-                        ),
+                        lod=1,
                     )
-                else:
-                    m0 = m1
-                m2 = build_procedural_building_mesh(
-                    ring_local,
-                    grammar=gram,
-                    height_m=footprint.height_m,
-                    holes=holes_local,
-                    min_height_m=footprint.min_height_m,
-                    skirt_depth_m=skirt_depth,
-                    lod=2,
-                )
+                    if is_lod0:
+                        m0 = build_procedural_building_mesh(
+                            ring_local,
+                            grammar=gram,
+                            height_m=footprint.height_m,
+                            holes=holes_local,
+                            min_height_m=footprint.min_height_m,
+                            skirt_depth_m=skirt_depth,
+                            lod=0,
+                            blocked_edges=blocked_edges,
+                            entrance_points_local=[
+                                (ex - chunk_cx, ey - chunk_cy, ek) for ex, ey, ek in footprint.entrances
+                            ],
+                            ground_z_fn=lambda lx, ly, _cx=chunk_cx, _cy=chunk_cy, _az=anchor_z: (
+                                _sample_ground(build, lx + _cx, ly + _cy) - _az
+                            ),
+                        )
+                    else:
+                        m0 = m1
+                    m2 = build_procedural_building_mesh(
+                        ring_local,
+                        grammar=gram,
+                        height_m=footprint.height_m,
+                        holes=holes_local,
+                        min_height_m=footprint.min_height_m,
+                        skirt_depth_m=skirt_depth,
+                        lod=2,
+                    )
 
-                lod0_b.append_mesh(m0, b_cx, b_cy, anchor_z)
-                lod1_b.append_mesh(m1, b_cx, b_cy, anchor_z)
-                lod2_b.append_mesh(m2, b_cx, b_cy, anchor_z)
+                    lod0_b.append_mesh(m0, b_cx, b_cy, anchor_z)
+                    lod1_b.append_mesh(m1, b_cx, b_cy, anchor_z)
+                    lod2_b.append_mesh(m2, b_cx, b_cy, anchor_z)
 
-                # Simplified flat-top prism collider (Colmesh-1) in chunk frame
-                roof_h = gram.roof_height_m
-                col_top_z = (
-                    anchor_z
-                    + footprint.min_height_m
-                    + footprint.height_m
-                    + (0.45 * roof_h if gram.roof_shape != "flat" else 0.0)
-                )
-                col_base_z = anchor_z + footprint.min_height_m - skirt_depth
-                add_prism_collider(
-                    col_b,
-                    ring_local,
-                    holes_local,
-                    base_z=col_base_z,
-                    top_z=col_top_z,
-                )
-            except Exception:
-                stats.placements_skipped += 1
+                    roof_h = gram.roof_height_m
+                    col_top_z = (
+                        anchor_z
+                        + footprint.min_height_m
+                        + footprint.height_m
+                        + (0.45 * roof_h if gram.roof_shape != "flat" and not gram.is_orthodox_church else 0.0)
+                    )
+                    col_base_z = anchor_z + footprint.min_height_m - skirt_depth
+                    add_prism_collider(
+                        col_b,
+                        ring_local,
+                        holes_local,
+                        base_z=col_base_z,
+                        top_z=col_top_z,
+                    )
+                except Exception:
+                    stats.placements_skipped += 1
+                    continue
+
+            if (role, b_idx) == misc_target_key:
+                for outb in chunks_outblds.get((ix, iy), ()):
+                    try:
+                        out_fp = BuildingFootprint(
+                            osm_id=outb.osm_id,
+                            ring=outb.ring,
+                            klass=outb.klass,
+                            height_m=outb.height_m,
+                            levels=1.0,
+                            name="",
+                            area_m2=16.0,
+                            height_source="default",
+                            roof_shape=outb.roof_shape,
+                        )
+                        out_gram = classify_building_grammar(out_fp)
+                        ring_local = outb.ring - offset
+                        cx, cy = out_fp.centroid
+                        gz = _sample_ground(build, cx, cy)
+                        czs = [_sample_ground(build, float(pt[0]), float(pt[1])) for pt in outb.ring[:-1]]
+                        az = max(gz, (max(czs) if czs else gz) - 0.15)
+                        sd = max(2.0, (az - (min(czs) if czs else gz)) + 1.5)
+                        b_cx = _centre(ring_local[:, 0])
+                        b_cy = _centre(ring_local[:, 1])
+                        m0 = build_procedural_building_mesh(
+                            ring_local, grammar=out_gram, height_m=outb.height_m, skirt_depth_m=sd, lod=0
+                        )
+                        m1 = build_procedural_building_mesh(
+                            ring_local, grammar=out_gram, height_m=outb.height_m, skirt_depth_m=sd, lod=1
+                        )
+                        lod0_b.append_mesh(m0, b_cx, b_cy, az)
+                        lod1_b.append_mesh(m1, b_cx, b_cy, az)
+                        add_prism_collider(col_b, ring_local, base_z=az - sd, top_z=az + outb.height_m)
+                    except Exception:
+                        continue
+
+                if generate_yard_pads:
+                    for pad in chunks_pads.get((ix, iy), ()):
+                        emit_yard_pad_geometry(lod0_b, pad, chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn)
+
+                for seg in chunks_fences.get((ix, iy), ()):
+                    emit_fence_segment_geometry(
+                        lod0_b, col_b, seg,
+                        chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn,
+                        atlas_uv_fn=map_atlas_uv_safe, lod=0,
+                    )
+
+            lod0_mesh = lod0_b.build()
+            if lod0_mesh.triangle_count == 0:
                 continue
+            lod1_mesh = lod1_b.build()
+            lod2_mesh = lod2_b.build()
+            col_mesh = col_b.build()
 
-        # Emit synthesized backyard sheds/garages
-        for outb in chunks_outblds.get((ix, iy), ()):
-            try:
-                out_fp = BuildingFootprint(
-                    osm_id=outb.osm_id,
-                    ring=outb.ring,
-                    klass=outb.klass,
-                    height_m=outb.height_m,
-                    levels=1.0,
-                    name="",
-                    area_m2=16.0,
-                    height_source="default",
-                    roof_shape=outb.roof_shape,
-                )
-                out_gram = classify_building_grammar(out_fp)
-                ring_local = outb.ring - offset
-                cx, cy = out_fp.centroid
-                gz = _sample_ground(build, cx, cy)
-                czs = [_sample_ground(build, float(pt[0]), float(pt[1])) for pt in outb.ring[:-1]]
-                az = max(gz, (max(czs) if czs else gz) - 0.15)
-                sd = max(2.0, (az - (min(czs) if czs else gz)) + 1.5)
-                b_cx = _centre(ring_local[:, 0])
-                b_cy = _centre(ring_local[:, 1])
-                m0 = build_procedural_building_mesh(
-                    ring_local, grammar=out_gram, height_m=outb.height_m, skirt_depth_m=sd, lod=0
-                )
-                m1 = build_procedural_building_mesh(
-                    ring_local, grammar=out_gram, height_m=outb.height_m, skirt_depth_m=sd, lod=1
-                )
-                lod0_b.append_mesh(m0, b_cx, b_cy, az)
-                lod1_b.append_mesh(m1, b_cx, b_cy, az)
-                add_prism_collider(col_b, ring_local, base_z=az - sd, top_z=az + outb.height_m)
-            except Exception:
-                continue
+            lod_list: list[tuple[int, Any]] = [(lod0_px, lod0_mesh)]
+            if lod1_mesh.triangle_count > 0:
+                lod_list.append((lod1_px, lod1_mesh))
+            if lod2_mesh.triangle_count > 0:
+                lod_list.append((lod2_px, lod2_mesh))
 
-        # Emit private-sector fences, gates, and optional yard pads
-        if generate_yard_pads:
-            for pad in chunks_pads.get((ix, iy), ()):
-                emit_yard_pad_geometry(lod0_b, pad, chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn)
+            seen_mats: set[str] = set()
+            chunk_mats: list[str] = []
+            chunk_batches = 0
+            for _, m in lod_list:
+                um = m.unique_materials()
+                chunk_batches += len(um)
+                for mat in um:
+                    if mat not in seen_mats:
+                        seen_mats.add(mat)
+                        chunk_mats.append(mat)
+            stats.max_batches_per_chunk = max(stats.max_batches_per_chunk, chunk_batches)
+            stats.total_material_batches += chunk_batches
 
-        for seg in chunks_fences.get((ix, iy), ()):
-            emit_fence_segment_geometry(
-                lod0_b, col_b, seg,
-                chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn,
-                atlas_uv_fn=map_atlas_uv_safe, lod=0,
+            dae_filename = f"{dae_stem}.dae"
+            dae_path = shapes_dir / dae_filename
+            written = write_dae(
+                dae_path,
+                lod0_mesh,
+                name=f"{level_id}_{dae_stem}",
+                materials=chunk_mats,
+                collision_mesh=col_mesh if col_mesh.triangle_count > 0 else None,
+                nulldetail_px=nulldetail_px,
+                lod_meshes=lod_list,
             )
 
-        lod0_mesh = lod0_b.build()
-        if lod0_mesh.triangle_count == 0:
-            continue
-        lod1_mesh = lod1_b.build()
-        lod2_mesh = lod2_b.build()
-        col_mesh = col_b.build()
+            stats.bytes_written += written
+            stats.chunks += 1
+            stats.lod0_triangles += lod0_mesh.triangle_count
+            stats.lod1_triangles += lod1_mesh.triangle_count
+            stats.lod2_triangles += lod2_mesh.triangle_count
+            stats.colmesh_triangles += col_mesh.triangle_count
+            stats.triangles += lod0_mesh.triangle_count
 
-        lod_list: list[tuple[int, Any]] = [(lod0_px, lod0_mesh)]
-        if lod1_mesh.triangle_count > 0:
-            lod_list.append((lod1_px, lod1_mesh))
-        if lod2_mesh.triangle_count > 0:
-            lod_list.append((lod2_px, lod2_mesh))
-
-        seen_mats: set[str] = set()
-        chunk_mats: list[str] = []
-        chunk_batches = 0
-        for _, m in lod_list:
-            um = m.unique_materials()
-            chunk_batches += len(um)
-            for mat in um:
-                if mat not in seen_mats:
-                    seen_mats.add(mat)
-                    chunk_mats.append(mat)
-        stats.max_batches_per_chunk = max(stats.max_batches_per_chunk, chunk_batches)
-        stats.total_material_batches += chunk_batches
-
-        dae_filename = f"{chunk_name}.dae"
-        dae_path = shapes_dir / dae_filename
-        written = write_dae(
-            dae_path,
-            lod0_mesh,
-            name=f"{level_id}_{chunk_name}",
-            materials=chunk_mats,
-            collision_mesh=col_mesh if col_mesh.triangle_count > 0 else None,
-            nulldetail_px=nulldetail_px,
-            lod_meshes=lod_list,
-        )
-
-        stats.bytes_written += written
-        stats.chunks += 1
-        stats.lod0_triangles += lod0_mesh.triangle_count
-        stats.lod1_triangles += lod1_mesh.triangle_count
-        stats.lod2_triangles += lod2_mesh.triangle_count
-        stats.colmesh_triangles += col_mesh.triangle_count
-        stats.triangles += lod0_mesh.triangle_count
-
-        objects.append(
-            {
+            obj_entry: dict[str, Any] = {
+                "name": chunk_name,
                 "class": "TSStatic",
-                "persistentId": stable_uuid(level_id, "building_chunk", f"{ix}_{iy}"),
+                "persistentId": stable_uuid(level_id, "building_chunk", chunk_name),
                 "__parent": "buildings",
                 "position": [round(chunk_cx, 4), round(chunk_cy, 4), 0.0],
                 "shapeName": f"{asset_prefix}/{dae_filename}",
@@ -1117,7 +1153,14 @@ def _export_buildings_chunked(
                 "useInstanceRenderData": True,
                 "annotation": "BUILDINGS",
             }
-        )
+            if role != "none":
+                sched = DEFAULT_ROLE_SCHEDULES.get(role) or DEFAULT_ROLE_SCHEDULES["residential"]
+                pal = sched.palette_rgb
+                u_t = deterministic_unit((ix * 73856093) ^ (iy * 19349663) ^ (b_idx * 83492791), 421)
+                tint = pal[int(u_t * len(pal)) % len(pal)]
+                group_seed = ((abs(ix * 31 + iy * 17) % 97) * 6) + b_idx
+                obj_entry.update(make_lit_tsstatic_fields(role, group_index=group_seed, tint_rgb=tint))
+            objects.append(obj_entry)
 
     return objects
 

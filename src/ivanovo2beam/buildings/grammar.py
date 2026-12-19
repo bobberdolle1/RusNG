@@ -17,7 +17,11 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from ivanovo2beam.buildings.footprints import BuildingFootprint, building_class_for
+from ivanovo2beam.buildings.footprints import (
+    BuildingFootprint,
+    building_class_for,
+    is_orthodox_church_footprint,
+)
 from ivanovo2beam.buildings.mesh import normalize_roof_shape, roof_height_for
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -275,20 +279,89 @@ class BuildingGrammar:
     has_private_yard: bool
     ground_strip_region: str | None = None
     shop_sign_region: str | None = None
+    church_typology: str = "none"
+    dome_material: str = "bld_dome_gold"
+    night_role: str = "residential"
+    is_orthodox_church: bool = False
+    has_ac_units: bool = False
+    has_downspouts: bool = False
+    has_street_plaque: bool = False
     sources: dict[str, str] = field(default_factory=dict)
+
+
+_DOME_MATERIAL_PALETTE: tuple[str, ...] = (
+    "bld_dome_gold",
+    "bld_dome_gold",
+    "bld_dome_gold",
+    "bld_dome_green",
+    "bld_dome_green",
+    "bld_dome_blue",
+    "bld_dome_blue",
+)
+
+
+def _resolve_church_typology(fp: BuildingFootprint, oid: int) -> str:
+    """Select Orthodox church sub-typology from OSM shape, height, area, and tags."""
+    btag = (fp.building_tag or fp.tags.get("building") or fp.tags.get("building:part") or "").strip().lower()
+    tower_type = (fp.tags.get("tower:type") or "").strip().lower()
+    roof_hint = (fp.roof_shape or fp.tags.get("roof:shape") or "").strip().lower()
+    name_l = (fp.name or fp.tags.get("name") or "").strip().lower()
+    area = float(fp.area_m2)
+    height = float(fp.height_m)
+
+    if (
+        btag == "bell_tower"
+        or tower_type == "bell_tower"
+        or "колокольн" in name_l
+        or "звонниц" in name_l
+        or (height >= 38.0 and area <= 350.0)
+        or (area < 120.0 and height >= 22.0)
+    ):
+        return "bell_tower"
+    if roof_hint in {"pyramidal", "cone"} or "шатров" in name_l:
+        return "tent_roof"
+    if btag == "cathedral" or area >= 220.0 or "собор" in name_l:
+        return "five_dome"
+    if 80.0 <= area < 220.0 and not roof_hint and deterministic_unit(oid, 307) < 0.18:
+        return "tent_roof"
+    return "single_dome"
+
+
+def _resolve_dome_material(fp: BuildingFootprint, oid: int) -> str:
+    """Pick metallic Orthodox dome material (respecting OSM ``roof:colour`` when set)."""
+    rgb = parse_osm_colour(fp.roof_colour)
+    if rgb is not None:
+        r, g, b = rgb
+        if b > r + 0.08 and b > g + 0.04:
+            return "bld_dome_blue"
+        if g > r + 0.06 and g > b + 0.04:
+            return "bld_dome_green"
+        if r > 0.65 and g > 0.50 and b < 0.40:
+            return "bld_dome_gold"
+    return deterministic_choice(oid, _DOME_MATERIAL_PALETTE, 313)
 
 
 def _infer_typology(fp: BuildingFootprint) -> tuple[str, str]:
     """Classify a footprint into a Russian typology key and record the decision reason."""
     btag = (fp.building_tag or fp.tags.get("building") or fp.klass or "yes").strip().lower()
+    amenity = (fp.amenity or fp.tags.get("amenity") or "").strip().lower()
     mat = (fp.material or "").strip().lower()
+    arch = (fp.tags.get("building:architecture") or "").strip().lower()
+    name_l = (fp.name or "").strip().lower()
     levels = max(1.0, float(fp.levels))
     area = float(fp.area_m2)
+    storey_h = float(fp.height_m) / max(1.0, float(fp.levels))
 
-    if fp.klass == "church" or btag in {"church", "cathedral", "chapel", "monastery"}:
-        return ("church", "osm:building=church")
+    # Strict non-Orthodox guard: mosques, synagogues, temples, Catholic/Protestant
+    # and other non-Orthodox place_of_worship buildings MUST NEVER become Orthodox churches.
+    if btag in {"mosque", "synagogue", "temple", "shrine", "pagoda", "gurdwara", "kingdom_hall"}:
+        return ("place_of_worship_other", f"osm:non_orthodox_building={btag}")
+    if fp.klass == "church" or btag in {"church", "cathedral", "chapel", "monastery", "bell_tower"} or amenity == "place_of_worship":
+        if is_orthodox_church_footprint(fp):
+            return ("church", "osm:orthodox_church")
+        return ("place_of_worship_other", "osm:non_orthodox_place_of_worship")
 
-    if fp.klass == "school" or btag in {"school", "kindergarten", "college", "university"} or fp.amenity in {
+    if fp.klass == "school" or btag in {"school", "kindergarten", "college", "university"} or amenity in {
         "school",
         "kindergarten",
         "college",
@@ -296,7 +369,7 @@ def _infer_typology(fp: BuildingFootprint) -> tuple[str, str]:
     }:
         return ("civic_soviet", "osm:civic_school")
 
-    if fp.klass == "hospital" or btag in {"hospital", "clinic"} or fp.amenity in {"hospital", "clinic"}:
+    if fp.klass == "hospital" or btag in {"hospital", "clinic"} or amenity in {"hospital", "clinic"}:
         return ("civic_soviet", "osm:civic_hospital")
 
     if fp.klass == "garage" or btag in {"garage", "garages", "carport"}:
@@ -318,7 +391,7 @@ def _infer_typology(fp: BuildingFootprint) -> tuple[str, str]:
         if btag in {"warehouse", "hangar"} or fp.industrial in {"warehouse", "storage", "logistics"}:
             return ("industrial_warehouse", "osm:industrial_warehouse")
         if mat in {"brick", "red_brick"} or btag in {"mill", "textile", "factory", "manufacture"} or (
-            "мануфактур" in fp.name.lower() or "фабрик" in fp.name.lower() or "комбинат" in fp.name.lower()
+            "мануфактур" in name_l or "фабрик" in name_l or "комбинат" in name_l
         ):
             return ("industrial_mill", "heuristic:ivanovo_textile_mill")
         if mat in {"metal", "steel", "corrugated_metal"}:
@@ -329,8 +402,16 @@ def _infer_typology(fp: BuildingFootprint) -> tuple[str, str]:
         )
 
     if fp.klass == "apartments" or btag in {"apartments", "dormitory", "hotel", "residential"}:
+        if levels >= 10.0 or fp.height_m >= 31.0:
+            return ("modern_residential", "heuristic:levels>=10")
         if levels >= 6.0 or fp.height_m >= 18.0:
             return ("brezhnevka_panel", "heuristic:levels>=6")
+        if 3.0 <= levels <= 5.5 and (
+            arch in {"stalinist", "stalinka", "neoclassical", "empire"}
+            or "сталин" in name_l
+            or (fp.height_source == "height" and storey_h >= 3.25)
+        ):
+            return ("stalinka", "heuristic:stalinka_tall_storeys")
         if mat in {"concrete", "panel", "precast"}:
             return ("khrushchevka_panel", "osm:material=panel")
         if mat in {"brick", "red_brick"}:
@@ -455,6 +536,14 @@ def classify_building_grammar(
         wall_mat = "bld_concrete_panel"
         strip_region = deterministic_choice(oid, _PANEL_APARTMENT_STRIPS, 46)
         sources["wall_material"] = "heuristic:khrushchevka_panel"
+    elif typology == "stalinka":
+        wall_mat = "bld_plaster_civic" if mat_hint not in {"brick", "red_brick"} else "bld_brick_khrushchevka"
+        strip_region = deterministic_choice(oid, ("strip_stalinka_ochre", "strip_plaster_terracotta", "strip_civic_plaster"), 45)
+        sources["wall_material"] = "heuristic:stalinka_plaster"
+    elif typology == "modern_residential":
+        wall_mat = "bld_concrete_panel" if mat_hint not in {"brick", "red_brick"} else "bld_brick_khrushchevka"
+        strip_region = deterministic_choice(oid, ("strip_brezhnevka_cream", "strip_brezhnevka_panel", "strip_plaster_sage", "strip_khrushchevka_silicate"), 55)
+        sources["wall_material"] = "heuristic:modern_residential"
     elif typology == "brezhnevka_panel":
         if mat_hint in {"brick", "red_brick"}:
             wall_mat = "bld_brick_khrushchevka"
@@ -492,13 +581,18 @@ def classify_building_grammar(
         wall_mat = "bld_brick_khrushchevka" if mat_hint in {"brick", "red_brick"} else "bld_plaster_civic"
         strip_region = deterministic_choice(oid, _CIVIC_STRIPS, 54)
         sources["wall_material"] = "osm:material" if mat_hint else "heuristic:civic_plaster"
+    elif typology == "place_of_worship_other":
+        # Respect non-Orthodox worship buildings neutrally without Orthodox domes/crosses
+        wall_mat = "bld_brick_khrushchevka" if mat_hint in {"brick", "red_brick"} else "bld_plaster_civic"
+        strip_region = "strip_civic_plaster"
+        sources["wall_material"] = "osm:non_orthodox_worship"
     elif typology == "church":
         wall_mat = "bld_brick_industrial" if mat_hint in {"brick", "red_brick"} else "bld_plaster_civic"
         strip_region = "strip_civic_plaster"
         sources["wall_material"] = "osm:material" if mat_hint else "heuristic:church_whitewash"
     elif typology == "garage":
         wall_mat = "bld_concrete_panel" if oid % 2 == 0 else "bld_brick_khrushchevka"
-        strip_region = "strip_khrushchevka_silicate" if oid % 2 == 0 else "strip_industrial_brick"
+        strip_region = "strip_industrial_brick"
         sources["wall_material"] = "heuristic:garage"
     else:  # shed
         wall_mat = "bld_wood_shed"
@@ -511,11 +605,14 @@ def classify_building_grammar(
         "house_brick": "hip" if deterministic_unit(oid, 59) < 0.55 else "gable",
         "khrushchevka_brick": "flat" if footprint.levels >= 4.0 else "hip",
         "khrushchevka_panel": "flat",
+        "stalinka": "hip",
         "brezhnevka_panel": "flat",
+        "modern_residential": "flat",
         "commercial_retail": "flat",
         "industrial_mill": "clerestory" if footprint.area_m2 > 450.0 else "gable",
         "industrial_warehouse": "gable" if deterministic_unit(oid, 61) < 0.65 else "skillion",
         "civic_soviet": "flat" if footprint.levels >= 2.0 else "hip",
+        "place_of_worship_other": "hip",
         "church": "church_cupola",
         "garage": "skillion" if deterministic_unit(oid, 67) < 0.65 else "flat",
         "shed": "gable" if deterministic_unit(oid, 71) < 0.60 else "skillion",
@@ -621,16 +718,16 @@ def classify_building_grammar(
         window_sill_m = 0.85
         has_nalichniki = False
         nalichnik_depth_m = 0.05
-    elif typology in {"khrushchevka_brick", "khrushchevka_panel", "brezhnevka_panel"}:
-        window_region = "win_apt_white_2pane" if typology == "brezhnevka_panel" or deterministic_unit(oid, 83) < 0.65 else "win_apt_wood_3pane"
+    elif typology in {"khrushchevka_brick", "khrushchevka_panel", "stalinka", "brezhnevka_panel", "modern_residential"}:
+        window_region = "win_apt_white_2pane" if typology in {"brezhnevka_panel", "modern_residential"} or deterministic_unit(oid, 83) < 0.65 else "win_apt_wood_3pane"
         trim_region = "trim_concrete_cornice"
         door_region = "door_apt_entrance"
-        bay_width_m = 3.0 if typology != "brezhnevka_panel" else 3.2
-        window_width_m = 1.45
-        window_height_m = min(1.55, max(1.15, storey_height_m * 0.52))
+        bay_width_m = 3.2 if typology in {"brezhnevka_panel", "modern_residential"} else (3.4 if typology == "stalinka" else 3.0)
+        window_width_m = 1.55 if typology == "stalinka" else 1.45
+        window_height_m = min(1.85 if typology == "stalinka" else 1.55, max(1.15, storey_height_m * (0.56 if typology == "stalinka" else 0.52)))
         window_sill_m = 0.82
         has_nalichniki = False
-        nalichnik_depth_m = 0.04
+        nalichnik_depth_m = 0.06 if typology == "stalinka" else 0.04
     elif typology == "industrial_mill":
         window_region = "win_industrial_arch"
         trim_region = "trim_concrete_cornice"
@@ -681,14 +778,25 @@ def classify_building_grammar(
         window_sill_m = 1.4
         has_nalichniki = False
         nalichnik_depth_m = 0.06
+    elif typology == "place_of_worship_other":
+        window_region = "win_industrial_arch"
+        trim_region = "trim_concrete_cornice"
+        door_region = "door_house_wood"
+        bay_width_m = 3.4
+        window_width_m = 1.15
+        window_height_m = min(2.4, max(1.3, footprint.height_m * 0.35))
+        window_sill_m = 1.1
+        has_nalichniki = False
+        nalichnik_depth_m = 0.04
     elif typology == "garage":
-        window_region = "win_apt_white_2pane"
+        # Garages MUST NOT have residential windows!
+        window_region = "door_garage_metal"
         trim_region = "trim_metal_canopy"
         door_region = "door_garage_metal"
         bay_width_m = 3.4
-        window_width_m = 0.8
-        window_height_m = 0.6
-        window_sill_m = 1.5
+        window_width_m = 0.0
+        window_height_m = 0.0
+        window_sill_m = 0.0
         has_nalichniki = False
         nalichnik_depth_m = 0.0
     else:  # shed
@@ -703,7 +811,7 @@ def classify_building_grammar(
         nalichnik_depth_m = 0.02
 
     # 4. Appendages (balconies, porches, canopies, parapets, chimneys, storefronts, fences)
-    is_apartment = typology in {"khrushchevka_brick", "khrushchevka_panel", "brezhnevka_panel"}
+    is_apartment = typology in {"khrushchevka_brick", "khrushchevka_panel", "stalinka", "brezhnevka_panel", "modern_residential"}
     # Authentic Russian urban streetscape: ~45% of multi-storey apartment blocks host built-in ground-floor shops
     has_builtin_urban_shop = (
         is_apartment
@@ -723,7 +831,7 @@ def classify_building_grammar(
 
     has_balconies = is_apartment and levels_int >= 3 and not footprint.part
     balcony_pattern = (
-        ("loggia" if typology == "brezhnevka_panel" and oid % 2 == 0 else "alternating")
+        ("loggia" if typology in {"brezhnevka_panel", "modern_residential"} and oid % 2 == 0 else "alternating")
         if has_balconies
         else "none"
     )
@@ -732,7 +840,9 @@ def classify_building_grammar(
     has_parapet = roof_shape == "flat" and typology in {
         "khrushchevka_brick",
         "khrushchevka_panel",
+        "stalinka",
         "brezhnevka_panel",
+        "modern_residential",
         "commercial_retail",
         "civic_soviet",
         "industrial_mill",
@@ -740,20 +850,38 @@ def classify_building_grammar(
     }
     parapet_height_m = 0.55 if is_apartment else (0.40 if has_parapet else 0.0)
     has_rooftop_penthouse = (
-        (typology == "brezhnevka_panel" and levels_int >= 6 and footprint.area_m2 >= 220.0)
+        (typology in {"brezhnevka_panel", "modern_residential"} and levels_int >= 6 and footprint.area_m2 >= 220.0)
         or (is_apartment and levels_int >= 5 and footprint.area_m2 >= 300.0)
     )
     has_chimney = (
         (typology in {"izba_wood", "house_brick"} and deterministic_unit(oid, 89) < 0.75)
         or (typology == "industrial_mill" and footprint.area_m2 >= 300.0)
     )
-    has_pilasters = typology == "industrial_mill"
+    has_pilasters = typology in {"industrial_mill", "stalinka", "civic_soviet", "church"}
     has_fascia = has_ground_storefront
     eaves_overhang_m = (
         0.0
         if roof_shape == "flat"
         else (0.36 + deterministic_unit(oid, 109) * 0.14 if typology in {"izba_wood", "house_brick"} else 0.25)
     )
+
+    is_ortho = typology == "church" and is_orthodox_church_footprint(footprint)
+    church_typology = _resolve_church_typology(footprint, oid) if is_ortho else "none"
+    dome_material = _resolve_dome_material(footprint, oid) if is_ortho else "bld_dome_gold"
+    if typology in {"garage", "shed"}:
+        night_role = "none"
+    elif typology in {"industrial_mill", "industrial_warehouse"}:
+        night_role = "industrial"
+    elif typology == "commercial_retail":
+        night_role = "commercial"
+    elif typology in {"church", "civic_soviet", "place_of_worship_other"}:
+        night_role = "landmark"
+    else:
+        night_role = "residential"
+
+    has_ac_units = (is_apartment or typology == "commercial_retail") and levels_int >= 2 and not footprint.part
+    has_downspouts = (is_apartment or typology in {"commercial_retail", "civic_soviet", "industrial_mill"}) and not footprint.part
+    has_street_plaque = (is_apartment or typology in {"commercial_retail", "civic_soviet"}) and not footprint.part
 
     # Private-sector yard & fence assignment
     is_private_house = typology in {"izba_wood", "house_brick"} and not footprint.part and footprint.area_m2 <= 420.0
@@ -818,6 +946,13 @@ def classify_building_grammar(
         has_private_yard=has_private_yard,
         ground_strip_region=ground_strip_region,
         shop_sign_region=shop_sign_region,
+        church_typology=church_typology,
+        dome_material=dome_material,
+        night_role=night_role,
+        is_orthodox_church=is_ortho,
+        has_ac_units=has_ac_units,
+        has_downspouts=has_downspouts,
+        has_street_plaque=has_street_plaque,
         sources=sources,
     )
     if overrides:

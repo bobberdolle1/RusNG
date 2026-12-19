@@ -411,9 +411,55 @@ _MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
     ),
 )
 
-#: Master catalog keyed by BeamNG material name.
+#: Master catalog keyed by BeamNG material name (core 20 materials).
 BUILDING_MATERIALS: dict[str, BuildingMaterialSpec] = {m.key: m for m in _MATERIAL_SPECS}
 BUILDING_MATERIAL_SPECS = BUILDING_MATERIALS
+
+#: Dedicated metallic PBR materials for Russian Orthodox onion domes & crosses.
+_DOME_MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
+    BuildingMaterialSpec(
+        key="bld_dome_gold",
+        title="Gilded gold-leaf Orthodox onion dome with standing seams",
+        ground_type="METAL",
+        texture_stem="t_bld_dome_gold",
+        tile_width_m=2.0,
+        tile_height_m=2.0,
+        normal_strength=0.40,
+        roughness_factor=1.0,
+        metallic_factor=1.0,
+        has_metallic=True,
+    ),
+    BuildingMaterialSpec(
+        key="bld_dome_blue",
+        title="Orthodox cobalt-blue painted dome with muted star speckles",
+        ground_type="METAL",
+        texture_stem="t_bld_dome_blue",
+        tile_width_m=2.0,
+        tile_height_m=2.0,
+        normal_strength=0.40,
+        roughness_factor=1.0,
+        metallic_factor=1.0,
+        has_metallic=True,
+    ),
+    BuildingMaterialSpec(
+        key="bld_dome_green",
+        title="Patinated emerald/malachite copper Orthodox dome with standing seams",
+        ground_type="METAL",
+        texture_stem="t_bld_dome_green",
+        tile_width_m=2.0,
+        tile_height_m=2.0,
+        normal_strength=0.42,
+        roughness_factor=1.0,
+        metallic_factor=1.0,
+        has_metallic=True,
+    ),
+)
+
+#: Orthodox dome materials keyed by material name.
+DOME_MATERIALS: dict[str, BuildingMaterialSpec] = {m.key: m for m in _DOME_MATERIAL_SPECS}
+
+#: Combined catalog of core 20 building materials plus Orthodox dome materials.
+ALL_BUILDING_MATERIALS: dict[str, BuildingMaterialSpec] = {**BUILDING_MATERIALS, **DOME_MATERIALS}
 
 
 # ---------------------------------------------------------------------------
@@ -1627,7 +1673,7 @@ def _render_door_tile(
     if kind == "apt_entrance":
         _fill_rect(rough, dx0, dy0, dx1, dy1, 0.52)
         _fill_rect(metal, dx0, dy0, dx1, dy1, 0.45)
-        # Double steel leaf seam + intercom panel + house plaque
+        # Double steel leaf seam + intercom panel + blue/white enamel house number plaque
         mid = (dx0 + dx1) // 2 + int((dx1 - dx0) * 0.15)
         _fill_rect(albedo, mid - 2, dy0, mid + 2, dy1, (38.0, 40.0, 42.0))
         _fill_rect(height, mid - 2, dy0, mid + 2, dy1, 0.40)
@@ -1635,6 +1681,15 @@ def _render_door_tile(
         kx0, ky0 = mid + 8, int(size * 0.46)
         _fill_rect(albedo, kx0, ky0, kx0 + int(size * 0.06), ky0 + int(size * 0.10), (140.0, 142.0, 144.0))
         _fill_rect(metal, kx0, ky0, kx0 + int(size * 0.06), ky0 + int(size * 0.10), 0.75)
+        # Enamel entrance/house number plaque beside upper frame
+        pq_w = max(10, int(size * 0.14))
+        pq_h = max(8, int(size * 0.09))
+        pq_x0 = max(2, px - pq_w - 2) if px > pq_w + 4 else dx0 + 6
+        pq_y0 = max(4, int(size * 0.16))
+        _fill_rect(albedo, pq_x0, pq_y0, pq_x0 + pq_w, pq_y0 + pq_h, (46.0, 82.0, 132.0))
+        _fill_rect(albedo, pq_x0 + 2, pq_y0 + 2, pq_x0 + pq_w - 2, pq_y0 + pq_h - 2, (226.0, 228.0, 230.0))
+        _fill_rect(albedo, pq_x0 + 4, pq_y0 + pq_h // 2 - 2, pq_x0 + pq_w - 4, pq_y0 + pq_h // 2 + 2, (36.0, 62.0, 108.0))
+        _fill_rect(rough, pq_x0, pq_y0, pq_x0 + pq_w, pq_y0 + pq_h, 0.25)
     elif kind == "house_wood":
         _fill_rect(rough, dx0, dy0, dx1, dy1, 0.76)
         # Vertical plank lines + upper small glass pane
@@ -1649,15 +1704,23 @@ def _render_door_tile(
         rough[gy0:gy1, gx0:gx1] = pane_r
         metal[gy0:gy1, gx0:gx1] = 0.15
     elif kind == "garage_metal":
-        _fill_rect(rough, dx0, dy0, dx1, dy1, 0.56)
-        _fill_rect(metal, dx0, dy0, dx1, dy1, 0.48)
+        _fill_rect(rough, dx0, dy0, dx1, dy1, 0.58)
+        _fill_rect(metal, dx0, dy0, dx1, dy1, 0.46)
         mid = (dx0 + dx1) // 2
         _fill_rect(albedo, mid - 3, dy0, mid + 3, dy1, (36.0, 38.0, 38.0))
         _fill_rect(height, mid - 3, dy0, mid + 3, dy1, 0.35)
-        # Vertical steel ribs on both gate leaves
+        # Vertical steel ribs on both gate leaves + lower rust/mud splash weathering
         rib = _trapezoidal_ribs(dx1 - dx0, ribs=12)[None, :]
+        yy_g = np.linspace(0.0, 1.0, dy1 - dy0, dtype=np.float32)[:, None]
+        splash_g = np.clip((yy_g - 0.76) / 0.24, 0.0, 1.0)
+        rust_patch = np.clip(noise[dy0:dy1, dx0:dx1] + 0.15, 0.0, 1.0) * splash_g * 0.65
         albedo[dy0:dy1, dx0:dx1] += (rib[..., None] - 0.5) * 14.0
+        albedo[dy0:dy1, dx0:dx1, 0] = albedo[dy0:dy1, dx0:dx1, 0] * (1.0 - rust_patch) + 92.0 * rust_patch
+        albedo[dy0:dy1, dx0:dx1, 1] = albedo[dy0:dy1, dx0:dx1, 1] * (1.0 - rust_patch) + 64.0 * rust_patch
+        albedo[dy0:dy1, dx0:dx1, 2] = albedo[dy0:dy1, dx0:dx1, 2] * (1.0 - rust_patch) + 48.0 * rust_patch
         height[dy0:dy1, dx0:dx1] += rib * 0.18
+        rough[dy0:dy1, dx0:dx1] = np.clip(rough[dy0:dy1, dx0:dx1] + rust_patch * 0.32, 0.40, 0.96)
+        metal[dy0:dy1, dx0:dx1] = np.clip(metal[dy0:dy1, dx0:dx1] * (1.0 - rust_patch * 0.8), 0.0, 1.0)
         # Padlock hasp
         _fill_rect(albedo, mid - 8, int(size * 0.52), mid + 8, int(size * 0.58), (88.0, 74.0, 62.0))
 
@@ -2069,6 +2132,15 @@ def _synthesize_strips_atlas(
             band_r[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = wr
             band_m[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = wm
 
+        # Vertical rain-streak / under-cornice & ground-contact AO weathering (eliminates sterile flat look)
+        rng_ao = _seeded_rng(f"{sname}_ao")
+        streaks_ao = _periodic_fbm(work_bh, work_w, ((2, 24, 0.6), (4, 64, 0.4)), rng_ao)
+        yy_ao = np.linspace(0.0, 1.0, work_bh, dtype=np.float32)[:, None]
+        top_ao = np.clip(yy_ao / 0.12, 0.0, 1.0)
+        bot_ao = np.clip((1.0 - yy_ao) / 0.14, 0.0, 1.0)
+        ao_shade = 0.84 + 0.16 * np.minimum(top_ao, bot_ao) - np.clip(streaks_ao, 0.0, 1.0) * (1.0 - yy_ao * 0.65) * 0.09
+        band_a = _clamp_u8(band_a.astype(np.float32) * ao_shade[..., None])
+
         y0 = (idx * atlas_size) // n_strips
         y1 = ((idx + 1) * atlas_size) // n_strips
         band_h_dst = y1 - y0
@@ -2351,6 +2423,288 @@ def _synthesize_fence_atlas(
 
 
 # ---------------------------------------------------------------------------
+# Orthodox Dome Metallic PBR & Night Window Emissive Atlas Generators
+# ---------------------------------------------------------------------------
+
+
+def _synth_dome_surface(
+    size: int,
+    *,
+    seed_key: str,
+    base_rgb: tuple[float, float, float],
+    metallic_val: float,
+    rough_base: float,
+    gores: int = 16,
+    stars: bool = False,
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    """Synthesize standing-seam metallic PBR maps for Russian Orthodox onion domes."""
+    rng = _seeded_rng(seed_key)
+    xx = np.linspace(0.0, float(gores), size, endpoint=False, dtype=np.float32)[None, :]
+    fx = xx - np.floor(xx)
+    # Raised standing-seam ridge between curved metal gores
+    seam_dist = np.minimum(fx, 1.0 - fx)
+    seam_ridge = np.exp(-((seam_dist / 0.045) ** 2))
+    weath = _periodic_fbm(size, size, ((3, 6, 0.55), (10, 18, 0.30), (24, 36, 0.15)), rng)
+    hammer = _periodic_fbm(size, size, ((28, 28, 0.6), (64, 64, 0.4)), rng)
+    yy = np.linspace(0.0, 1.0, size, dtype=np.float32)[:, None]
+
+    # Subtle crown sheen gradient & patina near drum collar
+    collar_ao = 0.86 + 0.14 * np.clip((1.0 - yy) / 0.25, 0.0, 1.0)
+    mod = (1.0 + weath * 0.08 + hammer * 0.03 - seam_ridge * 0.16) * collar_ao
+    alb = np.stack(
+        (
+            base_rgb[0] * mod,
+            base_rgb[1] * mod,
+            base_rgb[2] * mod,
+        ),
+        axis=-1,
+    )
+    metal = np.full((size, size), metallic_val, dtype=np.float32) - np.clip(weath, 0.0, 1.0) * 0.08
+    rough = np.full((size, size), rough_base, dtype=np.float32) + weath * 0.07 + seam_ridge * 0.12
+
+    if stars:
+        # Muted painted gold stars on deep cobalt Orthodox domes (e.g. Epiphany / Trinity style)
+        sy = (np.linspace(0.0, 6.0, size, endpoint=False, dtype=np.float32)[:, None])
+        sx = (np.linspace(0.0, 8.0, size, endpoint=False, dtype=np.float32)[None, :])
+        row_i = np.floor(sy).astype(np.int32)
+        lx = ((sx + 0.5 * (row_i % 2)) - np.floor(sx + 0.5 * (row_i % 2))) - 0.5
+        ly = (sy - row_i) - 0.5
+        r_d = np.hypot(lx, ly)
+        # 4-point star diamond shape
+        star_m = ((np.abs(lx) + np.abs(ly) * 0.45) < 0.075) & (np.abs(ly) < 0.10)
+        star_m |= ((np.abs(ly) + np.abs(lx) * 0.45) < 0.075) & (np.abs(lx) < 0.10)
+        star_m |= r_d < 0.035
+        star_m &= (yy > 0.12) & (yy < 0.88)
+        alb[star_m] = (206.0, 178.0, 98.0)
+        metal[star_m] = 0.90
+        rough[star_m] = 0.24
+
+    height = 0.55 + seam_ridge * 0.40 + hammer * 0.06 + weath * 0.04
+    normal = _height_to_normal(height, strength=2.1)
+    return (
+        _clamp_u8(alb),
+        normal,
+        _clamp_u8(np.clip(rough, 0.16, 0.92) * 255.0),
+        _clamp_u8(np.clip(metal, 0.0, 1.0) * 255.0),
+    )
+
+
+#: Warm-dominant Russian apartment & commercial night lighting tint palette (RGB 0..255).
+_NIGHT_WINDOW_PALETTE: tuple[tuple[float, float, float], ...] = (
+    (255.0, 196.0, 118.0),  # 2700K warm incandescent
+    (255.0, 214.0, 152.0),  # 3000K cozy warm LED
+    (255.0, 182.0, 98.0),   # 2400K amber living room lamp
+    (248.0, 232.0, 198.0),  # 3400K soft warm white
+    (196.0, 222.0, 255.0),  # cool TV / kitchen fluorescent tint
+)
+
+
+def _render_emissive_window_mask(
+    size: int,
+    *,
+    panes_x: int = 2,
+    has_transom: bool = False,
+    arched: bool = False,
+    storefront: bool = False,
+    rng: np.random.Generator,
+    lit_prob: float = 0.65,
+    palette: Sequence[tuple[float, float, float]] = _NIGHT_WINDOW_PALETTE,
+    is_nalichnik: bool = False,
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
+    """Return ``(emissive_rgb, opacity_u8)`` lighting ONLY interior glass panes (frames/walls strictly 0)."""
+    em = np.zeros((size, size, 3), dtype=np.float32)
+    op = np.zeros((size, size), dtype=np.float32)
+
+    if is_nalichnik:
+        pad_x = int(size * 0.10)
+        pad_top = int(size * 0.08)
+        pad_bot = int(size * 0.12)
+    else:
+        pad_x = int(size * (0.05 if storefront else 0.10))
+        pad_top = int(size * (0.09 if storefront else 0.08))
+        pad_bot = int(size * (0.06 if storefront else 0.12))
+    ox0, oy0, ox1, oy1 = pad_x, pad_top, size - pad_x, size - pad_bot
+    fw = max(1, min(max(3, int(size * 0.05)), max(1, (ox1 - ox0) // 6)))
+    ix0, iy0, ix1, iy1 = ox0 + fw, oy0 + fw, ox1 - fw, oy1 - fw
+    if ix1 <= ix0 or iy1 <= iy0:
+        return _clamp_u8(em), _clamp_u8(op)
+
+    span_w = ix1 - ix0
+    mw = max(1, int(size * 0.028))
+    # Subtle room depth & curtain brightness gradient inside lit panes
+    for k in range(panes_x):
+        px0 = ix0 + (span_w * k) // panes_x + (mw // 2 + 1 if k > 0 else 0)
+        px1 = ix0 + (span_w * (k + 1)) // panes_x - (mw // 2 if k < panes_x - 1 else 0)
+        if px1 <= px0:
+            continue
+        if float(rng.random()) > lit_prob:
+            continue
+        col = palette[int(rng.integers(0, len(palette)))]
+        intensity = float(rng.uniform(0.58, 1.0)) if not storefront else float(rng.uniform(0.80, 1.0))
+        pw = px1 - px0
+        ph = iy1 - iy0
+        yy = np.linspace(0.0, 1.0, ph, dtype=np.float32)[:, None]
+        xx = np.linspace(0.0, 1.0, pw, dtype=np.float32)[None, :]
+        # Softer brightness near window edges / curtains (no flat neon sticker squares!)
+        curtain_falloff = 0.72 + 0.28 * np.sin(xx * math.pi)
+        vert_grad = (0.78 + 0.22 * np.clip(1.0 - np.abs(yy - 0.35) * 1.3, 0.0, 1.0))
+        shade = np.clip(curtain_falloff * vert_grad * intensity, 0.0, 1.0)
+        em[iy0:iy1, px0:px1, 0] = col[0] * shade
+        em[iy0:iy1, px0:px1, 1] = col[1] * shade
+        em[iy0:iy1, px0:px1, 2] = col[2] * shade
+        op[iy0:iy1, px0:px1] = np.clip(shade * 255.0, 0.0, 255.0)
+
+    # Mask out horizontal transom bar & industrial muntin bars so frame stays dark
+    if has_transom:
+        ty = iy0 + int((iy1 - iy0) * 0.30)
+        em[max(0, ty - mw // 2) : min(size, ty + mw // 2 + 1), ix0:ix1] = 0.0
+        op[max(0, ty - mw // 2) : min(size, ty + mw // 2 + 1), ix0:ix1] = 0.0
+    if arched:
+        for row_frac in (0.25, 0.50, 0.75):
+            hy = iy0 + int((iy1 - iy0) * row_frac)
+            em[max(0, hy - mw // 2) : min(size, hy + mw // 2 + 1), ix0:ix1] = 0.0
+            op[max(0, hy - mw // 2) : min(size, hy + mw // 2 + 1), ix0:ix1] = 0.0
+
+    return _clamp_u8(em), _clamp_u8(op)
+
+
+def _synthesize_facade_emissive(
+    atlas_size: int = DEFAULT_ATLAS_SIZE,
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
+    """Synthesize deterministic night ``(emissive_rgb, opacity_u8)`` for ``bld_atlas_facade``.
+
+    ONLY window glass panes glow (rows 0-1: apartment, stairwell, industrial/church
+    arched windows, carved nalichniki, shop storefronts). Doors, garages, balconies,
+    trims, and sign headers stay strictly black (0, 0, 0).
+    """
+    em = np.zeros((atlas_size, atlas_size, 3), dtype=np.uint8)
+    op = np.zeros((atlas_size, atlas_size), dtype=np.uint8)
+    cell = atlas_size // 4
+    gutter = max(1, (ATLAS_GUTTER_PX * atlas_size) // DEFAULT_ATLAS_SIZE)
+    inner = cell - 2 * gutter
+
+    specs = (
+        # (col, row, seed, panes_x, transom, arched, storefront, is_nal, lit_prob, palette)
+        (0, 0, "em_win_apt_white", 2, False, False, False, False, 0.85, _NIGHT_WINDOW_PALETTE),
+        (1, 0, "em_win_apt_wood", 3, True, False, False, False, 0.80, _NIGHT_WINDOW_PALETTE),
+        (2, 0, "em_win_stairwell", 2, True, False, False, False, 1.00, ((255.0, 218.0, 158.0), (235.0, 240.0, 245.0))),
+        (3, 0, "em_win_ind_arch", 3, False, True, False, False, 0.90, ((210.0, 232.0, 255.0), (255.0, 206.0, 134.0))),
+        (0, 1, "em_win_nal_white", 2, True, False, False, True, 0.85, _NIGHT_WINDOW_PALETTE[:3]),
+        (1, 1, "em_win_nal_blue", 2, True, False, False, True, 0.85, _NIGHT_WINDOW_PALETTE[:3]),
+        (2, 1, "em_win_nal_wood", 2, True, False, False, True, 0.80, _NIGHT_WINDOW_PALETTE[:3]),
+        (3, 1, "em_win_storefront", 3, False, False, True, False, 1.00, ((255.0, 232.0, 192.0), (242.0, 246.0, 255.0))),
+    )
+    for col, row, skey, px, trans, arch, sf, is_nal, lp, pal in specs:
+        t_em, t_op = _render_emissive_window_mask(
+            inner,
+            panes_x=px,
+            has_transom=trans,
+            arched=arch,
+            storefront=sf,
+            rng=_seeded_rng(skey),
+            lit_prob=lp,
+            palette=pal,
+            is_nalichnik=is_nal,
+        )
+        _pad_cell_into_atlas(em, t_em, col, row, cell, gutter)
+        _pad_cell_into_atlas(op, t_op, col, row, cell, gutter)
+
+    return em, op
+
+
+def _synthesize_strips_emissive(
+    atlas_size: int = DEFAULT_ATLAS_SIZE,
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
+    """Synthesize deterministic night ``(emissive_rgb, opacity_u8)`` for ``bld_atlas_strips``.
+
+    Varies lit vs unlit apartments across the 4 window bays of each strip and
+    assigns warm 2700K-3400K tints, occasional cool TV/kitchen glow, cool/sodium
+    industrial shifts, and bright warm commercial vitrines. All walls, panel seams,
+    cornices, and pilasters remain strictly (0, 0, 0) black.
+    """
+    em = np.zeros((atlas_size, atlas_size, 3), dtype=np.uint8)
+    op = np.zeros((atlas_size, atlas_size), dtype=np.uint8)
+    n_strips = 16
+    gutter = max(1, (2 * atlas_size) // DEFAULT_ATLAS_SIZE)
+    base_band_h = atlas_size // n_strips
+    work_bh = max(64, base_band_h - 2 * gutter)
+    work_w = max(512, atlas_size)
+    bay_w = work_w // 4
+
+    strip_win_kinds = (
+        ("strip_khrushchevka_brick", "apt_wood", 0.55),
+        ("strip_khrushchevka_silicate", "apt_pvc", 0.52),
+        ("strip_stalinka_ochre", "apt_wood", 0.58),
+        ("strip_brezhnevka_panel", "apt_pvc", 0.50),
+        ("strip_brezhnevka_cream", "apt_pvc", 0.54),
+        ("strip_plaster_sage", "apt_pvc", 0.48),
+        ("strip_plaster_terracotta", "apt_wood", 0.55),
+        ("strip_industrial_brick", "industrial", 0.72),
+        ("strip_civic_plaster", "apt_pvc", 0.46),
+        ("strip_commercial_shop", "storefront", 0.96),
+        ("strip_commercial_shop_brick", "storefront", 0.96),
+        ("strip_izba_wood_white", "nalichnik", 0.62),
+        ("strip_izba_painted_sage", "nalichnik", 0.60),
+        ("strip_izba_painted_blue", "nalichnik", 0.58),
+        ("strip_izba_painted_ochre", "nalichnik", 0.62),
+        ("strip_izba_brick_cottage", "apt_wood", 0.56),
+    )
+
+    for idx, (sname, win_kind, lit_prob) in enumerate(strip_win_kinds):
+        band_em = np.zeros((work_bh, work_w, 3), dtype=np.uint8)
+        band_op = np.zeros((work_bh, work_w), dtype=np.uint8)
+        is_sf = win_kind == "storefront"
+        is_ind = win_kind == "industrial"
+        is_nal = win_kind == "nalichnik"
+        win_w = int(bay_w * (0.76 if is_sf else 0.44))
+        win_h = int(work_bh * (0.78 if (is_sf or is_ind) else 0.56))
+        win_sz = min(win_w, win_h)
+        wy0 = int(work_bh * (0.12 if is_sf else 0.20))
+
+        for bay in range(4):
+            wx0 = bay * bay_w + (bay_w - win_sz) // 2
+            rng = _seeded_rng(f"em_{sname}_bay{bay}")
+            # Guarantee at least 1 lit window per strip & varied apartment patterns
+            bay_on = (bay == (idx % 4)) or (float(rng.random()) < lit_prob)
+            if not bay_on:
+                continue
+            if is_sf:
+                pal = ((255.0, 232.0, 190.0), (242.0, 246.0, 255.0))
+                w_em, w_op = _render_emissive_window_mask(
+                    win_sz, panes_x=3, storefront=True, rng=rng, lit_prob=0.95, palette=pal
+                )
+            elif is_ind:
+                pal = ((204.0, 228.0, 255.0), (255.0, 202.0, 128.0))
+                w_em, w_op = _render_emissive_window_mask(
+                    win_sz, panes_x=3, arched=True, rng=rng, lit_prob=0.85, palette=pal
+                )
+            elif is_nal:
+                w_em, w_op = _render_emissive_window_mask(
+                    win_sz, panes_x=2, has_transom=True, is_nalichnik=True, rng=rng, lit_prob=0.90,
+                    palette=_NIGHT_WINDOW_PALETTE[:3],
+                )
+            else:
+                w_em, w_op = _render_emissive_window_mask(
+                    win_sz,
+                    panes_x=(3 if win_kind == "apt_wood" else 2),
+                    has_transom=(win_kind == "apt_wood"),
+                    rng=rng,
+                    lit_prob=0.85,
+                    palette=_NIGHT_WINDOW_PALETTE,
+                )
+            band_em[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = w_em
+            band_op[wy0 : wy0 + win_sz, wx0 : wx0 + win_sz] = w_op
+
+        y0 = (idx * atlas_size) // n_strips
+        y1 = ((idx + 1) * atlas_size) // n_strips
+        bh_dst = y1 - y0
+        _place_band_into_atlas(em, band_em, y0, bh_dst, gutter)
+        _place_band_into_atlas(op, band_op, y0, bh_dst, gutter)
+
+    return em, op
+
+
+# ---------------------------------------------------------------------------
 # Texture & Material JSON Writers
 # ---------------------------------------------------------------------------
 
@@ -2376,7 +2730,7 @@ def write_building_textures(
     """
     shapes_dir = Path(shapes_dir)
     shapes_dir.mkdir(parents=True, exist_ok=True)
-    selected_keys = list(materials) if materials is not None else list(BUILDING_MATERIALS.keys())
+    selected_keys = list(materials) if materials is not None else list(ALL_BUILDING_MATERIALS.keys())
     selected_set = set(selected_keys)
 
     written: list[Path] = []
@@ -2426,9 +2780,21 @@ def write_building_textures(
         surface_specs["bld_roof_metal_red"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_red", base_rgb=(110.0, 72.0, 66.0), metallic_val=0.25, rough_base=0.50)
     if "bld_roof_tar" in selected_set:
         surface_specs["bld_roof_tar"] = (*_synth_roof_tar(tex_size, "bld_roof_tar"), None)
+    if "bld_dome_gold" in selected_set:
+        surface_specs["bld_dome_gold"] = _synth_dome_surface(
+            tex_size, seed_key="bld_dome_gold", base_rgb=(204.0, 168.0, 82.0), metallic_val=0.92, rough_base=0.22
+        )
+    if "bld_dome_blue" in selected_set:
+        surface_specs["bld_dome_blue"] = _synth_dome_surface(
+            tex_size, seed_key="bld_dome_blue", base_rgb=(54.0, 88.0, 138.0), metallic_val=0.35, rough_base=0.38, stars=True
+        )
+    if "bld_dome_green" in selected_set:
+        surface_specs["bld_dome_green"] = _synth_dome_surface(
+            tex_size, seed_key="bld_dome_green", base_rgb=(64.0, 114.0, 86.0), metallic_val=0.62, rough_base=0.34
+        )
 
     for key, (alb, nm, rgh, met) in surface_specs.items():
-        spec = BUILDING_MATERIALS[key]
+        spec = ALL_BUILDING_MATERIALS[key]
         _emit(f"{spec.texture_stem}_b.color.png", alb)
         # Emit shared relief maps under relief_stem (and fallback if primary key wasn't requested)
         _emit(f"{spec.relief_stem}_nm.normal.png", nm)
@@ -2443,6 +2809,9 @@ def write_building_textures(
         _emit("t_bld_atlas_facade_nm.normal.png", f_nm)
         _emit("t_bld_atlas_facade_r.data.png", f_r)
         _emit("t_bld_atlas_facade_m.data.png", f_m)
+        f_em, f_eo = _synthesize_facade_emissive(atlas_size)
+        _emit("t_bld_atlas_facade_e.color.png", f_em)
+        _emit("t_bld_atlas_facade_eo.data.png", f_eo)
 
     if "bld_atlas_strips" in selected_set:
         s_alb, s_nm, s_r, s_m = _synthesize_strips_atlas(atlas_size)
@@ -2450,6 +2819,9 @@ def write_building_textures(
         _emit("t_bld_atlas_strips_nm.normal.png", s_nm)
         _emit("t_bld_atlas_strips_r.data.png", s_r)
         _emit("t_bld_atlas_strips_m.data.png", s_m)
+        s_em, s_eo = _synthesize_strips_emissive(atlas_size)
+        _emit("t_bld_atlas_strips_e.color.png", s_em)
+        _emit("t_bld_atlas_strips_eo.data.png", s_eo)
 
     if "bld_atlas_fence" in selected_set:
         fw = max(256, atlas_size // 2)
@@ -2468,10 +2840,13 @@ def build_building_materials_json(
     level_id: str,
     extra_materials: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Generate BeamNG Material v1.5 datablocks for all building & atlas materials."""
-    materials_dict: dict[str, Any] = {}
+    """Generate BeamNG Material v1.5 datablocks for all building, dome & atlas materials."""
+    from ivanovo2beam.beamng.night_lighting import make_window_emissive_stage
 
-    for key, spec in BUILDING_MATERIALS.items():
+    materials_dict: dict[str, Any] = {}
+    root = f"/levels/{level_id}/art/shapes/buildings"
+
+    for key, spec in ALL_BUILDING_MATERIALS.items():
         paths = spec.texture_paths(level_id)
         stage: dict[str, Any] = {
             "baseColorMap": paths["baseColorMap"],
@@ -2487,12 +2862,24 @@ def build_building_materials_json(
         if "opacityMap" in paths:
             stage["opacityMap"] = paths["opacityMap"]
 
+        stage1: dict[str, Any] = {}
+        if key in {"bld_atlas_facade", "bld_atlas_strips"}:
+            em_map = f"{root}/{spec.texture_stem}_e.color.png"
+            eo_map = f"{root}/{spec.texture_stem}_eo.data.png"
+            stage1 = make_window_emissive_stage(
+                emissive_map=em_map,
+                opacity_map=eo_map,
+                base_color_map=em_map,
+                emissive_factor=(1.0, 0.90, 0.72),
+                emissive_intensity_nits=180.0,
+            )
+
         entry: dict[str, Any] = {
             "name": key,
             "mapTo": key,
             "class": "Material",
             "persistentId": spec.persistent_id(),
-            "Stages": [stage, {}, {}, {}],
+            "Stages": [stage, stage1, {}, {}],
             "annotation": "BUILDINGS",
             "groundType": spec.ground_type,
             "materialTag0": "beamng",

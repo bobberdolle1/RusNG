@@ -1,0 +1,369 @@
+"""Tests for Russian Architecture V2, multi-typology Orthodox churches,
+non-Orthodox OSM tag guards, night lighting emissive contract #13, and fences.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import zlib
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ivanovo2beam.buildings.export import export_buildings
+from ivanovo2beam.buildings.fences import FenceSegment, emit_fence_segment_geometry
+from ivanovo2beam.buildings.footprints import (
+    BuildingFootprint,
+    extract_buildings,
+    is_orthodox_church_footprint,
+)
+from ivanovo2beam.buildings.grammar import classify_building_grammar
+from ivanovo2beam.buildings.materials import (
+    DOME_MATERIALS,
+    build_building_materials_json,
+    write_building_textures,
+)
+from ivanovo2beam.buildings.mesh import MeshBuilder, build_procedural_building_mesh, map_atlas_uv_safe
+from ivanovo2beam.gis.projection import BBox, make_projection
+from ivanovo2beam.osm.types import OsmData, OsmWay
+
+BBOX = BBox(west=39.0, south=56.1, east=43.2, north=57.8)
+
+
+@pytest.fixture(scope="module")
+def projection():
+    return make_projection(BBOX, origin_lon=40.97393, origin_lat=56.99987)
+
+
+def _rect(w: float, h: float, x: float = 0.0, y: float = 0.0) -> np.ndarray:
+    return np.array(
+        [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]],
+        dtype=np.float64,
+    )
+
+
+def _decode_png(path: Path) -> np.ndarray:
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    pos = 8
+    width = height = color_type = 0
+    idat: list[bytes] = []
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        ctype = data[pos + 4 : pos + 8]
+        payload = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", payload)
+            assert bit_depth == 8
+        elif ctype == b"IDAT":
+            idat.append(payload)
+        elif ctype == b"IEND":
+            break
+    raw = zlib.decompress(b"".join(idat))
+    channels = {0: 1, 2: 3, 6: 4}[color_type]
+    arr = np.frombuffer(raw, dtype=np.uint8).reshape((height, 1 + width * channels))
+    return arr[:, 1:].reshape((height, width) if channels == 1 else (height, width, channels)).copy()
+
+
+def _make_osm(projection, shapes):
+    nodes: dict[int, tuple[float, float]] = {}
+    node_ids: dict[tuple[float, float], int] = {}
+    ways: list[OsmWay] = []
+    next_id = 1
+    for osm_id, (coords, tags) in enumerate(shapes, start=1):
+        refs = []
+        for x, y in coords:
+            key = (round(float(x), 6), round(float(y), 6))
+            if key not in node_ids:
+                lon, lat = projection.world_to_geo(x, y)
+                nodes[next_id] = (lon, lat)
+                node_ids[key] = next_id
+                next_id += 1
+            refs.append(node_ids[key])
+        ways.append(OsmWay(id=osm_id, nodes=tuple(refs), tags=dict(tags)))
+    return OsmData(nodes=nodes, node_tags={}, ways=ways, relations=[], source="test")
+
+
+class _FlatBuild:
+    def __init__(self, z: float = 100.0) -> None:
+        self.elevations = np.full((64, 64), z)
+        self.origin_x = -320.0
+        self.origin_y = -320.0
+        self.cell_size_m = 10.0
+
+
+class TestOrthodoxChurchTypologiesAndFarLOD:
+    def test_single_dome_chapel_has_onion_dome_and_cross(self) -> None:
+        ring = _rect(10.0, 9.0)
+        fp = BuildingFootprint(
+            5001, ring, "church", 9.5, 1.0, "Часовня", 90.0, "height",
+            building_tag="chapel", religion="christian", denomination="russian_orthodox",
+        )
+        assert is_orthodox_church_footprint(fp) is True
+        gram = classify_building_grammar(fp)
+        assert gram.typology == "church"
+        assert gram.is_orthodox_church is True
+        assert gram.church_typology == "single_dome"
+        assert gram.dome_material in DOME_MATERIALS
+        assert gram.night_role == "landmark"
+
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=9.5, lod=0)
+        m1 = build_procedural_building_mesh(ring, grammar=gram, height_m=9.5, lod=1)
+        m2 = build_procedural_building_mesh(ring, grammar=gram, height_m=9.5, lod=2)
+        assert gram.dome_material in set(m0.unique_materials())
+        assert gram.dome_material in set(m1.unique_materials())
+        assert gram.dome_material in set(m2.unique_materials())
+        # Dome + orb + cross rise well above nave eave
+        assert m0.bounds_z()[1] > 14.0
+        assert m1.bounds_z()[1] > 13.0
+        assert m2.bounds_z()[1] > 12.0
+
+    def test_five_dome_cathedral_geometry(self) -> None:
+        ring = _rect(24.0, 20.0)
+        fp = BuildingFootprint(
+            5002, ring, "church", 18.0, 1.0, "Воскресенский собор", 480.0, "height",
+            building_tag="cathedral", religion="christian", denomination="orthodox", roof_colour="blue",
+        )
+        gram = classify_building_grammar(fp)
+        assert gram.church_typology == "five_dome"
+        assert gram.dome_material == "bld_dome_blue"
+
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=18.0, lod=0)
+        m2 = build_procedural_building_mesh(ring, grammar=gram, height_m=18.0, lod=2)
+        # 5 drums + onion domes + crosses produce rich multi-dome triangle count
+        assert m0.triangle_count > 600
+        assert "bld_dome_blue" in set(m0.unique_materials())
+        assert "bld_dome_blue" in set(m2.unique_materials())
+        assert m0.bounds_z()[1] > 26.0
+
+    def test_tent_roof_church(self) -> None:
+        ring = _rect(14.0, 12.0)
+        fp = BuildingFootprint(
+            5003, ring, "church", 12.0, 1.0, "Шатровая церковь", 168.0, "height",
+            building_tag="church", roof_shape="pyramidal", religion="christian", denomination="russian_orthodox",
+        )
+        gram = classify_building_grammar(fp)
+        assert gram.church_typology == "tent_roof"
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=12.0, lod=0)
+        assert gram.dome_material in set(m0.unique_materials())
+        # Tall tent spire + onion dome + cross rise far above base eave
+        assert m0.bounds_z()[1] > 24.0
+
+    def test_shuya_106m_bell_tower_height_and_far_lod(self) -> None:
+        ring = _rect(14.0, 14.0)
+        fp = BuildingFootprint(
+            5004, ring, "church", 106.0, 1.0, "Колокольня Воскресенского собора", 196.0, "height",
+            building_tag="bell_tower", religion="christian", denomination="russian_orthodox",
+            roof_colour="gold", tags={"tower:type": "bell_tower"},
+        )
+        gram = classify_building_grammar(fp)
+        assert gram.church_typology == "bell_tower"
+        assert gram.dome_material == "bld_dome_gold"
+
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=106.0, lod=0)
+        m1 = build_procedural_building_mesh(ring, grammar=gram, height_m=106.0, lod=1)
+        m2 = build_procedural_building_mesh(ring, grammar=gram, height_m=106.0, lod=2)
+        # Cross apex accurately matches real ~106 m Shuya bell tower height
+        assert 100.0 <= m0.bounds_z()[1] <= 112.0
+        assert 100.0 <= m1.bounds_z()[1] <= 112.0
+        assert 100.0 <= m2.bounds_z()[1] <= 112.0
+        assert "bld_dome_gold" in set(m0.unique_materials())
+        assert "bld_dome_gold" in set(m1.unique_materials())
+
+
+class TestNonOrthodoxTagGuard:
+    @pytest.mark.parametrize(
+        ("tags", "desc"),
+        [
+            ({"building": "mosque", "amenity": "place_of_worship", "religion": "muslim"}, "mosque"),
+            ({"building": "yes", "amenity": "place_of_worship", "religion": "muslim"}, "place_of_worship muslim"),
+            ({"building": "synagogue", "amenity": "place_of_worship", "religion": "jewish"}, "synagogue"),
+            ({"building": "temple", "amenity": "place_of_worship", "religion": "buddhist"}, "buddhist temple"),
+            ({"building": "church", "religion": "christian", "denomination": "catholic"}, "catholic church"),
+            ({"building": "church", "religion": "christian", "denomination": "lutheran"}, "lutheran church"),
+            ({"building": "church", "religion": "christian", "denomination": "protestant"}, "protestant church"),
+            ({"building": "church", "name": "Соборная мечеть"}, "untagged named mosque"),
+            ({"building": "church", "name": "Синагога"}, "untagged named synagogue"),
+        ],
+    )
+    def test_non_orthodox_never_gets_onion_domes_or_crosses(self, projection, tags: dict[str, str], desc: str) -> None:
+        osm = _make_osm(projection, [(_rect(18.0, 14.0).tolist(), tags)])
+        fps, _ = extract_buildings(osm, projection)
+        assert len(fps) == 1, desc
+        fp = fps[0]
+        assert is_orthodox_church_footprint(fp) is False, desc
+
+        gram = classify_building_grammar(fp)
+        assert gram.is_orthodox_church is False, desc
+        assert gram.church_typology == "none", desc
+        assert gram.roof_shape != "church_cupola", desc
+
+        m0 = build_procedural_building_mesh(fp.ring, grammar=gram, height_m=fp.height_m, lod=0)
+        mats = set(m0.unique_materials())
+        assert not (mats & set(DOME_MATERIALS)), f"{desc} wrongly emitted Orthodox dome material: {mats}"
+
+
+class TestRussianArchitectureV2AndFences:
+    def test_garage_cooperative_has_zero_residential_windows(self) -> None:
+        ring = _rect(24.0, 6.0)
+        fp = BuildingFootprint(6001, ring, "garage", 2.8, 1.0, "ГСК-12", 144.0, "default", building_tag="garages")
+        gram = classify_building_grammar(fp)
+        assert gram.typology == "garage"
+        assert gram.night_role == "none"
+        assert gram.window_region == "door_garage_metal"
+
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=2.8, lod=0)
+        mats = set(m0.unique_materials())
+        # Must NOT emit residential strip windows
+        assert "bld_atlas_strips" not in mats
+        assert "bld_atlas_facade" in mats  # weathered metal garage doors
+
+    def test_stalinka_modern_balconies_and_izba_nalichniki(self) -> None:
+        # Stalinka (tall storeys)
+        s_ring = _rect(32.0, 13.0)
+        s_fp = BuildingFootprint(6002, s_ring, "apartments", 16.5, 4.0, "", 416.0, "height")
+        s_gram = classify_building_grammar(s_fp)
+        assert s_gram.typology == "stalinka"
+        assert s_gram.has_pilasters is True
+        assert s_gram.has_balconies is True
+        assert s_gram.has_ac_units is True
+        assert s_gram.has_downspouts is True
+        assert s_gram.has_street_plaque is True
+        s_mesh = build_procedural_building_mesh(s_ring, grammar=s_gram, height_m=16.5, lod=0)
+        assert s_mesh.triangle_count > 120
+        assert "bld_atlas_facade" in set(s_mesh.unique_materials())
+        assert "bld_roof_metal" in set(s_mesh.unique_materials())  # downspouts + rooftop vent caps
+
+        # Modern residential tower (>= 10 levels)
+        mod_fp = BuildingFootprint(6003, _rect(26.0, 16.0), "apartments", 36.0, 12.0, "", 416.0, "levels")
+        mod_gram = classify_building_grammar(mod_fp)
+        assert mod_gram.typology == "modern_residential"
+        assert mod_gram.has_rooftop_penthouse is True
+
+        # Private wooden izba with 3D carved nalichniki & porch
+        i_ring = _rect(10.0, 8.0)
+        i_fp = BuildingFootprint(6004, i_ring, "house", 3.6, 1.0, "", 80.0, "default", material="wood")
+        i_gram = classify_building_grammar(i_fp)
+        assert i_gram.typology == "izba_wood"
+        assert i_gram.has_nalichniki is True
+        assert i_gram.has_porch is True
+        i_mesh = build_procedural_building_mesh(i_ring, grammar=i_gram, height_m=3.6, lod=0)
+        # 3D carved nalichnik casings + grounded porch + chimney produce rich detail
+        assert i_mesh.triangle_count > 180
+
+    def test_fences_emit_3d_posts_and_top_rail(self) -> None:
+        seg = FenceSegment(
+            osm_id=7001,
+            points=np.array([[0.0, 0.0], [16.0, 0.0]], dtype=np.float64),
+            style="fence_concrete_po2",
+            height_m=2.2,
+        )
+        b = MeshBuilder()
+        col = MeshBuilder()
+        emit_fence_segment_geometry(
+            b, col, seg,
+            chunk_offset=(0.0, 0.0),
+            ground_z_fn=lambda _x, _y: 0.0,
+            atlas_uv_fn=map_atlas_uv_safe,
+            lod=0,
+        )
+        m = b.build()
+        assert "bld_atlas_fence" in set(m.unique_materials())
+        assert "bld_plinth_stone" in set(m.unique_materials())  # 3D posts & top coping cap
+        assert m.triangle_count > 20  # far richer than a single flat 2-tri sheet
+
+
+class TestNightLightingContract13:
+    def test_emissive_stages_and_dome_pbr_maps(self, tmp_path: Path) -> None:
+        shapes_dir = tmp_path / "art" / "shapes" / "buildings"
+        write_building_textures(shapes_dir, tex_size=64, atlas_size=256)
+        doc = build_building_materials_json("test_lvl")
+
+        # Dome metallic PBR materials present & valid on disk
+        for key, spec in DOME_MATERIALS.items():
+            assert key in doc
+            s0 = doc[key]["Stages"][0]
+            assert "metallicMap" in s0
+            assert (shapes_dir / f"{spec.texture_stem}_b.color.png").is_file()
+            assert (shapes_dir / f"{spec.texture_stem}_m.data.png").is_file()
+
+        # Stages[1] emissive window overlay contract #13 (Stages[0] remains untouched daytime PBR)
+        for mat_key in ("bld_atlas_facade", "bld_atlas_strips"):
+            mat = doc[mat_key]
+            s0, s1 = mat["Stages"][0], mat["Stages"][1]
+            assert "emissive" not in s0
+            assert s1["emissive"] is True
+            assert s1["instanceOpacity"] is True
+            assert s1["instanceEmissive"] is True
+            assert s1["opacityFactor"] == 1.0
+            em_name = Path(s1["emissiveMap"]).name
+            eo_name = Path(s1["opacityMap"]).name
+            em_arr = _decode_png(shapes_dir / em_name)
+            eo_arr = _decode_png(shapes_dir / eo_name)
+            # Some windows glow, walls/roofs/doors remain strictly black (0)
+            assert int(np.min(em_arr)) == 0
+            assert int(np.max(em_arr)) > 120
+            assert int(np.min(eo_arr)) == 0
+            assert int(np.max(eo_arr)) > 120
+            assert float(np.mean(eo_arr == 0)) > 0.45  # majority wall/frame stays unlit
+
+        # Facade row 2-3 (doors, garage, balcony, trims, shop signs) MUST stay strictly black
+        fac_em = _decode_png(shapes_dir / "t_bld_atlas_facade_e.color.png")
+        half_h = fac_em.shape[0] // 2
+        assert int(np.max(fac_em[half_h:, :, :])) == 0
+
+    def test_export_splits_lit_chunks_across_roles_and_phase_buckets(self, tmp_path: Path) -> None:
+        blds: list[BuildingFootprint] = []
+        # 14 residential houses/blocks inside chunk (0, 0) -> must split across multiple _g0.._g5 buckets
+        for i in range(14):
+            blds.append(
+                BuildingFootprint(
+                    8000 + i, _rect(12.0, 9.0, 10.0 + i * 20.0, 10.0),
+                    "house", 3.6, 1.0, "", 108.0, "default",
+                )
+            )
+        # Commercial shop, industrial mill, church landmark, and garage
+        blds.append(BuildingFootprint(8100, _rect(18.0, 12.0, 20.0, 40.0), "commercial", 7.0, 2.0, "", 216.0, "height", shop="supermarket"))
+        blds.append(BuildingFootprint(8101, _rect(30.0, 18.0, 60.0, 40.0), "industrial", 10.0, 2.0, "Мануфактура", 540.0, "height"))
+        blds.append(BuildingFootprint(8102, _rect(20.0, 18.0, 120.0, 40.0), "church", 16.0, 1.0, "Собор", 360.0, "height", building_tag="cathedral"))
+        blds.append(BuildingFootprint(8103, _rect(20.0, 6.0, 160.0, 40.0), "garage", 2.8, 1.0, "ГСК", 120.0, "default", building_tag="garages"))
+
+        objs, stats = export_buildings(
+            blds,
+            _FlatBuild(),
+            level_id="test_night",
+            level_dir=tmp_path,
+            generate_fences=False,
+            generate_textures=False,
+        )
+        assert stats.buildings == 18
+        names = [o["name"] for o in objs]
+        res_names = [n for n in names if n.startswith("rusng_bldg_lit_")]
+        shop_names = [n for n in names if n.startswith("rusng_shop_lit_")]
+        ind_names = [n for n in names if n.startswith("rusng_ind_lit_")]
+        lm_names = [n for n in names if n.startswith("rusng_landmark_lit_")]
+        nonlit_names = [n for n in names if n.startswith("chunk_")]
+
+        assert len(res_names) >= 4  # staggered across _g0.._g5 phase buckets
+        assert any(n.endswith(f"_g{k}") for k in range(6) for n in res_names)
+        assert len(shop_names) >= 1
+        assert len(ind_names) >= 1
+        assert len(lm_names) >= 1
+        assert len(nonlit_names) >= 1  # garages stay non-lit
+
+        for obj in objs:
+            assert obj["useInstanceRenderData"] is True
+            if obj["name"].startswith("rusng_"):
+                assert obj["instanceColor"][3] == 0.0  # alpha=0.0 daytime
+                assert "rusngNightRole" in obj
+                assert "rusngNightGroup" in obj
+            else:
+                assert "rusngNightRole" not in obj
+
+        # Ensure generated main.materials.json exists and includes Stages[1]
+        mat_doc = json.loads((tmp_path / "art" / "shapes" / "buildings" / "main.materials.json").read_text(encoding="utf-8"))
+        assert mat_doc["bld_atlas_facade"]["Stages"][1]["instanceOpacity"] is True
+        assert mat_doc["bld_atlas_strips"]["Stages"][1]["instanceOpacity"] is True
