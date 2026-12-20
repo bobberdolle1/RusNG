@@ -71,6 +71,29 @@ bridges:
 satellite:
   enabled: false
 
+wayfinding:
+  enabled: true
+
+bigmap:
+  enabled: true
+
+companion:
+  enabled: false
+
+audio:
+  enabled: true
+
+living_world:
+  enabled: true
+
+gameplay:
+  enabled: true
+  fines_enabled: false
+  driving_school_enabled: true
+
+interactive:
+  enabled: false
+
 cache:
   dir: .cache
 

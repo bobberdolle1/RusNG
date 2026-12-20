@@ -486,6 +486,15 @@ class ProjectConfig:
     navgraph_spacing_m: float = 12.0
     quality_preset: str = "high"
     quality_settings: dict[str, Any] = field(default_factory=lambda: dict(QUALITY_PRESETS["high"]))
+    wayfinding_enabled: bool = True
+    bigmap_enabled: bool = True
+    companion_enabled: bool = False
+    audio_enabled: bool = True
+    living_world_enabled: bool = True
+    gameplay_enabled: bool = True
+    gameplay_fines_enabled: bool = False
+    driving_school_enabled: bool = True
+    interactive_enabled: bool = False
 
     # ------------------------------------------------------------- derived paths
 
@@ -655,6 +664,28 @@ class ProjectConfig:
         quality_overrides = quality_cfg if isinstance(quality_cfg, dict) else None
         quality_settings = resolve_quality_settings(quality_preset, overrides=quality_overrides)
 
+        wayfinding_cfg = raw.get("wayfinding") or {}
+        bigmap_cfg = raw.get("bigmap") or {}
+        companion_cfg = raw.get("companion") or {}
+        audio_cfg = raw.get("audio") or {}
+        living_cfg = raw.get("living_world") or {}
+        gameplay_cfg = raw.get("gameplay") or {}
+        interactive_cfg = raw.get("interactive") or {}
+
+        wayfinding_enabled = bool(raw.get("wayfinding_enabled", wayfinding_cfg.get("enabled", True)))
+        bigmap_enabled = bool(raw.get("bigmap_enabled", bigmap_cfg.get("enabled", True)))
+        companion_enabled = bool(raw.get("companion_enabled", companion_cfg.get("enabled", False)))
+        audio_enabled = bool(raw.get("audio_enabled", audio_cfg.get("enabled", True)))
+        living_world_enabled = bool(raw.get("living_world_enabled", living_cfg.get("enabled", True)))
+        gameplay_enabled = bool(raw.get("gameplay_enabled", gameplay_cfg.get("enabled", True)))
+        gameplay_fines_enabled = bool(
+            raw.get("gameplay_fines_enabled", gameplay_cfg.get("fines_enabled", False))
+        )
+        driving_school_enabled = bool(
+            raw.get("driving_school_enabled", gameplay_cfg.get("driving_school_enabled", True))
+        )
+        interactive_enabled = bool(raw.get("interactive_enabled", interactive_cfg.get("enabled", False)))
+
         return cls(
             root=base,
             region_id=str(region.get("id", "region")),
@@ -694,6 +725,15 @@ class ProjectConfig:
             navgraph_spacing_m=navgraph_spacing_m,
             quality_preset=quality_preset,
             quality_settings=quality_settings,
+            wayfinding_enabled=wayfinding_enabled,
+            bigmap_enabled=bigmap_enabled,
+            companion_enabled=companion_enabled,
+            audio_enabled=audio_enabled,
+            living_world_enabled=living_world_enabled,
+            gameplay_enabled=gameplay_enabled,
+            gameplay_fines_enabled=gameplay_fines_enabled,
+            driving_school_enabled=driving_school_enabled,
+            interactive_enabled=interactive_enabled,
         )
 
     # ------------------------------------------------------------------ helpers
