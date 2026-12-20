@@ -252,8 +252,8 @@ class TestRussianArchitectureV2AndFences:
         assert i_gram.has_nalichniki is True
         assert i_gram.has_porch is True
         i_mesh = build_procedural_building_mesh(i_ring, grammar=i_gram, height_m=3.6, lod=0)
-        # 3D carved nalichnik casings + grounded porch + chimney produce rich detail
-        assert i_mesh.triangle_count > 180
+        # Lean 3D carved nalichnik header/sill + grounded porch + chimney produce rich detail
+        assert i_mesh.triangle_count > 140
 
     def test_fences_emit_3d_posts_and_top_rail(self) -> None:
         seg = FenceSegment(

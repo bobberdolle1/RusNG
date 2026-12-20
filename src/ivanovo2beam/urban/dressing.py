@@ -1088,7 +1088,7 @@ def _emit_curb_run(
 ) -> int:
     """Emit a beveled precast concrete curb + 0.25 m concrete gutter apron (detail60, detail18, Colmesh-1)."""
     dense, h_curbs = _densify_curb_with_ramps(
-        pts, max_step_m=4.0, taper_start=taper_start, taper_end=taper_end
+        pts, max_step_m=8.0, taper_start=taper_start, taper_end=taper_end
     )
     if dense.shape[0] < 2:
         return 0
@@ -1187,15 +1187,13 @@ def _emit_curb_run(
 
         # Concrete gutter apron (-0.20 m inward beneath DecalRoad edge -> curb inner face)
         _strip(gut_in0, gut_in1, gut_ou1, gut_ou0, 0.25 / th, 0.50 / th, lod0, "urb_curb_concrete")
-        _strip(gut_in0, gut_in1, gut_ou1, gut_ou0, 0.25 / th, 0.50 / th, lod1, "urb_curb_concrete")
 
         # LOD0: beveled road face + flat top + outer skirt
         _strip(in_f0, in_f1, bv_t1, bv_t0, 0.0, 0.25 / th, lod0, "urb_curb_concrete")
         _strip(bv_t0, bv_t1, ou_t1, ou_t0, 0.25 / th, 0.50 / th, lod0, "urb_curb_concrete")
         _strip(ou_t0, ou_t1, ou_b1, ou_b0, 0.50 / th, 1.0, lod0, "urb_curb_concrete")
 
-        # LOD1: simplified road face + top
-        _strip(in_f0, in_f1, bv_t1, bv_t0, 0.0, 0.25 / th, lod1, "urb_curb_concrete")
+        # LOD1: lean single top strip (gutter/face invisible at detail18)
         _strip(bv_t0, bv_t1, ou_t1, ou_t0, 0.25 / th, 0.50 / th, lod1, "urb_curb_concrete")
 
         # Colmesh-1: single beveled curb ramp collider (halves curb colmesh tris)
@@ -1494,19 +1492,16 @@ def _emit_prepared_sidewalk_subrun(
 
         a0, a1 = in_pts[i], in_pts[i + 1]
         b0, b1 = out_pts[i], out_pts[i + 1]
-        as0, as1 = in_skirts[i], in_skirts[i + 1]
         bs0, bs1 = out_skirts[i], out_skirts[i + 1]
 
         if is_left:
             lod0.add_quad(a0, a1, b1, b0, uvs=((u0, 0.0), (u1, 0.0), (u1, v_w), (u0, v_w)), material="urb_sidewalk_paving")
             lod1.add_quad(a0, a1, b1, b0, uvs=((u0, 0.0), (u1, 0.0), (u1, v_w), (u0, v_w)), material="urb_sidewalk_paving")
             lod0.add_quad(bs0, bs1, b1, b0, uvs=((u0, 0.0), (u1, 0.0), (u1, 0.2), (u0, 0.2)), material="urb_sidewalk_paving")
-            lod0.add_quad(a0, a1, as1, as0, uvs=((u0, 0.0), (u1, 0.0), (u1, 0.2), (u0, 0.2)), material="urb_sidewalk_paving")
         else:
             lod0.add_quad(a1, a0, b0, b1, uvs=((u1, 0.0), (u0, 0.0), (u0, v_w), (u1, v_w)), material="urb_sidewalk_paving")
             lod1.add_quad(a1, a0, b0, b1, uvs=((u1, 0.0), (u0, 0.0), (u0, v_w), (u1, v_w)), material="urb_sidewalk_paving")
             lod0.add_quad(bs1, bs0, b0, b1, uvs=((u1, 0.0), (u0, 0.0), (u0, 0.2), (u1, 0.2)), material="urb_sidewalk_paving")
-            lod0.add_quad(a1, a0, as0, as1, uvs=((u1, 0.0), (u0, 0.0), (u0, 0.2), (u1, 0.2)), material="urb_sidewalk_paving")
 
         # Emit 0.5 m yellow tactile warning strip on tapered sidewalk ends near crosswalks
         s_mid = 0.5 * float(s_arr[i] + s_arr[i + 1])
@@ -2007,15 +2002,15 @@ def _emit_polygon_apron(
             target.add_quad(q0, q1, q2, q3, uvs=uvs, material=material)
 
     emitted_any = False
-    grid_step_m = 1.8
+    grid_step_m = 10.0
     for sub in getattr(local_poly, "geoms", [local_poly]):
         if not isinstance(sub, Polygon) or sub.is_empty or sub.area < 1.0:
             continue
         minx, miny, maxx, maxy = sub.bounds
-        if (maxx - minx) > 1.8 or (maxy - miny) > 1.8:
+        if (maxx - minx) > grid_step_m or (maxy - miny) > grid_step_m:
             prep_sub = shp_prep(sub)
-            nx_cells = max(1, min(128, math.ceil((maxx - minx) / grid_step_m)))
-            ny_cells = max(1, min(128, math.ceil((maxy - miny) / grid_step_m)))
+            nx_cells = max(1, min(64, math.ceil((maxx - minx) / grid_step_m)))
+            ny_cells = max(1, min(64, math.ceil((maxy - miny) / grid_step_m)))
             dx_c = (maxx - minx) / nx_cells
             dy_c = (maxy - miny) / ny_cells
             for ix_c in range(nx_cells):
@@ -2029,15 +2024,14 @@ def _emit_polygon_apron(
                         continue
                     if prep_sub.contains_properly(cell):
                         _emit_grid_cell_quad(cx0, cy0, cx1, cy1, lod0)
-                        if include_lod1:
-                            _emit_grid_cell_quad(cx0, cy0, cx1, cy1, lod1)
                     else:
                         clipped = cell.intersection(sub)
                         for cpart in getattr(clipped, "geoms", [clipped]):
                             if isinstance(cpart, Polygon) and not cpart.is_empty and cpart.area >= 0.002:
                                 lod0.add_roof_triangles(cpart, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
-                                if include_lod1:
-                                    lod1.add_roof_triangles(cpart, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
+            # LOD1: emit coarse unsubdivided polygon instead of duplicating the full grid
+            if include_lod1:
+                lod1.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
         else:
             lod0.add_roof_triangles(sub, _lift_top, material=material, up=True, tile_size_m=tile_size_m)
             if include_lod1:

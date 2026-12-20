@@ -1393,16 +1393,18 @@ class RailwayMesh:
         material: str,
         *,
         skip_bottom: bool = False,
+        skip_v_ends: bool = False,
         uv_scale: float = 0.5,
     ) -> None:
-        """Add a 6-sided (or 5-sided if ``skip_bottom=True``) solid box with metric UVs."""
+        """Add a 6-sided (or leaner with ``skip_bottom``/``skip_v_ends``) solid box with metric UVs."""
         faces = [
             (c001, c101, c111, c011, (0.0, 0.0, 1.0)),
-            (c000, c100, c101, c001, (0.0, -1.0, 0.0)),
-            (c110, c010, c011, c111, (0.0, 1.0, 0.0)),
-            (c010, c000, c001, c011, (-1.0, 0.0, 0.0)),
-            (c100, c110, c111, c101, (1.0, 0.0, 0.0)),
         ]
+        if not skip_v_ends:
+            faces.append((c000, c100, c101, c001, (0.0, -1.0, 0.0)))
+            faces.append((c110, c010, c011, c111, (0.0, 1.0, 0.0)))
+        faces.append((c010, c000, c001, c011, (-1.0, 0.0, 0.0)))
+        faces.append((c100, c110, c111, c101, (1.0, 0.0, 0.0)))
         if not skip_bottom:
             faces.append((c000, c010, c110, c100, (0.0, 0.0, -1.0)))
         for v0, v1, v2, v3, fallback in faces:
@@ -1433,6 +1435,7 @@ class RailwayMesh:
         material: str,
         *,
         skip_bottom: bool = False,
+        skip_v_ends: bool = False,
         uv_scale: float = 0.5,
     ) -> None:
         """Add an oriented box from a right-handed basis ``(u_dir, v_dir, w_dir)``."""
@@ -1463,6 +1466,7 @@ class RailwayMesh:
             _pt(-1, 1, 1),
             material,
             skip_bottom=skip_bottom,
+            skip_v_ends=skip_v_ends,
             uv_scale=uv_scale,
         )
 
@@ -2089,6 +2093,7 @@ def _emit_sleepers(
                 half_h,
                 sleeper_material,
                 skip_bottom=True,
+                skip_v_ends=True,
                 uv_scale=0.6,
             )
             s += spacing_m
@@ -2679,6 +2684,7 @@ def build_railway_geometry_bundle(
     switch_points: Sequence[tuple[float, float]] | None = None,
     water_network: Any | None = None,
     include_sleepers: bool = True,
+    sleeper_spacing_m: float = SLEEPER_SPACING_M,
     include_catenary: bool = True,
     allow_zero_z: bool = False,
 ) -> tuple[RailwayMesh, RailwayMesh, RailwayMesh]:
@@ -2825,7 +2831,14 @@ def build_railway_geometry_bundle(
             else MATERIAL_RAIL_SLEEPER_CONCRETE
         )
         _emit_sleepers(
-            lod0, pts, base_z, raw_seg_lens, seg_tangents, crossing_flags, sleeper_material=sleeper_mat
+            lod0,
+            pts,
+            base_z,
+            raw_seg_lens,
+            seg_tangents,
+            crossing_flags,
+            sleeper_material=sleeper_mat,
+            spacing_m=sleeper_spacing_m,
         )
 
     # 4. R65 Steel Rails (LOD0 detailed foot/web/head + LOD1 bold visible rails)
@@ -2875,6 +2888,7 @@ def build_railway_geometry(
     switch_points: Sequence[tuple[float, float]] | None = None,
     water_network: Any | None = None,
     include_sleepers: bool = True,
+    sleeper_spacing_m: float = SLEEPER_SPACING_M,
     include_catenary: bool = True,
     allow_zero_z: bool = False,
 ) -> RailwayMesh:
@@ -2905,9 +2919,10 @@ def build_railway_geometry(
 # --------------------------------------------------------------------------- #
 
 
-def _format_floats(values: Sequence[float]) -> str:
+def _format_floats(values: Sequence[float], decimals: int = 2) -> str:
     """Format a sequence of floats compactly."""
-    return " ".join(f"{v:.4f}".rstrip("0").rstrip(".") or "0" for v in values)
+    fmt = f"{{:.{decimals}f}}"
+    return " ".join(fmt.format(v).rstrip("0").rstrip(".") or "0" for v in values)
 
 
 def _mesh_to_geometry_xml(
@@ -3580,6 +3595,7 @@ def export_railways(
     batch_chunks: bool = True,
     parent: str = "railways",
     include_sleepers: bool = True,
+    sleeper_spacing_m: float | None = None,
     include_catenary: bool = True,
     emit_map_json: bool = True,
     allow_zero_z: bool = False,
@@ -3617,6 +3633,16 @@ def export_railways(
 
     railways_dir = level_dir / "art" / "shapes" / "railways"
     railways_dir.mkdir(parents=True, exist_ok=True)
+
+    # Auto-relax sleeper density on large (>= 16 km) maps to stay under GPU bindless arena cap
+    if sleeper_spacing_m is None:
+        all_xs = [float(rw.points[:, 0].min()) for rw in valid_railways] + [float(rw.points[:, 0].max()) for rw in valid_railways]
+        all_ys = [float(rw.points[:, 1].min()) for rw in valid_railways] + [float(rw.points[:, 1].max()) for rw in valid_railways]
+        span_m = max(max(all_xs) - min(all_xs), max(all_ys) - min(all_ys))
+        eff_sleeper_spacing = 1.00 if span_m >= 16_000.0 else SLEEPER_SPACING_M
+    else:
+        eff_sleeper_spacing = float(sleeper_spacing_m)
+
     road_index = RoadCrossingIndex.from_roads(roads) if roads else None
     rail_tree = STRtree([LineString(rw.points) for rw in valid_railways])
 
@@ -3677,6 +3703,7 @@ def export_railways(
                 switch_points=switch_pts,
                 water_network=water_network,
                 include_sleepers=include_sleepers,
+                sleeper_spacing_m=eff_sleeper_spacing,
                 include_catenary=include_catenary,
                 allow_zero_z=True,
             )
@@ -3775,6 +3802,7 @@ def export_railways(
                 switch_points=switch_pts,
                 water_network=water_network,
                 include_sleepers=include_sleepers,
+                sleeper_spacing_m=eff_sleeper_spacing,
                 include_catenary=include_catenary,
                 allow_zero_z=True,
             )
