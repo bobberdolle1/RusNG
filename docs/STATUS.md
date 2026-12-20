@@ -6,7 +6,40 @@
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **BeamNG 0.41 Quality Overhaul & 22-Section Modernization Live-Verified (`68a510b` / `79445c5`, BeamNG.drive `0.41.0.0.332972`, `1920×1080 D3D12`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **Wave 5–6 Tier 3–5 Expansion & Live BeamNG 0.41 Verification Complete (`23c2690`, `1,310/1,310` offline pytest, `6/6` Oblast cities `10/10 validate`, live 2-sector streaming proto tested)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+
+---
+
+## Wave 5–6 — Tier 3–5 Expansion & Live BeamNG `0.41.0.0.332972` Verification (`23c2690`)
+
+- **Full offline test suite (`pytest -m "not network"`):** **`1,310 / 1,310` passed** (`0` failed, `254.71 s`) on `23c2690`.
+- **New modules integrated (`config.py`, `build.py`, `deploy.py`, `cli.py`, `mainLevel.lua`):**
+  - **T3-1 (`038e406`):** GOST `5.23`/`5.24`/`6.10.2` + river name plates (`roads/wayfinding.py`), BigMap `QuickTravel` `SpawnSphere`s & categorized POIs (`beamng/bigmap.py`), 100% offline HTML5 Canvas 2D/3D web companion (`scripts/rusng_companion.py`, A* routing honoring `oneWay` + zero-length junction connectors).
+  - **T3-2 (`c667e8f`):** Verified BeamNG 0.41 spatial audio (`beamng/audio.py` — `forestData.audioSFX.json`, `ribbonData.audioSFX.json`, `SFXEmitter`), `rusng_37` Russian license plates, OSM `route=bus` → `buslines/`, optional traffic/event schedule (`urban/living_world.py`).
+  - **T3-3 (`22f7744`, `23c2690`):** `WorldFeatureIR` + `RoadNetworkIR` delivery facilities (`rusng_deliveries.{facilities,sites}.json`), procedural `taxi`/`delivery`/`rally`/`speed_traps`, and **Russian PDD Driving School** (`driving_school.json` + `rusng<Pascal>DrivingSchool.lua`).
+  - **T4-2 (`3784ef1`):** Opt-in (`enabled: false` default) Physics LOD interactive environment (`interactive/`, `docs/research/interactive_environment_prototype.md`).
+  - **CLI `--overlay` (`a2331d1`):** Repeatable `--overlay <yaml>` deep-merge support in `ProjectConfig.load()` + `external_assets.manifest` resolution (`configs/local_ccd.yaml` verified cleanly with `--json info`).
+
+### Wave 5–6 Live BeamNG `0.41.0.0.332972` Results (`.scratch/wave5_qa/`)
+
+| Pass | Key Verified Metrics | Verdict |
+|---|---|---|
+| **`rusng_stream_proto` v2** (`ca69693`, `docs/research/seamless_streaming_prototype.md`) | `25/25` 0.41 APIs true; `0` loading screens; auto-deployed `rusngStreamProto.lua`; **Q2 Floating Origin `setClusterPosRelRot(-1)`**: `2000 m` shift, `0` vel/dmg delta, **`2.40 ms` hitch**; **Q4 `map.reset`**: **`ok=true`**, `navSeamConnected=true`, `81` nodes, `1,444.3 ms` (`0` `rusngStreamProto` errors); **Q5 10-cycle soak**: RAM **`+0.09 MiB`**, VRAM `+33.0 MiB` (`3,237→3,270 MiB`), `0` buffer budget errors; **Q1 `importMaps`**: **`34,535.0 ms`** (`reloadCollision = 511.6 ms`) | **Q2/Q4/Q5 PASS · Q1 sync `importMaps` = empirical BLOCKER** (use Option B/C async/chunked surfaces for full Oblast) |
+| **`ivanovo_city_slice` Wave 5** (public) | `10/10 validate`; `wall_load = 75.29 s` (`world_ready = 74.32 s`); **`audio_error_count = 0`**, `missing_resource = 0`; solo **`144.67 / 116.25 FPS`** (`4,634–4,914 MiB` VRAM), traffic6 **`137.33 / 105.70 FPS`** (`4,912 MiB`); Companion HTTP `/api/route` (`Lenina`): **`HTTP 200, ok=true, 2,287.2 m, 136.6 s, 70 steps`** | **PASS** *(pre-`23c2690` run missed `DrivingSchool` due to `Mapping` import — fixed & verified live on `golden_sector` below)* |
+| **`ivanovo_golden_sector` Wave 5** (`23c2690`) | `build = 224.5 s` (`0` `gameplay export failed`); `wall_load = 35.91 s` (`world_ready = 27.98 s`); **`DrivingSchool` `ext_loaded=true` (`scenarios_ok=true`, `scenario_count=2`)**, **`Night` `night_snapshot.loaded=true`** *(post-D4 open item FIXED)*, `Fuel` `true`, `Navigation` `true`; **`audio_error_count = 0`, `0` unexpected RusNG errors**; solo `155.59 / 46.04 FPS`, `3,962 MiB` VRAM | **PASS** |
+| **`ivanovo_shuya_v2` Warm Load** | **`wall_load = 73.70 s`** (down from **`301.71 s`** cold → **`4.09×` speedup!**), `world_ready = 60.78 s`, `TSStatic` `4,163` in **`20.45 s`** (vs `240.7 s` cold), `DecalRoad` `81,246` in `9.40 s`, `Forest` `320k` in `1.19 s`, `audio_error_count = 0` | **PASS** |
+| **Regional Validation (6/6 Oblast Cities)** (`4bebd74`, [`regional_validation.md`](research/regional_validation.md)) | **Kineshma (`87.4 km`), Teikovo (`30.9 km`), Vichuga (`62.6 km`), Plyos (`60.6 km`), Palekh (`58.0 km`), Yuryevets (`134.1 km`)** — all **`10/10 validate, 0 warnings, 0 crashes, 0 Z=0 rails`**; skipped-building mystery 100% matched to `±250 m` extraction halo (`clip_bounds` vs `bld_bounds`, zero unintended water/slope drops) | **6/6 PASS** |
+| **Residual `DecalRoad` & CBV Forensic Audit** (`8f1978c`) | `81,246/81,246` JSON `DecalRoad`s verified finite (`nonfinite=0, dup<1mm=0, bad_width=0`). Both errors (`way488516208_0`, `way488516208_0_mark_1_2`) are `overObjects:true` triggering internal BeamNG 0.41 BVH `inf/-nan` projection; 2 CBV warnings hit D3D12 hard caps (`8191` prim / `8192` mat CBVs) on the single static 33 km map | **Root cause confirmed** (permanent fix = Tier 5 sector streaming) |
+
+### Current Honest Open Items (Post Wave 5–6)
+
+1. **`rusng_stream_proto` Q1 (`TerrainBlock:importMaps` = `32.5–34.5 s`):** Synchronous runtime terrain map replacement cannot run mid-drive on BeamNG 0.41. Tier 5 full Oblast streaming must switch to **Option B/C** (chunked/async ground meshes + `Colmesh-1` road ribbons, or background tile preparation).
+2. **`ivanovo_shuya_v2` `121` `road_col_*.dae` invalid detail errors** on the pre-`68a510b` deployed build (fixed & unit-tested via `nulldetail4` in `68a510b`; clears on next full 33 km rebuild).
+3. **`ivanovo_shuya_v2` `2` `DecalRoad` `overObjects` BVH errors & `2` CBV cap warnings** (`8191`/`8192` D3D12 limit on single 33 km static level; cleared by Tier 5 streaming).
+4. **`ivanovo_city_slice` needs next rebuild** to pick up `23c2690` (`Mapping` import) so `DrivingSchool` emits there too (already verified live on `ivanovo_golden_sector`).
+5. **Local CCD hybrid visual benchmark drive** (`-c configs/ivanovo_city_slice.yaml --overlay configs/local_ccd.yaml`) parsed cleanly (`exit 0`), not yet live-benchmarked in BeamNG.
+6. **`2560×1440`** remains **`NOT_TESTED`** (physical `1920×1080` monitor cap).
+7. **Narrow `4 m` diagonal outer edges** (`-3/+3 m` single `GRASS` wheel) remain unchanged; `R152` diagonal highway is `100% ASPHALT`.
 
 ---
 

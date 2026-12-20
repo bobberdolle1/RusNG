@@ -3,7 +3,8 @@
 This backlog decomposes the 6-tier architecture in [`ROADMAP.md`](ROADMAP.md) into concrete, verifiable engineering milestones.  
 **Reference Engine:** BeamNG.drive `0.41.0.0.332972` ([`research/beamng_041_audit.md`](research/beamng_041_audit.md))  
 **Reference Hardware:** AMD Ryzen 5 7500F / NVIDIA GeForce RTX 3080 10 GB / 32 GB RAM  
-**Benchmark Profiles:** `ivanovo_golden_sector` (`1.0 m`), `ivanovo_city_slice` (`1.0 m`), `ivanovo_shuya_v2` (`4.0 m`)
+**Benchmark Profiles:** `ivanovo_golden_sector` (`1.0 m`), `ivanovo_city_slice` (`1.0 m`), `ivanovo_shuya_v2` (`4.0 m`)  
+**Current Execution Snapshot (`23c2690`, `1,310/1,310` offline pytest, see [`STATUS.md`](STATUS.md)):** **T1-1..T1-6** live-verified (minor open deltas on narrow 4m outer edge & `shuya_v2` rebuild for `nulldetail4`) · **T2-1..T2-7** live-verified (`--overlay configs/local_ccd.yaml` CLI ready; dedicated CCD live drive pending) · **T3-1..T3-4** implemented & integrated (`DrivingSchool` + `Companion` A* + `0` audio errors live-verified) · **T4-1** researched + offline `room_box` proto · **T4-2** opt-in Physics LOD implemented (`enabled: false` default) · **T5-1** **6/6 Oblast cities `10/10 validate`** · **T5-2** complete · **T5-3** 2-sector proto live-tested (**Q2/Q4/Q5 PASS**, **Q1 sync `importMaps` = `32.5–34.5 s` blocker → Option B/C needed before T5-4**) · **T5-4 & T6-1..T6-2** future work.
 
 ---
 
