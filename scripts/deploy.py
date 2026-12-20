@@ -11,7 +11,14 @@ import time
 from pathlib import Path
 
 SRC_LUA_DIR = Path("build/lua/ge/extensions")
-_LUA_EXTENSION_SUFFIXES = ("Night", "Fuel", "Navigation")
+_LUA_EXTENSION_SUFFIXES = (
+    "Night",
+    "Fuel",
+    "Navigation",
+    "DrivingSchool",
+    "Companion",
+    "Interactive",
+)
 
 
 def resolve_beamng_user_dir(user_dir: str | Path | None = None) -> Path:
@@ -52,7 +59,7 @@ def deploy_lua_extensions(
     src_lua_dir: str | Path = SRC_LUA_DIR,
     dst_lua_dir: str | Path | None = None,
 ) -> list[Path]:
-    """Copy ``rusng<PascalLevel>{Night,Fuel,Navigation}.lua`` into BeamNG's Lua extensions folder."""
+    """Copy level-scoped ``rusng<PascalLevel><Suffix>.lua`` into BeamNG's Lua extensions folder."""
     src_dir = Path(src_lua_dir)
     if not src_dir.is_dir():
         return []

@@ -294,7 +294,14 @@ def _load_local_overrides(config: ProjectConfig, level_id: str) -> dict[str, Any
     return None
 
 
-_LUA_EXTENSION_SUFFIXES = ("Night", "Fuel", "Navigation")
+_LUA_EXTENSION_SUFFIXES = (
+    "Night",
+    "Fuel",
+    "Navigation",
+    "DrivingSchool",
+    "Companion",
+    "Interactive",
+)
 
 
 def _lua_extension_prefix(level_id: str) -> str:
@@ -856,8 +863,9 @@ def fetch_level_osm(
 def package_level(build_dir: Path, level_id: str, output_zip: Path | None = None) -> Path:
     """Package a built level into a BeamNG mod zip.
 
-    Includes ``levels/<id>/...`` and any level-scoped camelCase Lua extensions
-    under ``lua/ge/extensions/rusng<PascalLevel>{Night,Fuel,Navigation}.lua``.
+    Includes ``levels/<id>/...`` (including ``dynamicAudioEmitters/``, ``buslines/``,
+    ``vehicles/``, ``gameplay_missions/``, and ``facilities/``) and any
+    level-scoped camelCase Lua extensions under ``lua/ge/extensions/rusng<PascalLevel>*.lua``.
     Entries are written in sorted order with a fixed timestamp so two builds of
     the same level produce byte-identical archives.
     """
@@ -2004,68 +2012,7 @@ def build_level(
         elif default_spawn is None:
             default_spawn = spawn
 
-    # -- files -------------------------------------------------------------
-    stage = time.perf_counter()
-    report(0.88, "writing level files")
-    files = tree.render()
-    files["info.json"] = (
-        json.dumps(
-            build_info_json(
-                level.id,
-                level.title,
-                f"1:1 scale map of {config.region_title} generated from OpenStreetMap and "
-                f"Copernicus DEM. Build extent {extent / 1000:.2f} km, vertical range "
-                f"{build.max_height:.1f} m.",
-                extent_m=extent,
-                default_spawn_point_name="spawn_default",
-                spawn_points=spawn_points_info,
-                season=config.season,
-            ),
-            indent=2,
-            ensure_ascii=False,
-        )
-        + "\n"
-    )
-    files["map.json"] = json.dumps({"segments": {}}, indent=2) + "\n"
-    files["main.decals.json"] = (
-        json.dumps(
-            {
-                "header": {
-                    "name": "DecalData File",
-                    "comments": "// Instances format: rectIdx, size, renderPriority, position.x, position.y, position.z, normal.x, normal.y, normal.z, tangent.x, tangent.y, tangent.z, uid",
-                    "version": 2,
-                },
-                "instances": {},
-            },
-            indent=2,
-        )
-        + "\n"
-    )
-    write_level_files(level_dir, files)
-
-    write_json(
-        level_dir / "theTerrain.terrain.json",
-        build_terrain_json(level.id, "theTerrain", size=build.grid_size, materials=build.materials),
-    )
-    write_terrain_base_textures(
-        level_dir,
-        DEFAULT_MATERIAL_ORDER,
-        size=terrain_placement.base_tex_size,
-        season=config.season,
-    )
-    write_json(
-        level_dir / "art" / "terrains" / "main.materials.json",
-        build_materials_json(
-            level.id,
-            DEFAULT_MATERIAL_ORDER,
-            base_tex_size=terrain_placement.base_tex_size,
-            season=config.season,
-        ),
-    )
-    write_road_materials(level_dir, level.id)
-    terrain_bytes = write_ter(level_dir / "theTerrain.ter", build.to_terrain_file())
-
-    # -- world features IR -------------------------------------------------
+    # -- world features IR & BigMap (before tree.render / info.json) -------
     registry = WorldFeatureRegistry(level_id=level.id)
     for site in fuel_sites:
         sx = float(getattr(site, "x", 0.0))
@@ -2131,12 +2078,243 @@ def build_level(
                 name=str(getattr(rw, "name", "") or ""),
             )
         )
+
+    bigmap_bundle: Any = None
+    bigmap_stats: dict[str, Any] = {"enabled": bool(getattr(config, "bigmap_enabled", True))}
+    if getattr(config, "bigmap_enabled", True):
+        try:
+            from ivanovo2beam.beamng.bigmap import (
+                apply_bigmap_to_scene_tree,
+                build_bigmap_bundle,
+            )
+
+            bigmap_bundle = build_bigmap_bundle(
+                registry,
+                level_id=level.id,
+                preview=f"{level.id}_preview.png",
+            )
+            apply_bigmap_to_scene_tree(tree, bigmap_bundle)
+            bigmap_stats.update(
+                {
+                    "pois": len(bigmap_bundle.pois),
+                    "spawn_spheres": len(bigmap_bundle.spawn_spheres),
+                }
+            )
+        except Exception as exc:
+            warnings.append(f"bigmap export failed cleanly: {exc}")
+
+    # -- files -------------------------------------------------------------
+    stage = time.perf_counter()
+    report(0.88, "writing level files")
+    files = tree.render()
+    info_payload = build_info_json(
+        level.id,
+        level.title,
+        f"1:1 scale map of {config.region_title} generated from OpenStreetMap and "
+        f"Copernicus DEM. Build extent {extent / 1000:.2f} km, vertical range "
+        f"{build.max_height:.1f} m.",
+        extent_m=extent,
+        default_spawn_point_name="spawn_default",
+        spawn_points=spawn_points_info,
+        season=config.season,
+    )
+    if bigmap_bundle is not None:
+        try:
+            from ivanovo2beam.beamng.bigmap import merge_spawn_points_into_info
+
+            info_payload = merge_spawn_points_into_info(info_payload, bigmap_bundle)
+        except Exception as exc:
+            warnings.append(f"bigmap info.json merge failed cleanly: {exc}")
+    files["info.json"] = json.dumps(info_payload, indent=2, ensure_ascii=False) + "\n"
+    files["map.json"] = json.dumps({"segments": {}}, indent=2) + "\n"
+    files["main.decals.json"] = (
+        json.dumps(
+            {
+                "header": {
+                    "name": "DecalData File",
+                    "comments": "// Instances format: rectIdx, size, renderPriority, position.x, position.y, position.z, normal.x, normal.y, normal.z, tangent.x, tangent.y, tangent.z, uid",
+                    "version": 2,
+                },
+                "instances": {},
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    write_level_files(level_dir, files)
+
+    write_json(
+        level_dir / "theTerrain.terrain.json",
+        build_terrain_json(level.id, "theTerrain", size=build.grid_size, materials=build.materials),
+    )
+    write_terrain_base_textures(
+        level_dir,
+        DEFAULT_MATERIAL_ORDER,
+        size=terrain_placement.base_tex_size,
+        season=config.season,
+    )
+    write_json(
+        level_dir / "art" / "terrains" / "main.materials.json",
+        build_materials_json(
+            level.id,
+            DEFAULT_MATERIAL_ORDER,
+            base_tex_size=terrain_placement.base_tex_size,
+            season=config.season,
+        ),
+    )
+    write_road_materials(level_dir, level.id)
+    terrain_bytes = write_ter(level_dir / "theTerrain.ter", build.to_terrain_file())
+
+    # -- world features IR export ------------------------------------------
     world_features_path = level_dir / "world_features.json"
     registry.export_json(world_features_path)
     world_features_stats: dict[str, Any] = {
         "path": str(world_features_path),
         "count": len(registry),
     }
+
+    if bigmap_bundle is not None:
+        try:
+            bigmap_path = level_dir / "bigmap_data.json"
+            bigmap_bundle.export_json(bigmap_path)
+            bigmap_stats["path"] = str(bigmap_path)
+        except Exception as exc:
+            warnings.append(f"bigmap_data.json export failed cleanly: {exc}")
+
+    # -- Wave 5: wayfinding, spatial audio, living world, gameplay, interactive --
+    wayfinding_stats: dict[str, Any] = {"enabled": bool(getattr(config, "wayfinding_enabled", True))}
+    if getattr(config, "wayfinding_enabled", True) and network_ir is not None:
+        try:
+            from ivanovo2beam.roads.wayfinding import (
+                export_wayfinding_metadata,
+                plan_wayfinding_boards,
+            )
+
+            wf_plan = plan_wayfinding_boards(
+                network_ir,
+                world_features=registry,
+            )
+            wf_path = export_wayfinding_metadata(level_dir / "wayfinding.json", wf_plan)
+            wayfinding_stats.update(
+                {
+                    "path": str(wf_path),
+                    "settlement_boards": len(wf_plan.settlement_boards),
+                    "river_plates": len(wf_plan.river_plates),
+                    "address_plaques": len(wf_plan.address_plaques),
+                }
+            )
+        except Exception as exc:
+            warnings.append(f"wayfinding export failed cleanly: {exc}")
+
+    audio_stats: dict[str, Any] = {"enabled": bool(getattr(config, "audio_enabled", True))}
+    if getattr(config, "audio_enabled", True):
+        try:
+            from ivanovo2beam.beamng.audio import AudioConfig, export_spatial_audio
+
+            audio_res = export_spatial_audio(
+                level_dir,
+                config=AudioConfig(enabled=True),
+            )
+            audio_stats.update(
+                {
+                    "forest_shapes": audio_res.forest_shape_count,
+                    "ribbons": audio_res.ribbon_count,
+                    "emitters": audio_res.emitter_count,
+                    "files": [str(p) for p in audio_res.files_written],
+                }
+            )
+        except Exception as exc:
+            warnings.append(f"spatial audio export failed cleanly: {exc}")
+
+    living_world_stats: dict[str, Any] = {"enabled": bool(getattr(config, "living_world_enabled", True))}
+    if getattr(config, "living_world_enabled", True):
+        try:
+            from ivanovo2beam.urban.living_world import LivingWorldConfig, export_living_world
+
+            lw_res = export_living_world(
+                level_dir,
+                level.id,
+                config=LivingWorldConfig(enabled=True),
+                coord_fn=config.projection.geo_to_world,
+            )
+            living_world_stats.update(
+                {
+                    "bus_routes": lw_res.bus_route_count,
+                    "bus_stops": lw_res.bus_stop_count,
+                    "files": [str(p) for p in lw_res.files_written],
+                }
+            )
+        except Exception as exc:
+            warnings.append(f"living world export failed cleanly: {exc}")
+
+    gameplay_stats: dict[str, Any] = {"enabled": bool(getattr(config, "gameplay_enabled", True))}
+    driving_school_stem: str | None = None
+    if getattr(config, "gameplay_enabled", True) and network_ir is not None:
+        try:
+            from ivanovo2beam.gameplay import (
+                driving_school_extension_name,
+                export_delivery_facilities,
+                export_driving_school,
+                export_gameplay_missions,
+            )
+
+            fac_paths = export_delivery_facilities(
+                registry,
+                level_dir,
+                level_id=level.id,
+                road_ir=network_ir,
+            )
+            mission_paths = export_gameplay_missions(
+                registry,
+                network_ir,
+                level_dir,
+                level_id=level.id,
+                fines_enabled=bool(getattr(config, "gameplay_fines_enabled", False)),
+            )
+            gameplay_stats.update(
+                {
+                    "facilities": {k: str(v) for k, v in fac_paths.items()},
+                    "missions": {k: str(v) for k, v in mission_paths.items()},
+                    "fines_enabled": bool(getattr(config, "gameplay_fines_enabled", False)),
+                }
+            )
+            if getattr(config, "driving_school_enabled", True):
+                ds_paths = export_driving_school(
+                    network_ir,
+                    registry,
+                    config.build_dir,
+                    level_id=level.id,
+                )
+                driving_school_stem = driving_school_extension_name(level.id)
+                gameplay_stats["driving_school"] = {k: str(v) for k, v in ds_paths.items()}
+                gameplay_stats["driving_school_stem"] = driving_school_stem
+        except Exception as exc:
+            warnings.append(f"gameplay export failed cleanly: {exc}")
+
+    interactive_stats: dict[str, Any] = {"enabled": bool(getattr(config, "interactive_enabled", False))}
+    interactive_stem: str | None = None
+    if getattr(config, "interactive_enabled", False):
+        try:
+            from ivanovo2beam.interactive import (
+                InteractiveConfig,
+                export_interactive_extension,
+                interactive_extension_stem,
+            )
+
+            int_res = export_interactive_extension(
+                level_dir,
+                level_id=level.id,
+                config=InteractiveConfig(enabled=True),
+            )
+            int_lua_src = Path(int_res["luaPath"])
+            if int_lua_src.is_file():
+                int_lua_dst = config.build_dir / "lua" / "ge" / "extensions" / int_lua_src.name
+                int_lua_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(int_lua_src, int_lua_dst)
+            interactive_stem = interactive_extension_stem(level.id)
+            interactive_stats.update(int_res)
+        except Exception as exc:
+            warnings.append(f"interactive extension export failed cleanly: {exc}")
 
     # -- Lua runtime emitters & unified mainLevel.lua ----------------------
     mod_root = config.build_dir
@@ -2193,6 +2371,26 @@ def build_level(
             )
         except Exception as exc:
             warnings.append(f"night lighting runtime emission failed cleanly: {exc}")
+
+    if driving_school_stem is not None:
+        lua_extensions_to_load.append(driving_school_stem)
+    if interactive_stem is not None:
+        lua_extensions_to_load.append(interactive_stem)
+
+    if getattr(config, "companion_enabled", False):
+        try:
+            companion_script = config.root / "scripts" / "rusng_companion.py"
+            if companion_script.is_file():
+                import importlib.util
+
+                spec = importlib.util.spec_from_file_location("rusng_companion", companion_script)
+                if spec is not None and spec.loader is not None:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    mod.write_companion_lua(mod_root, level.id)
+                    lua_extensions_to_load.append(mod.companion_extension_name(level.id))
+        except Exception as exc:
+            warnings.append(f"companion Lua generation failed cleanly: {exc}")
 
     # Always write ONE unified mainLevel.lua AFTER all emitters run so no emitter clobbers another.
     if lua_extensions_to_load:
@@ -2253,6 +2451,12 @@ def build_level(
         "vegetation": veg_export_stats,
         "road_colliders": road_collider_stats,
         "world_features": world_features_stats,
+        "wayfinding": wayfinding_stats,
+        "bigmap": bigmap_stats,
+        "audio": audio_stats,
+        "living_world": living_world_stats,
+        "gameplay": gameplay_stats,
+        "interactive": interactive_stats,
         "navigation": navgraph_stats,
         "night_lighting": night_lighting_stats,
         "quality_preset": getattr(config, "quality_preset", "high"),
