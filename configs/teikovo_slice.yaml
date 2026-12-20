@@ -1,0 +1,85 @@
+# ivanovo2beam — Regional Validation: Teikovo center (4 km urban slice).
+#
+# A 4.095 x 4.095 km high-resolution (1.0 m terrain grid) slice centered on
+# Teikovo (node/356482792, place=town, "Тейково") along the Vyazma River.
+# Exercises compact regional town geometry, Soviet panel blocks, private
+# sector houses, railway corridor, churches, and AZS stations.
+#
+# Preserves the Ivanovo Oblast 1:1 Transverse Mercator origin [40.97393, 56.99987]
+# so every coordinate aligns 1:1 with the full Oblast projection.
+
+region:
+  id: ivanovo_oblast
+  title: Ivanovo Oblast
+  bbox:
+    west: 39.00
+    south: 56.10
+    east: 43.20
+    north: 57.80
+  projection:
+    central_meridian: 41.10
+    latitude_of_origin: 57.00
+    origin: [40.97393, 56.99987]
+
+terrain:
+  source: copernicus_glo30
+  resolution_m: 30
+
+sectors:
+  size_m: 1000
+
+roads:
+  simplify_tolerance_m: 0.5
+  junction_snap_m: 0.5
+  corridor_half_width_m: 12.0
+  max_grade: 0.08
+  verge_policy: bounded_verge
+
+level:
+  id: teikovo_slice
+  title: "RusNG: Teikovo Center 1:1 (4 km)"
+  # Verified from OSM PBF node/356482792 (place=town, name=Тейково).
+  center: [40.540586, 56.855475]
+  spawn: [40.540586, 56.855475]
+  terrain:
+    grid_size: 4096
+    square_size_m: 1.0
+  ground_margin_m: 8.0
+  time_of_day: 0.24
+  axis_tilt: 23.44
+  weather_preset: partly_cloudy
+  season: summer
+
+quality_preset: high
+
+buildings:
+  enabled: true
+  max_buildings: 12000
+  priority_mode: corridor_aware
+  corridor_radius_m: 100.0
+  chunk_size_m: 500.0
+  lod_thresholds: [600, 200, 14]
+  nulldetail_px: 6
+  fences: true
+
+vegetation:
+  enabled: true
+  max_trees: 90000
+
+water:
+  enabled: true
+
+railways:
+  enabled: true
+
+bridges:
+  enabled: true
+
+satellite:
+  enabled: false
+
+cache:
+  dir: .cache
+
+build:
+  dir: build
