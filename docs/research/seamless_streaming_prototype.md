@@ -249,3 +249,27 @@ Implemented and verified offline (no BeamNG launch, no Oblast build):
 3. **Host bridge language:** For the eventual live streamer, should RusNG keep a thin Python companion coordinator (reusing `sector_cache.py` / `floating_origin.py` over local loopback socket) or compile hot paths to Rust / embed everything directly in BeamNG Lua?
 4. **Companion navgraph compaction coordination:** Stage A (`#43`) is compacting `rusng_navigation.json`; Tier 5's `navgraph_tile.json` schema should adopt that exact compact format once Stage A lands.
 5. **Minor doc correction flagged:** [`beamng_engine_limits.md` §C18](beamng_engine_limits.md#L1300) lists `float32` ULP at `50 km` as `3.8 mm` and `100 km` as `7.6 mm`; exact IEEE-754 binary32 values are `3.90625 mm` (`2^-8`) and `7.8125 mm` (`2^-7`). Left untouched because that file is outside this task's owned scope.
+
+---
+
+## 9. Empirical Live BeamNG 0.41.0.0.332972 Results
+
+**Run date:** `2026-12-20` · **Level:** `rusng_stream_proto` (`--sector-size-m 4000 --grid-size 512 --rebase-threshold-m 2000 --soak-cycles 10`) · **Boot/ready:** `17.59 s` · **Raw JSON:** `.scratch/wave5_qa/stream_2sector_proto.json`
+
+| §3.3 Question / Metric | Measured Value | Verdict |
+|---|---|---|
+| **API availability probe** | **`25 / 25` APIs present (`true`)** | PASS |
+| **Loading screens triggered** | **`0`** (`loadingScreenTriggers == 0`) | PASS |
+| **Q1: `TerrainBlock:importMaps()` latency** | **`32,516.20 ms`** (32.52 s on `512×512`) | **BLOCKER** — far above `50 ms` frame budget for sync main-thread swap |
+| **Q1: `be:reloadCollision()` latency** | **`505.10 ms`** (swap) / **`496.50 ms`** (shift) | **BLOCKER** — ~0.5 s freeze even at `512×512` |
+| **Q2: `veh:setClusterPosRelRot(-1)` shift** | `veh_pre_post_delta = 2000.0 m`, `camera_delta = 2000.0 m`, `velocityDelta = 0`, `damageDelta = 0`, `frame_hitch_ms = 2.44 ms` | **PASS** — clean zero-impulse rigid shift |
+| **Q3: Re-projection / raycast continuity** | `raycastHits = 97`, `raycastMisses = 0`, `seamRaycastDz = 0`, `groundCoverCount = 0` (proto spawned 0 GC layers) | **PARTIAL** — vehicle drove off terrain edge before swap (`crossed_seam_driving = false`) |
+| **Q4: `map.reset(customMapNodes)`** | **FAILED** after `250.10 ms`: `lua/ge/map.lua:2619: attempt to index field 'inPos' (a nil value)` | **FAIL** — schema mismatch with BeamNG 0.41 `map.lua` |
+| **Q5: 10-cycle `TSStatic` swap soak** | `prefab_swap_ms = 2,840.00 ms` (12 out / 12 in), VRAM `3,298 -> 3,299 MiB` (**`+1.0 MiB`**), `buffer_budget_errors = 0` (`RAM` sampling returned `null`) | **PASS (leak)** / **SLOW (swap ms)** |
+
+### Key Takeaways & Open Prototype Defects
+1. **Option A synchronous `importMaps()` (`32.5 s`) + `reloadCollision()` (`0.5 s`) is NOT viable mid-drive on 0.41** without either async/chunked ground swaps or switching to **Option B** (anchor `TerrainBlock` + streamed `.cdae` ground meshes).
+2. **`veh:setClusterPosRelRot(-1)` works cleanly** with exact `2000 m` vehicle + camera shift, `0` velocity/damage delta, and only `2.44 ms` hitch.
+3. **Visual check (`01_pre_seam.png` – `04_post_shift.png`):** Pre-seam approach renders cleanly; post-drive/post-swap shots show the vehicle past the terrain edge into open sky above a sharp cliff boundary, confirming the prototype needs pre-emptive sector swap/alignment ahead of the car.
+4. **Lua extension deployment:** `rusngStreamProto.lua` was generated under `levels/rusng_stream_proto/lua/ge/extensions/` only; had to be copied to `<userdir>/lua/ge/extensions/` for `extensions.load('rusngStreamProto')` to resolve.
+5. **Log summary:** `378` total `beamng.log` error lines, `0` `buffer budget exceeded` errors, `1` `rusngStreamProto` error (the `map.lua:2619` `inPos` nil error).
