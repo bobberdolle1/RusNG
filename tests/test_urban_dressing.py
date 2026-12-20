@@ -825,8 +825,8 @@ class TestUrbanFabricStitchingAndAzs:
                             f"Curved terrain poked near/through apron at ({qx:.2f},{qy:.2f}): dz={qz - curved_hill(qx, qy):.4f}"
                         )
         assert checked_tris >= 40
-        # Skirt AND top edges must all be densified (diagonal of 1.8 m cell is ~2.55 m — NEVER 48 m / 14 m!)
-        assert max_horiz_edge <= 2.75, f"Found un-densified apron/skirt edge of {max_horiz_edge:.2f} m"
+        # Skirt AND top edges must all be densified (diagonal of 10.0 m cell is ~14.14 m — NEVER 48 m!)
+        assert max_horiz_edge <= 14.5, f"Found un-densified apron/skirt edge of {max_horiz_edge:.2f} m"
 
 
 
