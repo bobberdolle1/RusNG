@@ -57,6 +57,9 @@ MAT_GRAVEL: str = "Gravel"
 #: Level-relative path to the streaming ground/road material library.
 STREAM_GROUND_MATERIALS_REL: str = "art/shapes/stream_ground/main.materials.json"
 
+#: Level-relative path to the streaming placeholder building COLLADA mesh.
+STREAM_BUILDING_DAE_REL: str = "art/shapes/stream_ground/stream_building.dae"
+
 #: COLLADA 1.4.1 XML namespace.
 _COLLADA_NS: str = "http://www.collada.org/2005/11/COLLADASchema"
 
@@ -250,6 +253,55 @@ def write_stream_ground_materials(level_dir: str | Path, level_id: str) -> Path:
     out_path.write_text(
         json.dumps(build_stream_ground_materials_json(level_id), indent=2, sort_keys=True),
         encoding="utf-8",
+    )
+    return out_path
+
+
+def write_stream_building_dae(level_dir: str | Path) -> Path:
+    """Write deterministic ``art/shapes/stream_ground/stream_building.dae``.
+
+    Emits a unit ``[-0.5, 0.5]^3`` box using the ``Gravel`` material with
+    BeamNG ``68a510b`` hierarchy ``base00 -> start01 -> (bldg_vis200 + nulldetail4 + Colmesh-1)``,
+    replacing missing ``/core/art/shapes/cube.dae`` references in BeamNG 0.41.
+    """
+    faces: tuple[tuple[tuple[tuple[float, float, float], ...], tuple[float, float, float]], ...] = (
+        # +Z (top)
+        (((-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, 0.5)), (0.0, 0.0, 1.0)),
+        # -Z (bottom)
+        (((-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (0.5, -0.5, -0.5), (-0.5, -0.5, -0.5)), (0.0, 0.0, -1.0)),
+        # +X (east)
+        (((0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (0.5, 0.5, 0.5), (0.5, -0.5, 0.5)), (1.0, 0.0, 0.0)),
+        # -X (west)
+        (((-0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (-0.5, -0.5, 0.5), (-0.5, 0.5, 0.5)), (-1.0, 0.0, 0.0)),
+        # +Y (north)
+        (((0.5, 0.5, -0.5), (-0.5, 0.5, -0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5)), (0.0, 1.0, 0.0)),
+        # -Y (south)
+        (((-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, -0.5, 0.5), (-0.5, -0.5, 0.5)), (0.0, -1.0, 0.0)),
+    )
+    positions_list: list[tuple[float, float, float]] = []
+    normals_list: list[tuple[float, float, float]] = []
+    uvs_list: list[tuple[float, float]] = []
+    tris: list[tuple[int, int, int]] = []
+    face_uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+
+    for quad, nrm in faces:
+        base = len(positions_list)
+        positions_list.extend(quad)
+        normals_list.extend((nrm, nrm, nrm, nrm))
+        uvs_list.extend(face_uvs)
+        tris.append((base, base + 1, base + 2))
+        tris.append((base, base + 2, base + 3))
+
+    out_path = Path(level_dir) / STREAM_BUILDING_DAE_REL
+    _write_collada_mesh_with_detail_hierarchy(
+        out_path,
+        shape_name="bldg",
+        positions=np.asarray(positions_list, dtype=np.float64),
+        normals=np.asarray(normals_list, dtype=np.float64),
+        uvs=np.asarray(uvs_list, dtype=np.float64),
+        material_triangles={MAT_GRAVEL: tris},
+        detail_size_px=200,
+        nulldetail_px=4,
     )
     return out_path
 

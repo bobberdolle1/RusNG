@@ -18,6 +18,7 @@ from ivanovo2beam.streaming.ground_tiles import (
     MAT_GRAVEL,
     MAT_ROAD_ASPHALT,
     ROAD_RIBBON_Z_OFFSET_M,
+    STREAM_BUILDING_DAE_REL,
     STREAM_GROUND_MATERIALS_REL,
     has_valid_detail_hierarchy,
     parse_dae_mesh_world,
@@ -171,6 +172,34 @@ class TestSectorPackAndIntegrity:
         assert info["anchor_terrain_size"] == ANCHOR_TERRAIN_SIZE
         assert info["anchor_terrain_z"] == pytest.approx(cfg.base_z + ANCHOR_Z_OFFSET_M)
         assert info["ground_tile_parity"]["ok"] is True
+
+        # Verify stream_building.dae exists in both level dir and cache dir with valid 68a510b hierarchy.
+        level_bldg = level_dir / STREAM_BUILDING_DAE_REL
+        cache_bldg = level_dir / "streamCache" / STREAM_BUILDING_DAE_REL
+        assert level_bldg.is_file()
+        assert cache_bldg.is_file()
+        _, _, bldg_nodes = parse_dae_mesh_world(level_bldg, (0.0, 0.0, 0.0))
+        assert has_valid_detail_hierarchy(bldg_nodes)
+        assert bldg_nodes == ["base00", "start01", "bldg_vis200", "nulldetail4", "Colmesh-1"]
+        assert MAT_GRAVEL in level_bldg.read_text(encoding="utf-8")
+        # Zero references to missing /core/art/shapes/cube.dae in buildings.json.
+        for slot in ("sector_0_0", "sector_1_0"):
+            btext = (level_dir / "streamCache" / slot / "buildings.json").read_text(encoding="utf-8")
+            assert "cube.dae" not in btext
+            assert f"/levels/rusng_stream_proto/{STREAM_BUILDING_DAE_REL}" in btext
+        # Verify spawn_default sits +0.35 m above road ribbon (not +0.65 m).
+        from ivanovo2beam.streaming.sector_pack import r152_elevation_m
+        spawns = []
+        for p in (level_dir / "main").rglob("items.level.json"):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    obj = json.loads(line)
+                    if obj.get("name") == "spawn_default":
+                        spawns.append(obj)
+        assert len(spawns) == 1
+        sp = spawns[0]["position"]
+        expected_sp_z = float(r152_elevation_m(sp[0], sp[1], base_z=cfg.base_z, size_m=cfg.size_m)) + cfg.road_z_offset_m + 0.35
+        assert sp[2] == pytest.approx(expected_sp_z, abs=1e-3)
 
     def test_ground_and_road_dae_hierarchy_and_ribbon_clearance(self, tmp_path: Path) -> None:
         from ivanovo2beam.streaming.sector_pack import r152_centerline_y, r152_elevation_m
@@ -334,3 +363,119 @@ def test_lua_streamer_chunked_mesh_contracts() -> None:
         "reloadCollision",
     ):
         assert sym in lua, f"missing chunked_mesh contract symbol: {sym}"
+
+
+def test_lua_streamer_hptimer_rebase_cooldown_and_no_cube_dae() -> None:
+    cfg = LuaStreamerConfig(level_id="rusng_stream_proto")
+    assert cfg.rebase_threshold_m == 8_000.0
+    lua = generate_lua_streamer(cfg)
+
+    # Fix 1: hptimer():stop() returns milliseconds directly (no * 1000.0 inflation).
+    assert "stopMs = function()" in lua
+    assert "return hp:stop()" in lua
+    assert "return (os.clock() - start) * 1000.0" in lua
+    assert ":stop() * 1000.0" not in lua
+    assert ":stopMs()" in lua
+
+    # Fix 2: 8000 m default threshold, 1.0 s cooldown, async pendingRebaseCheck + isRebaseSettled().
+    assert "rebaseThresholdM = 8000.0000" in lua
+    assert "rebaseCooldownS = 0.0" in lua
+    assert "state.rebaseCooldownS = 1.0" in lua
+    assert "state.rebaseCooldownS <= 0.0" in lua
+    assert "state.pendingRebaseCheck" in lua
+    assert "waitFrames = 6" in lua
+    assert "M.isRebaseSettled = isRebaseSettled" in lua
+    assert "resolvePendingRebaseCheck" in lua
+
+    # Fix 3: Zero references to /core/art/shapes/cube.dae.
+    assert "cube.dae" not in lua
+    assert f"/levels/rusng_stream_proto/{STREAM_BUILDING_DAE_REL}" in lua
+
+
+def test_qa_script_rigor_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if str(REPO_ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import qa_stream_2sector_proto as qa
+
+    from ivanovo2beam.streaming.sector_pack import r152_centerline_y, r152_elevation_m
+
+    # CLI defaults: rebase threshold 8000 m, stress shift separate flag at 2000 m.
+    parser = qa.build_parser()
+    args = parser.parse_args([])
+    assert args.rebase_threshold_m == 8_000.0
+    assert args.stress_shift_m == 2_000.0
+    assert args.user_dir is None
+
+    # resolve_user_dir prefers newer current/ beamng.log, still honors explicit --user-dir.
+    cur_dir = tmp_path / "cur"
+    def_dir = tmp_path / "def"
+    cur_dir.mkdir()
+    def_dir.mkdir()
+    def_log = def_dir / "beamng.log"
+    cur_log = cur_dir / "beamng.log"
+    def_log.write_text("old", encoding="utf-8")
+    cur_log.write_text("new", encoding="utf-8")
+    import os
+    os.utime(def_log, (1000, 1000))
+    os.utime(cur_log, (2000, 2000))
+    monkeypatch.setattr(qa, "CURRENT_USER_DIR", cur_dir)
+    monkeypatch.setattr(qa, "DEFAULT_USER_DIR", def_dir)
+    assert qa.resolve_user_dir(None) == cur_dir
+    assert qa.resolve_user_dir(def_dir) == def_dir
+
+    # Log check counts all required error categories.
+    cur_log.write_text(
+        "\n".join([
+            "1.0|E|FS|missing resource: /foo/bar",
+            "1.1|E|TSStatic|cannot load cube.dae",
+            "1.2|E|GELua.mapmgr|mapmgr.lua:235 n1id nil",
+            "1.3|E|SceneStaticManager|invalid detail node",
+            "1.4|E|GFX|buffer budget exceeded",
+            "1.5|E|rusngStreamProto|test err",
+        ]),
+        encoding="utf-8",
+    )
+    lc = qa._check_beamng_log_for_budget_errors(cur_dir)
+    assert lc["missing_resource_errors"] == 1
+    assert lc["cube_dae_errors"] == 1
+    assert lc["mapmgr_errors"] == 1
+    assert lc["invalid_detail_errors"] == 1
+    assert lc["scene_static_manager_errors"] == 1
+    assert lc["buffer_budget_errors"] == 1
+    assert lc["error_lines"] == 6
+    assert len(lc["rusng_stream_proto_errors"]) == 1
+
+    # Strict crossed_seam_driving gates.
+    good_samples = [{"wx": 3700.0 + i * 40.0, "z": 115.0} for i in range(11)]
+    ok, details = qa.evaluate_crossed_seam_driving(good_samples, {"ASPHALT"}, seam_x=4000.0, base_z=100.0)
+    assert ok is True
+    assert details["ok"] is True
+
+    # Too few samples -> fail.
+    ok_few, _ = qa.evaluate_crossed_seam_driving(good_samples[:5], {"ASPHALT"}, seam_x=4000.0, base_z=100.0)
+    assert ok_few is False
+    # Falling below base_z -> fail.
+    bad_z = [dict(s) for s in good_samples]
+    bad_z[4]["z"] = 50.0
+    ok_z, _ = qa.evaluate_crossed_seam_driving(bad_z, {"ASPHALT"}, seam_x=4000.0, base_z=100.0)
+    assert ok_z is False
+    # Missing ASPHALT -> fail.
+    ok_gm, _ = qa.evaluate_crossed_seam_driving(good_samples, {"GRASS"}, seam_x=4000.0, base_z=100.0)
+    assert ok_gm is False
+
+    # probeChunkCollision hitZ validation (rejects 0 or far hit, accepts near expected road z).
+    px = 4005.0
+    py = float(r152_centerline_y(px, 4000.0, 0.0))
+    exp_z = float(r152_elevation_m(px, py, base_z=100.0, size_m=4000.0)) + ROAD_RIBBON_Z_OFFSET_M
+    v_ok = qa.validate_chunk_collision_probe(
+        {"probeWorldPos": [px, py], "recommendedMethod": "immediate", "immediate": {"hit": True, "hitZ": exp_z + 0.1}},
+        sector_size_m=4000.0,
+        base_z=100.0,
+    )
+    assert v_ok["hit_z_valid"] is True
+    v_zero = qa.validate_chunk_collision_probe(
+        {"probeWorldPos": [px, py], "recommendedMethod": "immediate", "immediate": {"hit": True, "hitZ": 0.0}},
+        sector_size_m=4000.0,
+        base_z=100.0,
+    )
+    assert v_zero["hit_z_valid"] is False

@@ -61,11 +61,15 @@ from ivanovo2beam.streaming.ground_tiles import (
     DEFAULT_SUBTILES_PER_SIDE,
     MAT_ROAD_ASPHALT,
     ROAD_RIBBON_Z_OFFSET_M,
+    STREAM_BUILDING_DAE_REL,
     STREAM_GROUND_MATERIALS_REL,
     GroundTileParityReport,
     build_anchor_terrain_file,
     generate_sector_ground_and_road_tiles,
+    has_valid_detail_hierarchy,
+    parse_dae_mesh_world,
     verify_ground_and_road_parity,
+    write_stream_building_dae,
     write_stream_ground_materials,
 )
 from ivanovo2beam.streaming.sector_cache import (
@@ -405,7 +409,7 @@ def build_r152_two_sector_data(
                 {
                     "id": f"{slot}_bldg_{bi:02d}",
                     "sector": slot,
-                    "shape": "/core/art/shapes/cube.dae",
+                    "shape": f"/levels/{cfg.region_id}/{STREAM_BUILDING_DAE_REL}",
                     "position": [round(bx, 3), round(by, 3), round(bz + 2.5, 3)],
                     "rotation_wxyz": [1.0, 0.0, 0.0, 0.0],
                     "scale": [8.0, 6.0, 5.0],
@@ -696,6 +700,16 @@ def pack_two_sectors(
             "files": slot_file_list,
         }
 
+    stream_bldg_path = write_stream_building_dae(root)
+    bldg_rel = stream_bldg_path.relative_to(root).as_posix()
+    bldg_sz = stream_bldg_path.stat().st_size
+    files_index[bldg_rel] = {
+        "sha256": _sha256_file(stream_bldg_path),
+        "bytes": bldg_sz,
+        "slot": "shared",
+    }
+    total_bytes += bldg_sz
+
     sector_manifest_path = root / "sector_manifest.json"
     sec_manifest.write_json(sector_manifest_path)
 
@@ -707,6 +721,7 @@ def pack_two_sectors(
         "schema_version": PACK_SCHEMA_VERSION,
         "region_id": config.region_id,
         "stream_mode": config.stream_mode,
+        "stream_building_dae": STREAM_BUILDING_DAE_REL,
         "size_m": config.size_m,
         "grid_size": config.grid_size,
         "square_size_m": config.square_size_m,
@@ -851,6 +866,25 @@ def validate_sector_cache(cache_dir: str | Path) -> CacheValidationReport:
                         f"invalid_hier={list(ground_parity.invalid_detail_hierarchies)}"
                     )
 
+    bldg_dae_rel = manifest.get("stream_building_dae")
+    if bldg_dae_rel:
+        if bldg_dae_rel not in expected_files:
+            errors.append(f"stream_building_dae missing from manifest files: {bldg_dae_rel}")
+        bldg_dae_path = root / bldg_dae_rel
+        if not bldg_dae_path.is_file():
+            if bldg_dae_rel not in missing:
+                missing.append(bldg_dae_rel)
+            errors.append(f"missing stream_building_dae: {bldg_dae_rel}")
+        else:
+            _, _, bldg_nodes = parse_dae_mesh_world(bldg_dae_path, (0.0, 0.0, 0.0))
+            if not has_valid_detail_hierarchy(bldg_nodes):
+                errors.append(f"stream_building_dae has invalid detail hierarchy: {bldg_nodes}")
+
+    for slot, _ in TWO_SECTOR_SLOTS:
+        bjson = root / slot / "buildings.json"
+        if bjson.is_file() and "cube.dae" in bjson.read_text(encoding="utf-8"):
+            errors.append(f"{slot}/buildings.json references missing cube.dae")
+
     ground_ok = ground_parity is None or ground_parity.ok
     ok = not missing and not mismatched and seam is not None and seam.ok and ground_ok and not errors
     return CacheValidationReport(
@@ -928,6 +962,7 @@ def build_proto_level(
     write_terrain_base_textures(level_dir, cfg.materials, size=DEFAULT_BASE_TEX_SIZE)
     write_road_materials(level_dir, level_id)
     write_stream_ground_materials(level_dir, level_id)
+    stream_building_dae_path = write_stream_building_dae(level_dir)
     # Remove duplicate road_asphalt_2lane key from art/road/main.materials.json so the
     # solid opaque ASPHALT definition in art/shapes/stream_ground/main.materials.json wins cleanly.
     road_mats_path = level_dir / "art" / "road" / "main.materials.json"
@@ -1031,7 +1066,7 @@ def build_proto_level(
     # Spawn 300 m west of the seam on the P152 asphalt ribbon facing east (+X).
     spawn_x = cfg.origin_x + cfg.size_m - 300.0
     spawn_y = float(r152_centerline_y(spawn_x, cfg.size_m, cfg.origin_y))
-    spawn_z = float(r152_elevation_m(spawn_x, spawn_y, base_z=cfg.base_z, size_m=cfg.size_m)) + cfg.road_z_offset_m + 0.65
+    spawn_z = float(r152_elevation_m(spawn_x, spawn_y, base_z=cfg.base_z, size_m=cfg.size_m)) + cfg.road_z_offset_m + 0.35
     # Approximate road tangent heading east.
     dy_dx = (
         float(r152_centerline_y(spawn_x + 5.0, cfg.size_m, cfg.origin_y))
@@ -1087,9 +1122,11 @@ def build_proto_level(
         "cache_dir": str(level_dir / "streamCache"),
         "extension_path": str(ext_path),
         "stream_mode": cfg.stream_mode,
+        "base_z": cfg.base_z,
         "anchor_terrain_size": anchor_size,
         "anchor_terrain_z": anchor_z,
         "stream_ground_materials_path": str(level_dir / STREAM_GROUND_MATERIALS_REL),
+        "stream_building_dae_path": str(stream_building_dae_path),
         "seam_parity": {
             "max_dz_m": pack_res.seam.max_dz_m,
             "layer_mismatches": pack_res.seam.layer_mismatches,

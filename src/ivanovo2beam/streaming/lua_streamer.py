@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ivanovo2beam.streaming.ground_tiles import STREAM_BUILDING_DAE_REL
+
 #: Underscore-free camelCase extension filename required by BeamNG level loader.
 LUA_EXTENSION_FILENAME: str = "rusngStreamProto.lua"
 
@@ -48,7 +50,7 @@ class LuaStreamerConfig:
     grid_size: int = 512
     base_z: float = 100.0
     max_height: float = 64.0
-    rebase_threshold_m: float = 2_000.0
+    rebase_threshold_m: float = 8_000.0
     snap_grid_m: float = 4.0
     stream_cache_root: str | None = None
     stream_mode: str = "chunked_mesh"
@@ -103,6 +105,8 @@ local state = {{
   origLoadingFn = nil,
   swapCount = 0,
   rebaseCount = 0,
+  rebaseCooldownS = 0.0,
+  pendingRebaseCheck = nil,
   objectHandles = {{}},
   chunkHandles = {{}},
   chunkCatalog = {{}},
@@ -123,12 +127,17 @@ local state = {{
 
 local function makeTimer()
   if hptimer then
-    return hptimer()
+    local hp = hptimer()
+    return {{
+      stopMs = function()
+        return hp:stop()
+      end
+    }}
   end
-  local start = os.clock() * 1000.0
+  local start = os.clock()
   return {{
-    stop = function()
-      return (os.clock() * 1000.0 - start) / 1000.0
+    stopMs = function()
+      return (os.clock() - start) * 1000.0
     end
   }}
 end
@@ -274,6 +283,8 @@ local function ensureReport()
     vehicleMethodUsed = nil,
     velocityDelta = nil,
     damageDelta = nil,
+    rebaseSettled = true,
+    rebaseCooldownS = 0.0,
     seamRaycastDz = nil,
     navNodeCount = 0,
     navSeamConnected = nil,
@@ -329,7 +340,7 @@ local function spawnSectorObjects(sectorKey)
   for i, entry in ipairs(data.buildings) do
     local ok, obj = pcall(function()
       local ts = createObject("TSStatic")
-      ts:setField("shapeName", 0, entry.shape or "/core/art/shapes/cube.dae")
+      ts:setField("shapeName", 0, entry.shape or "/levels/{config.level_id}/{STREAM_BUILDING_DAE_REL}")
       ts:setField("collisionType", 0, entry.collisionType or "Visible Mesh Final")
       local p = entry.position
       ts:setPosition(vec3(p[1] - state.anchorX, p[2] - state.anchorY, p[3] - state.anchorZ))
@@ -471,7 +482,7 @@ local function spawnChunk(entry, skipColReload)
         pcall(function() be:reloadCollision() end)
       end
     end
-    local ms = tStart:stop() * 1000.0
+    local ms = tStart:stopMs()
     if ms > state.worstCommitMs then state.worstCommitMs = ms end
     return true
   end
@@ -491,7 +502,7 @@ local function deleteChunk(chunkId)
   end
   state.chunkHandles[chunkId] = nil
   state.chunksEvicted = state.chunksEvicted + 1
-  local ms = tStart:stop() * 1000.0
+  local ms = tStart:stopMs()
   if ms > state.worstCommitMs then state.worstCommitMs = ms end
   return true
 end
@@ -593,7 +604,7 @@ local function swapChunkSector(loadSector, unloadSector)
   end
   local spawned = prefetchSectorChunks(loadSector)
   spawned = spawned + spawnSectorObjects(loadSector)
-  local elapsedMs = tSwap:stop() * 1000.0
+  local elapsedMs = tSwap:stopMs()
   state.lastReport["prefab_swap_ms"] = elapsedMs
   state.lastReport.managedObjects = countManagedObjects()
   state.lastReport.managedChunks = countManagedChunks()
@@ -631,7 +642,7 @@ local function probeChunkCollision()
   deleteChunk(target.id)
   local tReg = makeTimer()
   local okSpawn = spawnChunk(target, true)
-  local regMs = tReg:stop() * 1000.0
+  local regMs = tReg:stopMs()
   local immZ = rawCastGroundZ(localX, localY, localStartZ)
 
   local staticAvail = be ~= nil and be.reloadStaticCollision ~= nil
@@ -641,7 +652,7 @@ local function probeChunkCollision()
     local tStatic = makeTimer()
     local okS, errS = pcall(function() be:reloadStaticCollision() end)
     if okS then
-      staticMs = tStatic:stop() * 1000.0
+      staticMs = tStatic:stopMs()
     else
       recordError("probeReloadStaticCollision", errS)
     end
@@ -655,7 +666,7 @@ local function probeChunkCollision()
     local tFull = makeTimer()
     local okF, errF = pcall(function() be:reloadCollision() end)
     if okF then
-      fullMs = tFull:stop() * 1000.0
+      fullMs = tFull:stopMs()
     else
       recordError("probeReloadCollision", errF)
     end
@@ -709,7 +720,7 @@ local function swapSectorObjects(loadSector, unloadSector)
   end
   clearSectorObjects(loadSector)
   local spawned = spawnSectorObjects(loadSector)
-  local elapsedMs = timer:stop() * 1000.0
+  local elapsedMs = timer:stopMs()
   state.lastReport["prefab_swap_ms"] = elapsedMs
   state.lastReport.managedObjects = countManagedObjects()
   return {{
@@ -791,7 +802,7 @@ local function swapTerrainSector(sectorKey, useImportMaps)
       recordError("setPositionFallback", err)
     end
   end
-  local swapMs = tSwap:stop() * 1000.0
+  local swapMs = tSwap:stopMs()
 
   local reloadMs = nil
   local reloadMethod = "none"
@@ -800,7 +811,7 @@ local function swapTerrainSector(sectorKey, useImportMaps)
     local ok, err = pcall(function() be:reloadCollision() end)
     if ok then
       reloadMethod = "reloadCollision"
-      reloadMs = tCol:stop() * 1000.0
+      reloadMs = tCol:stopMs()
     else
       recordError("reloadCollision", err)
     end
@@ -808,7 +819,7 @@ local function swapTerrainSector(sectorKey, useImportMaps)
     local ok, err = pcall(function() be:reloadStaticCollision() end)
     if ok then
       reloadMethod = "reloadStaticCollision"
-      reloadMs = tCol:stop() * 1000.0
+      reloadMs = tCol:stopMs()
     else
       recordError("reloadStaticCollision", err)
     end
@@ -910,7 +921,7 @@ local function updateNavgraphWindow(sectorKeys)
 
   local tNav = makeTimer()
   local ok, err = pcall(function() map.reset(merged) end)
-  local navMs = tNav:stop() * 1000.0
+  local navMs = tNav:stopMs()
   if not ok then
     recordError("mapReset", err)
     return {{ ok = false, error = tostring(err), navgraphResetMs = navMs }}
@@ -935,6 +946,51 @@ local function updateNavgraphWindow(sectorKeys)
     navNodeCount = nodeCount,
     navSeamConnected = seamConnected,
   }}
+end
+
+local function isRebaseSettled()
+  return state.pendingRebaseCheck == nil
+end
+
+local function resolvePendingRebaseCheck()
+  local chk = state.pendingRebaseCheck
+  if not chk then return end
+  local veh = getPlayerVeh()
+  local vehDelta = nil
+  local velDelta = nil
+  local dmgDelta = nil
+  if veh and chk.preWorldPos then
+    local p2 = veh:getPosition()
+    local wx2 = p2.x + state.anchorX
+    local wy2 = p2.y + state.anchorY
+    local wz2 = p2.z + state.anchorZ
+    vehDelta = math.sqrt((wx2 - chk.preWorldPos[1]) ^ 2 + (wy2 - chk.preWorldPos[2]) ^ 2 + (wz2 - chk.preWorldPos[3]) ^ 2)
+    if chk.preVel and veh.getVelocity then
+      local v2 = veh:getVelocity()
+      velDelta = math.sqrt((v2.x - chk.preVel[1]) ^ 2 + (v2.y - chk.preVel[2]) ^ 2 + (v2.z - chk.preVel[3]) ^ 2)
+    end
+    if chk.preDamage ~= nil and map and map.objects and map.objects[veh:getID()] and map.objects[veh:getID()].damage ~= nil then
+      dmgDelta = map.objects[veh:getID()].damage - chk.preDamage
+    end
+  end
+
+  local camDelta = nil
+  if chk.preCamPos and core_camera and core_camera.getPosition then
+    local ok, cp2 = pcall(core_camera.getPosition)
+    if ok and cp2 then
+      local cwx2 = cp2.x + state.anchorX
+      local cwy2 = cp2.y + state.anchorY
+      local cwz2 = cp2.z + state.anchorZ
+      camDelta = math.sqrt((cwx2 - chk.preCamPos[1]) ^ 2 + (cwy2 - chk.preCamPos[2]) ^ 2 + (cwz2 - chk.preCamPos[3]) ^ 2)
+    end
+  end
+
+  state.lastReport["veh_pre_post_delta"] = vehDelta
+  state.lastReport["camera_delta"] = camDelta
+  state.lastReport.velocityDelta = velDelta
+  state.lastReport.damageDelta = dmgDelta
+  state.lastReport.rebaseSettled = true
+  state.pendingRebaseCheck = nil
 end
 
 local function applyOriginShift(dx, dy, dz)
@@ -1030,12 +1086,13 @@ local function applyOriginShift(dx, dy, dz)
     end
   end
 
-  -- 4. Commit authoritative float64-style anchor delta
+  -- 4. Commit authoritative float64-style anchor delta and arm cooldown
   state.anchorX = state.anchorX + shiftX
   state.anchorY = state.anchorY + shiftY
   state.anchorZ = state.anchorZ + shiftZ
   state.epoch = state.epoch + 1
   state.rebaseCount = state.rebaseCount + 1
+  state.rebaseCooldownS = 1.0
 
   -- 5. Shift free camera explicitly if active
   if preCamPos and core_camera and core_camera.setPosition and commands and commands.isFreeCamera and commands.isFreeCamera(0) then
@@ -1052,7 +1109,7 @@ local function applyOriginShift(dx, dy, dz)
     local ok, err = pcall(function() be:reloadStaticCollision() end)
     if ok then
       reloadMethod = "reloadStaticCollision"
-      reloadMs = tCol:stop() * 1000.0
+      reloadMs = tCol:stopMs()
     else
       recordError("rebaseReloadStaticCollision", err)
     end
@@ -1063,73 +1120,66 @@ local function applyOriginShift(dx, dy, dz)
     local ok, err = pcall(function() be:reloadCollision() end)
     if ok then
       reloadMethod = "reloadCollision"
-      reloadMs = tCol:stop() * 1000.0
+      reloadMs = tCol:stopMs()
     else
       recordError("rebaseReloadCollision", err)
     end
   end
 
-  -- 7. Measure pre/post deltas in invariant world coordinates
-  local vehDelta = nil
-  local velDelta = nil
-  local dmgDelta = nil
-  if veh and preWorldPos then
-    local p2 = veh:getPosition()
-    local wx2 = p2.x + state.anchorX
-    local wy2 = p2.y + state.anchorY
-    local wz2 = p2.z + state.anchorZ
-    vehDelta = math.sqrt((wx2 - preWorldPos[1]) ^ 2 + (wy2 - preWorldPos[2]) ^ 2 + (wz2 - preWorldPos[3]) ^ 2)
-    if preVel and veh.getVelocity then
-      local v2 = veh:getVelocity()
-      velDelta = math.sqrt((v2.x - preVel[1]) ^ 2 + (v2.y - preVel[2]) ^ 2 + (v2.z - preVel[3]) ^ 2)
-    end
-    if preDamage and map and map.objects and map.objects[veh:getID()] and map.objects[veh:getID()].damage then
-      dmgDelta = map.objects[veh:getID()].damage - preDamage
-    end
-  end
+  -- 7. Defer delta measurement until async setClusterPosRelRot(-1) settles on physics thread
+  state.pendingRebaseCheck = {{
+    preWorldPos = preWorldPos,
+    preVel = preVel,
+    preDamage = preDamage,
+    preCamPos = preCamPos,
+    waitFrames = 6,
+  }}
 
-  local camDelta = nil
-  if preCamPos and core_camera and core_camera.getPosition then
-    local ok, cp2 = pcall(core_camera.getPosition)
-    if ok and cp2 then
-      local cwx2 = cp2.x + state.anchorX
-      local cwy2 = cp2.y + state.anchorY
-      local cwz2 = cp2.z + state.anchorZ
-      camDelta = math.sqrt((cwx2 - preCamPos[1]) ^ 2 + (cwy2 - preCamPos[2]) ^ 2 + (cwz2 - preCamPos[3]) ^ 2)
-    end
-  end
-
-  state.lastReport["veh_pre_post_delta"] = vehDelta
-  state.lastReport["camera_delta"] = camDelta
+  state.lastReport["veh_pre_post_delta"] = nil
+  state.lastReport["camera_delta"] = nil
   state.lastReport["reload_collision_ms"] = reloadMs
   state.lastReport.vehicleMethodUsed = vehMethod
-  state.lastReport.velocityDelta = velDelta
-  state.lastReport.damageDelta = dmgDelta
+  state.lastReport.velocityDelta = nil
+  state.lastReport.damageDelta = nil
+  state.lastReport.rebaseSettled = false
+  state.lastReport.rebaseCooldownS = state.rebaseCooldownS
   state.lastReport.anchor = {{ state.anchorX, state.anchorY, state.anchorZ }}
   state.lastReport.epoch = state.epoch
   state.lastReport.rebaseCount = state.rebaseCount
 
   return {{
     ok = true,
+    pending = true,
+    waitFrames = 6,
     epoch = state.epoch,
     shift = {{ shiftX, shiftY, shiftZ }},
-    vehPrePostDelta = vehDelta,
-    cameraDelta = camDelta,
-    velocityDelta = velDelta,
-    damageDelta = dmgDelta,
+    vehPrePostDelta = nil,
+    cameraDelta = nil,
+    velocityDelta = nil,
+    damageDelta = nil,
     reloadCollisionMs = reloadMs,
     vehicleMethodUsed = vehMethod,
   }}
 end
 
 local function onUpdate(dtReal, dtSim, dtRaw)
-  local dtMs = (tonumber(dtReal) or 0.0) * 1000.0
+  local dtSec = tonumber(dtReal) or 0.0
+  local dtMs = dtSec * 1000.0
+  if state.rebaseCooldownS > 0.0 then
+    state.rebaseCooldownS = math.max(0.0, state.rebaseCooldownS - dtSec)
+  end
   if state.captureHitchFrames > 0 then
     if dtMs > state.hitchPeakMs then
       state.hitchPeakMs = dtMs
     end
     state.captureHitchFrames = state.captureHitchFrames - 1
     state.lastReport["frame_hitch_ms"] = state.hitchPeakMs
+  end
+  if state.pendingRebaseCheck then
+    state.pendingRebaseCheck.waitFrames = state.pendingRebaseCheck.waitFrames - 1
+    if state.pendingRebaseCheck.waitFrames <= 0 then
+      resolvePendingRebaseCheck()
+    end
   end
   if not state.autoStream then return end
   local veh = getPlayerVeh()
@@ -1156,7 +1206,7 @@ local function onUpdate(dtReal, dtSim, dtRaw)
     updateNavgraphWindow({{ "sector_0_0", "sector_1_0" }})
   end
   local localDist = math.sqrt(p.x * p.x + p.y * p.y)
-  if state.rebaseThresholdM > 0 and localDist >= state.rebaseThresholdM then
+  if state.rebaseThresholdM > 0 and state.rebaseCooldownS <= 0.0 and localDist >= state.rebaseThresholdM then
     applyOriginShift(p.x, p.y, 0.0)
   end
 end
@@ -1174,6 +1224,8 @@ local function getMetrics()
   state.lastReport.epoch = state.epoch
   state.lastReport.swapCount = state.swapCount
   state.lastReport.rebaseCount = state.rebaseCount
+  state.lastReport.rebaseCooldownS = state.rebaseCooldownS
+  state.lastReport.rebaseSettled = state.pendingRebaseCheck == nil
   state.lastReport.loadingScreenTriggers = state.loadingScreenTriggers
   state.lastReport.raycastHits = state.raycastHits
   state.lastReport.raycastMisses = state.raycastMisses
@@ -1241,6 +1293,7 @@ M.swapTerrainSector = swapTerrainSector
 M.swapSectorObjects = swapSectorObjects
 M.updateNavgraphWindow = updateNavgraphWindow
 M.applyOriginShift = applyOriginShift
+M.isRebaseSettled = isRebaseSettled
 M.setAutoStream = setAutoStream
 M.getMetrics = getMetrics
 M.getMetricsJson = getMetricsJson
