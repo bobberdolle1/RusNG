@@ -124,7 +124,7 @@ OVERHEAD_MIN_CLEARANCE_M = 5.2
 # Muted realistic daytime GOST colors (RGBA)
 _COL_WHITE = (234, 236, 232, 255)
 _COL_RED = (188, 36, 34, 255)
-_COL_BLUE = (18, 82, 146, 255)
+_COL_BLUE = (0, 92, 169, 255)
 _COL_YELLOW = (224, 172, 30, 255)
 _COL_FLUO_YG = (200, 223, 36, 255)  # 5.19.1/5.19.2 yellow-green fluorescent frame
 _COL_BLACK = (30, 32, 34, 255)
@@ -805,8 +805,8 @@ def build_gost_p4_atlas_images() -> tuple[Image.Image, Image.Image, Image.Image]
     for px in range(gx0, gx1, 4):
         shade = 190 + ((px * 13) % 18)
         draw.line([(px, gy0), (px, gy1)], fill=(shade, shade + 4, shade + 8, 255), width=2)
-    r_draw.rectangle((gx0, gy0, gx1, gy1), fill=108)  # ~0.42 bright satin galvanized roughness
-    m_draw.rectangle((gx0, gy0, gx1, gy1), fill=184)  # ~0.72 metallic zinc steel
+    r_draw.rectangle((gx0, gy0, gx1, gy1), fill=164)  # ~0.64 matte galvanized roughness (prevents sun glare blowout)
+    m_draw.rectangle((gx0, gy0, gx1, gy1), fill=122)  # ~0.48 metallic zinc steel
 
     return base, rough, metal
 
@@ -1955,7 +1955,7 @@ def emit_p5_cyrillic_atlases(
             "Stages": [
                 {
                     "baseColorMap": f"/levels/{level_id}/art/shapes/signage/{tex_name}",
-                    "roughnessFactor": 0.38,
+                    "roughnessFactor": 0.58,
                     "metallicFactor": 0.05,
                 },
                 {},
@@ -2255,8 +2255,8 @@ def _append_overhead_gantry_geometry(
     _append_box(l1_p, l1_n, l1_u, steel_l1, beam_cx, 0.0, z_lo, z_hi, beam_hx, chord_r, steel_uv_rect)
 
     # 3. Mounted overhead sign plates facing local -Y (oncoming traffic), with galvanized backs & clamps
-    front_y = -(chord_r + 0.045)
-    back_y = -(chord_r + 0.030)
+    front_y = -(chord_r + 0.055)
+    back_y = -(chord_r + 0.025)
     su0, sv0, su1, sv1 = steel_uv_rect
     for mount, (mat_name, f_uv, b_uv) in zip(plan.mounts, mounts_uv, strict=True):
         hw = mount.width_m * 0.5

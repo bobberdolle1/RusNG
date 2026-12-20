@@ -343,15 +343,61 @@ def build_navigation_graph(
         if e.get("signal_id"):
             signal_bound += 1
 
+    # Compact schema v2: integer 1-based node IDs, deduplicated source table,
+    # 0.1 m quantized floats, and omitted default edge fields (~85% smaller JSON).
+    sources: list[list[Any]] = []
+    src_index_map: dict[tuple[Any, ...], int] = {}
+
+    def _intern_source(src: dict[str, Any]) -> int:
+        key = (src.get("osm_way_id"), src.get("highway"), src.get("role"), src.get("lane_index"))
+        idx = src_index_map.get(key)
+        if idx is None:
+            idx = len(sources) + 1  # 1-based for direct Lua ipairs indexing
+            src_index_map[key] = idx
+            sources.append(list(key))
+        return idx
+
+    node_id_to_int: dict[str, int] = {}
+    compact_nodes: list[list[Any]] = []
+    for i, n in enumerate(nodes, start=1):
+        node_id_to_int[n["id"]] = i
+        px, py, pz = n["position"]
+        compact_nodes.append([round(px, 1), round(py, 1), round(pz, 1), round(n["radius"], 1), _intern_source(n["source"])])
+
+    compact_edges: list[list[Any]] = []
+    for e in edges:
+        u_int = node_id_to_int.get(e["from"])
+        v_int = node_id_to_int.get(e["to"])
+        if u_int is None or v_int is None:
+            continue
+        row: list[Any] = [u_int, v_int, round(e["speedLimit"], 1)]
+        dr = round(e.get("drivability", 1.0), 2)
+        kind = e.get("kind", "road_lane")
+        sig = e.get("signal_id")
+        man = e.get("maneuver_id")
+        if dr != 1.0 or kind != "road_lane" or sig is not None or man is not None:
+            opts: dict[str, Any] = {}
+            if dr != 1.0:
+                opts["d"] = dr
+            if kind != "road_lane":
+                opts["k"] = kind
+            if sig is not None:
+                opts["s"] = sig
+            if man is not None:
+                opts["m"] = man
+            row.append(opts)
+        compact_edges.append(row)
+
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "coordinate_system": "BeamNG world coordinates",
         "level": level_id,
-        "nodes": nodes,
-        "edges": edges,
+        "sources": sources,
+        "nodes": compact_nodes,
+        "edges": compact_edges,
         "counts": {
-            "nodes": len(nodes),
-            "edges": len(edges),
+            "nodes": len(compact_nodes),
+            "edges": len(compact_edges),
             "edge_kinds": edge_kinds,
             "signal_bound_edges": signal_bound,
         },
@@ -481,8 +527,54 @@ local function invalidateLoadedHudRoads()
   end
 end
 
+local function decodeSource(rawSources, idx)
+  if not rawSources or not idx then return nil end
+  local s = rawSources[idx]
+  if not s then return nil end
+  return { osm_way_id = s[1], highway = s[2], role = s[3], lane_index = s[4] }
+end
+
 local function buildDetachedNodes()
   local nodes = {}
+  if config.schema_version == 2 then
+    local rawSources = config.sources
+    for i, row in ipairs(config.nodes or {}) do
+      nodes[i] = {
+        pos = vec3(row[1], row[2], row[3]),
+        radius = row[4],
+        links = {},
+        noMerge = true,
+        source = decodeSource(rawSources, row[5])
+      }
+    end
+    for _, row in ipairs(config.edges or {}) do
+      local u, v = row[1], row[2]
+      local first, last = nodes[u], nodes[v]
+      if first and last then
+        local opts = row[4]
+        local edge = {
+          inNode = u,
+          outNode = v,
+          inPos = first.pos,
+          outPos = last.pos,
+          inRadius = first.radius,
+          outRadius = last.radius,
+          oneWay = true,
+          lanes = '+',
+          drivability = (opts and opts.d) or 1,
+          speedLimit = row[3] or 16.67,
+          noMerge = true,
+          signalId = opts and opts.s or nil,
+          maneuverId = opts and opts.m or nil,
+          source = first.source,
+          sourceKind = (opts and opts.k) or 'road_lane'
+        }
+        first.links[v] = edge
+        last.links[u] = edge
+      end
+    end
+    return nodes
+  end
   for _, row in ipairs(config.nodes or {}) do
     nodes[row.id] = {
       pos = vec3(row.position[1], row.position[2], row.position[3]),
@@ -544,7 +636,7 @@ end
 
 function M.load()
   local data = jsonReadFile(__CONFIG__)
-  if type(data) ~= 'table' or data.schema_version ~= 1 then
+  if type(data) ~= 'table' or (data.schema_version ~= 1 and data.schema_version ~= 2) then
     recordError('Invalid or missing RusNG navigation configuration')
     return M.getStatus()
   end

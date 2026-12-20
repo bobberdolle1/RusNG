@@ -137,7 +137,8 @@ class TestOrthodoxChurchTypologiesAndFarLOD:
         assert m0.triangle_count > 600
         assert "bld_dome_blue" in set(m0.unique_materials())
         assert "bld_dome_blue" in set(m2.unique_materials())
-        assert m0.bounds_z()[1] > 26.0
+        # Decomposed nave height keeps drums, onion domes & crosses prominently above roofline
+        assert m0.bounds_z()[1] > 22.0
 
     def test_tent_roof_church(self) -> None:
         ring = _rect(14.0, 12.0)

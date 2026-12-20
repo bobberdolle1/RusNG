@@ -450,14 +450,17 @@ class TestNavgraphMapIndexAndWorldIR:
             railway_features=[{"id": "rail_1", "name": "Иваново—Шуя"}],
         )
         nav_doc = json.loads(Path(out["navigation_path"]).read_text(encoding="utf-8"))
+        assert nav_doc["schema_version"] == 2
         assert nav_doc["counts"]["nodes"] > 0
         assert nav_doc["counts"]["edges"] > 0
-        assert all(e["oneWay"] is True for e in nav_doc["edges"])
+        assert len(nav_doc["sources"]) > 0
+        # Compact v2 nodes: [x, y, z, radius, src_idx] with 1-based integer IDs
+        assert all(isinstance(n, list) and len(n) == 5 for n in nav_doc["nodes"])
         # No parallel/opposing edges on same node pair
-        pairs = [frozenset((e["from"], e["to"])) for e in nav_doc["edges"]]
+        pairs = [frozenset((e[0], e[1])) for e in nav_doc["edges"]]
         assert len(pairs) == len(set(pairs))
         # Banned maneuver must not appear
-        man_ids = {e.get("maneuver_id") for e in nav_doc["edges"] if e.get("maneuver_id")}
+        man_ids = {e[3]["m"] for e in nav_doc["edges"] if len(e) >= 4 and isinstance(e[3], dict) and "m" in e[3]}
         assert "m_allow" in man_ids
         assert "m_ban" not in man_ids
 

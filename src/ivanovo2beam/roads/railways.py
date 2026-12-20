@@ -1168,6 +1168,7 @@ def railways_to_corridors(
     ground_sampler: Callable[[float, float], float] | None = None,
     ballast_half_width_m: float = 2.5,
     corridor_half_width_m: float = 7.0,
+    corridor_priority: int = 40,
     max_grade: float = DEFAULT_MAX_RAIL_GRADE,
 ) -> list[RoadCorridor]:
     """Build terrain corridors for railways with gravel ballast and chain-smoothed grades.
@@ -1226,7 +1227,7 @@ def railways_to_corridors(
                 points=pts,
                 half_width_m=eff_ballast_hw,
                 corridor_half_width_m=corridor_half_width_m,
-                priority=rw.priority,
+                priority=min(rw.priority, corridor_priority),
                 surface_z=surface_z,
                 grade_terrain=not (rw.bridge or rw.tunnel),
                 material_key="Gravel",
