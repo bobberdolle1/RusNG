@@ -3683,6 +3683,116 @@ def _collect_hardscape_building_polygons(building_footprints: Sequence[Any]) -> 
     return out
 
 
+def _cosine_taper_corridor_at_s(
+    corridor: RoadCorridor,
+    s_cross: float,
+    target_z: float,
+    *,
+    max_grade: float,
+    min_len_m: float,
+    max_len_m: float,
+) -> float:
+    """Smoothly taper ``corridor.surface_z`` to ``target_z`` at station ``s_cross``."""
+    pts = corridor.points
+    sz = corridor.surface_z
+    if sz is None or pts.shape[0] < 2:
+        return 0.0
+    deltas = np.diff(pts, axis=0)
+    seg_lens = np.hypot(deltas[:, 0], deltas[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(seg_lens)))
+    cur_z = float(np.interp(s_cross, cum, sz))
+    dz = target_z - cur_z
+    if abs(dz) <= 0.05:
+        return 0.0
+    half_len = min(max_len_m, max(min_len_m, (math.pi * 0.5) * abs(dz) / max(0.01, max_grade)))
+    dist = np.abs(cum - s_cross)
+    mask = dist < half_len
+    if not np.any(mask):
+        return 0.0
+    w = 0.5 * (1.0 + np.cos(math.pi * (dist[mask] / half_len)))
+    new_sz = sz.copy()
+    new_sz[mask] = sz[mask] + dz * w
+    corridor.surface_z = new_sz  # type: ignore[misc]
+    return abs(dz)
+
+
+def _equalize_rail_road_crossings(corridors: list[RoadCorridor]) -> dict[str, int | float]:
+    """Smoothly equalize at-grade railway/road crossings without steep road humps.
+
+    Biases consensus crossing Z toward the road elevation (``0.70 * z_road + 0.30 * z_rail``)
+    and cosine-tapers both corridors so road grade stays ``<= 5%`` and rail grade ``<= 2.5%``.
+    """
+    rails = [
+        c for c in corridors
+        if c.grade_terrain and c.surface_z is not None and c.points.shape[0] >= 2 and c.key.startswith("railway_")
+    ]
+    roads = [
+        c for c in corridors
+        if c.grade_terrain and c.surface_z is not None and c.points.shape[0] >= 2
+        and not c.key.startswith("railway_") and not c.key.startswith("ramp_")
+    ]
+    if not rails or not roads:
+        return {"crossings": 0, "max_delta_m": 0.0}
+
+    crossings = 0
+    max_delta = 0.0
+    road_bboxes = [
+        (float(r.points[:, 0].min()), float(r.points[:, 1].min()), float(r.points[:, 0].max()), float(r.points[:, 1].max()))
+        for r in roads
+    ]
+    for rw in rails:
+        rp = rw.points
+        rx0, ry0 = float(rp[:, 0].min()), float(rp[:, 1].min())
+        rx1, ry1 = float(rp[:, 0].max()), float(rp[:, 1].max())
+        r_cum = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(rp, axis=0).T))))
+        for rd, (dx0, dy0, dx1, dy1) in zip(roads, road_bboxes, strict=True):
+            if rx1 < dx0 or dx1 < rx0 or ry1 < dy0 or dy1 < ry0:
+                continue
+            dp = rd.points
+            d_cum = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(dp, axis=0).T))))
+            # Find first geometric segment intersection
+            hit: tuple[float, float] | None = None
+            for i in range(rp.shape[0] - 1):
+                ax, ay = float(rp[i, 0]), float(rp[i, 1])
+                bx, by = float(rp[i + 1, 0]), float(rp[i + 1, 1])
+                abx, aby = bx - ax, by - ay
+                smin_x, smax_x = (ax, bx) if ax <= bx else (bx, ax)
+                smin_y, smax_y = (ay, by) if ay <= by else (by, ay)
+                for j in range(dp.shape[0] - 1):
+                    cx, cy = float(dp[j, 0]), float(dp[j, 1])
+                    ex, ey = float(dp[j + 1, 0]), float(dp[j + 1, 1])
+                    if smax_x < min(cx, ex) or max(cx, ex) < smin_x or smax_y < min(cy, ey) or max(cy, ey) < smin_y:
+                        continue
+                    cdx, cdy = ex - cx, ey - cy
+                    denom = abx * cdy - aby * cdx
+                    if abs(denom) < 1e-9:
+                        continue
+                    t = ((cx - ax) * cdy - (cy - ay) * cdx) / denom
+                    u = ((cx - ax) * aby - (cy - ay) * abx) / denom
+                    if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0:
+                        s_rail = float(r_cum[i] + t * (r_cum[i + 1] - r_cum[i]))
+                        s_road = float(d_cum[j] + u * (d_cum[j + 1] - d_cum[j]))
+                        hit = (s_rail, s_road)
+                        break
+                if hit is not None:
+                    break
+            if hit is None or rw.surface_z is None or rd.surface_z is None:
+                continue
+            s_rail, s_road = hit
+            z_rail = float(np.interp(s_rail, r_cum, rw.surface_z))
+            z_road = float(np.interp(s_road, d_cum, rd.surface_z))
+            dz_gap = abs(z_rail - z_road)
+            if dz_gap <= 0.12:
+                continue
+            # Bias strongly toward road elevation so embankments never yank roads skyward
+            z_cross = 0.70 * z_road + 0.30 * z_rail
+            _cosine_taper_corridor_at_s(rd, s_road, z_cross, max_grade=0.05, min_len_m=45.0, max_len_m=160.0)
+            _cosine_taper_corridor_at_s(rw, s_rail, z_cross, max_grade=0.025, min_len_m=60.0, max_len_m=180.0)
+            crossings += 1
+            max_delta = max(max_delta, dz_gap)
+    return {"crossings": crossings, "max_delta_m": round(max_delta, 3)}
+
+
 def build_terrain(
     dem: DemSampler,
     projection: RegionProjection,
@@ -4295,6 +4405,7 @@ def build_terrain(
         stats["post_bridge_grade_relax"] = post_bridge_relax
 
     if prepared:
+        stats["rail_road_crossings"] = _equalize_rail_road_crossings(prepared)
         report(0.65, "carving road corridors into the terrain")
         idx_urban = material_index.get("UrbanTurf")
         idx_grass = material_index.get("Grass")

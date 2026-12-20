@@ -428,7 +428,8 @@ def _build_urban_atlas_regions() -> dict[str, tuple[float, float, float, float]]
 
     # Row 3a (768..896, v 0.125..0.250): steel, glass, wood, white_stripe
     for idx, key in enumerate(("steel", "glass", "wood", "white_stripe")):
-        regs[key] = (idx * 0.25 + pad, 0.125 + pad, (idx + 1) * 0.25 - pad, 0.250 - pad)
+        extra_pad = 0.015 if key == "white_stripe" else pad
+        regs[key] = (idx * 0.25 + extra_pad, 0.125 + extra_pad, (idx + 1) * 0.25 - extra_pad, 0.250 - extra_pad)
 
     # Row 3b (896..1024, v 0.000..0.125): bollard_red, bollard_yellow, shelter_accent, waste_metal
     for idx, key in enumerate(("bollard_red", "bollard_yellow", "shelter_accent", "waste_metal")):
@@ -4452,9 +4453,22 @@ def export_urban_dressing(
         stats.courtyard_blocks += len(cy_plan.blocks)
         for z_osm in cy_plan.osm_zones:
             _emit_courtyard_zone_geometry(builders, z_osm, ground_z, stats=stats)
+            if z_osm.kind in {"parking", "playground", "pitch"} and z_osm.polygon is not None:
+                _record_hardscape(
+                    stats,
+                    z_osm.polygon.buffer(0.5),
+                    "urb_courtyard_asphalt" if z_osm.kind == "parking" else "urb_sidewalk_paving",
+                )
         for blk in cy_plan.blocks:
             for z_blk in blk.zones:
                 _emit_courtyard_zone_geometry(builders, z_blk, ground_z, stats=stats)
+                if z_blk.kind in {"parking", "playground", "pitch", "dumpster"} and z_blk.polygon is not None:
+                    buf_m = 0.5 if z_blk.kind in {"parking", "playground", "pitch"} else 0.25
+                    _record_hardscape(
+                        stats,
+                        z_blk.polygon.buffer(buf_m),
+                        "urb_courtyard_asphalt" if z_blk.kind == "parking" else "urb_sidewalk_paving",
+                    )
         stats.parking_spots.extend(sp.as_dict() for sp in cy_plan.parking_spots)
         extra_scene_objects.extend(cy_plan.light_objects)
         stats.night_lights_emitted += len(cy_plan.light_objects)

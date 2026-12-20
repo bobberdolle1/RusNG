@@ -406,8 +406,9 @@ class TestGostSignageOverheadGantriesAndChevrons:
         assert a == 255
         # Light galvanized zinc steel (NOT dark black!)
         assert r >= 185 and g >= 190 and b >= 195
-        assert rough_img.getpixel((gx, gy)) <= 130
-        assert metal_img.getpixel((gx, gy)) >= 160
+        # Matte galvanized zinc steel (avoids blown-out midday sun glare blobs)
+        assert 148 <= rough_img.getpixel((gx, gy)) <= 185
+        assert metal_img.getpixel((gx, gy)) <= 140
 
         # Dynamic 5.15.1 & 5.15.2 match exact RoadSegmentIR turn:lanes
         pts = np.array([[0.0, 0.0], [120.0, 0.0]], dtype=np.float64)

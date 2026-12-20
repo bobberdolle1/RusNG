@@ -1794,6 +1794,15 @@ def _emit_zakomara_row(
                 builder.add_quad(pts_arch[a_i], pts_arch[a_i + 1], p1_in, p0_in, material=roof_mat)
 
 
+def _orthodox_church_nave_height(total_h: float, ctype: str) -> float:
+    """Decompose OSM church ``height_m`` (apex of dome/cross) into realistic nave wall height."""
+    if ctype == "bell_tower":
+        return total_h * 0.28
+    if total_h >= 12.0:
+        return min(16.5, max(6.0, total_h * 0.46))
+    return total_h
+
+
 def _emit_orthodox_church(
     builder: MeshBuilder,
     polygon: Polygon,
@@ -1902,7 +1911,10 @@ def _emit_orthodox_church(
             _emit_orthodox_cross(builder, rx, ry, dome_apex - 0.05, cross_h, dome_material=dome_mat, include_orb=(lod == 0))
         return
 
-    # Standard nave roof deck (clean shallow hip capping четверик)
+    # Standard nave roof deck (clean shallow hip capping четверик).
+    # ``z_eave`` is already the decomposed nave wall top; ``height_m`` is the full OSM apex height.
+    nave_h = _orthodox_church_nave_height(height_m, ctype)
+    upper_h = max(3.5, height_m - nave_h)
     roof_h = max(1.2, min(3.8, grammar.roof_height_m))
     builder.add_roof_triangles(polygon, lambda _x, _y: z_eave, material=roof_mat, up=True, tile_size_m=roof_tw)
 
@@ -1913,14 +1925,14 @@ def _emit_orthodox_church(
         apse_cx = maxx - apse_r * 0.18
         apse_cy = ry
         _emit_semicircular_apse(
-            builder, apse_cx, apse_cy, max(z_skirt, z_eave - height_m), z_eave - height_m * 0.20,
+            builder, apse_cx, apse_cy, max(z_skirt, z_eave - nave_h), z_eave - nave_h * 0.18,
             apse_r, wall_mat=wall_mat, roof_mat=roof_mat,
         )
 
     if ctype == "tent_roof":
-        oct_r = max(1.8, min(4.6, min_span * 0.36))
-        oct_h = max(2.2, height_m * 0.28)
-        tent_h = max(5.0, min(14.0, oct_r * 2.9))
+        oct_r = max(1.8, min(4.8, min_span * 0.36))
+        oct_h = max(2.2, min(upper_h * 0.30, height_m * 0.22))
+        tent_h = max(5.0, min(16.0, max(oct_r * 2.6, upper_h * 0.50)))
         segs = 8 if lod == 0 else 6
         if lod >= 2:
             _emit_lathe_profile(
@@ -1948,10 +1960,12 @@ def _emit_orthodox_church(
         return
 
     # Single-dome chapel/church OR 5-dome cathedral (пятиглавие)
-    main_drum_r = max(1.1, min(3.1, min_span * (0.20 if ctype == "five_dome" else 0.23)))
-    main_drum_h = max(2.2, min(6.2, height_m * 0.36 + roof_h * 0.35))
-    main_dome_r = main_drum_r * 1.24
-    main_dome_h = main_dome_r * 1.62
+    # Allocate remaining upper height (above nave_h) prominently into drum + onion dome + cross.
+    main_drum_r = max(1.25, min(3.8, min_span * (0.21 if ctype == "five_dome" else 0.24)))
+    main_drum_h = max(2.4, min(max(6.2, upper_h * 0.44), height_m * 0.30 + roof_h * 0.30))
+    main_dome_r = main_drum_r * 1.28
+    main_dome_h = max(main_dome_r * 1.58, upper_h * 0.36)
+    main_cross_h = max(1.6, min(4.2, upper_h * 0.20))
 
     if lod >= 2:
         # Preserve unmistakable dome silhouette even at far-horizon LOD2!
@@ -1972,6 +1986,7 @@ def _emit_orthodox_church(
         builder, rx, ry, z_eave - 0.10,
         drum_r=main_drum_r, drum_h=main_drum_h,
         dome_r=main_dome_r, dome_h=main_dome_h,
+        cross_h=main_cross_h,
         wall_mat=wall_mat, dome_mat=dome_mat, lod=lod,
     )
     if ctype == "five_dome":
@@ -1979,6 +1994,7 @@ def _emit_orthodox_church(
         side_drum_h = main_drum_h * 0.72
         side_dome_r = side_drum_r * 1.24
         side_dome_h = side_dome_r * 1.58
+        side_cross_h = max(1.1, main_cross_h * 0.68)
         ox_c = min(span_x * 0.30, max(main_drum_r + side_dome_r + 0.6, span_x * 0.26))
         oy_c = min(span_y * 0.30, max(main_drum_r + side_dome_r + 0.6, span_y * 0.26))
         for sx in (-1.0, 1.0):
@@ -1989,6 +2005,7 @@ def _emit_orthodox_church(
                         builder, px, py, z_eave - 0.10,
                         drum_r=side_drum_r, drum_h=side_drum_h,
                         dome_r=side_dome_r, dome_h=side_dome_h,
+                        cross_h=side_cross_h,
                         wall_mat=wall_mat, dome_mat=dome_mat, lod=lod,
                     )
 
@@ -2257,17 +2274,20 @@ def _build_procedural_body(
     roof_shape = grammar.roof_shape
     roof_h = grammar.roof_height_m
     is_ortho_church = grammar.typology == "church" and getattr(grammar, "is_orthodox_church", False)
-    is_bell_tower = is_ortho_church and getattr(grammar, "church_typology", "none") == "bell_tower"
+    church_ctype = getattr(grammar, "church_typology", "single_dome") if is_ortho_church else "none"
+    is_bell_tower = is_ortho_church and church_ctype == "bell_tower"
+    church_nave_h = _orthodox_church_nave_height(height_m, church_ctype) if is_ortho_church else height_m
     if lod >= 2:
         if is_ortho_church:
-            wall_t = min_height_m + height_m * (0.28 if is_bell_tower else 1.0)
+            wall_t = min_height_m + church_nave_h
             builder.add_wall_strip(
                 ring, [z_skirt] * ring.shape[0], [wall_t] * ring.shape[0],
                 material=wall_mat, is_inner=False, tile_width_m=tile_w, tile_height_m=tile_h,
             )
             _emit_orthodox_church(
                 builder, polygon, ring,
-                grammar=grammar, height_m=height_m, z_skirt=z_skirt, z_eave=z_eave,
+                grammar=grammar, height_m=height_m, z_skirt=z_skirt,
+                z_eave=(z_eave if is_bell_tower else wall_t),
                 wall_mat=wall_mat, roof_mat=roof_mat, tile_w=tile_w, tile_h=tile_h, roof_tw=roof_tw, lod=lod,
             )
             return
@@ -2281,8 +2301,9 @@ def _build_procedural_body(
         builder.add_roof_triangles(polygon, lambda _x, _y: sil_top, material=roof_mat, up=True, tile_size_m=roof_tw)
         return
 
-    # Effective main-wall top (bell towers step inward after 28% ground tier!)
-    wall_top_z = (min_height_m + height_m * 0.28) if is_bell_tower else z_eave
+    # Effective main-wall top: bell towers step inward after 28% ground tier;
+    # non-bell-tower Orthodox churches cap nave height so drums/onion domes rise prominently!
+    wall_top_z = (min_height_m + church_nave_h) if is_ortho_church else z_eave
 
     # 1. Ground-anchored plinth/skirt strip (underground -3m floor cap omitted cleanly)
     is_house = grammar.typology in {"izba_wood", "house_brick"}
@@ -2327,7 +2348,11 @@ def _build_procedural_body(
     else:
         # LOD0: Expressive yet lean Russian architecture (~8-12x fewer tris than cut-out jambs)
         n_ext = ring.shape[0] - 1
-        levels_0 = 1 if is_bell_tower else max(1, grammar.levels)
+        levels_0 = (
+            1
+            if is_bell_tower
+            else (max(1, min(3, round(church_nave_h / 4.2))) if is_ortho_church else max(1, grammar.levels))
+        )
         sh_0 = upper_h / levels_0
         s_edge_accum = 0.0
         is_apt = grammar.typology in {"khrushchevka_brick", "khrushchevka_panel", "stalinka", "brezhnevka_panel", "modern_residential"}
@@ -2619,7 +2644,8 @@ def _build_procedural_body(
     if is_ortho_church:
         _emit_orthodox_church(
             builder, polygon, ring,
-            grammar=grammar, height_m=height_m, z_skirt=z_skirt, z_eave=z_eave,
+            grammar=grammar, height_m=height_m, z_skirt=z_skirt,
+            z_eave=(z_eave if is_bell_tower else wall_top_z),
             wall_mat=wall_mat, roof_mat=roof_mat, tile_w=tile_w, tile_h=tile_h, roof_tw=roof_tw, lod=lod,
         )
         return
