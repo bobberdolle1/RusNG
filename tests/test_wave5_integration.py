@@ -289,5 +289,6 @@ def test_gameplay_facilities_returns_path_handled_cleanly() -> None:
     from pathlib import Path as _P
 
     build_src = (_P(__file__).resolve().parents[1] / "src" / "ivanovo2beam" / "build.py").read_text(encoding="utf-8")
+    assert "from collections.abc import Mapping" in build_src
     assert "isinstance(fac_paths, Mapping)" in build_src
     assert "isinstance(mission_paths, Mapping)" in build_src
