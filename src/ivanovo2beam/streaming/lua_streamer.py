@@ -51,6 +51,10 @@ class LuaStreamerConfig:
     rebase_threshold_m: float = 2_000.0
     snap_grid_m: float = 4.0
     stream_cache_root: str | None = None
+    stream_mode: str = "chunked_mesh"
+    max_commits_per_frame: int = 1
+    prefetch_lead_m: float = 600.0
+    evict_trail_m: float = 600.0
 
     @property
     def square_size_m(self) -> float:
@@ -77,6 +81,7 @@ local state = {{
   levelId = "{config.level_id}",
   terrainName = "{config.terrain_name}",
   cacheRoot = "{cache_root}",
+  streamMode = "{config.stream_mode}",
   sectorSizeM = {config.sector_size_m:.4f},
   gridSize = {config.grid_size},
   squareSizeM = {sq:.8f},
@@ -84,6 +89,9 @@ local state = {{
   maxHeight = {config.max_height:.4f},
   rebaseThresholdM = {config.rebase_threshold_m:.4f},
   snapGridM = {config.snap_grid_m:.4f},
+  maxCommitsPerFrame = {max(1, int(config.max_commits_per_frame))},
+  prefetchLeadM = {config.prefetch_lead_m:.4f},
+  evictTrailM = {config.evict_trail_m:.4f},
   anchorX = 0.0,
   anchorY = 0.0,
   anchorZ = 0.0,
@@ -96,6 +104,14 @@ local state = {{
   swapCount = 0,
   rebaseCount = 0,
   objectHandles = {{}},
+  chunkHandles = {{}},
+  chunkCatalog = {{}},
+  chunkCollisionMethod = "auto",
+  commitQueue = {{}},
+  queuedSet = {{}},
+  chunksSpawned = 0,
+  chunksEvicted = 0,
+  worstCommitMs = 0.0,
   raycastMisses = 0,
   raycastHits = 0,
   lastHitchMs = 0.0,
@@ -214,12 +230,20 @@ local function probeApis()
   }}
 end
 
-local function castGroundZ(px, py, startZ)
+local function rawCastGroundZ(px, py, startZ)
   if not castRayStatic then return nil end
   local hitDist = castRayStatic(vec3(px, py, startZ), vec3(0, 0, -1), 300.0)
   if hitDist and hitDist > 0 and hitDist < 299.0 then
-    state.raycastHits = state.raycastHits + 1
     return startZ - hitDist
+  end
+  return nil
+end
+
+local function castGroundZ(px, py, startZ)
+  local z = rawCastGroundZ(px, py, startZ)
+  if z ~= nil then
+    state.raycastHits = state.raycastHits + 1
+    return z
   end
   state.raycastMisses = state.raycastMisses + 1
   return nil
@@ -325,6 +349,355 @@ local function spawnSectorObjects(sectorKey)
   end
   state.objectHandles[sectorKey] = handles
   return #handles
+end
+
+local function countManagedChunks()
+  local n = 0
+  for _, _ in pairs(state.chunkHandles) do
+    n = n + 1
+  end
+  return n
+end
+
+local function loadSectorCatalog(sectorKey)
+  if state.chunkCatalog[sectorKey] then
+    return state.chunkCatalog[sectorKey]
+  end
+  local meta, err = safeReadJson(state.cacheRoot .. "/" .. sectorKey .. "/sector_meta.json")
+  if err or not meta then
+    recordError("loadSectorCatalog", err or ("missing meta for " .. tostring(sectorKey)))
+    return nil
+  end
+  local entries = {{}}
+  if meta.ground_tiles then
+    for _, gt in ipairs(meta.ground_tiles) do
+      entries[#entries + 1] = {{
+        id = gt.id,
+        slot = sectorKey,
+        kind = "ground",
+        col = gt.col,
+        row = gt.row,
+        path = gt.path,
+        bounds = gt.bounds,
+        origin = gt.origin,
+      }}
+    end
+  end
+  if meta.road_ribbons then
+    for _, rr in ipairs(meta.road_ribbons) do
+      entries[#entries + 1] = {{
+        id = rr.id,
+        slot = sectorKey,
+        kind = "road",
+        col = rr.col,
+        row = -1,
+        path = rr.path,
+        bounds = rr.bounds,
+        origin = rr.origin,
+      }}
+    end
+  end
+  state.chunkCatalog[sectorKey] = entries
+  return entries
+end
+
+local function chunkSceneName(entry)
+  if entry.kind == "road" then
+    return "rusngRoad_" .. entry.slot .. "_c" .. tostring(entry.col)
+  end
+  return "rusngGround_" .. entry.slot .. "_c" .. tostring(entry.col) .. "_r" .. tostring(entry.row)
+end
+
+local function adoptInitialChunks()
+  if not scenetree or not scenetree.findObject then return 0 end
+  local entries = loadSectorCatalog("sector_0_0")
+  if not entries then return 0 end
+  local adopted = 0
+  for _, entry in ipairs(entries) do
+    local sname = chunkSceneName(entry)
+    local obj = scenetree.findObject(sname)
+    if obj then
+      state.chunkHandles[entry.id] = {{
+        obj = obj,
+        kind = entry.kind,
+        slot = entry.slot,
+        bounds = entry.bounds,
+        origin = entry.origin,
+        sceneName = sname,
+      }}
+      adopted = adopted + 1
+    end
+  end
+  return adopted
+end
+
+local function spawnChunk(entry, skipColReload)
+  if not entry or state.chunkHandles[entry.id] then return false end
+  if not createObject then
+    recordError("spawnChunk", "createObject unavailable")
+    return false
+  end
+  local tStart = makeTimer()
+  local missionGroup = scenetree and scenetree.MissionGroup
+  local sname = chunkSceneName(entry) .. "_" .. tostring(state.chunksSpawned)
+  local ok, obj = pcall(function()
+    local ts = createObject("TSStatic")
+    ts:setField("shapeName", 0, state.cacheRoot .. "/" .. entry.path)
+    ts:setField("collisionType", 0, "Collision Mesh")
+    ts:setField("decalType", 0, "None")
+    local o = entry.origin
+    ts:setPosition(vec3(o[1] - state.anchorX, o[2] - state.anchorY, o[3] - state.anchorZ))
+    ts:setScale(vec3(1, 1, 1))
+    ts:registerObject(sname)
+    if missionGroup and missionGroup.addObject then
+      missionGroup:addObject(ts)
+    end
+    return ts
+  end)
+  if ok and obj then
+    state.chunkHandles[entry.id] = {{
+      obj = obj,
+      kind = entry.kind,
+      slot = entry.slot,
+      bounds = entry.bounds,
+      origin = entry.origin,
+      sceneName = sname,
+    }}
+    state.chunksSpawned = state.chunksSpawned + 1
+    if not skipColReload then
+      if state.chunkCollisionMethod == "reloadStaticCollision" and be and be.reloadStaticCollision then
+        pcall(function() be:reloadStaticCollision() end)
+      elseif state.chunkCollisionMethod == "reloadCollision" and be and be.reloadCollision then
+        pcall(function() be:reloadCollision() end)
+      end
+    end
+    local ms = tStart:stop() * 1000.0
+    if ms > state.worstCommitMs then state.worstCommitMs = ms end
+    return true
+  end
+  recordError("spawnChunk", obj)
+  return false
+end
+
+local function deleteChunk(chunkId)
+  local rec = state.chunkHandles[chunkId]
+  if not rec then return false end
+  local tStart = makeTimer()
+  if rec.obj and rec.obj.delete then
+    local ok, err = pcall(function() rec.obj:delete() end)
+    if not ok then
+      recordError("deleteChunk", err)
+    end
+  end
+  state.chunkHandles[chunkId] = nil
+  state.chunksEvicted = state.chunksEvicted + 1
+  local ms = tStart:stop() * 1000.0
+  if ms > state.worstCommitMs then state.worstCommitMs = ms end
+  return true
+end
+
+local function enqueueCommit(op, entryOrId, priority)
+  local key = op .. ":" .. (type(entryOrId) == "table" and entryOrId.id or tostring(entryOrId))
+  if state.queuedSet[key] then return false end
+  state.queuedSet[key] = true
+  state.commitQueue[#state.commitQueue + 1] = {{
+    key = key,
+    op = op,
+    target = entryOrId,
+    priority = priority or 0.0,
+  }}
+  return true
+end
+
+local function processCommitQueue()
+  if #state.commitQueue == 0 then return 0 end
+  table.sort(state.commitQueue, function(a, b) return a.priority < b.priority end)
+  local budget = math.max(1, state.maxCommitsPerFrame)
+  local done = 0
+  while done < budget and #state.commitQueue > 0 do
+    local job = table.remove(state.commitQueue, 1)
+    state.queuedSet[job.key] = nil
+    if job.op == "spawn" then
+      spawnChunk(job.target, false)
+    elseif job.op == "delete" then
+      deleteChunk(job.target)
+    end
+    done = done + 1
+  end
+  return done
+end
+
+local function updateChunkQueue(worldX, worldY, vx)
+  local leadX = worldX + math.max(state.prefetchLeadM, math.max(0.0, vx) * 18.0)
+  for _, slot in ipairs({{ "sector_0_0", "sector_1_0" }}) do
+    local entries = loadSectorCatalog(slot)
+    if entries then
+      for _, entry in ipairs(entries) do
+        local bx0, by0, bx1, by1 = entry.bounds[1], entry.bounds[2], entry.bounds[3], entry.bounds[4]
+        local cx = 0.5 * (bx0 + bx1)
+        local cy = 0.5 * (by0 + by1)
+        local loaded = state.chunkHandles[entry.id] ~= nil
+        local shouldLoad = (bx0 <= leadX) and (bx1 >= worldX - state.evictTrailM)
+        if shouldLoad and not loaded then
+          local prio = math.sqrt((cx - worldX) ^ 2 + (cy - worldY) ^ 2)
+          if entry.kind == "road" then prio = prio - 500.0 end
+          enqueueCommit("spawn", entry, prio)
+        elseif loaded and bx1 < worldX - state.evictTrailM then
+          enqueueCommit("delete", entry.id, 10000.0 + bx1)
+        end
+      end
+    end
+  end
+end
+
+local function prefetchSectorChunks(sectorKey)
+  local entries = loadSectorCatalog(sectorKey)
+  if not entries then return 0 end
+  local spawned = 0
+  for _, entry in ipairs(entries) do
+    if spawnChunk(entry, true) then
+      spawned = spawned + 1
+    end
+  end
+  if state.chunkCollisionMethod == "reloadStaticCollision" and be and be.reloadStaticCollision then
+    pcall(function() be:reloadStaticCollision() end)
+  elseif state.chunkCollisionMethod == "reloadCollision" and be and be.reloadCollision then
+    pcall(function() be:reloadCollision() end)
+  end
+  return spawned
+end
+
+local function clearSectorChunks(sectorKey)
+  local removed = 0
+  local toDelete = {{}}
+  for cid, rec in pairs(state.chunkHandles) do
+    if rec.slot == sectorKey then
+      toDelete[#toDelete + 1] = cid
+    end
+  end
+  for _, cid in ipairs(toDelete) do
+    if deleteChunk(cid) then
+      removed = removed + 1
+    end
+  end
+  return removed
+end
+
+local function swapChunkSector(loadSector, unloadSector)
+  startHitchCapture()
+  local tSwap = makeTimer()
+  local removed = 0
+  if unloadSector then
+    removed = clearSectorChunks(unloadSector)
+    removed = removed + clearSectorObjects(unloadSector)
+  end
+  local spawned = prefetchSectorChunks(loadSector)
+  spawned = spawned + spawnSectorObjects(loadSector)
+  local elapsedMs = tSwap:stop() * 1000.0
+  state.lastReport["prefab_swap_ms"] = elapsedMs
+  state.lastReport.managedObjects = countManagedObjects()
+  state.lastReport.managedChunks = countManagedChunks()
+  return {{
+    chunkSwapMs = elapsedMs,
+    removed = removed,
+    spawned = spawned,
+    managedChunks = state.lastReport.managedChunks,
+    managedObjects = state.lastReport.managedObjects,
+  }}
+end
+
+local function probeChunkCollision()
+  local entries = loadSectorCatalog("sector_1_0")
+  if not entries then
+    return {{ ok = false, error = "sector_1_0 catalog unavailable" }}
+  end
+  local target = nil
+  for _, entry in ipairs(entries) do
+    if entry.kind == "road" and entry.col == 0 then
+      target = entry
+      break
+    end
+  end
+  if not target then
+    return {{ ok = false, error = "sector_1_0 road_c0 not found" }}
+  end
+  local probeWorldX = target.origin[1] + 5.0
+  local probeWorldY = target.origin[2]
+  local startZ = state.baseZ + state.maxHeight + 50.0
+  local localX = probeWorldX - state.anchorX
+  local localY = probeWorldY - state.anchorY
+  local localStartZ = startZ - state.anchorZ
+
+  deleteChunk(target.id)
+  local tReg = makeTimer()
+  local okSpawn = spawnChunk(target, true)
+  local regMs = tReg:stop() * 1000.0
+  local immZ = rawCastGroundZ(localX, localY, localStartZ)
+
+  local staticAvail = be ~= nil and be.reloadStaticCollision ~= nil
+  local staticMs = nil
+  local staticZ = nil
+  if staticAvail then
+    local tStatic = makeTimer()
+    local okS, errS = pcall(function() be:reloadStaticCollision() end)
+    if okS then
+      staticMs = tStatic:stop() * 1000.0
+    else
+      recordError("probeReloadStaticCollision", errS)
+    end
+    staticZ = rawCastGroundZ(localX, localY, localStartZ)
+  end
+
+  local fullAvail = be ~= nil and be.reloadCollision ~= nil
+  local fullMs = nil
+  local fullZ = nil
+  if fullAvail then
+    local tFull = makeTimer()
+    local okF, errF = pcall(function() be:reloadCollision() end)
+    if okF then
+      fullMs = tFull:stop() * 1000.0
+    else
+      recordError("probeReloadCollision", errF)
+    end
+    fullZ = rawCastGroundZ(localX, localY, localStartZ)
+  end
+
+  local rec = "none"
+  if immZ ~= nil then
+    rec = "immediate"
+  elseif staticZ ~= nil then
+    rec = "reloadStaticCollision"
+  elseif fullZ ~= nil then
+    rec = "reloadCollision"
+  end
+  state.chunkCollisionMethod = rec
+
+  local result = {{
+    ok = okSpawn and rec ~= "none",
+    chunkId = target.id,
+    probeWorldPos = {{ probeWorldX, probeWorldY }},
+    immediate = {{
+      registerMs = regMs,
+      hit = immZ ~= nil,
+      hitZ = immZ,
+    }},
+    reloadStaticCollision = {{
+      available = staticAvail,
+      ms = staticMs,
+      hit = staticZ ~= nil,
+      hitZ = staticZ,
+    }},
+    reloadCollision = {{
+      available = fullAvail,
+      ms = fullMs,
+      hit = fullZ ~= nil,
+      hitZ = fullZ,
+    }},
+    recommendedMethod = rec,
+  }}
+  state.lastReport.chunkCollisionProbe = result
+  state.lastReport.chunkCollisionMethod = rec
+  return result
 end
 
 local function swapSectorObjects(loadSector, unloadSector)
@@ -598,7 +971,7 @@ local function applyOriginShift(dx, dy, dz)
     end
   end
 
-  -- 1. Shift single active TerrainBlock
+  -- 1. Shift anchor TerrainBlock (never calls importMaps)
   local tb = getTerrainBlock()
   if tb and tb.setPosition then
     pcall(function()
@@ -607,7 +980,18 @@ local function applyOriginShift(dx, dy, dz)
     end)
   end
 
-  -- 2. Shift managed dynamic TSStatic/Prefab objects
+  -- 2. Shift all active chunked ground/road TSStatic handles atomically
+  for _, rec in pairs(state.chunkHandles) do
+    local obj = rec.obj
+    if obj and obj.getPosition and obj.setPosition then
+      pcall(function()
+        local op = obj:getPosition()
+        obj:setPosition(vec3(op.x - shiftX, op.y - shiftY, op.z - shiftZ))
+      end)
+    end
+  end
+
+  -- 3. Shift managed dynamic TSStatic/Prefab building objects
   for _, list in pairs(state.objectHandles) do
     for _, obj in ipairs(list) do
       if obj and obj.getPosition and obj.setPosition then
@@ -660,12 +1044,25 @@ local function applyOriginShift(dx, dy, dz)
     end)
   end
 
-  -- 6. Rebuild collision once for shifted TerrainBlock
+  -- 6. Rebuild static collision once after shifting TSStatic ground/road chunks
   local tCol = makeTimer()
   local reloadMs = nil
-  if be and be.reloadCollision then
+  local reloadMethod = "none"
+  if state.streamMode == "chunked_mesh" and state.chunkCollisionMethod == "reloadStaticCollision" and be and be.reloadStaticCollision then
+    local ok, err = pcall(function() be:reloadStaticCollision() end)
+    if ok then
+      reloadMethod = "reloadStaticCollision"
+      reloadMs = tCol:stop() * 1000.0
+    else
+      recordError("rebaseReloadStaticCollision", err)
+    end
+  elseif state.streamMode == "chunked_mesh" and state.chunkCollisionMethod == "immediate" then
+    reloadMethod = "immediate"
+    reloadMs = 0.0
+  elseif be and be.reloadCollision then
     local ok, err = pcall(function() be:reloadCollision() end)
     if ok then
+      reloadMethod = "reloadCollision"
       reloadMs = tCol:stop() * 1000.0
     else
       recordError("rebaseReloadCollision", err)
@@ -738,11 +1135,23 @@ local function onUpdate(dtReal, dtSim, dtRaw)
   local veh = getPlayerVeh()
   if not veh then return end
   local p = veh:getPosition()
+  local vx = 0.0
+  if veh.getVelocity then
+    vx = veh:getVelocity().x
+  end
   local worldX = p.x + state.anchorX
+  local worldY = p.y + state.anchorY
+  if state.streamMode == "chunked_mesh" then
+    updateChunkQueue(worldX, worldY, vx)
+    processCommitQueue()
+  end
   local targetSector = worldX >= state.sectorSizeM and "sector_1_0" or "sector_0_0"
   if targetSector ~= state.activeSector then
     local prev = state.activeSector
-    swapTerrainSector(targetSector, true)
+    state.activeSector = targetSector
+    if state.streamMode ~= "chunked_mesh" then
+      swapTerrainSector(targetSector, true)
+    end
     swapSectorObjects(targetSector, prev)
     updateNavgraphWindow({{ "sector_0_0", "sector_1_0" }})
   end
@@ -770,6 +1179,13 @@ local function getMetrics()
   state.lastReport.raycastMisses = state.raycastMisses
   state.lastReport.groundCoverCount = countGroundCover()
   state.lastReport.managedObjects = countManagedObjects()
+  state.lastReport.managedChunks = countManagedChunks()
+  state.lastReport.streamMode = state.streamMode
+  state.lastReport.chunkCollisionMethod = state.chunkCollisionMethod
+  state.lastReport.chunksSpawned = state.chunksSpawned
+  state.lastReport.chunksEvicted = state.chunksEvicted
+  state.lastReport.commitQueueDepth = #state.commitQueue
+  state.lastReport.worstCommitMs = state.worstCommitMs
   state.lastReport.errors = state.errors
   return state.lastReport
 end
@@ -783,15 +1199,27 @@ end
 
 local function load()
   installLoadingScreenGuard()
+  if state.streamMode == "chunked_mesh" then
+    adoptInitialChunks()
+  end
   ensureReport()
+  state.lastReport.managedChunks = countManagedChunks()
+  state.lastReport.streamMode = state.streamMode
   if log then
-    log("I", "rusngStreamProto", "Loaded 2-sector streaming prototype extension for " .. state.levelId)
+    log("I", "rusngStreamProto", "Loaded 2-sector streaming prototype (" .. state.streamMode .. ") for " .. state.levelId)
   end
 end
 
 local function unload()
   for sKey, _ in pairs(state.objectHandles) do
     clearSectorObjects(sKey)
+  end
+  local allChunks = {{}}
+  for cid, _ in pairs(state.chunkHandles) do
+    allChunks[#allChunks + 1] = cid
+  end
+  for _, cid in ipairs(allChunks) do
+    deleteChunk(cid)
   end
   if state.loadingGuardInstalled and core_gamestate and state.origLoadingFn then
     core_gamestate.requestEnterLoadingScreen = state.origLoadingFn
@@ -805,6 +1233,10 @@ M.onExtensionLoaded = M.load
 M.onExtensionUnloaded = M.unload
 M.onUpdate = onUpdate
 M.probeApis = probeApis
+M.probeChunkCollision = probeChunkCollision
+M.prefetchSectorChunks = prefetchSectorChunks
+M.clearSectorChunks = clearSectorChunks
+M.swapChunkSector = swapChunkSector
 M.swapTerrainSector = swapTerrainSector
 M.swapSectorObjects = swapSectorObjects
 M.updateNavgraphWindow = updateNavgraphWindow
