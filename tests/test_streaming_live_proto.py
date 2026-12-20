@@ -1,0 +1,216 @@
+"""Offline unit tests for the RusNG 2-sector seamless streaming live prototype."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from ivanovo2beam.beamng.ter import read_ter
+from ivanovo2beam.streaming.lua_streamer import (
+    LUA_EXTENSION_FILENAME,
+    REQUIRED_PROBE_KEYS,
+    LuaStreamerConfig,
+    generate_lua_streamer,
+)
+from ivanovo2beam.streaming.sector_pack import (
+    SectorPackConfig,
+    build_proto_level,
+    pack_two_sectors,
+    validate_sector_cache,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+QA_SCRIPT = REPO_ROOT / "scripts" / "qa_stream_2sector_proto.py"
+
+
+class TestSectorPackAndIntegrity:
+    @pytest.mark.parametrize("size_m", [2_000.0, 4_000.0])
+    def test_two_sector_pack_has_exact_zero_seam_delta(self, tmp_path: Path, size_m: float) -> None:
+        cfg = SectorPackConfig(size_m=size_m, grid_size=128)
+        cache_dir = tmp_path / f"cache_{int(size_m)}"
+        res = pack_two_sectors(cache_dir, cfg)
+
+        assert res.slots == ("sector_0_0", "sector_1_0")
+        assert res.seam.ok is True
+        assert res.seam.max_dz_m == 0.0
+        assert res.seam.max_du16 == 0
+        assert res.seam.layer_mismatches == 0
+        assert res.seam.road_endpoint_gap_m == pytest.approx(0.0, abs=1e-6)
+        assert res.seam.nav_connected is True
+        assert res.seam.nav_seam_node_id is not None
+
+        assert res.manifest_path.is_file()
+        assert res.sector_manifest_path.is_file()
+        manifest = json.loads(res.manifest_path.read_text(encoding="utf-8"))
+        assert manifest["size_m"] == size_m
+        assert manifest["seam_parity"]["max_dz_m"] == 0.0
+        assert len(manifest["files"]) >= 16
+
+        report = validate_sector_cache(cache_dir)
+        assert report.ok is True
+        assert report.missing_files == ()
+        assert report.mismatched_files == ()
+        assert report.errors == ()
+
+        # Verify both .ter files decode cleanly as BeamNG v9 terrains.
+        ter_a = read_ter(cache_dir / "sector_0_0" / "terrain.ter")
+        ter_b = read_ter(cache_dir / "sector_1_0" / "terrain.ter")
+        assert ter_a.version == 9
+        assert ter_b.version == 9
+        assert ter_a.size == 128
+        assert ter_b.size == 128
+        assert int((ter_a.heights[:, -1] != ter_b.heights[:, 0]).sum()) == 0
+        assert int((ter_a.layers[:, -1] != ter_b.layers[:, 0]).sum()) == 0
+
+    def test_sha256_manifest_is_deterministic(self, tmp_path: Path) -> None:
+        cfg = SectorPackConfig(size_m=4_000.0, grid_size=128)
+        r1 = pack_two_sectors(tmp_path / "run1", cfg)
+        r2 = pack_two_sectors(tmp_path / "run2", cfg)
+        assert r1.manifest_path.read_text(encoding="utf-8") == r2.manifest_path.read_text(encoding="utf-8")
+        assert r1.sector_manifest_path.read_text(encoding="utf-8") == r2.sector_manifest_path.read_text(encoding="utf-8")
+
+    def test_sha256_validator_detects_tamper_and_missing_file(self, tmp_path: Path) -> None:
+        cfg = SectorPackConfig(size_m=4_000.0, grid_size=128)
+        cache_dir = tmp_path / "cache"
+        pack_two_sectors(cache_dir, cfg)
+        assert validate_sector_cache(cache_dir).ok is True
+
+        # Flip 1 byte in sector_1_0/terrain.ter -> mismatch detected.
+        ter_path = cache_dir / "sector_1_0" / "terrain.ter"
+        raw = bytearray(ter_path.read_bytes())
+        raw[-1] ^= 0x01
+        ter_path.write_bytes(bytes(raw))
+        tampered = validate_sector_cache(cache_dir)
+        assert tampered.ok is False
+        assert "sector_1_0/terrain.ter" in tampered.mismatched_files
+
+        # Remove navgraph.json -> missing file detected.
+        nav_path = cache_dir / "sector_0_0" / "navgraph.json"
+        nav_path.unlink()
+        missing = validate_sector_cache(cache_dir)
+        assert missing.ok is False
+        assert "sector_0_0/navgraph.json" in missing.missing_files
+
+    def test_build_proto_level_emits_valid_beamng_layout(self, tmp_path: Path) -> None:
+        cfg = SectorPackConfig(size_m=4_000.0, grid_size=128)
+        lua_src = generate_lua_streamer(LuaStreamerConfig(level_id="rusng_stream_proto", sector_size_m=4_000.0, grid_size=128))
+        level_dir = tmp_path / "rusng_stream_proto"
+        info = build_proto_level(level_dir, lua_extension_source=lua_src, pack_config=cfg)
+
+        assert info["seam_parity"]["max_dz_m"] == 0.0
+        assert (level_dir / "info.json").is_file()
+        assert (level_dir / "theTerrain.ter").is_file()
+        assert (level_dir / "theTerrain.terrain.json").is_file()
+        assert (level_dir / "art" / "terrains" / "main.materials.json").is_file()
+        assert (level_dir / "art" / "road" / "main.materials.json").is_file()
+        assert (level_dir / "streamCache" / "manifest.json").is_file()
+        assert (level_dir / "lua" / "ge" / "extensions" / LUA_EXTENSION_FILENAME).is_file()
+        assert validate_sector_cache(level_dir / "streamCache").ok is True
+
+        # Ensure exactly one TerrainBlock in the prototype SceneTree.
+        tb_count = 0
+        for p in (level_dir / "main").rglob("items.level.json"):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.strip() and json.loads(line).get("class") == "TerrainBlock":
+                    tb_count += 1
+        assert tb_count == 1
+
+
+class TestLuaStreamerContracts:
+    def test_filename_and_identifiers_are_camelcase_underscore_free(self) -> None:
+        assert "_" not in LUA_EXTENSION_FILENAME
+        assert LUA_EXTENSION_FILENAME == "rusngStreamProto.lua"
+
+        src = generate_lua_streamer(LuaStreamerConfig())
+        for fn in re.findall(r"local function ([A-Za-z0-9_]+)\s*\(", src):
+            assert "_" not in fn, f"local function must be underscore-free camelCase: {fn}"
+            assert fn[0].islower(), f"local function must start lowercase: {fn}"
+        for pub in re.findall(r"M\.([A-Za-z0-9_]+)\s*=", src):
+            assert "_" not in pub, f"exported M.{pub} must be underscore-free camelCase"
+            assert pub[0].islower(), f"exported M.{pub} must start lowercase"
+
+    def test_on_extension_loaded_and_api_probe_contracts(self) -> None:
+        src = generate_lua_streamer(LuaStreamerConfig())
+        assert "M.onExtensionLoaded = M.load" in src
+
+        # Required JSON telemetry keys.
+        for key in REQUIRED_PROBE_KEYS:
+            assert f'["{key}"]' in src, f"missing required probe key: {key}"
+
+        # Verified BeamNG 0.41 API symbols + safe fallbacks.
+        for token in (
+            "importMaps",
+            "reloadCollision",
+            "reloadStaticCollision",
+            "setClusterPosRelRot",
+            "setPositionNoPhysicsReset",
+            "core_camera",
+            "PrefabV2",
+            "loadPrefabv2Template",
+            "map.reset",
+            "requestEnterLoadingScreen",
+        ):
+            assert token in src, f"missing expected 0.41 API reference: {token}"
+
+        # Must never invoke zero-velocity reset during Floating Origin shift.
+        assert "applyClusterVelocityScaleAdd(" not in src
+
+        # Basic Lua block balance check (strip comments and double-quoted strings).
+        code_lines = [ln.split("--", 1)[0] for ln in src.splitlines()]
+        body = re.sub(r'"[^"]*"', '""', "\n".join(code_lines))
+        opens = len(re.findall(r"\b(?:function|if|for|while)\b", body))
+        ends = len(re.findall(r"\bend\b", body))
+        assert opens == ends, f"Lua block imbalance: opens={opens} ends={ends}"
+
+
+class TestQaStreamScriptCli:
+    def test_cli_help(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(QA_SCRIPT), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "--dry-run" in proc.stdout
+        assert "--sector-size-m" in proc.stdout
+        assert "--soak-cycles" in proc.stdout
+
+    def test_cli_dry_run_offline_only(self, tmp_path: Path) -> None:
+        out_json = tmp_path / "stream_2sector_proto.json"
+        build_root = tmp_path / "build_levels"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(QA_SCRIPT),
+                "--dry-run",
+                "--sector-size-m",
+                "2000",
+                "--grid-size",
+                "128",
+                "--build-root",
+                str(build_root),
+                "--out",
+                str(out_json),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        assert out_json.is_file()
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        assert data["mode"] == "dry_run"
+        assert data["beamng_launched"] is False
+        assert data["host_bridge_contacted"] is False
+        assert data["prep"]["validation"]["ok"] is True
+        assert data["prep"]["validation"]["seam"]["max_dz_m"] == 0.0
+        assert len(data["questions_3_3"]) == 5
+        assert "static_api_audit_041" in data
