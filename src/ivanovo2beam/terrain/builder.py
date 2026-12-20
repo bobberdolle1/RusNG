@@ -4842,6 +4842,7 @@ def _export_collision_ribbon_dae(path: Path, mesh: dict[str, Any], shape_name: s
     <visual_scene id="Scene" name="Scene">
       <node id="base00" name="base00" type="NODE">
         <node id="start01" name="start01" type="NODE">
+          <node id="nulldetail4" name="nulldetail4" type="NODE"/>
           <node id="Colmesh-1" name="Colmesh-1" type="NODE">
             <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>
             <instance_geometry url="#{safe_name}-mesh" name="{safe_name}">

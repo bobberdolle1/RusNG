@@ -314,7 +314,7 @@ class TestRoadEdgePhysicsAndBoundedVerge:
             root = ET.parse(dae_path).getroot()
             ns = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
             node_ids = [el.attrib["id"] for el in root.findall(".//c:visual_scene//c:node", ns)]
-            assert node_ids == ["base00", "start01", "Colmesh-1"]
+            assert node_ids == ["base00", "start01", "nulldetail4", "Colmesh-1"]
 
         mat_path = tmp_path / "art" / "shapes" / "road_colliders" / "main.materials.json"
         mat_doc = json.loads(mat_path.read_text(encoding="utf-8"))
