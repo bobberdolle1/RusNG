@@ -257,3 +257,25 @@ def test_lua_naming_and_extension_contract(tmp_path: Path) -> None:
     assert lua_path.is_file()
     assert lua_path.name == "rusngIvanovoCitySliceInteractive.lua"
     assert "_" not in lua_path.stem
+
+
+def test_lua_nil_safety_and_empty_props_guards() -> None:
+    stem = interactive_extension_stem("ivanovo-city_slice.v2")
+    assert stem == "rusngIvanovoCitySliceV2Interactive"
+    assert "_" not in stem
+    assert "-" not in stem
+    assert "." not in stem
+
+    lua_src = generate_interactive_lua("ivanovo-city_slice.v2")
+    assert "M.onExtensionLoaded = M.load" in lua_src
+    assert "(be and be.getPlayerVehicle) and be:getPlayerVehicle(0) or nil" in lua_src
+    assert "core_camera and core_camera.getPosition" in lua_src
+    assert "not scenetree or not scenetree.findObject" in lua_src
+    assert "and Point3F then" in lua_src
+    assert "and vec3 then" in lua_src
+    assert "if type(jsonReadFile) ~= 'function' then return end" in lua_src
+    assert "if config.enabled ~= true then" in lua_src
+    assert "if next(propsById) == nil then return end" in lua_src
+    assert "pcall(jsonReadFile, MANIFEST_PATH)" in lua_src
+    assert "pcall(jsonReadFile, STATE_SAVE_PATH)" in lua_src
+    assert "pcall(core_vehicles.spawnNewVehicle" in lua_src

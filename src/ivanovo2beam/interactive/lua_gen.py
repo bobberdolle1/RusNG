@@ -111,14 +111,14 @@ local function dist2D(x1, y1, x2, y2)
 end
 
 local function getPlayerPos()
-  local veh = be and be:getPlayerVehicle(0) or nil
+  local veh = (be and be.getPlayerVehicle) and be:getPlayerVehicle(0) or nil
   if veh and veh.getPosition then
     local p = veh:getPosition()
-    if p then return p.x, p.y, p.z end
+    if p and p.x and p.y and p.z then return p.x, p.y, p.z end
   end
   if core_camera and core_camera.getPosition then
     local p = core_camera.getPosition()
-    if p then return p.x, p.y, p.z end
+    if p and p.x and p.y and p.z then return p.x, p.y, p.z end
   end
   return nil, nil, nil
 end
@@ -127,7 +127,7 @@ local function getDynamicVelocity(obj)
   if not obj then return 0.0 end
   if obj.getVelocity then
     local v = obj:getVelocity()
-    if v then
+    if v and v.x and v.y and v.z then
       return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
     end
   end
@@ -136,10 +136,10 @@ end
 
 local function applyStaticTransform(propId, state)
   local spec = propsById[propId]
-  if not spec or not scenetree or not scenetree.findObject then return end
+  if not spec or not state or not scenetree or not scenetree.findObject then return end
   local obj = scenetree.findObject(spec.staticObjectName)
   if not obj then return end
-  if obj.setPosition and state.pos then
+  if obj.setPosition and state.pos and #state.pos == 3 and Point3F then
     obj:setPosition(Point3F(state.pos[1], state.pos[2], state.pos[3]))
   end
   if obj.setHidden then
@@ -157,17 +157,22 @@ local function hideStaticForDynamic(propId)
 end
 
 local function sleepDynamicProp(propId, state)
-  activeDynamic[propId] = nil
-  if activeDynamicCount > 0 then
-    activeDynamicCount = activeDynamicCount - 1
+  if activeDynamic[propId] then
+    activeDynamic[propId] = nil
+    if activeDynamicCount > 0 then
+      activeDynamicCount = activeDynamicCount - 1
+    end
   end
+  local spec = propsById[propId]
   if state.dynObj then
     if state.dynObj.getPosition then
       local p = state.dynObj:getPosition()
-      if p then
+      if p and p.x and p.y and p.z then
         state.pos = {p.x, p.y, p.z}
-        local orig = propsById[propId].pos
-        state.displaced = dist2D(p.x, p.y, orig[1], orig[2]) > 0.001
+        if spec and spec.pos then
+          local orig = spec.pos
+          state.displaced = dist2D(p.x, p.y, orig[1], orig[2]) > 0.001
+        end
         insertIntoGrid(propId, p.x, p.y)
       end
     end
@@ -182,9 +187,11 @@ local function sleepDynamicProp(propId, state)
 end
 
 local function restoreStaticProp(propId, state)
-  activeDynamic[propId] = nil
-  if activeDynamicCount > 0 then
-    activeDynamicCount = activeDynamicCount - 1
+  if activeDynamic[propId] then
+    activeDynamic[propId] = nil
+    if activeDynamicCount > 0 then
+      activeDynamicCount = activeDynamicCount - 1
+    end
   end
   if state.dynObj and state.dynObj.delete then
     state.dynObj:delete()
@@ -194,19 +201,23 @@ local function restoreStaticProp(propId, state)
     state.mode = 'settled'
     applyStaticTransform(propId, state)
   else
-    local orig = propsById[propId].pos
-    state.pos = {orig[1], orig[2], orig[3]}
+    local spec = propsById[propId]
+    if spec and spec.pos then
+      local orig = spec.pos
+      state.pos = {orig[1], orig[2], orig[3]}
+      insertIntoGrid(propId, orig[1], orig[2])
+    end
     state.displaced = false
     state.damaged = false
     state.damageAmount = 0.0
     state.mode = 'static'
-    insertIntoGrid(propId, orig[1], orig[2])
     applyStaticTransform(propId, state)
   end
 end
 
 local function activateDynamicProp(propId, state)
   local spec = propsById[propId]
+  if not spec or not state then return false end
   local catCfg = categoryConfig(spec.category)
   if not catCfg or not catCfg.enabled then return false end
   hideStaticForDynamic(propId)
@@ -214,7 +225,7 @@ local function activateDynamicProp(propId, state)
   state.settleElapsed = 0.0
   -- Dynamic jbeam vehicle spawning is gated by nativeJbeam availability so
   -- categories without a stock 0.41 jbeam remain safe no-ops until wired.
-  if catCfg.nativeJbeam and core_vehicles and core_vehicles.spawnNewVehicle then
+  if catCfg.nativeJbeam and core_vehicles and core_vehicles.spawnNewVehicle and vec3 then
     local spawnOpts = {
       pos = vec3(state.pos[1], state.pos[2], state.pos[3]),
       autoEnterVehicle = false,
@@ -231,7 +242,7 @@ local function activateDynamicProp(propId, state)
 end
 
 function M.saveState()
-  if not config or not config.persistState or not jsonWriteFile then return false end
+  if not config or not config.persistState or type(jsonWriteFile) ~= 'function' then return false end
   local records = {}
   for pid, st in pairs(statesById) do
     if st.displaced or st.damaged or st.mode == 'settled' then
@@ -254,9 +265,9 @@ function M.saveState()
 end
 
 function M.loadState()
-  if not jsonReadFile then return 0 end
-  local data = jsonReadFile(STATE_SAVE_PATH)
-  if not data or type(data.props) ~= 'table' then return 0 end
+  if type(jsonReadFile) ~= 'function' then return 0 end
+  local ok, data = pcall(jsonReadFile, STATE_SAVE_PATH)
+  if not ok or type(data) ~= 'table' or type(data.props) ~= 'table' then return 0 end
   local restored = 0
   for _, rec in ipairs(data.props) do
     local st = statesById[rec.id]
@@ -316,22 +327,23 @@ function M.load()
   gridCells = {}
   activeDynamic = {}
   activeDynamicCount = 0
-  if not jsonReadFile then return end
-  local manifest = jsonReadFile(MANIFEST_PATH)
-  if not manifest or type(manifest.config) ~= 'table' then return end
+  if type(jsonReadFile) ~= 'function' then return end
+  local ok, manifest = pcall(jsonReadFile, MANIFEST_PATH)
+  if not ok or type(manifest) ~= 'table' or type(manifest.config) ~= 'table' then return end
   config = manifest.config
-  if not config.enabled then
+  if config.enabled ~= true then
     loaded = true
     return
   end
-  local props = manifest.props or {}
+  local props = type(manifest.props) == 'table' and manifest.props or {}
   for _, spec in ipairs(props) do
-    if spec.id and categoryEnabled(spec.category) then
+    if type(spec) == 'table' and spec.id and spec.category and type(spec.pos) == 'table' and #spec.pos == 3 and categoryEnabled(spec.category) then
+      local rot = (type(spec.rot) == 'table' and #spec.rot == 4) and spec.rot or {0.0, 0.0, 0.0, 1.0}
       propsById[spec.id] = spec
       statesById[spec.id] = {
         mode = 'static',
         pos = {spec.pos[1], spec.pos[2], spec.pos[3]},
-        rot = {spec.rot[1], spec.rot[2], spec.rot[3], spec.rot[4]},
+        rot = {rot[1], rot[2], rot[3], rot[4]},
         settleElapsed = 0.0,
         damaged = false,
         damageAmount = 0.0,
@@ -349,7 +361,8 @@ function M.load()
 end
 
 function M.onUpdate(dt)
-  if not loaded or not config or not config.enabled then return end
+  if not loaded or not config or config.enabled ~= true then return end
+  if next(propsById) == nil then return end
   local px, py = getPlayerPos()
   if not px or not py then return end
 
@@ -369,7 +382,7 @@ function M.onUpdate(dt)
     local st = statesById[pid]
     local spec = propsById[pid]
     local catCfg = spec and categoryConfig(spec.category) or nil
-    if st and spec and catCfg then
+    if st and spec and catCfg and catCfg.deactivateRadiusM then
       local d = dist2D(st.pos[1], st.pos[2], px, py)
       if d > catCfg.deactivateRadiusM then
         if swapsUsed < maxSwaps then
@@ -393,8 +406,9 @@ function M.onUpdate(dt)
   -- 2. Promote nearest static props inside activateRadiusM within swap budget.
   if swapsUsed >= maxSwaps or activeDynamicCount >= maxActive then return end
   local maxRadius = 0.0
-  for _, c in pairs(config.categories or {}) do
-    if c.enabled and c.activateRadiusM and c.activateRadiusM > maxRadius then
+  local cats = type(config.categories) == 'table' and config.categories or {}
+  for _, c in pairs(cats) do
+    if type(c) == 'table' and c.enabled and c.activateRadiusM and c.activateRadiusM > maxRadius then
       maxRadius = c.activateRadiusM
     end
   end
@@ -414,7 +428,7 @@ function M.onUpdate(dt)
             if st and spec and st.mode == 'static' and categoryEnabled(spec.category) then
               local catCfg = categoryConfig(spec.category)
               local d = dist2D(st.pos[1], st.pos[2], px, py)
-              if catCfg and d <= catCfg.activateRadiusM then
+              if catCfg and catCfg.activateRadiusM and d <= catCfg.activateRadiusM then
                 candidates[#candidates + 1] = {dist = d, id = pid}
               end
             end
