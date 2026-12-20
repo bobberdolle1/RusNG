@@ -656,6 +656,7 @@ def export_buildings(
     generate_yard_pads: bool = False,
     local_overrides: dict[str, Any] | None = None,
     split_phase_per_chunk: bool | None = None,
+    living_windows: str = "off",
 ) -> tuple[list[dict[str, Any]], BuildingExportStats]:
     """Turn footprints into BeamNG objects, 3-tier LOD chunks, fences, and materials.
 
@@ -714,6 +715,9 @@ def export_buildings(
 
     asset_prefix = f"/levels/{level_id}/art/shapes/buildings"
 
+    lw_mode = str(living_windows or "off").strip().lower()
+    use_room_box = lw_mode == "room_box"
+
     if batch_chunks:
         objects = _export_buildings_chunked(
             selected,
@@ -731,6 +735,7 @@ def export_buildings(
             generate_yard_pads=generate_yard_pads,
             local_overrides=overrides,
             split_phase_per_chunk=split_phase_per_chunk,
+            living_windows=lw_mode,
             stats=stats,
         )
     else:
@@ -756,6 +761,22 @@ def export_buildings(
         materials_path, level_id, extra_materials=extra_mats, generate_textures=generate_textures
     )
 
+    # Strictly opt-in Living Windows material + 1024x1024 texture synthesis.
+    if use_room_box and batch_chunks:
+        from ivanovo2beam.buildings.interiors_proto import (
+            DEFAULT_INTERIOR_TEX_SIZE,
+            build_interior_materials_json,
+            write_interior_textures,
+        )
+
+        tex_paths = write_interior_textures(shapes_dir, size=DEFAULT_INTERIOR_TEX_SIZE)
+        stats.bytes_written += sum(p.stat().st_size for p in tex_paths)
+        existing_mats = json.loads(materials_path.read_text(encoding="utf-8"))
+        existing_mats.update(build_interior_materials_json(level_id))
+        merged_text = json.dumps(existing_mats, indent=2, ensure_ascii=False)
+        materials_path.write_text(merged_text, encoding="utf-8")
+        stats.bytes_written += len(merged_text)
+
     for footprint in selected:
         stats.by_class[footprint.klass] = stats.by_class.get(footprint.klass, 0) + 1
     stats.buildings = len(selected)
@@ -780,12 +801,18 @@ def _export_buildings_chunked(
     generate_yard_pads: bool,
     local_overrides: dict[str, Any] | None = None,
     split_phase_per_chunk: bool | None = None,
+    living_windows: str = "off",
     stats: BuildingExportStats,
 ) -> list[dict[str, Any]]:
     """Batch buildings & private-sector fences into 3-tier LOD sector ``.dae`` chunks."""
     from shapely.geometry import LineString as _LineString
 
     from ivanovo2beam.buildings.mesh import map_atlas_uv_safe
+
+    use_room_box = str(living_windows or "off").strip().lower() == "room_box"
+    _emit_room_boxes = None
+    if use_room_box:
+        from ivanovo2beam.buildings.interiors_proto import emit_building_room_boxes as _emit_room_boxes
 
     overrides = local_overrides or {}
     b_ovr_map: dict[str, dict[str, Any]] = {
@@ -1042,6 +1069,16 @@ def _export_buildings_chunked(
                     )
 
                     lod0_b.append_mesh(m0, b_cx, b_cy, anchor_z)
+                    if _emit_room_boxes is not None and is_lod0:
+                        _emit_room_boxes(
+                            lod0_b,
+                            ring_local,
+                            osm_id=footprint.osm_id,
+                            base_z=anchor_z,
+                            height_m=footprint.height_m,
+                            building_type=footprint.klass,
+                            min_height_m=footprint.min_height_m,
+                        )
                     lod1_b.append_mesh(m1, b_cx, b_cy, anchor_z)
                     lod2_b.append_mesh(m2, b_cx, b_cy, anchor_z)
 
