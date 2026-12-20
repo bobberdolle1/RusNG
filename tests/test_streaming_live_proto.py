@@ -11,6 +11,18 @@ from pathlib import Path
 import pytest
 
 from ivanovo2beam.beamng.ter import read_ter
+from ivanovo2beam.streaming.ground_tiles import (
+    ANCHOR_TERRAIN_SIZE,
+    ANCHOR_Z_OFFSET_M,
+    MAT_GRASS,
+    MAT_GRAVEL,
+    MAT_ROAD_ASPHALT,
+    ROAD_RIBBON_Z_OFFSET_M,
+    STREAM_GROUND_MATERIALS_REL,
+    has_valid_detail_hierarchy,
+    parse_dae_mesh_world,
+    verify_ground_and_road_parity,
+)
 from ivanovo2beam.streaming.lua_streamer import (
     LUA_EXTENSION_FILENAME,
     REQUIRED_PROBE_KEYS,
@@ -56,6 +68,18 @@ class TestSectorPackAndIntegrity:
         assert report.missing_files == ()
         assert report.mismatched_files == ()
         assert report.errors == ()
+
+        # Verify ground sub-tile & road ribbon parity + 68a510b hierarchy.
+        assert report.ground_parity is not None
+        assert report.ground_parity.ok is True
+        assert report.ground_parity.ground_tile_count == 32  # 4x4 * 2 sectors
+        assert report.ground_parity.road_ribbon_count == 8   # 4 * 2 sectors
+        assert report.ground_parity.max_internal_dz_m == 0.0
+        assert report.ground_parity.max_seam_dz_m == 0.0
+        assert report.ground_parity.max_internal_normal_err <= 1e-5
+        assert report.ground_parity.max_seam_normal_err <= 1e-5
+        assert report.ground_parity.max_road_seam_gap_m <= 1e-4
+        assert report.ground_parity.invalid_detail_hierarchies == ()
 
         # Verify both .ter files decode cleanly as BeamNG v9 terrains.
         ter_a = read_ter(cache_dir / "sector_0_0" / "terrain.ter")
@@ -112,13 +136,72 @@ class TestSectorPackAndIntegrity:
         assert (level_dir / "lua" / "ge" / "extensions" / LUA_EXTENSION_FILENAME).is_file()
         assert validate_sector_cache(level_dir / "streamCache").ok is True
 
-        # Ensure exactly one TerrainBlock in the prototype SceneTree.
-        tb_count = 0
+        # Ensure exactly one tiny buried 256x256 anchor TerrainBlock in the prototype SceneTree.
+        tb_objs = []
+        ts_objs = []
         for p in (level_dir / "main").rglob("items.level.json"):
             for line in p.read_text(encoding="utf-8").splitlines():
-                if line.strip() and json.loads(line).get("class") == "TerrainBlock":
-                    tb_count += 1
-        assert tb_count == 1
+                if not line.strip():
+                    continue
+                obj = json.loads(line)
+                if obj.get("class") == "TerrainBlock":
+                    tb_objs.append(obj)
+                elif obj.get("class") == "TSStatic":
+                    ts_objs.append(obj)
+        assert len(tb_objs) == 1
+        assert tb_objs[0]["position"][2] == pytest.approx(cfg.base_z + ANCHOR_Z_OFFSET_M)
+        anchor_ter = read_ter(level_dir / "theTerrain.ter")
+        assert anchor_ter.size == ANCHOR_TERRAIN_SIZE
+        # Initial sector_0_0 ground (16) + road ribbon (4) TSStatics mounted in SceneTree.
+        assert len(ts_objs) == 20
+        assert all(o["collisionType"] == "Collision Mesh" for o in ts_objs)
+
+        # Verify art/shapes/stream_ground/main.materials.json defines ASPHALT, GRASS, GRAVEL.
+        sg_mats_path = level_dir / STREAM_GROUND_MATERIALS_REL
+        assert sg_mats_path.is_file()
+        sg_mats = json.loads(sg_mats_path.read_text(encoding="utf-8"))
+        assert sg_mats[MAT_ROAD_ASPHALT]["groundType"] == "ASPHALT"
+        assert sg_mats[MAT_GRASS]["groundType"] == "GRASS"
+        assert sg_mats[MAT_GRAVEL]["groundType"] == "GRAVEL"
+        # No duplicate road_asphalt_2lane in art/road/main.materials.json.
+        road_mats = json.loads((level_dir / "art" / "road" / "main.materials.json").read_text(encoding="utf-8"))
+        assert MAT_ROAD_ASPHALT not in road_mats
+
+        assert info["stream_mode"] == "chunked_mesh"
+        assert info["anchor_terrain_size"] == ANCHOR_TERRAIN_SIZE
+        assert info["anchor_terrain_z"] == pytest.approx(cfg.base_z + ANCHOR_Z_OFFSET_M)
+        assert info["ground_tile_parity"]["ok"] is True
+
+    def test_ground_and_road_dae_hierarchy_and_ribbon_clearance(self, tmp_path: Path) -> None:
+        from ivanovo2beam.streaming.sector_pack import r152_centerline_y, r152_elevation_m
+
+        cfg = SectorPackConfig(size_m=4_000.0, grid_size=128)
+        cache_dir = tmp_path / "cache_optb"
+        pack_two_sectors(cache_dir, cfg)
+        meta_a = json.loads((cache_dir / "sector_0_0" / "sector_meta.json").read_text(encoding="utf-8"))
+        meta_b = json.loads((cache_dir / "sector_1_0" / "sector_meta.json").read_text(encoding="utf-8"))
+        parity = verify_ground_and_road_parity(cache_dir, meta_a, meta_b)
+        assert parity.ok is True
+
+        # Check every road ribbon sits +0.04 m proud of analytical terrain at centerline.
+        for meta in (meta_a, meta_b):
+            for rr in meta["road_ribbons"]:
+                pts, _, node_ids = parse_dae_mesh_world(cache_dir / rr["path"], rr["origin"])
+                assert has_valid_detail_hierarchy(node_ids)
+                # Centerline station vertices lie within 0.25 m of r152_centerline_y.
+                ry_expected = r152_centerline_y(pts[:, 0], cfg.size_m, cfg.origin_y)
+                center_mask = abs(pts[:, 1] - ry_expected) < 0.05
+                assert center_mask.sum() >= 4
+                expected_z = r152_elevation_m(pts[center_mask, 0], pts[center_mask, 1], base_z=cfg.base_z, size_m=cfg.size_m) + ROAD_RIBBON_Z_OFFSET_M
+                dz = abs(pts[center_mask, 2] - expected_z)
+                assert float(dz.max()) < 1e-4
+
+        # Tampering one .dae file fails SHA-256 cache validation.
+        dae_path = cache_dir / meta_a["ground_tiles"][0]["path"]
+        dae_path.write_text(dae_path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+        tampered = validate_sector_cache(cache_dir)
+        assert tampered.ok is False
+        assert meta_a["ground_tiles"][0]["path"] in tampered.mismatched_files
 
 
 class TestLuaStreamerContracts:
@@ -212,6 +295,14 @@ class TestQaStreamScriptCli:
         assert data["host_bridge_contacted"] is False
         assert data["prep"]["validation"]["ok"] is True
         assert data["prep"]["validation"]["seam"]["max_dz_m"] == 0.0
+        assert data["prep"]["validation"]["ground_parity"]["ok"] is True
+        assert data["prep"]["validation"]["ground_parity"]["max_seam_dz_m"] == 0.0
+        assert data["prep"]["validation"]["ground_parity"]["max_internal_dz_m"] == 0.0
+        assert data["prep"]["validation"]["ground_parity"]["ground_tile_count"] == 32
+        assert data["prep"]["validation"]["ground_parity"]["road_ribbon_count"] == 8
+        assert data["stream_mode"] == "chunked_mesh"
+        assert data["prep"]["build"]["anchor_terrain_size"] == 256
+        assert data["prep"]["build"]["anchor_terrain_z"] == pytest.approx(20.0)
         assert len(data["questions_3_3"]) == 5
         assert "static_api_audit_041" in data
 
@@ -224,3 +315,22 @@ def test_lua_streamer_populates_041_map_reset_link_positions() -> None:
     assert "ld.outPos = outNd.pos" in lua
     assert "ld.inRadius =" in lua
     assert "ld.outRadius =" in lua
+    assert 'ld.lanes = ld.lanes or "+"' in lua
+
+
+def test_lua_streamer_chunked_mesh_contracts() -> None:
+    lua = generate_lua_streamer(LuaStreamerConfig(level_id="rusng_stream_proto"))
+    assert 'streamMode = "chunked_mesh"' in lua
+    assert "maxCommitsPerFrame = 1" in lua
+    assert "prefetchLeadM = 600.0000" in lua
+    for sym in (
+        "M.probeChunkCollision = probeChunkCollision",
+        "M.swapChunkSector = swapChunkSector",
+        "M.swapTerrainSector = swapTerrainSector",
+        "M.prefetchSectorChunks = prefetchSectorChunks",
+        "state.chunkHandles",
+        "adoptInitialChunks",
+        "reloadStaticCollision",
+        "reloadCollision",
+    ):
+        assert sym in lua, f"missing chunked_mesh contract symbol: {sym}"

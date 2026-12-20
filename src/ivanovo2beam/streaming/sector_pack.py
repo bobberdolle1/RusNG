@@ -53,6 +53,21 @@ from ivanovo2beam.beamng.ter import (
 )
 from ivanovo2beam.roads.materials import write_road_materials
 from ivanovo2beam.sectors.grid import SectorGrid, SectorId
+from ivanovo2beam.streaming.ground_tiles import (
+    ANCHOR_TERRAIN_SIZE,
+    ANCHOR_Z_OFFSET_M,
+    DEFAULT_ROAD_STEP_M,
+    DEFAULT_SUBTILE_SEGMENTS,
+    DEFAULT_SUBTILES_PER_SIDE,
+    MAT_ROAD_ASPHALT,
+    ROAD_RIBBON_Z_OFFSET_M,
+    STREAM_GROUND_MATERIALS_REL,
+    GroundTileParityReport,
+    build_anchor_terrain_file,
+    generate_sector_ground_and_road_tiles,
+    verify_ground_and_road_parity,
+    write_stream_ground_materials,
+)
 from ivanovo2beam.streaming.sector_cache import (
     DEFAULT_ORIGIN_LON_LAT,
     SectorAssetRecord,
@@ -108,6 +123,11 @@ class SectorPackConfig:
     buildings_per_sector: int = 12
     forest_pivots_per_sector: int = 24
     nav_step_m: float = 100.0
+    subtiles_per_side: int = DEFAULT_SUBTILES_PER_SIDE
+    subtile_segments: int = DEFAULT_SUBTILE_SEGMENTS
+    road_step_m: float = DEFAULT_ROAD_STEP_M
+    road_z_offset_m: float = ROAD_RIBBON_Z_OFFSET_M
+    stream_mode: str = "chunked_mesh"
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.size_m) or self.size_m <= 0.0:
@@ -166,6 +186,7 @@ class CacheValidationReport:
     mismatched_files: tuple[str, ...]
     seam: SeamParityReport | None
     errors: tuple[str, ...]
+    ground_parity: GroundTileParityReport | None = None
 
 
 def _sha256_file(path: Path) -> str:
@@ -523,6 +544,13 @@ def pack_two_sectors(
     sectors = build_r152_two_sector_data(config, height_sampler=height_sampler)
     seam = verify_two_sector_seam(sectors["sector_0_0"], sectors["sector_1_0"])
 
+    elev_sampler = height_sampler or (
+        lambda wx, wy: np.asarray(
+            r152_elevation_m(wx, wy, base_z=config.base_z, size_m=config.size_m),
+            dtype=np.float64,
+        )
+    )
+
     proj = make_ivanovo_projection()
     grid = SectorGrid(size_m=config.size_m, origin_x=config.origin_x, origin_y=config.origin_y)
     sec_manifest = SectorManifest(
@@ -589,6 +617,24 @@ def pack_two_sectors(
             encoding="utf-8",
         )
 
+        # Option B/C chunked COLLADA ground sub-tiles + road collider ribbons.
+        ground_tiles_meta, road_ribbons_meta = generate_sector_ground_and_road_tiles(
+            slot=slot,
+            sector_dir=sdir,
+            cache_root=root,
+            bounds=data["bounds"],
+            base_z=data["base_z"],
+            size_m=config.size_m,
+            origin_y=config.origin_y,
+            road_half_width_m=config.road_half_width_m,
+            elevation_sampler=elev_sampler,
+            centerline_fn=r152_centerline_y,
+            subtiles_per_side=config.subtiles_per_side,
+            subtile_segments=config.subtile_segments,
+            road_step_m=config.road_step_m,
+            road_z_offset_m=config.road_z_offset_m,
+        )
+
         meta_path = sdir / "sector_meta.json"
         meta_payload = {
             "bounds": data["bounds"],
@@ -599,8 +645,13 @@ def pack_two_sectors(
             "materials": list(data["materials"]),
             "sector_id": str(sid),
             "slot": slot,
+            "stream_mode": config.stream_mode,
+            "subtiles_per_side": config.subtiles_per_side,
+            "road_z_offset_m": config.road_z_offset_m,
             "heightmap_png": hmap_path.relative_to(root).as_posix(),
             "layer_pngs": layer_png_paths,
+            "ground_tiles": [gt.to_dict() for gt in ground_tiles_meta],
+            "road_ribbons": [rr.to_dict() for rr in road_ribbons_meta],
         }
         meta_path.write_text(json.dumps(meta_payload, sort_keys=True, indent=2), encoding="utf-8")
 
@@ -648,9 +699,14 @@ def pack_two_sectors(
     sector_manifest_path = root / "sector_manifest.json"
     sec_manifest.write_json(sector_manifest_path)
 
+    meta_a_disk = json.loads((root / "sector_0_0" / "sector_meta.json").read_text(encoding="utf-8"))
+    meta_b_disk = json.loads((root / "sector_1_0" / "sector_meta.json").read_text(encoding="utf-8"))
+    ground_parity = verify_ground_and_road_parity(root, meta_a_disk, meta_b_disk)
+
     manifest_payload = {
         "schema_version": PACK_SCHEMA_VERSION,
         "region_id": config.region_id,
+        "stream_mode": config.stream_mode,
         "size_m": config.size_m,
         "grid_size": config.grid_size,
         "square_size_m": config.square_size_m,
@@ -658,6 +714,7 @@ def pack_two_sectors(
         "max_height": config.max_height,
         "materials": list(config.materials),
         "origin_lon_lat": list(DEFAULT_ORIGIN_LON_LAT),
+        "subtiles_per_side": config.subtiles_per_side,
         "seam_parity": {
             "max_dz_m": seam.max_dz_m,
             "max_du16": seam.max_du16,
@@ -666,6 +723,18 @@ def pack_two_sectors(
             "nav_seam_node_id": seam.nav_seam_node_id,
             "nav_connected": seam.nav_connected,
             "ok": seam.ok,
+        },
+        "ground_tile_parity": {
+            "ground_tile_count": ground_parity.ground_tile_count,
+            "road_ribbon_count": ground_parity.road_ribbon_count,
+            "max_internal_dz_m": ground_parity.max_internal_dz_m,
+            "max_seam_dz_m": ground_parity.max_seam_dz_m,
+            "max_internal_normal_err": ground_parity.max_internal_normal_err,
+            "max_seam_normal_err": ground_parity.max_seam_normal_err,
+            "max_road_internal_gap_m": ground_parity.max_road_internal_gap_m,
+            "max_road_seam_gap_m": ground_parity.max_road_seam_gap_m,
+            "invalid_detail_hierarchies": list(ground_parity.invalid_detail_hierarchies),
+            "ok": ground_parity.ok,
         },
         "sectors": sector_entries,
         "files": dict(sorted(files_index.items())),
@@ -748,7 +817,42 @@ def validate_sector_cache(cache_dir: str | Path) -> CacheValidationReport:
     else:
         errors.append("cannot verify seam parity: required sector files missing")
 
-    ok = not missing and not mismatched and seam is not None and seam.ok
+    ground_parity: GroundTileParityReport | None = None
+    meta_a_path = root / "sector_0_0" / "sector_meta.json"
+    meta_b_path = root / "sector_1_0" / "sector_meta.json"
+    if meta_a_path.is_file() and meta_b_path.is_file():
+        meta_a = json.loads(meta_a_path.read_text(encoding="utf-8"))
+        meta_b = json.loads(meta_b_path.read_text(encoding="utf-8"))
+        has_tiles = bool(meta_a.get("ground_tiles")) and bool(meta_b.get("ground_tiles"))
+        if has_tiles:
+            tile_paths = [
+                entry["path"]
+                for m in (meta_a, meta_b)
+                for key in ("ground_tiles", "road_ribbons")
+                for entry in m.get(key, [])
+            ]
+            untracked = [p for p in tile_paths if p not in expected_files]
+            if untracked:
+                errors.append(f"ground/road tile paths missing from manifest: {untracked[:5]}")
+            missing_tiles = [p for p in tile_paths if not (root / p).is_file()]
+            if missing_tiles:
+                for p in missing_tiles:
+                    if p not in missing:
+                        missing.append(p)
+                errors.append(f"missing ground/road tile files: {missing_tiles[:5]}")
+            else:
+                ground_parity = verify_ground_and_road_parity(root, meta_a, meta_b)
+                if not ground_parity.ok:
+                    errors.append(
+                        f"ground/road tile parity failed: seam_dz={ground_parity.max_seam_dz_m} "
+                        f"int_dz={ground_parity.max_internal_dz_m} "
+                        f"seam_nrm={ground_parity.max_seam_normal_err} "
+                        f"road_seam_gap={ground_parity.max_road_seam_gap_m} "
+                        f"invalid_hier={list(ground_parity.invalid_detail_hierarchies)}"
+                    )
+
+    ground_ok = ground_parity is None or ground_parity.ok
+    ok = not missing and not mismatched and seam is not None and seam.ok and ground_ok and not errors
     return CacheValidationReport(
         ok=ok,
         checked_files=checked,
@@ -756,6 +860,7 @@ def validate_sector_cache(cache_dir: str | Path) -> CacheValidationReport:
         mismatched_files=tuple(mismatched),
         seam=seam,
         errors=tuple(errors),
+        ground_parity=ground_parity,
     )
 
 
@@ -804,11 +909,14 @@ def build_proto_level(
     if Path(cache_dir).resolve() != (level_dir / "streamCache").resolve() if cache_dir is not None else False:
         shutil.copytree(staged_cache, level_dir / "streamCache", dirs_exist_ok=True)
 
-    # Mount sector_0_0 initially as the single active TerrainBlock.
-    sec0_ter = level_dir / "streamCache" / "sector_0_0" / "terrain.ter"
-    shutil.copy2(sec0_ter, level_dir / "theTerrain.ter")
-    ter_a = read_ter(sec0_ter)
-    ter_json = _build_terrain_descriptor(level_id, "theTerrain", ter_a.size, ter_a.materials)
+    # Option B/C: keep ONE tiny buried 256x256 flat anchor TerrainBlock (never swapped).
+    anchor_size = ANCHOR_TERRAIN_SIZE
+    anchor_z = cfg.base_z + ANCHOR_Z_OFFSET_M
+    anchor_span_m = cfg.size_m * 2.0
+    anchor_square_size = anchor_span_m / float(anchor_size - 1)
+    anchor_ter = build_anchor_terrain_file(cfg.materials, size=anchor_size)
+    write_ter(level_dir / "theTerrain.ter", anchor_ter)
+    ter_json = _build_terrain_descriptor(level_id, "theTerrain", anchor_size, cfg.materials)
     (level_dir / "theTerrain.terrain.json").write_text(json.dumps(ter_json, indent=2), encoding="utf-8")
 
     # Terrain materials & base textures (strictly valid native groundmodels).
@@ -819,24 +927,34 @@ def build_proto_level(
     (mats_dir / "main.materials.json").write_text(json.dumps(mats_json, indent=2), encoding="utf-8")
     write_terrain_base_textures(level_dir, cfg.materials, size=DEFAULT_BASE_TEX_SIZE)
     write_road_materials(level_dir, level_id)
+    write_stream_ground_materials(level_dir, level_id)
+    # Remove duplicate road_asphalt_2lane key from art/road/main.materials.json so the
+    # solid opaque ASPHALT definition in art/shapes/stream_ground/main.materials.json wins cleanly.
+    road_mats_path = level_dir / "art" / "road" / "main.materials.json"
+    if cfg.stream_mode == "chunked_mesh" and road_mats_path.is_file():
+        road_mats_doc = json.loads(road_mats_path.read_text(encoding="utf-8"))
+        if MAT_ROAD_ASPHALT in road_mats_doc:
+            del road_mats_doc[MAT_ROAD_ASPHALT]
+            road_mats_path.write_text(json.dumps(road_mats_doc, indent=2), encoding="utf-8")
 
-    # Build SceneTree with exactly one TerrainBlock, sky, spawn, GroundCover check, and continuous P152 road.
+    # Build SceneTree with ONE tiny buried anchor TerrainBlock, sky, spawn, and initial sector_0_0 ground/road meshes.
     tree = SceneTree(level_id=level_id)
     level_obj_grp = ("level_objects",)
     terrain_grp = ("level_objects", "terrain")
     roads_grp = ("level_objects", "roads")
+    ground_grp = ("level_objects", "stream_ground")
     spawns_grp = ("level_objects", "spawns")
-    for grp in (level_obj_grp, terrain_grp, roads_grp, spawns_grp):
+    for grp in (level_obj_grp, terrain_grp, roads_grp, ground_grp, spawns_grp):
         tree.add_group(grp)
 
     placement = TerrainPlacement(
         name="theTerrain",
         origin_x=cfg.origin_x,
         origin_y=cfg.origin_y,
-        base_z=cfg.base_z,
-        max_height=cfg.max_height,
-        square_size=cfg.square_size_m,
-        grid_size=cfg.grid_size,
+        base_z=anchor_z,
+        max_height=1.0,
+        square_size=anchor_square_size,
+        grid_size=anchor_size,
         terrain_file=f"/levels/{level_id}/theTerrain.ter",
         base_tex_size=DEFAULT_BASE_TEX_SIZE,
         material_texture_set=tex_set_name,
@@ -852,26 +970,68 @@ def build_proto_level(
         time_of_day=0.35,
     )
 
-    # Continuous road polyline stitched across both sectors (dedup shared seam node).
-    roads_a = json.loads((level_dir / "streamCache" / "sector_0_0" / "roads.json").read_text(encoding="utf-8"))["roads"][0]["nodes"]
-    roads_b = json.loads((level_dir / "streamCache" / "sector_1_0" / "roads.json").read_text(encoding="utf-8"))["roads"][0]["nodes"]
-    stitched_nodes = list(roads_a) + list(roads_b[1:])
-    tree.add_object(
-        roads_grp,
-        build_road_object(
-            level_id,
-            key="p152_proto_continuous",
-            nodes=stitched_nodes,
-            material="road_asphalt_2lane",
-            parent=roads_grp[-1],
-            over_objects=True,
-        ),
-    )
+    from ivanovo2beam.beamng.level import stable_uuid
 
-    # Spawn 250 m west of the seam on P152 facing east (+X).
-    spawn_x = cfg.origin_x + cfg.size_m - 250.0
+    if cfg.stream_mode == "chunked_mesh":
+        # Mount sector_0_0 ground sub-tiles and road ribbons statically so the vehicle
+        # has solid ASPHALT collision immediately on frame 0; rusngStreamProto adopts
+        # them by name and streams sector_1_0 sub-tiles via its frame-budgeted queue.
+        sec0_meta = json.loads(
+            (level_dir / "streamCache" / "sector_0_0" / "sector_meta.json").read_text(encoding="utf-8")
+        )
+        for gt in sec0_meta.get("ground_tiles", []):
+            obj_name = f"rusngGround_sector_0_0_c{gt['col']}_r{gt['row']}"
+            tree.add_object(
+                ground_grp,
+                {
+                    "class": "TSStatic",
+                    "name": obj_name,
+                    "persistentId": stable_uuid(level_id, "TSStatic", obj_name),
+                    "__parent": ground_grp[-1],
+                    "position": list(gt["origin"]),
+                    "shapeName": f"/levels/{level_id}/streamCache/{gt['path']}",
+                    "scale": [1.0, 1.0, 1.0],
+                    "collisionType": "Collision Mesh",
+                    "decalType": "None",
+                },
+            )
+        for rr in sec0_meta.get("road_ribbons", []):
+            obj_name = f"rusngRoad_sector_0_0_c{rr['col']}"
+            tree.add_object(
+                ground_grp,
+                {
+                    "class": "TSStatic",
+                    "name": obj_name,
+                    "persistentId": stable_uuid(level_id, "TSStatic", obj_name),
+                    "__parent": ground_grp[-1],
+                    "position": list(rr["origin"]),
+                    "shapeName": f"/levels/{level_id}/streamCache/{rr['path']}",
+                    "scale": [1.0, 1.0, 1.0],
+                    "collisionType": "Collision Mesh",
+                    "decalType": "None",
+                },
+            )
+    else:
+        # Legacy DecalRoad mode.
+        roads_a = json.loads((level_dir / "streamCache" / "sector_0_0" / "roads.json").read_text(encoding="utf-8"))["roads"][0]["nodes"]
+        roads_b = json.loads((level_dir / "streamCache" / "sector_1_0" / "roads.json").read_text(encoding="utf-8"))["roads"][0]["nodes"]
+        stitched_nodes = list(roads_a) + list(roads_b[1:])
+        tree.add_object(
+            roads_grp,
+            build_road_object(
+                level_id,
+                key="p152_proto_continuous",
+                nodes=stitched_nodes,
+                material="road_asphalt_2lane",
+                parent=roads_grp[-1],
+                over_objects=True,
+            ),
+        )
+
+    # Spawn 300 m west of the seam on the P152 asphalt ribbon facing east (+X).
+    spawn_x = cfg.origin_x + cfg.size_m - 300.0
     spawn_y = float(r152_centerline_y(spawn_x, cfg.size_m, cfg.origin_y))
-    spawn_z = float(r152_elevation_m(spawn_x, spawn_y, base_z=cfg.base_z, size_m=cfg.size_m)) + 0.8
+    spawn_z = float(r152_elevation_m(spawn_x, spawn_y, base_z=cfg.base_z, size_m=cfg.size_m)) + cfg.road_z_offset_m + 0.65
     # Approximate road tangent heading east.
     dy_dx = (
         float(r152_centerline_y(spawn_x + 5.0, cfg.size_m, cfg.origin_y))
@@ -920,11 +1080,16 @@ def build_proto_level(
         encoding="utf-8",
     )
 
+    manifest_doc = json.loads((level_dir / "streamCache" / "manifest.json").read_text(encoding="utf-8"))
     return {
         "level_id": level_id,
         "level_dir": str(level_dir),
         "cache_dir": str(level_dir / "streamCache"),
         "extension_path": str(ext_path),
+        "stream_mode": cfg.stream_mode,
+        "anchor_terrain_size": anchor_size,
+        "anchor_terrain_z": anchor_z,
+        "stream_ground_materials_path": str(level_dir / STREAM_GROUND_MATERIALS_REL),
         "seam_parity": {
             "max_dz_m": pack_res.seam.max_dz_m,
             "layer_mismatches": pack_res.seam.layer_mismatches,
@@ -932,5 +1097,6 @@ def build_proto_level(
             "nav_connected": pack_res.seam.nav_connected,
             "ok": pack_res.seam.ok,
         },
+        "ground_tile_parity": manifest_doc.get("ground_tile_parity"),
         "total_cache_bytes": pack_res.total_bytes,
     }
