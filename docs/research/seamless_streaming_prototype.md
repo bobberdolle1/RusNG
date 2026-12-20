@@ -264,12 +264,12 @@ Implemented and verified offline (no BeamNG launch, no Oblast build):
 | **Q1: `be:reloadCollision()` latency** | **`505.10 ms`** (swap) / **`496.50 ms`** (shift) | **BLOCKER** — ~0.5 s freeze even at `512×512` |
 | **Q2: `veh:setClusterPosRelRot(-1)` shift** | `veh_pre_post_delta = 2000.0 m`, `camera_delta = 2000.0 m`, `velocityDelta = 0`, `damageDelta = 0`, `frame_hitch_ms = 2.44 ms` | **PASS** — clean zero-impulse rigid shift |
 | **Q3: Re-projection / raycast continuity** | `raycastHits = 97`, `raycastMisses = 0`, `seamRaycastDz = 0`, `groundCoverCount = 0` (proto spawned 0 GC layers) | **PARTIAL** — vehicle drove off terrain edge before swap (`crossed_seam_driving = false`) |
-| **Q4: `map.reset(customMapNodes)`** | **FAILED** after `250.10 ms`: `lua/ge/map.lua:2619: attempt to index field 'inPos' (a nil value)` | **FAIL** — schema mismatch with BeamNG 0.41 `map.lua` |
-| **Q5: 10-cycle `TSStatic` swap soak** | `prefab_swap_ms = 2,840.00 ms` (12 out / 12 in), VRAM `3,298 -> 3,299 MiB` (**`+1.0 MiB`**), `buffer_budget_errors = 0` (`RAM` sampling returned `null`) | **PASS (leak)** / **SLOW (swap ms)** |
+| **Q4: `map.reset(customMapNodes)`** | **`ok = true`**, `navSeamConnected = true`, `navNodeCount = 81`, `navgraph_reset_ms = 1,444.30 ms` *(post-`a2331d1` `inPos`/`outPos` fix; initial run failed at `map.lua:2619`)* | **PASS** (functional) / **SLOW** (`1.44 s` hitch) |
+| **Q5: 10-cycle `TSStatic` swap soak** | `prefab_swap_ms = 2,917.70 ms` (12 out / 12 in), RAM **`+0.09 MiB`** (`WorkingSet` `2,208.64 -> 2,208.73 MiB`), VRAM `3,237 -> 3,270 MiB` (**`+33.0 MiB`**; initial run `+1.0 MiB`), `buffer_budget_errors = 0` | **PASS (leak)** / **SLOW (swap ms)** |
 
 ### Key Takeaways & Open Prototype Defects
-1. **Option A synchronous `importMaps()` (`32.5 s`) + `reloadCollision()` (`0.5 s`) is NOT viable mid-drive on 0.41** without either async/chunked ground swaps or switching to **Option B** (anchor `TerrainBlock` + streamed `.cdae` ground meshes).
-2. **`veh:setClusterPosRelRot(-1)` works cleanly** with exact `2000 m` vehicle + camera shift, `0` velocity/damage delta, and only `2.44 ms` hitch.
+1. **Option A synchronous `importMaps()` (`32.5–34.5 s`) + `reloadCollision()` (`0.5 s`) is NOT viable mid-drive on 0.41** without either async/chunked ground swaps or switching to **Option B** (anchor `TerrainBlock` + streamed `.cdae` ground meshes).
+2. **`veh:setClusterPosRelRot(-1)` works cleanly** with exact `2000 m` vehicle + camera shift, `0` velocity/damage delta, and only `2.40–2.44 ms` hitch.
 3. **Visual check (`01_pre_seam.png` – `04_post_shift.png`):** Pre-seam approach renders cleanly; post-drive/post-swap shots show the vehicle past the terrain edge into open sky above a sharp cliff boundary, confirming the prototype needs pre-emptive sector swap/alignment ahead of the car.
-4. **Lua extension deployment:** `rusngStreamProto.lua` was generated under `levels/rusng_stream_proto/lua/ge/extensions/` only; had to be copied to `<userdir>/lua/ge/extensions/` for `extensions.load('rusngStreamProto')` to resolve.
-5. **Log summary:** `378` total `beamng.log` error lines, `0` `buffer budget exceeded` errors, `1` `rusngStreamProto` error (the `map.lua:2619` `inPos` nil error).
+4. **Lua extension deployment:** Fixed in `a2331d1` — `qa_stream_2sector_proto.py` now auto-copies `rusngStreamProto.lua` into `<userdir>/lua/ge/extensions/` (verified live on v2 run).
+5. **Log summary (v2 run `.scratch/wave5_qa/stream_2sector_proto_v2.json`):** `378` total `beamng.log` error lines, `0` `buffer budget exceeded` errors, **`0` `rusngStreamProto` errors**.
