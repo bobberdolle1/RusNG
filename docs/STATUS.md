@@ -1,12 +1,61 @@
 # RusNG Project Status — Regional Profile #1: Ivanovo Oblast (`ivanovo_shuya_v2` & `ivanovo_golden_sector`)
 
 **Project:** **RusNG — Russian World Generator** (`ivanovo2beam` compatibility package; rollback checkpoint `pre-rusng-458e4e7`)  
-**Date:** 2026-12-14  
+**Date:** 2026-12-20  
 **Baseline:** `ivanovo_golden_sector` (`configs/golden_sector.yaml` — Kokhma SE / Р152 `24К-260` Uvod River Crossing, `4096×4096 @ 1.0 m`)  
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **City Realism V2 & Core Defect Overhaul Live-Verified (`75be232` `ivanovo_shuya_v2` & `1cc32c2` `ivanovo_city_slice` / `ivanovo_golden_sector`, `1920×1080 D3D12`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **BeamNG 0.41 Quality Overhaul & 22-Section Modernization Live-Verified (`68a510b` / `79445c5`, BeamNG.drive `0.41.0.0.332972`, `1920×1080 D3D12`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+
+---
+
+## BeamNG 0.41 Quality Overhaul & 22-Section Modernization (`68a510b`)
+
+Executed via autonomous `/swarm` across Waves 0–4 + live 0.41 QA/fix passes (`f32eb34`..`68a510b`) on **AMD Ryzen 5 7500F / NVIDIA GeForce RTX 3080 10 GB / 32 GB RAM**, **BeamNG.drive `0.41.0.0.332972` D3D12** (`1920×1080`, paired BEFORE in `.scratch/baseline/` vs AFTER in `.scratch/after/`).
+
+- **Offline test suite (`pytest -m "not network"`):** **`1,264` collected** — full run on `68a510b` yielded `1,262` passed (`203.06 s`) and `2` stale assertions from intentional `shuya_v2` perf commits (`d808884` `chunk_size_m=1500.0`, `4d44178` `grid_step_m=10.0`), both updated and re-verified (`38/38` passed in `test_build_offline.py` + `test_urban_dressing.py`).
+- **Scope delivered:** 6-tier / 22-section [`ROADMAP.md`](ROADMAP.md), [`BACKLOG.md`](BACKLOG.md), [`beamng_041_audit.md`](research/beamng_041_audit.md); BeamNG 0.41 atmosphere/6 weather presets + solar night Lua controller + `seasons.py` (`Snow Anywhere`/North Cascades); Railway System V2 (`1520 mm`, LOD0/1, `Colmesh-1`, bridges, flush crossings, catenary); Water/Forest/GroundCover & `SpatialKeepoutIndex`; PDD V2 (`1.3`, matte glare-free paint, `5.15.1/5.15.2`, Г-/П-gantries, `1.34.1–1.34.3`, OSM trolleybus catenary); bounded `RoadVerge` & `hybrid_ribbon` `Colmesh-1`; AZS suppression & native 0.41 refueling (`facilities/rusng_fuel.facilities.json`) + block-level OSM courtyards; Russian Architecture V2 + modular Orthodox churches (non-Orthodox tag guard) + `_g0.._g5` night windows; hybrid local CCD pipeline (`ccd_n2.py` `.tga.dds`/`DiffMap2`/`MatDiffuse` fix, gitignored `configs/local_ccd.yaml`, `32` groups / `66` `.n2`, `0` missing); `DecalRoad` IR sync + `navgraph.py` v2 + `WorldFeatureIR`; `OverrideStore` + offline Leaflet `world_inspector.py`; Quality Presets; camelCase 0.41 Lua extensions (`M.onExtensionLoaded = M.load`); `shuya_v2` coarse chunking & geometry slimming clearing the 4.0 GB bindless byte arena cap; `nulldetail4` collider fix (`68a510b`).
+
+### Live BEFORE vs AFTER (`BeamNG.drive 0.41.0.0.332972`, `1920×1080 D3D12`)
+
+> FPS below uses `frame_dt_stats` (`fps_avg_exact / fps_1pct_low_exact`). Where `frame_dt_stats` is `None` (static `night_pose_perf`), sampled `telemetry` `fps_avg / fps_1pct_low` is explicitly labeled `(tel)`. Binary `MiB` and decimal `MB` are labeled explicitly.
+
+| Metric | `ivanovo_golden_sector` BEFORE → AFTER (`edb57bc`) | `ivanovo_city_slice` v2 BEFORE → AFTER (`e753a49`) | `ivanovo_shuya_v2` final BEFORE → AFTER (`79445c5`) |
+|---|---|---|---|
+| `validate --beamng` | `10/10` | `10/10` | `10/10` |
+| Wall load / `world_ready_s` | `53.06 / 36.50 s` → **`47.21 / 43.90 s`** | `73.63 / 64.26 s` → `113.01 / 97.73 s` | `114.23 / 102.21 s` → `301.71 / 285.51 s` *(open delta)* |
+| Solo drive FPS (avg / 1% low) | `197.10 / 179.44` → `182.09 / 167.43` (`dmg 2338.5→1715.8`) | `174.35 / 70.91` (`21` hitches) → **`165.71 / 124.94` (`0` hitches, `dmg=0`)** | `133.09 / 91.48` → **`153.16 / 105.41` (`+15.1%`, `0` hitches, `dmg=0`)** |
+| Stock Traffic FPS (avg / 1% low) | `173.80 / 142.01` → `160.15 / 146.10` (`5/5`) | `157.20 / 125.07` → `145.38 / 137.22` (`6/6`) | `71.33 / 53.16` (`5/6` moving) → **`82.48 / 72.12` (`+15.6% / +35.7%`, `6/6` moving)** |
+| Night pose FPS `(tel)` | `29.97 / 29.75` *(DWM cap)* → **`191.16 / 132.34`** | `239.23 / 212.49` → **`258.40 / 194.04`** | `250.58 / 170.33` → `153.35 / 172.21` |
+| Peak NV VRAM (`MiB`) | `4,941` → **`4,107`** | `5,872` → **`5,197`** | `9,491` → **`8,981` (`-510 MiB`)** |
+| Process RAM peak (`MiB`) | `4,029.3` → `4,025.7` (solo) | `5,246.7` → `5,761.8` (solo) | `12,035.5` → `11,898.1` (solo) |
+| Static / Physics collision (`MB`) | `123.35 / 102.96` → `122.87 / 102.63` | `55.33 / 46.38` → `58.99 / 49.44` | `385.43 / 319.88` → `424.60 / 354.64` |
+| Rail chunks above ground | `0 / 0` | `8` underground → **`18 / 18` above** | `71` underground → **`46 / 46` above** |
+| Native AZS (`gasStations` / `POIs`) | `0` → **`3 / 3`** (`ext_loaded=True`) | `0` → **`11 / 11`** (`ext_loaded=True`) | `0` → **`74 / 74`** (`ext_loaded=True`) |
+| Night controller (`night_snapshot`) | `loaded=False` *(pre-D4 `df7b3f7`)* | **`loaded=True`** (`712/712` win, `42` globes, `267/573` lights) | **`loaded=True`** (`510/510` win, `696` globes, `799/2349` lights) |
+| Solo wheel `groundModel` | `N/A` → `ASPHALT:48, CONCRETE:20, GRASS:20` | `ASPHALT:68, GRASS:12` → **`ASPHALT:76, GRASS:2, GRAVEL:8, SAND:2`** | `ASPHALT:55, GRAVEL:32, id_-1:1` → `ASPHALT:56, GRAVEL:31, id_-1:1` |
+| `art/shapes` / `rusng_navigation.json` | nav `14.21 MiB` | nav **`9.14 MiB`** (`9.58 MB`, `-85.7%` vs `66.87 MB`) | **`3,454.7 MiB`** on disk (down from `~7.5+ GB`); nav `58.03 MiB` (`60.84 MB`) |
+| `level_error_lines` / `dr_batch_err` | `1 / 0` (`import_tex=0`) | `1 / 0` (`import_tex=0`) | `124* / 2` (`0` bindless arena errors, `import_tex=0`) |
+
+*\*`124` level errors on `after_ivanovo_shuya_v2_final.json` are pre-`68a510b` `SceneStaticManager::_rebuildNodes| Shape with invalid detail levels` on `road_colliders/*.dae`; fixed & unit-tested in `68a510b` (`nulldetail4` node).*
+
+### Regional Validation & Wave 4 Prototypes
+
+- **Regional Validation ([`regional_validation.md`](research/regional_validation.md), `e6c684d`):** Built & passed `validate --beamng` **`10/10` (`0` warnings, `0` crashes, `0` `Z=0` rails)** on 3 new cities up to `87.4 km` from TM origin: **Kineshma** (`27` rails, `5` AZS), **Teikovo** (`15` rails, `2` AZS), **Vichuga** (`15` rails, `2` AZS). Noted `27.4%` Kineshma / `17.2%` Vichuga vs `2.8%` Teikovo skipped buildings for future riverfront/border audit.
+- **Living Windows Prototype ([`living_windows_prototype.md`](research/living_windows_prototype.md), `56c5852`):** Read-only audit of BeamNG 0.41 HLSL shaders confirmed `parallaxInfo` is unused (no safe custom shader hook without core overrides). Implemented offline recessed 3D `room_box` prototype (`buildings/interiors_proto.py`, 8 deterministic Russian room variants, `6/6` pytest).
+- **Seamless 1:1 Streaming Prototype ([`seamless_streaming_prototype.md`](research/seamless_streaming_prototype.md), `f49e41c`):** Researched `TecnaGamer/BeamNG.Earth` (portal Variant A rejected). Implemented pure-Python `src/ivanovo2beam/streaming/` (`SectorLRUCache`, `plan_prefetch`, `FloatingOrigin`, IEEE-754 `float32_ulp` checks; `17/17` pytest). Live 2-sector BeamNG 0.41 probe remains future Tier 5 work.
+- **World Inspector & Overrides (`eea25e2`):** Persistent `OverrideStore` with license/scrape guard and `affected_chunks` + offline HTML/Leaflet `scripts/world_inspector.py` (`6/6` pytest).
+
+### Honest Open Deltas
+
+1. `ivanovo_shuya_v2` `124` `SceneStaticManager::_rebuildNodes` errors in `after_ivanovo_shuya_v2_final.json` are pre-`68a510b`; requires next full `shuya_v2` rebuild + live run to confirm `0` in `beamng.log`.
+2. `ivanovo_shuya_v2` retains `2` `DecalRoad` batch / bindless CBV warnings (`0` bindless byte arena errors after `79445c5`).
+3. `ivanovo_shuya_v2` load time increased `114.23 s → 301.71 s` (`285.51 s` `world_ready_s`) due to expanded 3D urban/building/rail/trolleybus meshes; binary `.cdae` & Tier 5 sector streaming address this long-term.
+4. Narrow `4 m` diagonal streets (`1-ya Nagornaya`, `Shuya historic`) still show a single `GRASS` wheel on the outer `-3 m / +3 m` cross-section offset (`R152` diagonal highway is `100% ASPHALT` across all offsets; `city_slice` solo drive cut `GRASS` contacts `12 → 2`).
+5. `ivanovo_golden_sector` AFTER capture ran at `edb57bc` (prior to D4 `df7b3f7` `M.onExtensionLoaded = M.load`), so `night_snapshot.loaded=False` there (verified `True` on `city_slice` v2 and `shuya_v2` final).
+6. Local CCD hybrid profile (`configs/local_ccd.yaml`) was smoke-verified offline (`32` groups / `66` `.n2`, `0` missing, `0` git leaks); a dedicated live CCD-profile visual benchmark drive was not separately run.
+7. `2560×1440` remains **`NOT_TESTED`** (physical `1920×1080` monitor cap).
 
 ---
 
