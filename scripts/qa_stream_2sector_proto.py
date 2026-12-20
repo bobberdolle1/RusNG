@@ -47,6 +47,7 @@ for _p in (SCRIPTS_DIR, SRC_DIR):
 from beamng_host_bridge import BeamNgBridgeClient, find_active_mcp  # noqa: E402
 from benchmark_level import DEFAULT_USER_DIR, BeamNgMcpClient, query_nvidia_smi  # noqa: E402
 
+from ivanovo2beam.streaming.ground_tiles import ROAD_RIBBON_Z_OFFSET_M  # noqa: E402
 from ivanovo2beam.streaming.lua_streamer import (  # noqa: E402
     LUA_EXTENSION_FILENAME,
     REQUIRED_PROBE_KEYS,
@@ -56,12 +57,20 @@ from ivanovo2beam.streaming.lua_streamer import (  # noqa: E402
 from ivanovo2beam.streaming.sector_pack import (  # noqa: E402
     SectorPackConfig,
     build_proto_level,
+    r152_elevation_m,
     validate_sector_cache,
 )
 
 DEFAULT_LEVEL_ID = "rusng_stream_proto"
+CURRENT_USER_DIR = (
+    Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    / "BeamNG"
+    / "BeamNG.drive"
+    / "current"
+)
 DEFAULT_OUT_JSON = REPO_ROOT / ".scratch" / "wave5_qa" / "stream_2sector_proto.json"
 DEFAULT_SHOTS_DIR = REPO_ROOT / ".scratch" / "wave5_qa" / "stream_2sector_shots"
+MIN_BEAMNG_RAM_MIB = 500.0
 
 #: Static BeamNG 0.41.0.0.332972 API audit findings (read-only inspection).
 BEAMNG_041_STATIC_API_AUDIT: dict[str, dict[str, Any]] = {
@@ -150,10 +159,27 @@ def _anonymize_path(value: str) -> str:
     return re.sub(r"([A-Za-z]:[\\/]+Users[\\/]+)[^\\/]+", r"\1<user>", value)
 
 
-def _sample_process_ram_mib() -> dict[str, float | None]:
+def resolve_user_dir(explicit: Path | None) -> Path:
+    """Resolve active BeamNG user dir; honor explicit ``--user-dir`` when provided."""
+    if explicit is not None:
+        return Path(explicit)
+    cur_log = CURRENT_USER_DIR / "beamng.log"
+    def_log = DEFAULT_USER_DIR / "beamng.log"
+    if cur_log.is_file():
+        if not def_log.is_file():
+            return CURRENT_USER_DIR
+        try:
+            if cur_log.stat().st_mtime > def_log.stat().st_mtime:
+                return CURRENT_USER_DIR
+        except OSError:
+            pass
+    return DEFAULT_USER_DIR
+
+
+def _sample_process_ram_mib() -> dict[str, Any]:
     """Query BeamNG.drive.x64 WorkingSet and PrivateMemorySize in MiB."""
     if sys.platform != "win32":
-        return {"working_set_mib": None, "private_mib": None}
+        return {"process_name": None, "working_set_mib": None, "private_mib": None}
     try:
         proc = subprocess.run(
             [
@@ -161,8 +187,10 @@ def _sample_process_ram_mib() -> dict[str, float | None]:
                 "-NoProfile",
                 "-Command",
                 (
-                    "Get-Process -Name 'BeamNG.drive.x64' -ErrorAction SilentlyContinue | "
-                    "Select-Object -First 1 WorkingSet64,PrivateMemorySize64 | ConvertTo-Json"
+                    "Get-Process -ErrorAction SilentlyContinue | "
+                    "Where-Object { $_.ProcessName -eq 'BeamNG.drive.x64' -or $_.ProcessName -like '*BeamNG.drive*' } | "
+                    "Sort-Object WorkingSet64 -Descending | "
+                    "Select-Object -First 1 ProcessName,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json"
                 ),
             ],
             capture_output=True,
@@ -172,13 +200,141 @@ def _sample_process_ram_mib() -> dict[str, float | None]:
         )
         raw = proc.stdout.strip()
         if not raw:
-            return {"working_set_mib": None, "private_mib": None}
+            return {"process_name": None, "working_set_mib": None, "private_mib": None}
         data = json.loads(raw)
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        name = data.get("ProcessName")
         ws = float(data.get("WorkingSet64", 0)) / (1024 * 1024)
         pv = float(data.get("PrivateMemorySize64", 0)) / (1024 * 1024)
-        return {"working_set_mib": round(ws, 2), "private_mib": round(pv, 2)}
+        if ws <= MIN_BEAMNG_RAM_MIB:
+            return {"process_name": name, "working_set_mib": None, "private_mib": None}
+        return {"process_name": name, "working_set_mib": round(ws, 2), "private_mib": round(pv, 2)}
     except Exception:
-        return {"working_set_mib": None, "private_mib": None}
+        return {"process_name": None, "working_set_mib": None, "private_mib": None}
+
+
+def evaluate_crossed_seam_driving(
+    drive_samples: list[dict[str, Any]],
+    ground_models_seen: set[str] | list[str] | tuple[str, ...],
+    *,
+    seam_x: float,
+    base_z: float,
+) -> tuple[bool, dict[str, Any]]:
+    """Apply strict ``crossed_seam_driving`` validity gates."""
+    count = len(drive_samples)
+    first_wx = float(drive_samples[0].get("wx", float("inf"))) if drive_samples else None
+    last_wx = float(drive_samples[-1].get("wx", float("-inf"))) if drive_samples else None
+    min_z = min((float(s.get("z", float("-inf"))) for s in drive_samples), default=None)
+    gm_upper = {str(g).strip().upper() for g in ground_models_seen if str(g).strip()}
+    has_asphalt = "ASPHALT" in gm_upper
+
+    checks = {
+        "enough_samples": count >= 10,
+        "started_before_seam": first_wx is not None and first_wx < (seam_x - 150.0),
+        "finished_past_seam": last_wx is not None and last_wx >= (seam_x + 50.0),
+        "above_base_z": min_z is not None and min_z > base_z,
+        "asphalt_contact": has_asphalt,
+    }
+    passed = all(checks.values())
+    details: dict[str, Any] = {
+        "ok": passed,
+        "sample_count": count,
+        "first_wx": first_wx,
+        "last_wx": last_wx,
+        "min_z": min_z,
+        "has_asphalt": has_asphalt,
+        "checks": checks,
+    }
+    return passed, details
+
+
+def validate_chunk_collision_probe(
+    probe: dict[str, Any],
+    *,
+    sector_size_m: float,
+    base_z: float,
+    road_z_offset_m: float = ROAD_RIBBON_Z_OFFSET_M,
+    tol_m: float = 1.5,
+) -> dict[str, Any]:
+    """Validate ``probeChunkCollision`` hitZ sits within ``tol_m`` of expected road height."""
+    pos = probe.get("probeWorldPos") or []
+    expected_z: float | None = None
+    if len(pos) >= 2:
+        px, py = float(pos[0]), float(pos[1])
+        expected_z = float(r152_elevation_m(px, py, base_z=base_z, size_m=sector_size_m)) + float(road_z_offset_m)
+
+    hit_z: float | None = None
+    method = str(probe.get("recommendedMethod", "none"))
+    if method in ("immediate", "reloadStaticCollision", "reloadCollision"):
+        sub = probe.get(method) or {}
+        if sub.get("hit") and sub.get("hitZ") is not None:
+            hit_z = float(sub["hitZ"])
+    if hit_z is None:
+        for cand in ("immediate", "reloadStaticCollision", "reloadCollision"):
+            sub = probe.get(cand) or {}
+            if sub.get("hit") and sub.get("hitZ") is not None:
+                hit_z = float(sub["hitZ"])
+                break
+
+    err_m: float | None = None
+    hit_z_valid = False
+    if expected_z is not None and hit_z is not None and hit_z != 0.0:
+        err_m = round(abs(hit_z - expected_z), 4)
+        hit_z_valid = err_m <= tol_m
+
+    return {
+        "expected_road_z": round(expected_z, 4) if expected_z is not None else None,
+        "hit_z": round(hit_z, 4) if hit_z is not None else None,
+        "hit_z_error_m": err_m,
+        "hit_z_valid": hit_z_valid,
+        "tolerance_m": tol_m,
+    }
+
+
+def _wait_for_rebase_settled(mcp: BeamNgMcpClient, timeout_s: float = 0.5) -> bool:
+    """Poll ``rusngStreamProto.isRebaseSettled()`` up to ``timeout_s``."""
+    deadline = time.perf_counter() + max(0.05, float(timeout_s))
+    while time.perf_counter() < deadline:
+        res = _run_lua_json(mcp, "return jsonEncode({settled=rusngStreamProto.isRebaseSettled()})")
+        if res.get("settled") is True:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _settle_vehicle_and_start_ai(mcp: BeamNgMcpClient, seam_node: str, target_node: str) -> dict[str, Any]:
+    """Wait until vehicle rests on the road ribbon, then engage ``ai.driveUsingPath`` with 1 retry."""
+    settle_deadline = time.perf_counter() + 2.0
+    settled = False
+    while time.perf_counter() < settle_deadline:
+        st = _run_lua_json(
+            mcp,
+            (
+                "local v = be:getPlayerVehicle(0); if not v then return jsonEncode({ok=false}) end; "
+                "local p = v:getPosition(); local vel = v:getVelocity(); "
+                "local gz = rusngStreamProto.castGroundZ(p.x, p.y, p.z + 5.0); "
+                "local nearGround = gz ~= nil and math.abs(p.z - gz) <= 1.8; "
+                "return jsonEncode({ok=true, nearGround=nearGround, vz=math.abs(vel.z), mapObj=(map and map.objects and map.objects[v:getID()] ~= nil) or false})"
+            ),
+        )
+        if st.get("ok") and st.get("nearGround") and float(st.get("vz", 99.0)) < 0.75:
+            settled = True
+            break
+        time.sleep(0.15)
+
+    drive_lua = (
+        "local v = be:getPlayerVehicle(0); if not v then return jsonEncode({ok=false, err='no vehicle'}) end; "
+        f"local ok, err = pcall(function() v:queueLuaCommand(\"ai.driveUsingPath{{wpTargetList={{'{seam_node}','{target_node}'}}, noOfLaps=1, routeSpeed=22, routeSpeedMode='limit', driveInLane='off'}}\") end); "
+        "return jsonEncode({ok=ok, err=err and tostring(err) or nil})"
+    )
+    res = _run_lua_json(mcp, drive_lua)
+    if not res.get("ok"):
+        time.sleep(0.5)
+        res = _run_lua_json(mcp, drive_lua)
+        res["retried"] = True
+    res["settled_before_ai"] = settled
+    return res
 
 
 def _sample_vram_mib() -> float | None:
@@ -249,24 +405,35 @@ def _check_beamng_log_for_budget_errors(user_dir: Path) -> dict[str, Any]:
     if not log_path.is_file():
         return {
             "log_exists": False,
-            "buffer_budget_errors": 0,
+            "missing_resource_errors": 0,
+            "cube_dae_errors": 0,
+            "mapmgr_errors": 0,
             "invalid_detail_errors": 0,
+            "scene_static_manager_errors": 0,
+            "buffer_budget_errors": 0,
             "error_lines": 0,
+            "rusng_stream_proto_errors": [],
         }
     text = log_path.read_text(encoding="utf-8", errors="ignore")
     lines = text.splitlines()
-    budget = sum(1 for ln in lines if "buffer budget exceeded" in ln.lower())
-    invalid_detail = sum(
-        1
-        for ln in lines
-        if ("invalid detail" in ln.lower()) or ("scenestaticmanager" in ln.lower() and "|e|" in ln.lower())
+    missing_resource = sum(1 for ln in lines if "missing resource" in ln.lower())
+    cube_dae = sum(1 for ln in lines if "cube.dae" in ln.lower())
+    mapmgr = sum(1 for ln in lines if "mapmgr.lua" in ln.lower())
+    invalid_detail = sum(1 for ln in lines if "invalid detail" in ln.lower())
+    scene_static_mgr = sum(
+        1 for ln in lines if "scenestaticmanager" in ln.lower() and "|e|" in ln.lower()
     )
+    budget = sum(1 for ln in lines if "buffer budget exceeded" in ln.lower())
     errs = sum(1 for ln in lines if "|E|" in ln)
     stream_errs = [ln[:200] for ln in lines if "rusngStreamProto" in ln and "|E|" in ln]
     return {
         "log_exists": True,
-        "buffer_budget_errors": budget,
+        "missing_resource_errors": missing_resource,
+        "cube_dae_errors": cube_dae,
+        "mapmgr_errors": mapmgr,
         "invalid_detail_errors": invalid_detail,
+        "scene_static_manager_errors": scene_static_mgr,
+        "buffer_budget_errors": budget,
         "error_lines": errs,
         "rusng_stream_proto_errors": stream_errs[-20:],
     }
@@ -380,13 +547,17 @@ def _pending_questions_skeleton() -> dict[str, Any]:
 def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any]:
     """Install and run live BeamNG 0.41 checks exclusively via the Host Bridge."""
     level_id = args.level_id
+    user_dir = resolve_user_dir(args.user_dir)
+    base_z = float(prep.get("build", {}).get("base_z", 100.0))
+    stress_shift_m = float(getattr(args, "stress_shift_m", 2_000.0))
     bridge = BeamNgBridgeClient()
     status = bridge.get("/status")
     print(f"Bridge status: running={status.get('running')} mcp_ready={status.get('mcp_ready')}", flush=True)
+    print(f"Active BeamNG user_dir: {user_dir}", flush=True)
 
     # Deploy rusngStreamProto.lua into BeamNG userdir/lua/ge/extensions/ so extensions.load resolves it.
     ext_src = Path(prep["build"]["level_dir"]) / "lua" / "ge" / "extensions" / "rusngStreamProto.lua"
-    ext_dst = Path(args.user_dir) / "lua" / "ge" / "extensions" / "rusngStreamProto.lua"
+    ext_dst = user_dir / "lua" / "ge" / "extensions" / "rusngStreamProto.lua"
     if ext_src.is_file():
         ext_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ext_src, ext_dst)
@@ -417,8 +588,14 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
     _run_lua_json(mcp, "extensions.load('rusngStreamProto'); return jsonEncode({ok=true})")
     api_probe = _run_lua_json(mcp, "return jsonEncode(rusngStreamProto.probeApis())")
 
-    # Option B/C: Probe 0.41 chunk collision registration latency (immediate vs reloadStaticCollision vs reloadCollision).
+    # Option B/C: Probe 0.41 chunk collision registration latency BEFORE any origin shift.
     chunk_col_probe = _run_lua_json(mcp, "return jsonEncode(rusngStreamProto.probeChunkCollision())")
+    chunk_col_validation = validate_chunk_collision_probe(
+        chunk_col_probe,
+        sector_size_m=float(args.sector_size_m),
+        base_z=base_z,
+    )
+    chunk_col_probe["validation"] = chunk_col_validation
 
     # Q4: Load rolling navgraph window across both sectors BEFORE driving so AI follows P152 curve cleanly.
     q4_nav = _run_lua_json(
@@ -441,7 +618,7 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
                 (
                     f"local sx = {seam_x_t + offset_x}; "
                     f"local sy = {seam_x_t * 0.5} + 0.08 * {seam_x_t} * math.sin(2.0 * math.pi * (sx / (2.0 * {seam_x_t}))); "
-                    "local sz = (rusngStreamProto.castGroundZ(sx, sy, 220.0) or 115.0) + 0.8; "
+                    "local sz = (rusngStreamProto.castGroundZ(sx, sy, 220.0) or 115.0) + 0.35; "
                     f"local ok, v = pcall(function() return core_vehicles.spawnNewVehicle('{args.vehicle}', {{pos=vec3(sx, sy, sz)}}) end); "
                     "if ok and v then "
                     "  v:queueLuaCommand(\"ai.setMode('traffic')\"); "
@@ -462,25 +639,18 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
     # Screenshot 1: approach to seam (sector_0_0).
     screenshots["01_pre_seam"] = _snap_screenshot(mcp, shots_dir, "01_pre_seam.png", "Pre-seam approach in sector_0_0")
 
-    # Drive continuously east along the curved P152 asphalt ribbon using AI waypoint path + wheel groundModel sampling.
+    # Drive continuously east along the curved P152 asphalt ribbon after vehicle settles on ribbon.
     seam_x = float(args.sector_size_m)
     seam_node_idx = round(seam_x / 100.0)
     target_node = f"p152_{seam_node_idx + 6:04d}"
     seam_node = f"p152_{seam_node_idx:04d}"
-    _run_lua_json(
-        mcp,
-        (
-            "local v = be:getPlayerVehicle(0); "
-            f"if v then v:queueLuaCommand(\"ai.driveUsingPath{{wpTargetList={{'{seam_node}','{target_node}'}}, noOfLaps=1, routeSpeed=22, routeSpeedMode='limit', driveInLane='off'}}\") end; "
-            "return jsonEncode({ok=v~=nil})"
-        ),
-    )
+    ai_start_result = _settle_vehicle_and_start_ai(mcp, seam_node, target_node)
 
     drive_samples: list[dict[str, Any]] = []
     ground_models_seen: set[str] = set()
-    crossed_seam = False
     mid_drive_shift_done = False
     mid_drive_shift_speed_kmh: float | None = None
+    rebase_settled = False
     q2_shift: dict[str, Any] = {}
     max_damage = 0.0
     ai_fallback_applied = False
@@ -524,20 +694,26 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
                 mid_drive_shift_speed_kmh = round(spd, 2)
                 q2_shift = _run_lua_json(
                     mcp,
-                    f"return jsonEncode(rusngStreamProto.applyOriginShift({float(args.rebase_threshold_m)}, 0.0, 0.0))",
+                    f"return jsonEncode(rusngStreamProto.applyOriginShift({stress_shift_m}, 0.0, 0.0))",
                 )
+                rebase_settled = _wait_for_rebase_settled(mcp, timeout_s=0.5)
                 mid_drive_shift_done = True
                 screenshots["04_post_shift"] = _snap_screenshot(
                     mcp, shots_dir, "04_post_shift.png", f"Mid-drive Floating Origin shift at {spd:.1f} km/h"
                 )
 
-            if wx >= seam_x + 40.0 and mid_drive_shift_done:
-                crossed_seam = True
+            if len(drive_samples) >= 10 and wx >= seam_x + 50.0 and mid_drive_shift_done:
                 break
-            elif wx >= seam_x + 120.0:
-                crossed_seam = True
+            elif len(drive_samples) >= 10 and wx >= seam_x + 120.0:
                 break
         time.sleep(0.25)
+
+    crossed_seam, crossed_seam_details = evaluate_crossed_seam_driving(
+        drive_samples,
+        ground_models_seen,
+        seam_x=seam_x,
+        base_z=base_z,
+    )
 
     # Stop AI cleanly after crossing / timeout.
     _run_lua_json(
@@ -564,9 +740,9 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
     if not mid_drive_shift_done:
         q2_shift = _run_lua_json(
             mcp,
-            f"return jsonEncode(rusngStreamProto.applyOriginShift({float(args.rebase_threshold_m)}, 0.0, 0.0))",
+            f"return jsonEncode(rusngStreamProto.applyOriginShift({stress_shift_m}, 0.0, 0.0))",
         )
-        time.sleep(0.5)
+        rebase_settled = _wait_for_rebase_settled(mcp, timeout_s=0.5)
         screenshots["04_post_shift"] = _snap_screenshot(mcp, shots_dir, "04_post_shift.png", "Post Floating Origin rebase view")
 
     # Q5: Repeated A<->B chunked ground+road+object swap soak.
@@ -584,7 +760,7 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
     screenshots["05_soak_after"] = _snap_screenshot(mcp, shots_dir, "05_soak_after.png", "After chunk swap soak cycles")
 
     final_metrics = _run_lua_json(mcp, "return rusngStreamProto.getMetricsJson()")
-    log_check = _check_beamng_log_for_budget_errors(Path(args.user_dir))
+    log_check = _check_beamng_log_for_budget_errors(user_dir)
 
     ram_growth_mib = None
     if ram_soak_start["working_set_mib"] is not None and ram_soak_end["working_set_mib"] is not None:
@@ -600,11 +776,16 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
         "level_id": level_id,
         "mcp_url": mcp_url,
         "crossed_seam_driving": crossed_seam,
+        "crossed_seam_details": crossed_seam_details,
+        "ai_start_result": ai_start_result,
+        "user_dir": str(user_dir),
         "drive_sample_count": len(drive_samples),
         "max_damage": round(max_damage, 4),
         "ground_models_seen": sorted(ground_models_seen),
         "mid_drive_shift_done": mid_drive_shift_done,
         "mid_drive_shift_speed_kmh": mid_drive_shift_speed_kmh,
+        "rebase_settled": rebase_settled,
+        "stress_shift_m": stress_shift_m,
         "traffic_spawned_ids": traffic_spawned,
         "loading_screen_triggers": final_metrics.get("loadingScreenTriggers", -1),
         "chunk_collision_probe": chunk_col_probe,
@@ -615,6 +796,7 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
             "q1_import_maps_reload_collision": {
                 "status": "superseded_by_chunked_mesh" if args.stream_mode == "chunked_mesh" else "measured_live",
                 "result": chunk_col_probe,
+                "hit_z_valid": chunk_col_validation.get("hit_z_valid"),
                 "terrain_swap_ms": final_metrics.get("terrain_swap_ms"),
                 "reload_collision_ms": final_metrics.get("reload_collision_ms"),
             },
@@ -623,6 +805,7 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
                 "result": q2_shift,
                 "mid_drive_shift_done": mid_drive_shift_done,
                 "mid_drive_shift_speed_kmh": mid_drive_shift_speed_kmh,
+                "rebase_settled": final_metrics.get("rebaseSettled", rebase_settled),
                 "veh_pre_post_delta": final_metrics.get("veh_pre_post_delta"),
                 "camera_delta": final_metrics.get("camera_delta"),
                 "velocity_delta": final_metrics.get("velocityDelta"),
@@ -655,6 +838,10 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
                 "vram_growth_mib": vram_growth_mib,
                 "buffer_budget_errors": log_check.get("buffer_budget_errors", 0),
                 "invalid_detail_errors": log_check.get("invalid_detail_errors", 0),
+                "missing_resource_errors": log_check.get("missing_resource_errors", 0),
+                "cube_dae_errors": log_check.get("cube_dae_errors", 0),
+                "mapmgr_errors": log_check.get("mapmgr_errors", 0),
+                "scene_static_manager_errors": log_check.get("scene_static_manager_errors", 0),
                 "worst_commit_ms": final_metrics.get("worstCommitMs"),
                 "last_swap": soak_runs[-1] if soak_runs else None,
             },
@@ -685,14 +872,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--build-root", type=Path, default=REPO_ROOT / "build" / "levels", help="Directory where proto level is generated")
     parser.add_argument("--sector-size-m", type=float, default=4_000.0, choices=(2_000.0, 4_000.0), help="Metric edge size of each adjacent sector")
     parser.add_argument("--grid-size", type=int, default=512, help="Power-of-2 terrain grid vertices per side (e.g. 256, 512, 1024)")
-    parser.add_argument("--rebase-threshold-m", type=float, default=2_000.0, help="Floating Origin shift distance for prototype stress test")
+    parser.add_argument("--rebase-threshold-m", type=float, default=8_000.0, help="Auto Floating Origin rebase distance threshold (m)")
+    parser.add_argument("--stress-shift-m", type=float, default=2_000.0, help="Explicit mid-drive/post-drive Floating Origin stress shift distance (m)")
     parser.add_argument("--stream-mode", default="chunked_mesh", choices=("chunked_mesh", "legacy_terrain"), help="Primary streaming architecture mode")
     parser.add_argument("--traffic-count", type=int, default=0, help="Optional AI traffic vehicles (0-6) to test map.reset continuity across seam")
     parser.add_argument("--vehicle", default="etk800", help="BeamNG vehicle model to spawn")
     parser.add_argument("--soak-cycles", type=int, default=10, help="A<->B chunk swap cycles for leak soak")
     parser.add_argument("--drive-timeout-s", type=float, default=35.0, help="Max seconds driving across seam before proceeding")
     parser.add_argument("--timeout-s", type=float, default=150.0, help="Max seconds waiting for BeamNG worldReadyState")
-    parser.add_argument("--user-dir", type=Path, default=DEFAULT_USER_DIR, help="BeamNG user directory containing beamng.log")
+    parser.add_argument("--user-dir", type=Path, default=None, help="BeamNG user directory containing beamng.log (auto-detects newer current/ log)")
     parser.add_argument("--shots-dir", type=Path, default=DEFAULT_SHOTS_DIR, help="Directory for seam/post-shift screenshots")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_JSON, help="Output JSON report path")
     parser.add_argument("--dry-run", action="store_true", help="Pack, build, and validate offline without contacting Host Bridge or launching BeamNG")
@@ -726,11 +914,11 @@ def main(argv: list[str] | None = None) -> int:
             "planned_live_steps": [
                 "POST /beamng/restart with rusng_stream_proto (install=true, clear_cache=true, wait_ready=true)",
                 "Load rusngStreamProto.lua (adopts sector_0_0 ground/road chunks) and run probeApis()",
-                "Run probeChunkCollision() comparing immediate registerObject vs reloadStaticCollision vs reloadCollision",
+                "Run probeChunkCollision() BEFORE any origin shift and verify hitZ within 1.5 m of expected road height",
                 "Run updateNavgraphWindow({'sector_0_0','sector_1_0'}) via map.reset with full 0.41 link fields",
-                "Enable setAutoStream(true) (maxCommitsPerFrame=1, prefetchLeadM=600) and drive curved P152 seam via AI waypoint",
-                "Trigger mid-drive applyOriginShift() while moving >= 60 km/h (0 velocity/dmg delta, shifts all chunks + vehicles)",
-                f"Run {args.soak_cycles}x A<->B swapChunkSector soak measuring RAM/VRAM growth, hitch ms, buffer budget & invalid detail errors",
+                "Enable setAutoStream(true) (maxCommitsPerFrame=1, prefetchLeadM=600, rebaseThresholdM=8000), settle vehicle, and drive curved P152 seam via AI waypoint",
+                f"Trigger explicit applyOriginShift({args.stress_shift_m}, 0, 0) while moving >= 60 km/h and wait up to 0.5 s for isRebaseSettled()",
+                f"Run {args.soak_cycles}x A<->B swapChunkSector soak measuring BeamNG RAM/VRAM growth, hitch ms, missing resource / cube.dae / mapmgr / invalid detail / budget errors",
                 "Capture 5 screenshots (01_pre_seam, 02_seam_ground, 03_seam_aerial, 04_post_shift, 05_soak_after)",
             ],
         }
