@@ -4807,7 +4807,7 @@ def export_road_collision_ribbons(
     level_id: str,
     level_dir: Path,
     *,
-    chunk_size_m: float = 250.0,
+    chunk_size_m: float = 2500.0,
     max_half_width_m: float = 4.0,
     step_m: float = 2.0,
     z_offset_m: float = 0.005,

@@ -1373,11 +1373,13 @@ def build_level(
     if config.roads.verge_policy == "hybrid_ribbon" and level.grid.square_size_m >= 2.0 and corridors:
         report(0.742, "exporting hybrid road collision ribbons")
         try:
+            ribbon_chunk_m = 3000.0 if extent >= 16000.0 else 1000.0
             ribbon_objs, ribbon_stats = export_road_collision_ribbons(
                 corridors,
                 build,
                 level.id,
                 level_dir,
+                chunk_size_m=ribbon_chunk_m,
             )
             for obj in ribbon_objs:
                 tree.add_object(("level_objects", "road_colliders"), obj)
@@ -1649,6 +1651,9 @@ def build_level(
             def _rail_ground_sampler(x: float, y: float) -> float:
                 return float(sample_points_z(np.array([[x, y]], dtype=np.float64), build)[0])
 
+            eff_railways_chunk_m = float(getattr(config, "railways_chunk_size_m", 800.0))
+            if extent >= 16000.0 and eff_railways_chunk_m < 2500.0:
+                eff_railways_chunk_m = 2500.0
             rw_objects, rw_export = export_railways(
                 railways,
                 level.id,
@@ -1660,7 +1665,7 @@ def build_level(
                 projection=config.projection,
                 water_network=water_network,
                 clip_bounds=clip_bounds,
-                chunk_size_m=float(getattr(config, "railways_chunk_size_m", 800.0)),
+                chunk_size_m=eff_railways_chunk_m,
                 batch_chunks=True,
                 parent="railways",
             )
@@ -1722,6 +1727,9 @@ def build_level(
     if config.buildings_enabled and buildings:
         report(0.82, f"generating {len(buildings)} buildings")
         bld_bounds = (origin_x + 2.0, origin_y + 2.0, origin_x + extent - 2.0, origin_y + extent - 2.0)
+        eff_buildings_chunk_m = float(getattr(config, "buildings_chunk_size_m", 500.0))
+        if extent >= 16000.0 and eff_buildings_chunk_m < 1500.0:
+            eff_buildings_chunk_m = 1500.0
         optional_export_kwargs = _filter_optional_kwargs(
             export_buildings,
             {
@@ -1730,12 +1738,13 @@ def build_level(
                 "roads": roads,
                 "explicit_barriers": explicit_barriers,
                 "generate_fences": getattr(config, "buildings_generate_fences", True),
-                "chunk_size_m": float(getattr(config, "buildings_chunk_size_m", 500.0)),
+                "chunk_size_m": eff_buildings_chunk_m,
                 "lod_thresholds": tuple(getattr(config, "buildings_lod_thresholds", (600, 200, 14))),
                 "nulldetail_px": int(getattr(config, "buildings_nulldetail_px", 6)),
                 "priority_selection": use_corridor_priority,
                 "generate_textures": True,
                 "local_overrides": local_overrides,
+                "split_phase_per_chunk": extent < 16000.0,
             },
         )
         building_objects, building_export = export_buildings(

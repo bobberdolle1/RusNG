@@ -368,3 +368,41 @@ class TestNightLightingContract13:
         mat_doc = json.loads((tmp_path / "art" / "shapes" / "buildings" / "main.materials.json").read_text(encoding="utf-8"))
         assert mat_doc["bld_atlas_facade"]["Stages"][1]["instanceOpacity"] is True
         assert mat_doc["bld_atlas_strips"]["Stages"][1]["instanceOpacity"] is True
+
+    def test_export_large_map_one_phase_bucket_per_chunk_role(self, tmp_path: Path) -> None:
+        blds: list[BuildingFootprint] = []
+        for i in range(14):
+            blds.append(
+                BuildingFootprint(
+                    9000 + i, _rect(12.0, 9.0, 10.0 + i * 20.0, 10.0),
+                    "house", 3.6, 1.0, "", 108.0, "default",
+                )
+            )
+        blds.append(BuildingFootprint(9100, _rect(18.0, 12.0, 20.0, 40.0), "commercial", 7.0, 2.0, "", 216.0, "height", shop="supermarket"))
+        blds.append(BuildingFootprint(9101, _rect(30.0, 18.0, 60.0, 40.0), "industrial", 10.0, 2.0, "Мануфактура", 540.0, "height"))
+        blds.append(BuildingFootprint(9102, _rect(20.0, 18.0, 120.0, 40.0), "church", 16.0, 1.0, "Собор", 360.0, "height", building_tag="cathedral"))
+        blds.append(BuildingFootprint(9103, _rect(20.0, 6.0, 160.0, 40.0), "garage", 2.8, 1.0, "ГСК", 120.0, "default", building_tag="garages"))
+
+        objs, stats = export_buildings(
+            blds,
+            _FlatBuild(),
+            level_id="test_night_large",
+            level_dir=tmp_path,
+            generate_fences=False,
+            generate_textures=False,
+            split_phase_per_chunk=False,
+        )
+        assert stats.buildings == 18
+        names = [o["name"] for o in objs]
+        res_names = [n for n in names if n.startswith("rusng_bldg_lit_")]
+        shop_names = [n for n in names if n.startswith("rusng_shop_lit_")]
+        ind_names = [n for n in names if n.startswith("rusng_ind_lit_")]
+        lm_names = [n for n in names if n.startswith("rusng_landmark_lit_")]
+        nonlit_names = [n for n in names if n.startswith("chunk_")]
+
+        assert len(res_names) == 1
+        assert len(shop_names) == 1
+        assert len(ind_names) == 1
+        assert len(lm_names) == 1
+        assert len(nonlit_names) == 1
+        assert len(objs) == 5

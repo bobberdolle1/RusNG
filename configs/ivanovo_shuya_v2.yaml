@@ -71,7 +71,7 @@ buildings:
   max_buildings: 32000
   priority_mode: corridor_aware
   corridor_radius_m: 100.0
-  chunk_size_m: 750.0
+  chunk_size_m: 1500.0
   lod_thresholds: [600, 200, 14]
   nulldetail_px: 6
   fences: true
@@ -88,6 +88,7 @@ water:
 
 railways:
   enabled: true
+  chunk_size_m: 2500.0
 
 bridges:
   enabled: true

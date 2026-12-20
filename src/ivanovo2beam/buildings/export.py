@@ -655,6 +655,7 @@ def export_buildings(
     road_corridor_lod0_radius_m: float = 20.0,
     generate_yard_pads: bool = False,
     local_overrides: dict[str, Any] | None = None,
+    split_phase_per_chunk: bool | None = None,
 ) -> tuple[list[dict[str, Any]], BuildingExportStats]:
     """Turn footprints into BeamNG objects, 3-tier LOD chunks, fences, and materials.
 
@@ -729,6 +730,7 @@ def export_buildings(
             road_corridor_lod0_radius_m=road_corridor_lod0_radius_m,
             generate_yard_pads=generate_yard_pads,
             local_overrides=overrides,
+            split_phase_per_chunk=split_phase_per_chunk,
             stats=stats,
         )
     else:
@@ -777,6 +779,7 @@ def _export_buildings_chunked(
     road_corridor_lod0_radius_m: float,
     generate_yard_pads: bool,
     local_overrides: dict[str, Any] | None = None,
+    split_phase_per_chunk: bool | None = None,
     stats: BuildingExportStats,
 ) -> list[dict[str, Any]]:
     """Batch buildings & private-sector fences into 3-tier LOD sector ``.dae`` chunks."""
@@ -917,12 +920,21 @@ def _export_buildings_chunked(
         "none": ("chunk", 1),
     }
 
+    if split_phase_per_chunk is None:
+        build_extent = float(getattr(build, "extent_m", 0.0) or 0.0)
+        eff_split_phase = build_extent < 16000.0
+    else:
+        eff_split_phase = bool(split_phase_per_chunk)
+
     for ix, iy in all_chunk_keys:
         chunk_cx = (ix + 0.5) * chunk_size_m
         chunk_cy = (iy + 0.5) * chunk_size_m
         offset = np.array([chunk_cx, chunk_cy], dtype=np.float64)
 
-        # Partition buildings by (night_role, phase_bucket) adhering to sky-night contract #13
+        # Partition buildings by (night_role, phase_bucket) adhering to sky-night contract #13.
+        # On large maps (>= 16 km) or when split_phase_per_chunk=False, assign one deterministic
+        # phase bucket per (chunk, role) so neighboring chunks stagger at dusk without a 6x DAE explosion.
+        chunk_hash = abs((ix * 73856093) ^ (iy * 19349663))
         sub_buckets: dict[tuple[str, int], list[tuple[BuildingFootprint, BuildingGrammar, bool]]] = {}
         for item in chunks_bld.get((ix, iy), ()):
             fp_i, gram_i, _ = item
@@ -930,7 +942,12 @@ def _export_buildings_chunked(
             if role not in _role_prefix_and_buckets:
                 role = "residential"
             _pfx, n_buckets = _role_prefix_and_buckets[role]
-            b_idx = int(deterministic_unit(fp_i.osm_id, 409) * n_buckets) % n_buckets if n_buckets > 1 else 0
+            if n_buckets <= 1:
+                b_idx = 0
+            elif eff_split_phase:
+                b_idx = int(deterministic_unit(fp_i.osm_id, 409) * n_buckets) % n_buckets
+            else:
+                b_idx = chunk_hash % n_buckets
             sub_buckets.setdefault((role, b_idx), []).append(item)
 
         has_nonlit_items = bool(

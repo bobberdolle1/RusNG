@@ -1231,8 +1231,13 @@ def export_trolleybus_catenary(
         existing_pole_positions=existing_pole_positions,
     )
 
-    # Spatial chunking by pole / span midpoint
-    c_size = max(100.0, float(chunk_size_m))
+    # Spatial chunking by pole / span midpoint (coarsen automatically on >= 16 km maps
+    # to stay well under BeamNG 0.41 bindless byte arena caps).
+    eff_chunk_size_m = float(chunk_size_m)
+    build_extent = float(getattr(build, "extent_m", 0.0) or 0.0) if build is not None else 0.0
+    if build_extent >= 16000.0 and eff_chunk_size_m < 2500.0:
+        eff_chunk_size_m = 2500.0
+    c_size = max(100.0, eff_chunk_size_m)
     chunk_poles: dict[tuple[int, int], list[TrolleybusPole]] = {}
     chunk_spans: dict[tuple[int, int], list[TrolleybusWireSpan]] = {}
 
