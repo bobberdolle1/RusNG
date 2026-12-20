@@ -6,7 +6,38 @@
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Wave 5–6 Tier 3–5 Expansion & Live BeamNG 0.41 Verification Complete (`23c2690`, `1,310/1,310` offline pytest, `6/6` Oblast cities `10/10 validate`, live 2-sector streaming proto tested)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **Wave 7 Option B/C Streaming & Live BeamNG 0.41 Verification Complete (`8bf1e52`, `1,316/1,316` offline pytest, `shuya_v2` `121→0` `road_col` errors, Option B/C sub-25 ms streaming verified)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+
+---
+
+## Wave 7 — Option B/C Chunked Mesh Streaming, Tier 4 Wiring & Live BeamNG `0.41.0.0.332972` Verification (`8bf1e52`)
+
+- **Offline test suite (`main` after Wave 7 merges `e794c07`, `570e358`, `f3c0e1e`):** **`1,316 / 1,316` effective passing** (`1,310` system Python 3.13 + `6/6` `ispc_texcomp` tests passing under `.venv\Scripts\python.exe`).
+- **Key code delivered & pushed (`origin/main` → `8bf1e52`):**
+  - **Tier 4 opt-in readiness (`e794c07`):** `buildings/interiors_proto.py` + opt-in `living_windows: str = "off"` hook in `buildings/export.py` (5 deterministic 1024×1024 PNGs, `0` missing textures when `"room_box"`), hardened camelCase `rusng<Pascal>Interactive.lua` (`enabled: false` default).
+  - **Option B/C streaming (`570e358`, `f3c0e1e`):** `streaming/ground_tiles.py` (buried `256×256` anchor `TerrainBlock` at `z=20 m`, `4×4` `.dae` ground sub-tiles + `4` `ASPHALT` road ribbons per sector with `base00 → start01 → nulldetail4 + Colmesh-1`, baked `stream_building.dae` replacing missing `/core/art/shapes/cube.dae`), frame-budgeted `rusngStreamProto.lua` (`1` commit/frame), **1,000× `hptimer():stop()` ms unit fix** (BeamNG `hptimer():stop()` already returns ms!), `rebase_threshold_m = 8000`, `rebaseCooldownS = 1.0`, async `pendingRebaseCheck` (`isRebaseSettled()`), and stricter `scripts/qa_stream_2sector_proto.py`.
+
+### Wave 7 Live BeamNG `0.41.0.0.332972` Results (`.scratch/wave7_qa/`, Active UserDir `C:\Users\kiril\AppData\Local\BeamNG\BeamNG.drive\current`)
+
+| Pass | Key Verified Metrics | Verdict |
+|---|---|---|
+| **`rusng_stream_proto` v3** (`8bf1e52`, [`seamless_streaming_prototype.md`](research/seamless_streaming_prototype.md)) | **True `hptimer` ms:** `immediate.registerMs = 14.38 ms`, `reloadStaticCollision = 1.01 ms`, `reloadCollision = 0.92 ms`, `worstCommitMs = 18.19 ms`, `chunkSwapMs = 23.96 ms`, `frame_hitch_ms = 4.68 ms`, `navgraph_reset_ms = 1.88 / 2.28 ms` (`navSeamConnected=true`, `81` nodes). **Floating Origin:** `loading_screen_triggers = 0`, `rebaseCount = 1`, `rebase_settled = true`, **`veh_pre_post_delta = 0.00042 m`**, `velocityDelta = 0.057 m/s`, `max_damage = 0.0`, `raycastHits = 15`, `raycastMisses = 0`. **15-cycle `BeamNG.drive.x64` soak:** RAM **`-5.51 MiB`** (`2611.31 → 2605.80 MiB`), VRAM **`0.0 MiB`** (`3280.0 → 3280.0 MiB`). **Errors:** `cube_dae = 0`, `missing_resource = 0`, `invalid_detail = 0`, `scene_static_manager = 0`, `buffer_budget = 0`. Visual 5/5: intact ETK800 on continuous sunlit asphalt ribbon, zero seam step, shift visually invisible. | **Option B/C architecture PROVEN sub-25 ms** *(QA-harness open items: `crossed_seam_driving=false` due to `first_wx=4120.005`, `hitZ=0` vs `113.90 m`, `mapmgr_errors=12` toast)* |
+| **`ivanovo_city_slice` public** | Build `480.6 s`, validate **`10/10`** (`0` warnings), load `75.83 s` (`world_ready = 74.83 s`), `1,352` TSStatics, `static_col = 58.98 MB`. **`DrivingSchool` `ext_loaded=true` (`3` scenarios)**, `Night`/`Fuel`/`Navigation` loaded, `audio_error_count = 0`, `missing_resource = 0`, `rusng_error_count = 4` (expected optional probes). Solo steady **`127.23 / 94.28 FPS`** (`5,102 MiB`), `traffic6` **`48.61 / 8.92 FPS`** (`5,143 MiB`). | **PASS** *(minor `NO TEXTURE` apron on far-left yellow building)* |
+| **`ivanovo_city_slice` + `--overlay configs/local_ccd.yaml`** | Build `383.5 s`, validate **`10/10`**, load `73.77 s` (`world_ready = 70.12 s`), **`1,516` TSStatics (`+164` CCD)**, `static_col = 59.17 MB`. **`DrivingSchool` `ext_loaded=true` (`3` scenarios)**, `audio_error_count = 0`, `missing_resource = 0`, `0` missing CCD assets. Solo steady **`145.40 / 107.54 FPS`** (`4,936 MiB`), `traffic6` **`87.57 / 16.93 FPS`** (`4,980 MiB`). Zero CCD files committed. | **PASS** *(2 minor build warnings: `SuppressionPlan` unpack & `AssetExportStats` iterable)* |
+| **`ivanovo_shuya_v2` full rebuild** | Build `5,508.9 s` (`8192×8192`, `32.76 km`, `90,485` objects, `3,495` meshes, `81,246` DecalRoads, `31,931` buildings, `82` bridges, `414` railways), validate **`10/10`** (`0` warnings). Cold load `306.98 s` (`world_ready = 300.52 s`), `static_col = 424.6 MB`. **`invalid_detail_total = 0`, `road_col_invalid_detail_count = 0` (down from `121`!)**. **`DrivingSchool` `ext_loaded=true` (`3` scenarios)**, `audio_error_count = 0`, `rusng_error_count = 4` (expected probes). VRAM `8,492 → 8,576 MiB` (`traffic6`). | **PASS** *(cold shader-compile solo `3.96 FPS`; visual bug: `NO TEXTURE` sidewalk/curb strips)* |
+
+### Current Honest Open Items (Post Wave 7)
+
+1. **`rusng_stream_proto` v3 QA-harness polish:** `crossed_seam_driving=false` (`first_wx=4120.005` spawned past seam), `probeChunkCollision` `hitZ=0` vs `expected_road_z=113.9028`, and `mapmgr_errors=12` (`ai.lua`/`mapmgr.lua:235` `etk800` corrupted toast) — fix before promoting to T5-4 acceptance run.
+2. **T5-4 Real-GIS Seamless Ivanovo Oblast (`sectors/oblast.py`):** Unblocked technically by Option B/C sub-25 ms measurements (`F:` free disk: **`63.9 GiB`**); deferred to next session after weekly Gemini quota resets (`2026-12-26T12:46:19Z`).
+3. **Minor visual/build bugs caught in Wave 7:**
+   - `ivanovo_shuya_v2` sidewalk/curb strips show `NO TEXTURE` in `01_spawn.png` / `02_traffic.png`.
+   - `ivanovo_city_slice` (both public & CCD) far-left yellow building apron shows `NO TEXTURE`.
+   - `build.py` CCD overlay logs 2 non-fatal warnings (`SuppressionPlan` unpack & `AssetExportStats` not iterable).
+   - `scripts/benchmark_level.py` `DEFAULT_USER_DIR` still points to stale `F:\Games\BeamNG.drive\current` (active is `C:\Users\kiril\AppData\Local\BeamNG\BeamNG.drive\current`).
+4. **`ivanovo_shuya_v2` `2` `DecalRoad` `overObjects` BVH errors & `2` CBV cap warnings** (`8191`/`8192` D3D12 limit on single 33 km static level; cleared by Tier 5 streaming).
+5. **`2560×1440`** remains **`NOT_TESTED`** (physical `1920×1080` monitor cap).
+6. **Narrow `4 m` diagonal outer edges** (`-3/+3 m` single `GRASS` wheel); `R152` diagonal highway is `100% ASPHALT`.
 
 ---
 

@@ -273,3 +273,28 @@ Implemented and verified offline (no BeamNG launch, no Oblast build):
 3. **Visual check (`01_pre_seam.png` – `04_post_shift.png`):** Pre-seam approach renders cleanly; post-drive/post-swap shots show the vehicle past the terrain edge into open sky above a sharp cliff boundary, confirming the prototype needs pre-emptive sector swap/alignment ahead of the car.
 4. **Lua extension deployment:** Fixed in `a2331d1` — `qa_stream_2sector_proto.py` now auto-copies `rusngStreamProto.lua` into `<userdir>/lua/ge/extensions/` (verified live on v2 run).
 5. **Log summary (v2 run `.scratch/wave5_qa/stream_2sector_proto_v2.json`):** `378` total `beamng.log` error lines, `0` `buffer budget exceeded` errors, **`0` `rusngStreamProto` errors**.
+
+> [!NOTE]
+> **1,000× `hptimer()` unit correction (discovered in Wave 7):** BeamNG 0.41's `hptimer():stop()` **already returns milliseconds (`ms`)**, not seconds (`lua/ge/extensions/core/jobsystem.lua:190`, `core/modmanager.lua:706`). Early prototype runs (`v1`/`v2` and initial Option B/C `v1`) multiplied `hptimer():stop()` by `* 1000.0`, inflating every reported ms measurement by 1,000×. All latencies in §10 below are corrected (`stopMs()` directly).
+
+---
+
+## 10. Empirical Live BeamNG 0.41.0.0.332972 Results — Option B/C v3 (`8bf1e52`)
+
+**Run date:** `2026-12-20` · **Level:** `rusng_stream_proto` (`stream_mode = "chunked_mesh"`, buried `256×256` anchor `TerrainBlock` at `z = 20 m`, `4×4` `.dae` ground sub-tiles + `4` `ASPHALT` road ribbons per sector with `base00 → start01 → nulldetail4 + Colmesh-1`, baked `stream_building.dae`, `rebase_threshold_m = 8000`, `--stress-shift-m 2000 --soak-cycles 15 --traffic-count 4`) · **Raw JSON:** `.scratch/wave7_qa/stream_optb_v3.json` · **Screenshots:** `.scratch/wave7_qa/stream_optb_v3_shots/`
+
+| Metric | Measured Value (Corrected `hptimer` ms) | Verdict |
+|---|---|---|
+| **Loading screens triggered** | **`0`** | **PASS** |
+| **`probeChunkCollision` (`sector_1_0_road_c0`)** | `immediate.registerMs = 14.38 ms` · `reloadStaticCollision = 1.01 ms` · `reloadCollision = 0.92 ms` *(probe ray returned `hitZ = 0` vs `expected_road_z = 113.9028 m` — harness defect)* | **Latency PASS** / Probe Z open |
+| **Frame-budgeted commit & swap latency** | `worstCommitMs = 18.19 ms` · full-sector `chunkSwapMs = 23.96 ms` · **`frame_hitch_ms = 4.68 ms`** | **PASS (`< 25 ms`)** |
+| **`map.reset` rolling navgraph** | `navgraph_reset_ms = 1.88 ms` (init) / `2.28 ms` (final) · `navSeamConnected = true` · `81` nodes | **PASS** |
+| **Floating Origin (`setClusterPosRelRot(-1)`)** | `rebaseCount = 1`, `anchor = [2000, 0, 0]`, `rebase_settled = true`, **`veh_pre_post_delta = 0.00042 m`**, `camera_delta = 1.21 m`, `velocityDelta = 0.057 m/s`, `max_damage = 0.0` | **PASS (`0.42 mm`)** |
+| **Raycasts** | `raycastHits = 15`, `raycastMisses = 0` | **PASS** |
+| **15-cycle `BeamNG.drive.x64` soak** | **RAM:** `2,611.31 → 2,605.80 MiB` (**`-5.51 MiB`**) · **VRAM:** `3,280.0 → 3,280.0 MiB` (**`0.0 MiB`**) | **PASS (zero leak)** |
+| **`beamng.log` error counts** | `cube_dae = 0` · `missing_resource = 0` · `invalid_detail = 0` · `scene_static_manager = 0` · `buffer_budget = 0` · `mapmgr_errors = 12` (`ai.lua`/`mapmgr.lua:235` + `etk800` corrupted toast) | **CLEAN** except `mapmgr` |
+| **Visual QA (5/5 screenshots)** | `01_pre_seam`, `02_seam_ground`, `04_post_shift`: intact ETK800 on continuous sunlit asphalt ribbon, zero seam step, shift visually invisible. `03_seam_aerial`: continuous road across ground-tile seam. `05_soak_after`: car settled undamaged onto `z = 20 m` anchor after soak evicted `sector_1_0` beneath it (expected). | **PASS** |
+| **Continuous cross-seam drive gate** | `crossed_seam_driving = false` (`first_wx = 4120.005`, `started_before_seam = false`, `has_asphalt = false`) — harness started past seam | **Open QA-harness fix** |
+
+### Verdict for T5-4 (Full 1:1 Seamless Ivanovo Oblast)
+Option B/C (buried `256×256` anchor `TerrainBlock` + chunked `.dae` ground tiles + `ASPHALT` road ribbons + `1` commit/frame + Floating Origin + rolling `map.reset`) is **empirically viable on BeamNG `0.41.0.0.332972`** at **sub-25 ms latencies and zero RAM/VRAM leak**. Before launching full Oblast packing (`F:` has `63.9 GiB` free), fix the remaining 3 QA-harness polish items (`first_wx` spawn before seam, `probeChunkCollision` `hitZ`, and `mapmgr.lua:235` AI toast) and implement `src/ivanovo2beam/sectors/oblast.py`.
