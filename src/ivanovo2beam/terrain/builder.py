@@ -4608,35 +4608,59 @@ def build_road_collision_ribbon_mesh(
     step_m: float = 2.0,
     z_offset_m: float = 0.005,
     skirt_depth_m: float = 0.12,
+    simplify_tol_m: float = 0.20,
 ) -> dict[str, Any]:
     """Build exact-width invisible ``ASPHALT`` collision ribbon geometry hugging ``terrain_build``.
 
-    Produces localized positions, normals, and triangle indices suitable for
-    Torque3D ``Colmesh-1`` export so narrow/diagonal urban streets on coarse
-    (>= 2 m) grids get crisp carriageway-edge ``ASPHALT`` tyre physics with zero
-    lawn-to-asphalt bleed.
+    Produces localized welded positions, deduplicated normals, and triangle indices
+    suitable for Torque3D ``Colmesh-1`` export so narrow/diagonal urban streets on
+    coarse (>= 2 m) grids get crisp carriageway-edge ``ASPHALT`` tyre physics with
+    minimal vertex/file overhead.
     """
+    from shapely.geometry import LineString
+
     positions: list[tuple[float, float, float]] = []
     normals: list[tuple[float, float, float]] = []
+    normal_index: dict[tuple[float, float, float], int] = {}
     triangles: list[tuple[int, int, int]] = []
+    triangle_normals: list[tuple[int, int, int]] = []
 
-    def _add_quad(
-        v0: tuple[float, float, float],
-        v1: tuple[float, float, float],
-        v2: tuple[float, float, float],
-        v3: tuple[float, float, float],
-        nrm: tuple[float, float, float],
-    ) -> None:
-        base = len(positions)
-        positions.extend([v0, v1, v2, v3])
-        normals.extend([nrm, nrm, nrm, nrm])
-        triangles.append((base, base + 1, base + 2))
-        triangles.append((base, base + 2, base + 3))
+    def _norm_id(nrm: tuple[float, float, float]) -> int:
+        key = (round(nrm[0], 2), round(nrm[1], 2), round(nrm[2], 2))
+        idx = normal_index.get(key)
+        if idx is None:
+            idx = len(normals)
+            normal_index[key] = idx
+            normals.append(key)
+        return idx
+
+    top_ni = _norm_id((0.0, 0.0, 1.0))
+
+    def _add_pos(v: tuple[float, float, float]) -> int:
+        idx = len(positions)
+        positions.append(v)
+        return idx
+
+    def _add_indexed_quad(i0: int, i1: int, i2: int, i3: int, ni: int) -> None:
+        triangles.append((i0, i1, i2))
+        triangle_normals.append((ni, ni, ni))
+        triangles.append((i0, i2, i3))
+        triangle_normals.append((ni, ni, ni))
+
+    eff_step = max(0.5, float(step_m))
+    if terrain_build.cell_size_m >= 4.0:
+        eff_step = max(eff_step, float(terrain_build.cell_size_m))
 
     for corridor in corridors:
         if not corridor.grade_terrain or corridor.points.shape[0] < 2:
             continue
-        pts, _ = resample_polyline(corridor.points, max(0.5, float(step_m)))
+        raw_pts = corridor.points
+        if simplify_tol_m > 0.0 and raw_pts.shape[0] > 2:
+            simp = LineString(raw_pts[:, :2]).simplify(float(simplify_tol_m), preserve_topology=False)
+            if simp.geom_type == "LineString" and len(simp.coords) >= 2:
+                raw_pts = np.asarray(simp.coords, dtype=np.float64)
+        # Preserve original vertices with adaptive resampling only on long spans
+        pts, _ = resample_polyline(raw_pts, eff_step)
         n_pts = pts.shape[0]
         if n_pts < 2:
             continue
@@ -4666,40 +4690,74 @@ def build_road_collision_ribbon_mesh(
         zl = sample_terrain_bilinear(terrain_build, lx, ly) + float(z_offset_m)
         zr = sample_terrain_bilinear(terrain_build, rx, ry) + float(z_offset_m)
 
-        for i in range(n_pts - 1):
-            l0 = (float(lx[i]), float(ly[i]), float(zl[i]))
-            l1 = (float(lx[i + 1]), float(ly[i + 1]), float(zl[i + 1]))
-            r1 = (float(rx[i + 1]), float(ry[i + 1]), float(zr[i + 1]))
-            r0 = (float(rx[i]), float(ry[i]), float(zr[i]))
+        # Collapse collinear intermediate stations where XY direction & Z slope stay linear
+        keep_idx = [0]
+        for i in range(1, n_pts - 1):
+            p = keep_idx[-1]
+            # Check XY lateral deviation + Z deviation against chord (p -> i+1)
+            dx = float(pts[i + 1, 0] - pts[p, 0])
+            dy = float(pts[i + 1, 1] - pts[p, 1])
+            dlen = math.hypot(dx, dy)
+            if dlen < 1e-6 or dlen > 24.0:
+                keep_idx.append(i)
+                continue
+            t = ((pts[i, 0] - pts[p, 0]) * dx + (pts[i, 1] - pts[p, 1]) * dy) / (dlen * dlen)
+            t = max(0.0, min(1.0, t))
+            ex = abs(float(pts[i, 0] - (pts[p, 0] + t * dx)))
+            ey = abs(float(pts[i, 1] - (pts[p, 1] + t * dy)))
+            if ex > 0.15 or ey > 0.15:
+                keep_idx.append(i)
+                continue
+            ezl = abs(float(zl[i] - (zl[p] + t * (zl[i + 1] - zl[p]))))
+            ezr = abs(float(zr[i] - (zr[p] + t * (zr[i + 1] - zr[p]))))
+            if ezl > 0.03 or ezr > 0.03:
+                keep_idx.append(i)
+        keep_idx.append(n_pts - 1)
+
+        # Weld shared left/right (and optional skirt) vertices along the ribbon
+        l_ids = [_add_pos((float(lx[i]), float(ly[i]), float(zl[i]))) for i in keep_idx]
+        r_ids = [_add_pos((float(rx[i]), float(ry[i]), float(zr[i]))) for i in keep_idx]
+        has_skirt = skirt_depth_m > 0.0
+        if has_skirt:
+            sd = float(skirt_depth_m)
+            lb_ids = [_add_pos((float(lx[i]), float(ly[i]), float(zl[i]) - sd)) for i in keep_idx]
+            rb_ids = [_add_pos((float(rx[i]), float(ry[i]), float(zr[i]) - sd)) for i in keep_idx]
+
+        for k in range(len(keep_idx) - 1):
             # Top driving deck (+Z)
-            _add_quad(l0, l1, r1, r0, (0.0, 0.0, 1.0))
-            if skirt_depth_m > 0.0:
-                lb0 = (l0[0], l0[1], l0[2] - float(skirt_depth_m))
-                lb1 = (l1[0], l1[1], l1[2] - float(skirt_depth_m))
-                rb1 = (r1[0], r1[1], r1[2] - float(skirt_depth_m))
-                rb0 = (r0[0], r0[1], r0[2] - float(skirt_depth_m))
-                nx_i, ny_i = float(nrms_2d[i, 0]), float(nrms_2d[i, 1])
-                _add_quad(lb0, lb1, l1, l0, (-nx_i, -ny_i, 0.0))
-                _add_quad(r0, r1, rb1, rb0, (nx_i, ny_i, 0.0))
+            _add_indexed_quad(l_ids[k], l_ids[k + 1], r_ids[k + 1], r_ids[k], top_ni)
+            if has_skirt:
+                idx_i = keep_idx[k]
+                nx_i, ny_i = float(nrms_2d[idx_i, 0]), float(nrms_2d[idx_i, 1])
+                ni_l = _norm_id((-nx_i, -ny_i, 0.0))
+                ni_r = _norm_id((nx_i, ny_i, 0.0))
+                _add_indexed_quad(lb_ids[k], lb_ids[k + 1], l_ids[k + 1], l_ids[k], ni_l)
+                _add_indexed_quad(r_ids[k], r_ids[k + 1], rb_ids[k + 1], rb_ids[k], ni_r)
 
     if not positions:
-        return {"positions": [], "normals": [], "triangles": [], "origin": (0.0, 0.0, 0.0)}
+        return {"positions": [], "normals": [], "triangles": [], "triangle_normals": [], "origin": (0.0, 0.0, 0.0)}
 
     xs = [p[0] for p in positions]
     ys = [p[1] for p in positions]
     zs = [p[2] for p in positions]
     origin = (
-        round(0.5 * (min(xs) + max(xs)), 4),
-        round(0.5 * (min(ys) + max(ys)), 4),
-        round(min(zs), 4),
+        round(0.5 * (min(xs) + max(xs)), 2),
+        round(0.5 * (min(ys) + max(ys)), 2),
+        round(min(zs), 2),
     )
     local_pos = [(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]) for p in positions]
     return {
         "positions": local_pos,
         "normals": normals,
         "triangles": triangles,
+        "triangle_normals": triangle_normals,
         "origin": origin,
     }
+
+
+def _fmt_compact_floats(values: list[float], decimals: int = 2) -> str:
+    fmt = f"{{:.{decimals}f}}"
+    return " ".join(fmt.format(v).rstrip("0").rstrip(".") or "0" for v in values)
 
 
 def _export_collision_ribbon_dae(path: Path, mesh: dict[str, Any], shape_name: str) -> int:
@@ -4708,12 +4766,19 @@ def _export_collision_ribbon_dae(path: Path, mesh: dict[str, Any], shape_name: s
     positions: list[tuple[float, float, float]] = mesh["positions"]
     normals: list[tuple[float, float, float]] = mesh["normals"]
     triangles: list[tuple[int, int, int]] = mesh["triangles"]
+    tri_normals: list[tuple[int, int, int]] | None = mesh.get("triangle_normals")
     safe_name = escape(shape_name)
     mat_id = escape(ROAD_COLLIDER_MATERIAL)
 
-    pos_str = " ".join(f"{c:.4f}" for p in positions for c in p)
-    nrm_str = " ".join(f"{c:.4f}" for n in normals for c in n)
-    idx_str = " ".join(f"{a} {a} {b} {b} {c} {c}" for a, b, c in triangles)
+    pos_str = _fmt_compact_floats([c for p in positions for c in p], decimals=2)
+    nrm_str = _fmt_compact_floats([c for n in normals for c in n], decimals=2)
+    if tri_normals is not None and len(tri_normals) == len(triangles):
+        idx_str = " ".join(
+            f"{a} {na} {b} {nb} {c} {nc}"
+            for (a, b, c), (na, nb, nc) in zip(triangles, tri_normals, strict=True)
+        )
+    else:
+        idx_str = " ".join(f"{a} {a} {b} {b} {c} {c}" for a, b, c in triangles)
 
     xml = f"""<?xml version="1.0" encoding="utf-8"?>
 <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
