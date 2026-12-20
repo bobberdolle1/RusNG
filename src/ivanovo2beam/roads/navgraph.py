@@ -603,6 +603,8 @@ local function stop(restore)
   end
 end
 
+M.onExtensionLoaded = M.load
+
 function M.unload() stop(true) end
 function M.onExtensionUnloaded() stop(true) end
 function M.onClientEndMission() stop(false) end

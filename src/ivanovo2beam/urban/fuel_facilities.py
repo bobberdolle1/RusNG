@@ -1050,6 +1050,8 @@ function M.load()
   end
 end
 
+M.onExtensionLoaded = M.load
+
 function M.onExtensionUnloaded()
   if gameplay_rawPois and gameplay_rawPois.clear then
     gameplay_rawPois.clear()

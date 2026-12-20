@@ -1371,6 +1371,7 @@ function M.onExtensionUnloaded()
   solarCache, solarState, lastTodTime = nil, {}, nil
 end
 
+M.onExtensionLoaded = M.load
 M.onClientEndMission = M.onExtensionUnloaded
 
 return M
