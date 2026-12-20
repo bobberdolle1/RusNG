@@ -60,8 +60,9 @@ class Console:
 
 
 def _load(args: argparse.Namespace) -> ProjectConfig:
-    """Load the project config named on the command line."""
-    return ProjectConfig.load(args.config, root=REPO_ROOT)
+    """Load the project config (and any ``--overlay`` files) named on the command line."""
+    overlays = getattr(args, "overlay", None) or None
+    return ProjectConfig.load(args.config, root=REPO_ROOT, overlays=overlays)
 
 
 def _emit(payload: object, *, as_json: bool) -> None:
@@ -346,6 +347,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         default=DEFAULT_CONFIG,
         help=f"region/level config file (default: {DEFAULT_CONFIG})",
+    )
+    parser.add_argument(
+        "--overlay",
+        action="append",
+        default=[],
+        help="optional YAML overlay file deep-merged over --config (repeatable, e.g. configs/local_ccd.yaml)",
     )
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     parser.add_argument("-q", "--quiet", action="store_true", help="suppress progress output")

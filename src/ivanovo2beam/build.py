@@ -2273,8 +2273,16 @@ def build_level(
             )
             gameplay_stats.update(
                 {
-                    "facilities": {k: str(v) for k, v in fac_paths.items()},
-                    "missions": {k: str(v) for k, v in mission_paths.items()},
+                    "facilities": (
+                        {k: str(v) for k, v in fac_paths.items()}
+                        if isinstance(fac_paths, Mapping)
+                        else str(fac_paths)
+                    ),
+                    "missions": (
+                        {k: str(v) for k, v in mission_paths.items()}
+                        if isinstance(mission_paths, Mapping)
+                        else str(mission_paths)
+                    ),
                     "fines_enabled": bool(getattr(config, "gameplay_fines_enabled", False)),
                 }
             )

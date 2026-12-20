@@ -325,15 +325,30 @@ class CompanionRouter:
         segment_id: str = "",
     ) -> None:
         nu, nv = self.nodes[u], self.nodes[v]
-        dist = math.hypot(nv.x - nu.x, nv.y - nu.y)
-        if dist <= 1e-6:
+        if u == v:
             return
+        dist = math.hypot(nv.x - nu.x, nv.y - nu.y)
         eff_speed = max(1.0, speed_mps * min(1.0, max(0.25, drivability)))
-        cost_s = dist / eff_speed
+        cost_s = dist / eff_speed if dist > 1e-6 else 0.0
         seg = segment_id or nu.segment_id
         self.adj[u].append(NavEdge(v, dist, speed_mps, cost_s, drivability, seg, nu.osm_way_id))
         if not one_way:
             self.adj[v].append(NavEdge(u, dist, speed_mps, cost_s, drivability, seg, nv.osm_way_id))
+
+    def nearest_nodes(
+        self, x: float, y: float, *, max_dist_m: float = 80.0, limit: int = 8
+    ) -> list[NavNode]:
+        """Return up to ``limit`` closest nodes within ``max_dist_m`` sorted by distance."""
+        max_d2 = max_dist_m * max_dist_m
+        hits: list[tuple[float, NavNode]] = []
+        for node in self.node_list:
+            dx = node.x - x
+            dy = node.y - y
+            d2 = dx * dx + dy * dy
+            if d2 <= max_d2:
+                hits.append((d2, node))
+        hits.sort(key=lambda item: item[0])
+        return [node for _, node in hits[: max(1, limit)]]
 
     def nearest_node(self, x: float, y: float, *, max_dist_m: float = 500.0) -> NavNode | None:
         best: NavNode | None = None
@@ -377,6 +392,47 @@ class CompanionRouter:
                 "polyline": [],
                 "steps": [],
             }
+        def _run_astar(
+            start_node: NavNode, goal_node: NavNode
+        ) -> tuple[bool, float, list[str], list[NavEdge]]:
+            if start_node.node_id == goal_node.node_id:
+                return True, 0.0, [start_node.node_id], []
+            gx, gy = goal_node.x, goal_node.y
+            inv_max_speed = 1.0 / max(1.0, self.max_speed_mps)
+            open_heap: list[tuple[float, float, str]] = []
+            heapq.heappush(open_heap, (0.0, 0.0, start_node.node_id))
+            g_score: dict[str, float] = {start_node.node_id: 0.0}
+            came_from: dict[str, tuple[str, NavEdge]] = {}
+            found = False
+            while open_heap:
+                _, cur_g, u = heapq.heappop(open_heap)
+                if u == goal_node.node_id:
+                    found = True
+                    break
+                if cur_g > g_score.get(u, math.inf) + 1e-9:
+                    continue
+                for edge in self.adj.get(u, ()):
+                    tentative_g = cur_g + edge.cost_s
+                    if tentative_g < g_score.get(edge.to_id, math.inf):
+                        g_score[edge.to_id] = tentative_g
+                        came_from[edge.to_id] = (u, edge)
+                        nv = self.nodes[edge.to_id]
+                        h = math.hypot(gx - nv.x, gy - nv.y) * inv_max_speed
+                        heapq.heappush(open_heap, (tentative_g + h, tentative_g, edge.to_id))
+            if not found:
+                return False, math.inf, [], []
+            p_ids: list[str] = [goal_node.node_id]
+            p_edges: list[NavEdge] = []
+            cur = goal_node.node_id
+            while cur != start_node.node_id:
+                prev, edge = came_from[cur]
+                p_ids.append(prev)
+                p_edges.append(edge)
+                cur = prev
+            p_ids.reverse()
+            p_edges.reverse()
+            return True, g_score[goal_node.node_id], p_ids, p_edges
+
         if start.node_id == goal.node_id:
             return {
                 "ok": True,
@@ -388,30 +444,32 @@ class CompanionRouter:
                 "steps": [{"maneuver": "arrive", "instruction": "Вы на месте", "street": "", "distance_m": 0.0}],
             }
 
-        gx, gy = goal.x, goal.y
-        inv_max_speed = 1.0 / max(1.0, self.max_speed_mps)
-
-        open_heap: list[tuple[float, float, str]] = []
-        heapq.heappush(open_heap, (0.0, 0.0, start.node_id))
-        g_score: dict[str, float] = {start.node_id: 0.0}
-        came_from: dict[str, tuple[str, NavEdge]] = {}
-
-        found = False
-        while open_heap:
-            _, cur_g, u = heapq.heappop(open_heap)
-            if u == goal.node_id:
+        found, total_eta, path_ids, path_edges = _run_astar(start, goal)
+        if not found:
+            # Retry with nearby parallel/opposing lane candidates (<=18 m) strictly honoring oneWay.
+            lane_snap_m = min(18.0, max_snap_m)
+            start_cands = self.nearest_nodes(from_xy[0], from_xy[1], max_dist_m=lane_snap_m, limit=8)
+            goal_cands = self.nearest_nodes(to_xy[0], to_xy[1], max_dist_m=lane_snap_m, limit=8)
+            best_eta = math.inf
+            best_pair: tuple[list[str], list[NavEdge]] | None = None
+            for sc in start_cands:
+                for gc in goal_cands:
+                    if sc.node_id == gc.node_id:
+                        continue
+                    if sc.node_id == start.node_id and gc.node_id == goal.node_id:
+                        continue
+                    ok_pair, eta_pair, p_ids, p_edges = _run_astar(sc, gc)
+                    if ok_pair and eta_pair < best_eta:
+                        best_eta = eta_pair
+                        best_pair = (p_ids, p_edges)
+                        start, goal = sc, gc
+                        break
+                if best_pair is not None and best_eta < 120.0:
+                    break
+            if best_pair is not None:
                 found = True
-                break
-            if cur_g > g_score.get(u, math.inf) + 1e-9:
-                continue
-            for edge in self.adj.get(u, ()):
-                tentative_g = cur_g + edge.cost_s
-                if tentative_g < g_score.get(edge.to_id, math.inf):
-                    g_score[edge.to_id] = tentative_g
-                    came_from[edge.to_id] = (u, edge)
-                    nv = self.nodes[edge.to_id]
-                    h = math.hypot(gx - nv.x, gy - nv.y) * inv_max_speed
-                    heapq.heappush(open_heap, (tentative_g + h, tentative_g, edge.to_id))
+                total_eta = best_eta
+                path_ids, path_edges = best_pair
 
         if not found:
             return {
@@ -425,20 +483,8 @@ class CompanionRouter:
                 "steps": [],
             }
 
-        path_ids: list[str] = [goal.node_id]
-        path_edges: list[NavEdge] = []
-        cur = goal.node_id
-        while cur != start.node_id:
-            prev, edge = came_from[cur]
-            path_ids.append(prev)
-            path_edges.append(edge)
-            cur = prev
-        path_ids.reverse()
-        path_edges.reverse()
-
         polyline = [[round(self.nodes[nid].x, 2), round(self.nodes[nid].y, 2), round(self.nodes[nid].z, 2)] for nid in path_ids]
         total_dist = sum(e.dist_m for e in path_edges)
-        total_eta = g_score[goal.node_id]
 
         # Build turn-by-turn steps
         steps: list[dict[str, Any]] = []

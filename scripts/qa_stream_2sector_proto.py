@@ -354,6 +354,14 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
     status = bridge.get("/status")
     print(f"Bridge status: running={status.get('running')} mcp_ready={status.get('mcp_ready')}", flush=True)
 
+    # Deploy rusngStreamProto.lua into BeamNG userdir/lua/ge/extensions/ so extensions.load resolves it.
+    ext_src = Path(prep["build"]["level_dir"]) / "lua" / "ge" / "extensions" / "rusngStreamProto.lua"
+    ext_dst = Path(args.user_dir) / "lua" / "ge" / "extensions" / "rusngStreamProto.lua"
+    if ext_src.is_file():
+        ext_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ext_src, ext_dst)
+        print(f"Deployed Lua extension: {ext_dst}", flush=True)
+
     # Install built level and restart BeamNG via host bridge.
     restart_res = bridge.post(
         "/beamng/restart",

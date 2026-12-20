@@ -19,6 +19,7 @@ levels: automation_test_track uses 4096 vertices at 0.5 m and sits at
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -514,34 +515,61 @@ class ProjectConfig:
     # ------------------------------------------------------------------ loading
 
     @classmethod
-    def load(cls, path: str | Path, root: Path | None = None) -> ProjectConfig:
-        """Load and validate a config file.
+    def load(
+        cls,
+        path: str | Path,
+        root: Path | None = None,
+        *,
+        overlays: Sequence[str | Path] | None = None,
+    ) -> ProjectConfig:
+        """Load and validate a config file, optionally deep-merging overlay YAMLs.
 
         Args:
             path: Path to a YAML config. Relative paths resolve against
                 ``root`` (or the repository root).
             root: Repository root. Defaults to the installed package's root.
+            overlays: Optional ordered sequence of YAML overlay files (e.g.
+                ``configs/local_ccd.yaml``) deep-merged on top of the base config.
 
         Returns:
             The validated configuration.
 
         Raises:
-            ConfigError: If the file is missing, is not valid YAML, or any
+            ConfigError: If any file is missing, is not valid YAML, or any
                 required setting is absent or inconsistent.
         """
+
+        def _deep_merge(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
+            merged: dict[str, Any] = dict(dst)
+            for key, val in src.items():
+                if isinstance(val, dict) and isinstance(merged.get(key), dict):
+                    merged[key] = _deep_merge(merged[key], val)
+                else:
+                    merged[key] = val
+            return merged
+
+        def _read_yaml_dict(raw_path: str | Path, base_dir: Path) -> tuple[Path, dict[str, Any]]:
+            p = Path(raw_path)
+            if not p.is_absolute():
+                p = base_dir / p
+            if not p.is_file():
+                raise ConfigError(f"config file not found: {p}")
+            try:
+                doc = yaml.safe_load(p.read_text(encoding="utf-8"))
+            except yaml.YAMLError as exc:
+                raise ConfigError(f"{p} is not valid YAML: {exc}") from exc
+            if not isinstance(doc, dict):
+                raise ConfigError(f"{p} must contain a YAML mapping at the top level")
+            return p, doc
+
         base = REPO_ROOT if root is None else Path(root)
-        config_path = Path(path)
-        if not config_path.is_absolute():
-            config_path = base / config_path
-        if not config_path.is_file():
-            raise ConfigError(f"config file not found: {config_path}")
-        try:
-            raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        except yaml.YAMLError as exc:
-            raise ConfigError(f"{config_path} is not valid YAML: {exc}") from exc
-        if not isinstance(raw, dict):
-            raise ConfigError(f"{config_path} must contain a YAML mapping at the top level")
-        return cls.from_mapping(raw, root=base, source=str(config_path))
+        config_path, raw = _read_yaml_dict(path, base)
+        source_parts = [str(config_path)]
+        for ov in overlays or ():
+            ov_path, ov_doc = _read_yaml_dict(ov, base)
+            raw = _deep_merge(raw, ov_doc)
+            source_parts.append(str(ov_path))
+        return cls.from_mapping(raw, root=base, source="+".join(source_parts))
 
     @classmethod
     def from_mapping(
@@ -623,6 +651,10 @@ class ProjectConfig:
 
         assets_cfg = raw.get("assets") or {}
         raw_manifest = assets_cfg.get("manifest") if isinstance(assets_cfg, dict) else None
+        if raw_manifest is None:
+            ext_cfg = raw.get("external_assets") or {}
+            if isinstance(ext_cfg, dict) and bool(ext_cfg.get("enabled", True)):
+                raw_manifest = ext_cfg.get("manifest")
         if raw_manifest is None:
             raw_manifest = raw.get("asset_manifest")
         asset_manifest: Path | None = None

@@ -516,6 +516,25 @@ local function updateNavgraphWindow(sectorKeys)
     end
   end
 
+  -- BeamNG 0.41 map.lua:2619 requires inPos/outPos/inRadius/outRadius on every link.
+  for nid, nd in pairs(merged) do
+    if nd.links then
+      for lid, ld in pairs(nd.links) do
+        local inId = ld.inNode or nid
+        local outId = ld.outNode or lid
+        local inNd = merged[inId] or nd
+        local outNd = merged[outId] or nd
+        ld.inNode = inId
+        ld.outNode = outId
+        ld.inPos = inNd.pos
+        ld.outPos = outNd.pos
+        ld.inRadius = ld.inRadius or inNd.radius or 4.5
+        ld.outRadius = ld.outRadius or outNd.radius or 4.5
+        ld.lanes = ld.lanes or "+"
+      end
+    end
+  end
+
   local tNav = makeTimer()
   local ok, err = pcall(function() map.reset(merged) end)
   local navMs = tNav:stop() * 1000.0

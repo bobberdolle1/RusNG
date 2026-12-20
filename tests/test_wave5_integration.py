@@ -263,3 +263,31 @@ def test_wave5_exports_and_package_level_zip_contents(tmp_path: Path) -> None:
     assert f"levels/{level_id}/driving_school.json" in names
     assert f"lua/ge/extensions/{driving_school_extension_name(level_id)}.lua" in names
     assert f"lua/ge/extensions/{interactive_extension_stem(level_id)}.lua" in names
+
+
+def test_config_overlay_deep_merge_and_cli_flag(tmp_path: Path) -> None:
+    from ivanovo2beam.cli import build_parser
+    from ivanovo2beam.config import REPO_ROOT, ProjectConfig
+
+    overlay = tmp_path / "ov.yaml"
+    overlay.write_text(
+        "external_assets:\n  enabled: true\n  manifest: assets_external/demo.yaml\n  allow_redistribute: false\n",
+        encoding="utf-8",
+    )
+    cfg = ProjectConfig.load(REPO_ROOT / "configs" / "ivanovo_city_slice.yaml", overlays=[overlay])
+    assert cfg.level.id == "ivanovo_city_slice"
+    assert cfg.asset_manifest is not None
+    assert cfg.asset_manifest.name == "demo.yaml"
+
+    args = build_parser().parse_args(
+        ["-c", "configs/ivanovo_city_slice.yaml", "--overlay", str(overlay), "info"]
+    )
+    assert args.overlay == [str(overlay)]
+
+
+def test_gameplay_facilities_returns_path_handled_cleanly() -> None:
+    from pathlib import Path as _P
+
+    build_src = (_P(__file__).resolve().parents[1] / "src" / "ivanovo2beam" / "build.py").read_text(encoding="utf-8")
+    assert "isinstance(fac_paths, Mapping)" in build_src
+    assert "isinstance(mission_paths, Mapping)" in build_src

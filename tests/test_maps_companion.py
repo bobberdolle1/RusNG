@@ -479,3 +479,25 @@ def test_companion_lua_naming_contract(tmp_path: Path) -> None:
     assert "M.onExtensionLoaded = M.load" in content
     assert "M.onExtensionUnloaded = M.unload" in content
     assert "http://127.0.0.1:8765/api/telemetry" in content
+
+
+def test_companion_router_preserves_zero_length_junction_connectors() -> None:
+    nav = {
+        "schema_version": 2,
+        "nodes": [
+            [0.0, 0.0, 0.0, 3.0, 1],
+            [50.0, 0.0, 0.0, 3.0, 1],
+            [50.0, 0.0, 0.0, 3.0, 1],  # zero-length collinear connector node
+            [100.0, 0.0, 0.0, 3.0, 1],
+        ],
+        "edges": [
+            [1, 2, 16.7],
+            [2, 3, 16.7],  # zero-length junction connector
+            [3, 4, 16.7],
+        ],
+        "sources": [[101, "secondary", "collector", 0]],
+    }
+    router = rusng_companion.CompanionRouter(nav)
+    res = router.route((0.0, 0.0), (100.0, 0.0))
+    assert res["ok"] is True
+    assert res["distance_m"] == pytest.approx(100.0, abs=0.5)

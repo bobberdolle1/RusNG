@@ -214,3 +214,13 @@ class TestQaStreamScriptCli:
         assert data["prep"]["validation"]["seam"]["max_dz_m"] == 0.0
         assert len(data["questions_3_3"]) == 5
         assert "static_api_audit_041" in data
+
+
+def test_lua_streamer_populates_041_map_reset_link_positions() -> None:
+    from ivanovo2beam.streaming.lua_streamer import LuaStreamerConfig, generate_lua_streamer
+
+    lua = generate_lua_streamer(LuaStreamerConfig(level_id="rusng_stream_proto"))
+    assert "ld.inPos = inNd.pos" in lua
+    assert "ld.outPos = outNd.pos" in lua
+    assert "ld.inRadius =" in lua
+    assert "ld.outRadius =" in lua
