@@ -275,3 +275,182 @@ def bake_procedural_textures_to_dds(
                     stats["pngs_removed"] += 1
 
     return stats
+
+
+def _draw_polyline_on_rgb(
+    canvas: np.ndarray,
+    pts_xy: np.ndarray,
+    *,
+    origin_x: float,
+    origin_y: float,
+    extent_m: float,
+    color: tuple[int, int, int],
+    radius_px: int = 1,
+) -> None:
+    """Rasterize a metric world-XY polyline onto a north-up ``(H, W, 3)`` canvas."""
+    if pts_xy.ndim != 2 or pts_xy.shape[0] < 2 or extent_m <= 0.0:
+        return
+    h, w, _ = canvas.shape
+    scale_x = (w - 1) / extent_m
+    scale_y = (h - 1) / extent_m
+    xs = (pts_xy[:, 0] - origin_x) * scale_x
+    ys = (h - 1) - (pts_xy[:, 1] - origin_y) * scale_y
+
+    r = max(0, int(radius_px))
+    offsets = [(dy, dx) for dy in range(-r, r + 1) for dx in range(-r, r + 1) if dx * dx + dy * dy <= r * r]
+    col = np.array(color, dtype=np.uint8)
+
+    for i in range(len(xs) - 1):
+        x0, y0 = float(xs[i]), float(ys[i])
+        x1, y1 = float(xs[i + 1]), float(ys[i + 1])
+        dist = max(abs(x1 - x0), abs(y1 - y0))
+        steps = max(1, int(dist) + 1)
+        t = np.linspace(0.0, 1.0, steps)
+        px = np.rint(x0 + (x1 - x0) * t).astype(np.int32)
+        py = np.rint(y0 + (y1 - y0) * t).astype(np.int32)
+        for dy, dx in offsets:
+            yy = py + dy
+            xx = px + dx
+            mask = (xx >= 0) & (xx < w) & (yy >= 0) & (yy < h)
+            if np.any(mask):
+                canvas[yy[mask], xx[mask]] = col
+
+
+def _road_minimap_style(highway: str) -> tuple[tuple[int, int, int], int]:
+    hw = (highway or "").strip().lower()
+    if hw in {"motorway", "motorway_link", "trunk", "trunk_link"}:
+        return (235, 198, 128), 3
+    if hw in {"primary", "primary_link"}:
+        return (242, 234, 214), 2
+    if hw in {"secondary", "secondary_link", "tertiary", "tertiary_link"}:
+        return (226, 224, 218), 2
+    return (176, 178, 182), 1
+
+
+def generate_minimap_png(
+    level_dir: Path,
+    *,
+    heights: np.ndarray | None = None,
+    origin_x: float = 0.0,
+    origin_y: float = 0.0,
+    extent_m: float = 1000.0,
+    roads: Any = (),
+    water: Any = (),
+    railways: Any = (),
+    size: int = 1024,
+    rel_path: str = "minimap/terrain.png",
+) -> Path:
+    """Render a north-up shaded minimap PNG (terrain + water + railways + roads)."""
+    from ivanovo2beam.assets.texture_cook import encode_png_rgba
+
+    dim = max(64, int(size))
+    canvas = np.full((dim, dim, 3), (96, 114, 88), dtype=np.uint8)
+
+    if heights is not None and heights.ndim == 2 and heights.size > 0:
+        sh, sw = heights.shape
+        # Flip vertically so row 0 corresponds to max Y (north)
+        h_north = np.flipud(np.asarray(heights, dtype=np.float32))
+        iy = np.linspace(0, sh - 1, dim).astype(np.int32)
+        ix = np.linspace(0, sw - 1, dim).astype(np.int32)
+        h_img = h_north[np.ix_(iy, ix)]
+        h_min = float(np.nanmin(h_img))
+        h_max = float(np.nanmax(h_img))
+        span = max(1.0, h_max - h_min)
+        elev = np.clip((h_img - h_min) / span, 0.0, 1.0)
+
+        cell_m = max(0.5, float(extent_m) / float(dim))
+        gy, gx = np.gradient(h_img, cell_m)
+        # NW directional light
+        nx, ny, nz = -gx, -gy, np.ones_like(gx)
+        nlen = np.sqrt(nx * nx + ny * ny + nz * nz) + 1e-6
+        shade = np.clip((-0.45 * nx - 0.55 * ny + 0.70 * nz) / nlen, 0.55, 1.25)
+
+        r = np.clip((76.0 + 46.0 * elev) * shade, 0, 255)
+        g = np.clip((98.0 + 40.0 * elev) * shade, 0, 255)
+        b = np.clip((70.0 + 30.0 * elev) * shade, 0, 255)
+        canvas[:, :, 0] = r.astype(np.uint8)
+        canvas[:, :, 1] = g.astype(np.uint8)
+        canvas[:, :, 2] = b.astype(np.uint8)
+
+    # Water bodies (centerlines / outlines)
+    for wb in water or ():
+        pts = getattr(wb, "points", None)
+        if pts is None:
+            pts = getattr(wb, "ring", None)
+        if pts is None:
+            continue
+        arr = np.asarray(pts, dtype=np.float64)
+        if arr.ndim == 2 and arr.shape[0] >= 2:
+            _draw_polyline_on_rgb(
+                canvas,
+                arr[:, :2],
+                origin_x=origin_x,
+                origin_y=origin_y,
+                extent_m=extent_m,
+                color=(66, 124, 174),
+                radius_px=3,
+            )
+
+    # Railways
+    for rw in railways or ():
+        pts = getattr(rw, "points", None)
+        if pts is None:
+            continue
+        arr = np.asarray(pts, dtype=np.float64)
+        if arr.ndim == 2 and arr.shape[0] >= 2:
+            _draw_polyline_on_rgb(
+                canvas,
+                arr[:, :2],
+                origin_x=origin_x,
+                origin_y=origin_y,
+                extent_m=extent_m,
+                color=(72, 66, 62),
+                radius_px=1,
+            )
+
+    # Road casing then fill (minor first so major roads sit on top)
+    road_list = list(roads or ())
+    road_rank = {
+        "motorway": 5, "motorway_link": 5, "trunk": 5, "trunk_link": 5,
+        "primary": 4, "primary_link": 4,
+        "secondary": 3, "secondary_link": 3,
+        "tertiary": 2, "tertiary_link": 2,
+    }
+    road_list.sort(key=lambda rd: road_rank.get(str(getattr(rd, "highway", "") or "").lower(), 1))
+    for rd in road_list:
+        pts = getattr(rd, "points", None)
+        if pts is None:
+            continue
+        arr = np.asarray(pts, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[0] < 2:
+            continue
+        color, rad = _road_minimap_style(str(getattr(rd, "highway", "") or ""))
+        _draw_polyline_on_rgb(
+            canvas,
+            arr[:, :2],
+            origin_x=origin_x,
+            origin_y=origin_y,
+            extent_m=extent_m,
+            color=(54, 56, 60),
+            radius_px=rad + 1,
+        )
+        _draw_polyline_on_rgb(
+            canvas,
+            arr[:, :2],
+            origin_x=origin_x,
+            origin_y=origin_y,
+            extent_m=extent_m,
+            color=color,
+            radius_px=rad,
+        )
+
+    rgba = np.empty((dim, dim, 4), dtype=np.uint8)
+    rgba[:, :, :3] = canvas
+    rgba[:, :, 3] = 255
+
+    out_path = Path(level_dir) / rel_path.lstrip("/")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    tmp_path.write_bytes(encode_png_rgba(rgba))
+    tmp_path.replace(out_path)
+    return out_path
