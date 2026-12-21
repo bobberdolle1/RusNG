@@ -112,3 +112,4 @@ cache:
 
 build:
   dir: build
+  bake_procedural_dds: true

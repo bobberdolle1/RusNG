@@ -325,8 +325,23 @@ def test_night_max_active_lights_default_72_and_plate_mirror_in_build_py(tmp_pat
     assert 'getattr(config, "night_max_active_lights", 72)' in src
     assert 'getattr(config, "night_max_active_lights", 48)' not in src
     assert "licenseplates" in src and "licensePlate-default.sktemplate.json" in src
+    assert "config.build_dir" in src
     assert "generate_minimap_png(" in src
-    assert 'info_payload["minimap"] = minimap_entry' in src
+    assert 'info_payload["minimap"] = minimap_entry if isinstance(minimap_entry, list) else [minimap_entry]' in src
+    # Verify filter_suppressed_buildings 2-tuple is unpacked cleanly
+    assert "buildings = list(_filt_res[0]) if isinstance(_filt_res, tuple) else _filt_res" in src
+    # Verify plate mirror does not reference mod_root before assignment
+    plate_idx = src.index("licensePlate-default.sktemplate.json")
+    mod_root_idx = src.index("mod_root = config.build_dir")
+    assert "mod_root" not in src[max(0, plate_idx - 250) : plate_idx]
+    assert plate_idx < mod_root_idx
+
+
+def test_real_configs_enable_procedural_dds_baking() -> None:
+    city = ProjectConfig.load(REPO_ROOT / "configs" / "ivanovo_city_slice.yaml")
+    shuya = ProjectConfig.load(REPO_ROOT / "configs" / "ivanovo_shuya_v2.yaml")
+    assert city.bake_procedural_dds is True
+    assert shuya.bake_procedural_dds is True
 
 
 def test_generate_minimap_png_creates_valid_image(tmp_path: Path) -> None:
