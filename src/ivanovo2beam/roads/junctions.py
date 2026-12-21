@@ -114,6 +114,8 @@ __all__ = [
     "export_beamng_traffic_signals",
     "export_signal_dae",
     "export_urban_interface",
+    "infer_approach_turn_arrows",
+    "infer_junction_priority_signs",
     "place_traffic_signals",
     "select_mount_style",
     "select_signal_type",
@@ -3700,3 +3702,90 @@ def export_urban_interface(
     )
     target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return target
+
+
+def infer_approach_turn_arrows(
+    junction: JunctionIR,
+    approach: JunctionApproachIR,
+    lanes_in: int | None = None,
+) -> list[tuple[str, ...]]:
+    """Infer coherent GOST ``1.18`` per-lane turn arrows from junction approach angles.
+
+    Used on multi-lane ``avenue`` / ``arterial`` approaches where OSM lacks
+    explicit ``turn:lanes`` tags. Returned list is ordered from leftmost lane
+    (index ``0``, facing travel) to rightmost lane (index ``n - 1``).
+    """
+    n_lanes = max(1, int(lanes_in if lanes_in is not None else approach.lanes_in))
+    # Incoming travel direction towards junction center is -approach.dir_xy
+    in_dx, in_dy = -float(approach.dir_xy[0]), -float(approach.dir_xy[1])
+    in_len = math.hypot(in_dx, in_dy) or 1.0
+    in_dx, in_dy = in_dx / in_len, in_dy / in_len
+
+    has_left = False
+    has_through = False
+    has_right = False
+    for other in junction.approaches:
+        if other.segment_id == approach.segment_id:
+            continue
+        if other.lanes_out <= 0:
+            continue
+        ox, oy = float(other.dir_xy[0]), float(other.dir_xy[1])
+        olen = math.hypot(ox, oy) or 1.0
+        ox, oy = ox / olen, oy / olen
+        dot = max(-1.0, min(1.0, in_dx * ox + in_dy * oy))
+        cross = in_dx * oy - in_dy * ox  # > 0 means left turn in standard XY
+        ang_deg = math.degrees(math.atan2(cross, dot))
+        if -35.0 <= ang_deg <= 35.0:
+            has_through = True
+        elif 35.0 < ang_deg <= 145.0:
+            has_left = True
+        elif -145.0 <= ang_deg < -35.0:
+            has_right = True
+
+    if n_lanes == 1:
+        toks: list[str] = []
+        if has_left:
+            toks.append("left")
+        if has_through or not (has_left or has_right):
+            toks.append("through")
+        if has_right:
+            toks.append("right")
+        return [tuple(toks)]
+
+    out: list[tuple[str, ...]] = [("through",)] * n_lanes
+    # Leftmost lane (index 0)
+    if has_left:
+        if has_through and n_lanes == 2:
+            out[0] = ("through", "left")
+        elif has_through and n_lanes >= 3:
+            out[0] = ("left",)
+        else:
+            out[0] = ("left",)
+    # Rightmost lane (index n_lanes - 1)
+    if has_right:
+        out[-1] = ("through", "right") if has_through else ("right",)
+    elif not has_through and has_left:
+        out[-1] = ("left",)
+    return out
+
+
+def infer_junction_priority_signs(junction: JunctionIR) -> dict[str, str]:
+    """Infer Russian ``2.1`` (Main Road) / ``2.4`` (Yield) priority signs on unsignalized junctions.
+
+    Returns ``{segment_id: gost_code}`` for junctions with ``>= 3`` approaches
+    that are not signalized. Higher ``priority_rank`` approaches receive ``2.1``;
+    lower-priority intersecting approaches receive ``2.4``.
+    """
+    if junction.signalized or len(junction.approaches) < 3:
+        return {}
+    ranks = [int(a.priority_rank) for a in junction.approaches]
+    max_rank = max(ranks)
+    min_rank = min(ranks)
+    if max_rank == min_rank:
+        return {}
+    out: dict[str, str] = {}
+    for app in junction.approaches:
+        if app.lanes_in <= 0:
+            continue
+        out[app.segment_id] = "2.1" if int(app.priority_rank) == max_rank else "2.4"
+    return out
