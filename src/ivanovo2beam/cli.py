@@ -322,6 +322,35 @@ def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
     if args.output_dir is not None:
         cfg = dataclasses.replace(cfg, output_dir=Path(args.output_dir))
 
+    use_real_gis = bool(getattr(args, "real_gis", False)) and not bool(getattr(args, "synthetic", False))
+    dem_arg = getattr(args, "dem", None)
+    osm_arg = getattr(args, "osm_cache", None)
+    emit_level_arg = getattr(args, "emit_level_dir", None)
+    if dem_arg is not None:
+        dem_path = Path(dem_arg)
+        if not dem_path.is_absolute():
+            dem_path = REPO_ROOT / dem_path
+    else:
+        dem_path = (REPO_ROOT / cfg.dem_path) if (cfg.dem_path and not cfg.dem_path.is_absolute()) else cfg.dem_path
+    if osm_arg is not None:
+        osm_cache = Path(osm_arg)
+        if not osm_cache.is_absolute():
+            osm_cache = REPO_ROOT / osm_cache
+    else:
+        base_osm = cfg.osm_pbf_path or cfg.osm_cache_dir
+        osm_cache = (REPO_ROOT / base_osm) if (base_osm and not base_osm.is_absolute()) else base_osm
+    emit_level_dir: Path | None = None
+    if emit_level_arg is not None:
+        p = Path(emit_level_arg)
+        emit_level_dir = p if p.is_absolute() else (REPO_ROOT / p)
+    elif use_real_gis and cfg.emit_level_dir is not None:
+        emit_level_dir = cfg.emit_level_dir if cfg.emit_level_dir.is_absolute() else (REPO_ROOT / cfg.emit_level_dir)
+    atlas_dir = (
+        (REPO_ROOT / cfg.building_atlas_dir)
+        if (cfg.building_atlas_dir and not cfg.building_atlas_dir.is_absolute())
+        else cfg.building_atlas_dir
+    )
+
     grid, proj = make_oblast_grid(cfg)
     if args.sectors:
         selected = parse_sector_list(args.sectors)
@@ -338,8 +367,13 @@ def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             resume=args.resume,
             max_sectors=args.max_sectors,
+            real_gis=use_real_gis,
+            dem_path=dem_path if use_real_gis else None,
+            osm_cache=osm_cache if use_real_gis else None,
+            building_atlas_dir=atlas_dir if use_real_gis else None,
+            emit_level_dir=emit_level_dir,
         )
-    except (RuntimeError, ValueError) as exc:
+    except (RuntimeError, ValueError, FileNotFoundError) as exc:
         raise ConfigError(str(exc)) from exc
 
     if args.json:
@@ -488,6 +522,11 @@ def build_parser() -> argparse.ArgumentParser:
     oblast.add_argument("--resume", action="store_true", help="skip sectors already built with matching SHA-256")
     oblast.add_argument("--max-sectors", type=int, default=None, help="cap number of sectors processed")
     oblast.add_argument("--output-dir", default=None, help="override output directory for built sectors")
+    oblast.add_argument("--real-gis", action="store_true", help="use real Copernicus DEM + cached OSM data")
+    oblast.add_argument("--synthetic", action="store_true", help="force fast synthetic fallback (overrides --real-gis)")
+    oblast.add_argument("--dem", default=None, help="path to cached DEM GeoTIFF or DEM cache directory")
+    oblast.add_argument("--osm-cache", default=None, help="path to cached .osm.pbf, .osm XML, or .cache/osm directory")
+    oblast.add_argument("--emit-level-dir", default=None, help="optional playable BeamNG level output directory")
     oblast.set_defaults(func=cmd_build_oblast_sectors)
 
     return parser

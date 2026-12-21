@@ -262,3 +262,214 @@ def test_cli_build_oblast_sectors_dry_run_smoke(capsys: pytest.CaptureFixture[st
     assert payload["corridor"] == "ivanovo_shuya_2sector"
     assert payload["selected_sectors"] == ["sector_x0000_y0000", "sector_x0001_y0000"]
     assert payload["disk_budget"]["ok"] is True
+
+
+def test_make_dem_elevation_sampler_mock_and_real_boundary_identity(tmp_path: Path) -> None:
+    """Mock GeoTIFF DEM guarantees bit-for-bit identical boundary elevations across adjacent sectors."""
+    from ivanovo2beam.sectors.oblast import make_dem_elevation_sampler
+    from ivanovo2beam.terrain._geotiff import FallbackAffine, FallbackGeoCRS, open_geotiff
+
+    cfg = _fast_cfg(tmp_path)
+    grid, proj = make_oblast_grid(cfg)
+    # Build a synthetic WGS84 DEM covering both sector_x0000_y0000 and sector_x0001_y0000.
+    dem_path = tmp_path / "mock_copernicus.tif"
+    w, s, e, n = 40.95, 56.98, 41.15, 57.06
+    h, wid = 40, 60
+    xs = np.linspace(w, e, wid, dtype=np.float64)
+    ys = np.linspace(n, s, h, dtype=np.float64)
+    lon_g, lat_g = np.meshgrid(xs, ys)
+    elev = (110.0 + 35.0 * (lon_g - w) + 20.0 * (lat_g - s)).astype(np.float32)
+    step_x = (e - w) / wid
+    step_y = (n - s) / h
+    transform = FallbackAffine.translation(w, n) @ FallbackAffine.scale(step_x, -step_y)
+    with open_geotiff(
+        dem_path,
+        "w",
+        driver="GTiff",
+        height=h,
+        width=wid,
+        count=1,
+        dtype="float32",
+        crs=FallbackGeoCRS.from_epsg(4326),
+        transform=transform,
+    ) as ds:
+        ds.write(elev, 1)
+
+    with make_dem_elevation_sampler(dem_path, proj) as sampler:
+        b0 = grid.bounds_of(SectorId(0, 0))
+        b1 = grid.bounds_of(SectorId(1, 0))
+        seam_y = np.linspace(b0.y0, b0.y1, 33, dtype=np.float64)
+        z_east = sampler(np.full_like(seam_y, b0.x1), seam_y)
+        z_west = sampler(np.full_like(seam_y, b1.x0), seam_y)
+        assert np.all(np.isfinite(z_east))
+        assert np.array_equal(z_east, z_west)
+
+
+def test_real_gis_cached_dem_sampler_if_available() -> None:
+    """When main repo Copernicus DEM cache exists locally, verify exact seam identity on real raster."""
+    from ivanovo2beam.sectors.oblast import make_dem_elevation_sampler
+
+    candidates = [
+        REPO_ROOT / ".cache" / "dem" / "34f3adefb3970dd54802d1598e69bd3294f56ab61598ae7b81b10f48e511b439.tif",
+        Path(r"F:\Projects\ivanovobeamng\.cache\dem\34f3adefb3970dd54802d1598e69bd3294f56ab61598ae7b81b10f48e511b439.tif"),
+    ]
+    dem_path = next((p for p in candidates if p.is_file()), None)
+    if dem_path is None:
+        pytest.skip("cached Copernicus DEM not present in this environment")
+
+    cfg, _ = load_oblast_config(OBLAST_YAML)
+    grid, proj = make_oblast_grid(cfg)
+    with make_dem_elevation_sampler(dem_path, proj) as sampler:
+        b0 = grid.bounds_of(SectorId(0, 0))
+        b1 = grid.bounds_of(SectorId(1, 0))
+        ys = np.linspace(b0.y0, b0.y1, 65, dtype=np.float64)
+        z_a = sampler(np.full_like(ys, b0.x1), ys)
+        z_b = sampler(np.full_like(ys, b1.x0), ys)
+        assert float(np.max(np.abs(z_a - z_b))) == 0.0
+        assert 80.0 <= float(np.min(z_a)) <= float(np.max(z_a)) <= 180.0
+
+
+def test_osm_feature_clipping_ribbons_buildings_and_level_emit(tmp_path: Path) -> None:
+    """Real-GIS OSM path clips roads exactly on seam, emits DAE ribbons/buildings, navgraph, and playable level."""
+    from ivanovo2beam.osm.types import OsmData, OsmWay
+    from ivanovo2beam.sectors.oblast import extract_sector_osm_features
+
+    cfg = _fast_cfg(
+        tmp_path,
+        real_gis_level_id="rusng_oblast_test_lvl",
+        emit_level_dir=tmp_path / "levels" / "rusng_oblast_test_lvl",
+    )
+    grid, proj = make_oblast_grid(cfg)
+
+    # Synthetic OSM extract spanning sector_x0000_y0000 | sector_x0001_y0000 seam (x = 4096 m).
+    osm = OsmData(source="unit_test")
+    coords_world = {
+        1: (2500.0, 2048.0),
+        2: (4096.0, 2048.0),
+        3: (5600.0, 2048.0),
+        4: (2000.0, 1500.0),
+        5: (6200.0, 2500.0),  # diagonal road crossing seam x=4096!
+        10: (3000.0, 2100.0),
+        11: (3020.0, 2100.0),
+        12: (3020.0, 2115.0),
+        13: (3000.0, 2115.0),
+        20: (4800.0, 2120.0),
+        21: (4825.0, 2120.0),
+        22: (4825.0, 2138.0),
+        23: (4800.0, 2138.0),
+        30: (3500.0, 2080.0),  # AZS fuel node
+        31: (3400.0, 2055.0),  # streetlamp
+        40: (2800.0, 1800.0),  # railway
+        41: (5200.0, 1800.0),
+    }
+    for nid, (wx, wy) in coords_world.items():
+        osm.nodes[nid] = proj.world_to_geo(wx, wy)
+    osm.node_tags[30] = {"amenity": "fuel", "name": "Test AZS", "brand": "TestFuel"}
+    osm.node_tags[31] = {"highway": "street_lamp"}
+    osm.ways = [
+        OsmWay(id=100, nodes=(1, 2, 3), tags={"highway": "primary", "ref": "Р-152", "lanes": "2"}),
+        OsmWay(id=101, nodes=(4, 5), tags={"highway": "secondary", "name": "Diagonal"}),
+        OsmWay(id=200, nodes=(10, 11, 12, 13, 10), tags={"building": "apartments", "building:levels": "5"}),
+        OsmWay(id=201, nodes=(20, 21, 22, 23, 20), tags={"building": "house"}),
+        OsmWay(id=300, nodes=(40, 41), tags={"railway": "rail", "name": "Main Line"}),
+    ]
+
+    b0 = grid.bounds_of(SectorId(0, 0))
+    feats_0 = extract_sector_osm_features(osm, proj, b0.as_tuple(), max_buildings=50)
+    assert len(feats_0["roads"]) == 2
+    assert len(feats_0["buildings"]) == 1
+    assert len(feats_0["railways"]) == 1
+    assert len(feats_0["azs"]) == 1
+    assert len(feats_0["streetlamps"]) == 1
+
+    report = build_oblast_sectors(
+        [SectorId(0, 0), SectorId(1, 0)],
+        cfg,
+        corridor="ivanovo_shuya_2sector",
+        osm_data=osm,
+        free_bytes_override=50 * 1024**3,
+    )
+    assert report.real_gis is True
+    assert report.failed_sectors == (), f"errors={report.errors}"
+    assert report.max_seam_dz_m == 0.0
+    assert report.osm_stats is not None
+    assert report.osm_stats["buildings"] == 2
+    assert report.osm_stats["azs"] == 1
+    assert report.osm_stats["railways"] == 2  # clipped into both sectors!
+
+    # Both sectors emit 16 ground tiles + OSM road ribbons + extruded building chunks.
+    for slot in ("sector_x0000_y0000", "sector_x0001_y0000"):
+        sdir = cfg.output_dir / slot
+        assert len(list((sdir / "ground_tiles").glob("*.dae"))) == 16
+        assert len(list((sdir / "road_ribbons").glob("*.dae"))) >= 1
+        assert len(list((sdir / "buildings").glob("*.dae"))) >= 1
+        azs = json.loads((sdir / "azs.json").read_text(encoding="utf-8"))
+        assert "stations" in azs
+        rw = json.loads((sdir / "railways.json").read_text(encoding="utf-8"))
+        assert len(rw["segments"]) == 1
+
+    # Navgraph shares exact seam connector node IDs for BOTH roads crossing x = 4096 m!
+    nav_a = json.loads((cfg.output_dir / "sector_x0000_y0000" / "navgraph.json").read_text(encoding="utf-8"))
+    nav_b = json.loads((cfg.output_dir / "sector_x0001_y0000" / "navgraph.json").read_text(encoding="utf-8"))
+    shared = set(nav_a["nodes"]) & set(nav_b["nodes"])
+    assert len(shared) == 2
+    for nid in shared:
+        assert nav_a["nodes"][nid]["pos"] == nav_b["nodes"][nid]["pos"]
+
+    # Complete playable BeamNG level directory emitted with zero missing texture refs.
+    lvl = report.level_dir
+    assert lvl is not None and lvl.is_dir()
+    for rel in (
+        "theTerrain.ter",
+        "theTerrain.terrain.json",
+        "info.json",
+        "mainLevel.lua",
+        "main/items.level.json",
+        "lua/ge/extensions/rusngStreamProto.lua",
+        "art/shapes/stream_ground/main.materials.json",
+        "art/shapes/buildings/main.materials.json",
+        "streamCache/sector_alias_map.json",
+    ):
+        assert (lvl / rel).is_file(), f"missing level artifact {rel}"
+
+    # Verify fallback building materials have zero missing texture references.
+    b_mats = json.loads((lvl / "art" / "shapes" / "buildings" / "main.materials.json").read_text(encoding="utf-8"))
+    assert "bld_fallback_wall" in b_mats
+    assert "baseColorMap" not in b_mats["bld_fallback_wall"]["Stages"][0]
+
+
+def test_cli_real_gis_flags_and_synthetic_override(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli_main(
+        [
+            "--json",
+            "build-oblast-sectors",
+            "--corridor",
+            "ivanovo_shuya_2sector",
+            "--real-gis",
+            "--dem",
+            ".cache/dem",
+            "--osm-cache",
+            ".cache/osm",
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["dry_run"] is True
+    assert payload["selected_sectors"] == ["sector_x0000_y0000", "sector_x0001_y0000"]
+
+    rc_syn = cli_main(
+        [
+            "--json",
+            "build-oblast-sectors",
+            "--corridor",
+            "ivanovo_shuya_2sector",
+            "--real-gis",
+            "--synthetic",
+            "--dry-run",
+        ]
+    )
+    assert rc_syn == 0
+    payload_syn = json.loads(capsys.readouterr().out)
+    assert payload_syn["dry_run"] is True
+    assert payload_syn["real_gis"] is False

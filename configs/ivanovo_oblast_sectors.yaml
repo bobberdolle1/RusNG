@@ -40,6 +40,15 @@ paths:
   cache_dir: .cache/oblast_sectors
   output_dir: build/oblast_sectors
 
+real_gis:
+  dem_path: .cache/dem/34f3adefb3970dd54802d1598e69bd3294f56ab61598ae7b81b10f48e511b439.tif
+  osm_cache: .cache/osm
+  osm_pbf: .cache/osm/ivanovo_oblast-latest.osm.pbf
+  building_atlas_dir: build/levels/ivanovo_shuya_v2/art/shapes/buildings
+  max_buildings_per_sector: 2500
+  level_id: rusng_oblast_2sector
+  emit_level_dir: build/levels/rusng_oblast_2sector
+
 materials:
   - Grass
   - Meadow

@@ -31,8 +31,23 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import yaml
 
+from ivanovo2beam.beamng.level import (
+    SceneTree,
+    TerrainPlacement,
+    add_spawn_point,
+    build_info_json,
+    build_sun_and_sky,
+    stable_uuid,
+    write_level_files,
+)
+from ivanovo2beam.beamng.materials import (
+    DEFAULT_BASE_TEX_SIZE,
+    build_materials_json,
+    write_terrain_base_textures,
+)
 from ivanovo2beam.beamng.ter import MAX_SIZE, MIN_SIZE, TerrainFile, write_ter
-from ivanovo2beam.gis.projection import RegionProjection
+from ivanovo2beam.gis.projection import BBox, RegionProjection
+from ivanovo2beam.roads.materials import write_road_materials
 from ivanovo2beam.sectors.grid import SectorGrid, SectorId
 from ivanovo2beam.streaming.floating_origin import DEFAULT_REBASE_THRESHOLD_M
 from ivanovo2beam.streaming.ground_tiles import (
@@ -41,11 +56,20 @@ from ivanovo2beam.streaming.ground_tiles import (
     DEFAULT_ROAD_STEP_M,
     DEFAULT_SUBTILE_SEGMENTS,
     DEFAULT_SUBTILES_PER_SIDE,
+    MAT_GRASS,
+    MAT_GRAVEL,
     MAT_ROAD_ASPHALT,
     ROAD_RIBBON_Z_OFFSET_M,
+    ROAD_SKIRT_DROP_M,
+    ROAD_SKIRT_WIDTH_M,
     STREAM_BUILDING_DAE_REL,
+    STREAM_GROUND_MATERIALS_REL,
+    _sample_world_normals,
+    _write_collada_mesh_with_detail_hierarchy,
     build_anchor_terrain_file,
     generate_sector_ground_and_road_tiles,
+    has_valid_detail_hierarchy,
+    parse_dae_mesh_world,
     verify_ground_and_road_parity,
     write_stream_building_dae,
     write_stream_ground_materials,
@@ -197,6 +221,13 @@ class OblastSectorConfig:
     output_dir: Path = Path("build/oblast_sectors")
     origin_x: float = 0.0
     origin_y: float = 0.0
+    dem_path: Path | None = None
+    osm_cache_dir: Path | None = None
+    osm_pbf_path: Path | None = None
+    building_atlas_dir: Path | None = None
+    max_buildings_per_sector: int = 2500
+    real_gis_level_id: str = "rusng_oblast_2sector"
+    emit_level_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.sector_size_m) or self.sector_size_m <= 0.0:
@@ -267,6 +298,10 @@ class OblastBuildReport:
     total_bytes: int
     max_seam_dz_m: float
     errors: tuple[str, ...] = field(default_factory=tuple)
+    real_gis: bool = False
+    dem_path: str | None = None
+    osm_stats: dict[str, Any] | None = None
+    level_dir: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -277,6 +312,10 @@ class OblastBuildReport:
             "skipped_sectors": list(self.skipped_sectors),
             "failed_sectors": list(self.failed_sectors),
             "dry_run": self.dry_run,
+            "real_gis": self.real_gis,
+            "dem_path": self.dem_path,
+            "osm_stats": self.osm_stats,
+            "level_dir": str(self.level_dir) if self.level_dir else None,
             "disk_budget": self.disk_budget.to_dict(),
             "output_dir": str(self.output_dir),
             "manifest_path": str(self.manifest_path) if self.manifest_path else None,
@@ -307,8 +346,12 @@ def load_oblast_config(yaml_path: str | Path) -> tuple[OblastSectorConfig, dict[
     streaming = raw.get("streaming", {})
     disk = raw.get("disk_budget", {})
     paths = raw.get("paths", {})
+    real_gis_raw = raw.get("real_gis", {}) or {}
     materials_raw = raw.get("materials")
     materials = tuple(str(m) for m in materials_raw) if materials_raw else OBLAST_MATERIALS
+
+    def _opt_path(val: Any) -> Path | None:
+        return Path(val) if val else None
 
     cfg = OblastSectorConfig(
         region_id=str(region.get("id", "ivanovo_oblast")),
@@ -332,6 +375,13 @@ def load_oblast_config(yaml_path: str | Path) -> tuple[OblastSectorConfig, dict[
         output_dir=Path(paths.get("output_dir", "build/oblast_sectors")),
         origin_x=float(region.get("origin_x", 0.0)),
         origin_y=float(region.get("origin_y", 0.0)),
+        dem_path=_opt_path(real_gis_raw.get("dem_path")),
+        osm_cache_dir=_opt_path(real_gis_raw.get("osm_cache")),
+        osm_pbf_path=_opt_path(real_gis_raw.get("osm_pbf")),
+        building_atlas_dir=_opt_path(real_gis_raw.get("building_atlas_dir")),
+        max_buildings_per_sector=int(real_gis_raw.get("max_buildings_per_sector", 2500)),
+        real_gis_level_id=str(real_gis_raw.get("level_id", "rusng_oblast_2sector")),
+        emit_level_dir=_opt_path(real_gis_raw.get("emit_level_dir")),
     )
 
     presets: dict[str, CorridorPreset] = dict(DEFAULT_CORRIDOR_PRESETS)
@@ -674,6 +724,1572 @@ def _write_shared_runtime_artifacts(
     return anchor_path, fo_path, lua_path
 
 
+# --------------------------------------------------------------------------- #
+# Real-GIS DEM, OSM clipping, building chunks, road ribbons & playable level
+# --------------------------------------------------------------------------- #
+
+#: OSM highway classes exported as drivable sector road ribbons & navgraph edges.
+REAL_GIS_DRIVABLE_HIGHWAYS: frozenset[str] = frozenset(
+    {
+        "motorway",
+        "motorway_link",
+        "trunk",
+        "trunk_link",
+        "primary",
+        "primary_link",
+        "secondary",
+        "secondary_link",
+        "tertiary",
+        "tertiary_link",
+        "unclassified",
+        "residential",
+        "living_street",
+        "service",
+        "road",
+    }
+)
+
+#: Priority elevation bias (m) per highway tier to suppress z-fighting at intersections.
+_HIGHWAY_PRIORITY_BIAS_M: dict[str, float] = {
+    "motorway": 0.020,
+    "motorway_link": 0.018,
+    "trunk": 0.018,
+    "trunk_link": 0.016,
+    "primary": 0.016,
+    "primary_link": 0.014,
+    "secondary": 0.012,
+    "secondary_link": 0.010,
+    "tertiary": 0.008,
+    "tertiary_link": 0.006,
+    "unclassified": 0.004,
+    "residential": 0.002,
+    "living_street": 0.001,
+    "service": 0.000,
+    "road": 0.002,
+}
+
+#: Default carriageway width (m) when OSM ``width`` and ``lanes`` tags are absent.
+_DEFAULT_HIGHWAY_WIDTH_M: dict[str, float] = {
+    "motorway": 14.0,
+    "motorway_link": 7.0,
+    "trunk": 11.0,
+    "trunk_link": 6.5,
+    "primary": 9.0,
+    "primary_link": 6.0,
+    "secondary": 8.0,
+    "secondary_link": 5.5,
+    "tertiary": 7.0,
+    "tertiary_link": 5.0,
+    "unclassified": 6.0,
+    "residential": 5.5,
+    "living_street": 4.5,
+    "service": 3.8,
+    "road": 5.5,
+}
+
+#: Default speed limit (m/s) for BeamNG navgraph links when OSM ``maxspeed`` is absent.
+_DEFAULT_HIGHWAY_SPEED_KPH: dict[str, float] = {
+    "motorway": 110.0,
+    "trunk": 90.0,
+    "primary": 80.0,
+    "secondary": 70.0,
+    "tertiary": 60.0,
+    "unclassified": 60.0,
+    "residential": 40.0,
+    "living_street": 20.0,
+    "service": 20.0,
+    "road": 50.0,
+}
+
+#: Railway tag values recorded in sector ``railways.json``.
+_RAILWAY_TYPES: frozenset[str] = frozenset(
+    {"rail", "tram", "light_rail", "subway", "narrow_gauge", "preserved", "disused"}
+)
+
+#: Atlas texture filenames copied when real building atlas DDS files are present.
+_BLD_ATLAS_TEXTURE_FILES: tuple[str, ...] = (
+    "t_bld_atlas_facade_b.color.dds",
+    "t_bld_atlas_facade_e.color.dds",
+    "t_bld_atlas_facade_eo.data.dds",
+    "t_bld_atlas_facade_m.data.dds",
+    "t_bld_atlas_facade_nm.normal.dds",
+    "t_bld_atlas_facade_r.data.dds",
+    "t_bld_atlas_strips_b.color.dds",
+    "t_bld_atlas_strips_e.color.dds",
+    "t_bld_atlas_strips_eo.data.dds",
+    "t_bld_atlas_strips_m.data.dds",
+    "t_bld_atlas_strips_nm.normal.dds",
+    "t_bld_atlas_strips_r.data.dds",
+)
+
+
+class DemElevationSampler:
+    """Deterministic world-coordinate elevation sampler backed by a local GeoTIFF DEM.
+
+    Because :meth:`__call__` is a pure function of world ``(wx, wy)`` through
+    ``projection.world_to_geo_array`` and bilinear interpolation on a single DEM
+    raster, adjacent sectors sampling any shared boundary coordinate produce
+    bit-for-bit identical elevations (``max_dz == 0.0``).
+    """
+
+    def __init__(
+        self,
+        dem_path: Path,
+        projection: RegionProjection,
+        *,
+        fallback_z: float | None = None,
+    ) -> None:
+        from ivanovo2beam.terrain.dem import DemReader
+
+        self.source_path = Path(dem_path)
+        self.projection = projection
+        self._reader = DemReader(self.source_path)
+        meta = self._reader.metadata
+        self.min_elevation_m: float = float(meta.get("elevation_min_m", 80.0))
+        self.max_elevation_m: float = float(meta.get("elevation_max_m", 170.0))
+        default_mean = float(meta.get("elevation_mean_m", 120.0))
+        self.fallback_z: float = float(fallback_z) if fallback_z is not None else default_mean
+        self.bounds: BBox = self._reader.bounds
+
+    def __call__(
+        self,
+        world_x: NDArray[np.float64] | float,
+        world_y: NDArray[np.float64] | float,
+    ) -> NDArray[np.float64]:
+        wx = np.asarray(world_x, dtype=np.float64)
+        wy = np.asarray(world_y, dtype=np.float64)
+        wx_b, wy_b = np.broadcast_arrays(wx, wy)
+        lons, lats = self.projection.world_to_geo_array(wx_b, wy_b)
+        sampled = self._reader.sample_array(lons, lats)
+        if np.isnan(sampled).any():
+            sampled = np.where(np.isfinite(sampled), sampled, self.fallback_z)
+        return np.asarray(sampled, dtype=np.float64)
+
+    def close(self) -> None:
+        self._reader.close()
+
+    def __enter__(self) -> DemElevationSampler:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+
+def resolve_dem_path(dem_path: str | Path, target_bbox: BBox | None = None) -> Path:
+    """Resolve either a GeoTIFF path or a DEM cache directory to a local GeoTIFF file."""
+    candidate = Path(dem_path)
+    if candidate.is_file():
+        return candidate
+    if not candidate.is_dir():
+        raise FileNotFoundError(f"DEM file or directory not found: {candidate}")
+
+    ranked: list[tuple[bool, float, bool, int, Path]] = []
+    req_area = (
+        max(1e-12, (target_bbox.east - target_bbox.west) * (target_bbox.north - target_bbox.south))
+        if target_bbox is not None
+        else 1.0
+    )
+    for tif in sorted(candidate.glob("*.tif")):
+        if tif.name.startswith("."):
+            continue
+        sidecar = tif.with_suffix(".json")
+        covers_full = False
+        overlap_frac = 0.0
+        is_copernicus = False
+        if sidecar.is_file():
+            try:
+                meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                is_copernicus = str(meta.get("source", "")) == "copernicus_glo30"
+                mb = meta.get("bbox")
+                if target_bbox is not None and isinstance(mb, dict):
+                    mw = float(mb["west"])
+                    ms = float(mb["south"])
+                    me = float(mb["east"])
+                    mn = float(mb["north"])
+                    ov_w = max(target_bbox.west, mw)
+                    ov_e = min(target_bbox.east, me)
+                    ov_s = max(target_bbox.south, ms)
+                    ov_n = min(target_bbox.north, mn)
+                    if ov_e > ov_w and ov_n > ov_s:
+                        overlap_frac = ((ov_e - ov_w) * (ov_n - ov_s)) / req_area
+                        covers_full = (
+                            mw <= target_bbox.west
+                            and me >= target_bbox.east
+                            and ms <= target_bbox.south
+                            and mn >= target_bbox.north
+                        )
+                elif target_bbox is None:
+                    overlap_frac = 1.0
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        if target_bbox is not None and overlap_frac <= 0.0:
+            continue
+        ranked.append((covers_full, round(overlap_frac, 6), is_copernicus, int(tif.stat().st_size), tif))
+
+    if not ranked:
+        raise FileNotFoundError(
+            f"no cached DEM GeoTIFF in {candidate} overlaps bbox {target_bbox.as_tuple() if target_bbox else None}"
+        )
+    ranked.sort(key=lambda item: item[:4], reverse=True)
+    return ranked[0][4]
+
+
+def make_dem_elevation_sampler(
+    dem_path: str | Path,
+    projection: RegionProjection,
+    *,
+    target_bbox: BBox | None = None,
+    fallback_z: float | None = None,
+) -> DemElevationSampler:
+    """Create a deterministic world-space elevation sampler from a cached GeoTIFF DEM.
+
+    Args:
+        dem_path: Path to a GeoTIFF raster or a cache directory (e.g. ``.cache/dem``).
+        projection: Regional Transverse Mercator projection.
+        target_bbox: Optional WGS84 bounding box used when selecting from a DEM directory.
+        fallback_z: Optional fill elevation (m) for any point strictly outside raster bounds.
+    """
+    resolved = resolve_dem_path(dem_path, target_bbox=target_bbox)
+    return DemElevationSampler(resolved, projection, fallback_z=fallback_z)
+
+
+def load_osm_for_bounds(osm_source: str | Path, bbox: BBox) -> Any:
+    """Load real OSM data overlapping ``bbox`` from a PBF file, XML file, or cache directory."""
+    from ivanovo2beam.osm.merge import merge_osm_data
+    from ivanovo2beam.osm.parse import parse_osm, parse_osm_pbf
+
+    src = Path(osm_source)
+    if src.is_file():
+        if src.name.lower().endswith(".pbf"):
+            return parse_osm_pbf(src, bbox=bbox)
+        return parse_osm(src)
+    if not src.is_dir():
+        raise FileNotFoundError(f"OSM source not found: {src}")
+
+    # Prefer an existing .osm.pbf extract when present because cached XML tiles often
+    # have sparse corridor coverage (e.g. Ivanovo centre only, missing east sectors).
+    xml_hits: list[Path] = []
+    xml_west: list[float] = []
+    xml_south: list[float] = []
+    xml_east: list[float] = []
+    xml_north: list[float] = []
+    for sidecar in sorted(src.glob("*.json")):
+        osm_file = sidecar.with_suffix(".osm")
+        if not osm_file.is_file():
+            continue
+        try:
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+            mb = meta.get("request", {}).get("bbox") or meta.get("bbox")
+            if not isinstance(mb, dict):
+                continue
+            mw, ms, me, mn = float(mb["west"]), float(mb["south"]), float(mb["east"]), float(mb["north"])
+            if me >= bbox.west and mw <= bbox.east and mn >= bbox.south and ms <= bbox.north:
+                xml_hits.append(osm_file)
+                xml_west.append(mw)
+                xml_south.append(ms)
+                xml_east.append(me)
+                xml_north.append(mn)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+
+    xml_covers_bbox = (
+        bool(xml_hits)
+        and min(xml_west) <= bbox.west
+        and max(xml_east) >= bbox.east
+        and min(xml_south) <= bbox.south
+        and max(xml_north) >= bbox.north
+    )
+    if xml_covers_bbox:
+        extracts = [parse_osm(p) for p in xml_hits]
+        merged, _ = merge_osm_data(extracts)
+        return merged
+
+    pbfs = sorted(src.glob("*.osm.pbf"))
+    if pbfs:
+        return parse_osm_pbf(pbfs[0], bbox=bbox)
+
+    if xml_hits:
+        extracts = [parse_osm(p) for p in xml_hits]
+        merged, _ = merge_osm_data(extracts)
+        return merged
+
+    raise FileNotFoundError(f"no OSM .osm.pbf or overlapping .osm tiles found in {src}")
+
+
+def _clip_segment_liang_barsky(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    rx0: float,
+    ry0: float,
+    rx1: float,
+    ry1: float,
+) -> tuple[float, float, float, float] | None:
+    """Clip a 2D line segment to axis-aligned rect ``[rx0, ry0, rx1, ry1]``."""
+    dx = x1 - x0
+    dy = y1 - y0
+    t0 = 0.0
+    t1 = 1.0
+    for p, q in (
+        (-dx, x0 - rx0),
+        (dx, rx1 - x0),
+        (-dy, y0 - ry0),
+        (dy, ry1 - y0),
+    ):
+        if p == 0.0:
+            if q < 0.0:
+                return None
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return None
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return None
+                if r < t1:
+                    t1 = r
+    cx0 = x0 + t0 * dx
+    cy0 = y0 + t0 * dy
+    cx1 = x0 + t1 * dx
+    cy1 = y0 + t1 * dy
+    # Snap boundary intersections to exact rect coordinate so adjacent sectors match bit-for-bit.
+    eps = 1e-6
+    for val_ref, axis_is_x in ((rx0, True), (rx1, True), (ry0, False), (ry1, False)):
+        if axis_is_x:
+            if abs(cx0 - val_ref) <= eps:
+                cx0 = val_ref
+            if abs(cx1 - val_ref) <= eps:
+                cx1 = val_ref
+        else:
+            if abs(cy0 - val_ref) <= eps:
+                cy0 = val_ref
+            if abs(cy1 - val_ref) <= eps:
+                cy1 = val_ref
+    if math.hypot(cx1 - cx0, cy1 - cy0) < 0.05:
+        return None
+    return (cx0, cy0, cx1, cy1)
+
+
+def _clip_polyline_to_rect(
+    pts: Sequence[tuple[float, float]],
+    rx0: float,
+    ry0: float,
+    rx1: float,
+    ry1: float,
+) -> list[list[tuple[float, float]]]:
+    """Clip a 2D polyline to ``[rx0, ry0, rx1, ry1]``, returning contiguous sub-polylines."""
+    if len(pts) < 2:
+        return []
+    chains: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    for (ax, ay), (bx, by) in zip(pts[:-1], pts[1:], strict=True):
+        clipped = _clip_segment_liang_barsky(ax, ay, bx, by, rx0, ry0, rx1, ry1)
+        if clipped is None:
+            if len(current) >= 2:
+                chains.append(current)
+            current = []
+            continue
+        cx0, cy0, cx1, cy1 = clipped
+        if not current:
+            current = [(cx0, cy0), (cx1, cy1)]
+        elif math.hypot(cx0 - current[-1][0], cy0 - current[-1][1]) <= 0.05:
+            current.append((cx1, cy1))
+        else:
+            if len(current) >= 2:
+                chains.append(current)
+            current = [(cx0, cy0), (cx1, cy1)]
+    if len(current) >= 2:
+        chains.append(current)
+    return chains
+
+
+def _resample_polyline_xy(
+    pts: Sequence[tuple[float, float]],
+    step_m: float,
+    *,
+    max_points: int = 240,
+) -> NDArray[np.float64]:
+    """Subdivide long polyline segments to roughly ``step_m`` so ribbons drape tightly onto DEM."""
+    out: list[tuple[float, float]] = [pts[0]]
+    eff_step = max(2.0, float(step_m))
+    for (ax, ay), (bx, by) in zip(pts[:-1], pts[1:], strict=True):
+        dist = math.hypot(bx - ax, by - ay)
+        if dist < 1e-4:
+            continue
+        n_sub = max(1, math.ceil(dist / eff_step))
+        if len(out) + n_sub > max_points:
+            n_sub = max(1, min(n_sub, max_points - len(out)))
+        for k in range(1, n_sub + 1):
+            t = k / float(n_sub)
+            out.append((ax + (bx - ax) * t, ay + (by - ay) * t))
+        if len(out) >= max_points:
+            break
+    return np.asarray(out, dtype=np.float64)
+
+
+def extract_sector_osm_features(
+    osm: Any,
+    projection: RegionProjection,
+    bounds: tuple[float, float, float, float],
+    *,
+    max_buildings: int = 2500,
+) -> dict[str, Any]:
+    """Extract real OSM roads, buildings, railways, AZS fuel stations, and streetlamps clipped to ``bounds``."""
+    from ivanovo2beam.buildings.footprints import extract_buildings
+    from ivanovo2beam.roads.network import _CLASS_TO_DECAL, parse_lanes, parse_maxspeed_kph, parse_width
+
+    x0, y0, x1, y1 = bounds
+    node_world: dict[int, tuple[float, float]] = {}
+
+    def _to_world(nid: int) -> tuple[float, float] | None:
+        cached = node_world.get(nid)
+        if cached is not None:
+            return cached
+        coord = osm.nodes.get(nid)
+        if coord is None:
+            return None
+        wx, wy = projection.geo_to_world(coord[0], coord[1])
+        pt = (float(wx), float(wy))
+        node_world[nid] = pt
+        return pt
+
+    roads: list[dict[str, Any]] = []
+    railways: list[dict[str, Any]] = []
+    azs: list[dict[str, Any]] = []
+    streetlamps: list[dict[str, Any]] = []
+
+    for way in osm.ways:
+        tags = way.tags
+        hw = tags.get("highway")
+        if hw in REAL_GIS_DRIVABLE_HIGHWAYS:
+            raw_pts = [pt for nid in way.nodes if (pt := _to_world(nid)) is not None]
+            if len(raw_pts) < 2:
+                continue
+            lanes = parse_lanes(tags.get("lanes")) or (2 if hw not in ("service", "living_street") else 1)
+            width_m = parse_width(tags.get("width"))
+            if width_m is None:
+                width_m = max(3.5, lanes * 3.5) if tags.get("lanes") else _DEFAULT_HIGHWAY_WIDTH_M.get(hw, 6.0)
+            maxspeed = parse_maxspeed_kph(tags.get("maxspeed")) or _DEFAULT_HIGHWAY_SPEED_KPH.get(hw, 50.0)
+            oneway = str(tags.get("oneway", "")).strip().lower() in ("yes", "true", "1")
+            surface = str(tags.get("surface", _CLASS_TO_DECAL.get(hw, "asphalt"))).strip().lower()
+            decal = _CLASS_TO_DECAL.get(hw, "asphalt")
+            name = str(tags.get("name") or tags.get("ref") or "")
+            for chain_idx, chain in enumerate(_clip_polyline_to_rect(raw_pts, x0, y0, x1, y1)):
+                roads.append(
+                    {
+                        "id": f"osm_r_{way.id}_{chain_idx}",
+                        "osm_id": int(way.id),
+                        "highway": hw,
+                        "name": name,
+                        "ref": str(tags.get("ref") or ""),
+                        "width_m": round(float(width_m), 2),
+                        "lanes": int(lanes),
+                        "surface": surface,
+                        "decal_material": decal,
+                        "maxspeed_kph": round(float(maxspeed), 1),
+                        "oneway": oneway,
+                        "points": [[round(p[0], 4), round(p[1], 4)] for p in chain],
+                    }
+                )
+            continue
+
+        rw = tags.get("railway")
+        if rw in _RAILWAY_TYPES:
+            raw_pts = [pt for nid in way.nodes if (pt := _to_world(nid)) is not None]
+            if len(raw_pts) < 2:
+                continue
+            for chain_idx, chain in enumerate(_clip_polyline_to_rect(raw_pts, x0, y0, x1, y1)):
+                railways.append(
+                    {
+                        "id": f"osm_rw_{way.id}_{chain_idx}",
+                        "osm_id": int(way.id),
+                        "railway": rw,
+                        "name": str(tags.get("name") or ""),
+                        "points": [[round(p[0], 4), round(p[1], 4)] for p in chain],
+                    }
+                )
+            continue
+
+        if tags.get("amenity") == "fuel":
+            raw_pts = [pt for nid in way.nodes if (pt := _to_world(nid)) is not None]
+            if raw_pts:
+                cx = sum(p[0] for p in raw_pts) / len(raw_pts)
+                cy = sum(p[1] for p in raw_pts) / len(raw_pts)
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    azs.append(
+                        {
+                            "id": f"osm_azs_w{way.id}",
+                            "osm_id": int(way.id),
+                            "name": str(tags.get("name") or tags.get("brand") or "AZS"),
+                            "brand": str(tags.get("brand") or ""),
+                            "pos_xy": [round(cx, 3), round(cy, 3)],
+                        }
+                    )
+
+    for nid, tags in osm.node_tags.items():
+        if tags.get("amenity") == "fuel":
+            pt = _to_world(nid)
+            if pt is not None and x0 <= pt[0] <= x1 and y0 <= pt[1] <= y1:
+                azs.append(
+                    {
+                        "id": f"osm_azs_n{nid}",
+                        "osm_id": int(nid),
+                        "name": str(tags.get("name") or tags.get("brand") or "AZS"),
+                        "brand": str(tags.get("brand") or ""),
+                        "pos_xy": [round(pt[0], 3), round(pt[1], 3)],
+                    }
+                )
+        elif tags.get("highway") == "street_lamp":
+            pt = _to_world(nid)
+            if pt is not None and x0 <= pt[0] <= x1 and y0 <= pt[1] <= y1:
+                streetlamps.append({"id": f"osm_lamp_{nid}", "pos_xy": [round(pt[0], 3), round(pt[1], 3)]})
+
+    buildings = []
+    if max_buildings != 0:
+        b_res, _ = extract_buildings(
+            osm,
+            projection,
+            clip_bounds=(x0, y0, x1, y1),
+            simplify_tolerance_m=1.0,
+            max_buildings=max_buildings if max_buildings > 0 else None,
+        )
+        buildings = list(b_res)
+
+    return {
+        "roads": roads,
+        "buildings": buildings,
+        "railways": railways,
+        "azs": azs,
+        "streetlamps": streetlamps,
+    }
+
+
+def _nav_node_id_for_xy(x: float, y: float) -> str:
+    """Deterministic global coordinate-quantized node ID (0.1 m grid) for exact seam stitching."""
+    qx = round(float(x) * 10.0)
+    qy = round(float(y) * 10.0)
+    return f"obn_x{qx:+08d}_y{qy:+08d}"
+
+
+def _build_osm_sector_navgraph(
+    roads: Sequence[dict[str, Any]],
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    *,
+    elev_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
+    base_z: float,
+    max_height: float,
+    sample_spacing_m: float = 100.0,
+) -> dict[str, dict[str, Any]]:
+    """Build a BeamNG ``map.reset()`` navgraph fragment from clipped real OSM roads."""
+    nodes: dict[str, dict[str, Any]] = {}
+    tol = 0.05
+
+    def _seam_edge_of(x: float, y: float) -> str | None:
+        if abs(x - x0) <= tol:
+            return "west"
+        if abs(x - x1) <= tol:
+            return "east"
+        if abs(y - y0) <= tol:
+            return "south"
+        if abs(y - y1) <= tol:
+            return "north"
+        return None
+
+    for road in roads:
+        pts_raw = road.get("points") or []
+        if len(pts_raw) < 2:
+            continue
+        hw = float(road.get("width_m", 6.0)) * 0.5
+        speed_ms = max(4.0, float(road.get("maxspeed_kph", 50.0)) / 3.6)
+        oneway = bool(road.get("oneway", False))
+        # Simplify spacing for long straight segments while preserving endpoints/seam nodes.
+        pts = [(float(p[0]), float(p[1])) for p in pts_raw]
+        sampled = _resample_polyline_xy(pts, max(25.0, sample_spacing_m), max_points=64)
+        xs = sampled[:, 0]
+        ys = sampled[:, 1]
+        zs = _dequantize_heights(_quantize_heights(elev_sampler(xs, ys), base_z, max_height), base_z, max_height)
+
+        chain_ids: list[str] = []
+        for idx in range(len(sampled)):
+            px = float(xs[idx])
+            py = float(ys[idx])
+            pz = float(zs[idx]) + 0.05
+            nid = _nav_node_id_for_xy(px, py)
+            chain_ids.append(nid)
+            if nid not in nodes:
+                nodes[nid] = {
+                    "pos": [round(px, 4), round(py, 4), round(pz, 4)],
+                    "radius": round(max(2.0, hw), 2),
+                    "normal": [0.0, 0.0, 1.0],
+                    "seam_edge": _seam_edge_of(px, py),
+                    "highway": str(road.get("highway", "road")),
+                    "links": {},
+                }
+            else:
+                nodes[nid]["radius"] = round(max(float(nodes[nid]["radius"]), hw), 2)
+
+        for a_id, b_id in zip(chain_ids[:-1], chain_ids[1:], strict=True):
+            if a_id == b_id:
+                continue
+            nodes[a_id]["links"][b_id] = {
+                "drivability": 1.0,
+                "speedLimit": round(speed_ms, 2),
+                "oneWay": oneway,
+                "inNode": a_id,
+                "outNode": b_id,
+                "type": "public",
+            }
+            if not oneway:
+                nodes[b_id]["links"][a_id] = {
+                    "drivability": 1.0,
+                    "speedLimit": round(speed_ms, 2),
+                    "oneWay": False,
+                    "inNode": b_id,
+                    "outNode": a_id,
+                    "type": "public",
+                }
+    return nodes
+
+
+def _emit_real_osm_road_ribbons(
+    *,
+    slot: str,
+    sector_dir: Path,
+    cache_root: Path,
+    bounds: tuple[float, float, float, float],
+    base_z: float,
+    roads: Sequence[dict[str, Any]],
+    elevation_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
+    subtiles_per_side: int = DEFAULT_SUBTILES_PER_SIDE,
+    road_step_m: float = DEFAULT_ROAD_STEP_M,
+    road_z_offset_m: float = ROAD_RIBBON_Z_OFFSET_M,
+    skirt_width_m: float = ROAD_SKIRT_WIDTH_M,
+    skirt_drop_m: float = ROAD_SKIRT_DROP_M,
+) -> list[dict[str, Any]]:
+    """Emit column-chunked COLLADA ``ASPHALT`` + ``Gravel`` skirt road ribbons from real OSM roads."""
+    x0, y0, x1, y1 = bounds
+    col_w = (x1 - x0) / float(subtiles_per_side)
+    ribbon_dir = sector_dir / "road_ribbons"
+    ribbon_dir.mkdir(parents=True, exist_ok=True)
+    sk = max(0.35, float(skirt_width_m))
+
+    ribbons_meta: list[dict[str, Any]] = []
+    for col in range(subtiles_per_side):
+        rx0 = x0 + col * col_w
+        rx1 = x0 + (col + 1) * col_w
+        origin_x = rx0
+        origin_y = y0
+
+        pos_parts: list[NDArray[np.float64]] = []
+        nrm_parts: list[NDArray[np.float64]] = []
+        uv_parts: list[NDArray[np.float64]] = []
+        mat_tris: dict[str, list[tuple[int, int, int]]] = {MAT_ROAD_ASPHALT: [], MAT_GRAVEL: []}
+        vert_offset = 0
+        min_y = y1
+        max_y = y0
+        road_count = 0
+
+        for road in roads:
+            pts_raw = road.get("points") or []
+            if len(pts_raw) < 2:
+                continue
+            pts = [(float(p[0]), float(p[1])) for p in pts_raw]
+            chains = _clip_polyline_to_rect(pts, rx0, y0, rx1, y1)
+            if not chains:
+                continue
+            hw = max(1.75, float(road.get("width_m", 6.0)) * 0.5)
+            z_bias = float(road_z_offset_m) + _HIGHWAY_PRIORITY_BIAS_M.get(str(road.get("highway", "")), 0.002)
+            offsets = np.array([-(hw + sk), -hw, 0.0, hw, hw + sk], dtype=np.float64)
+            z_deltas = np.array([-skirt_drop_m, z_bias, z_bias, z_bias, -skirt_drop_m], dtype=np.float64)
+            u_vals = np.array([0.0, 0.0, 0.5, 1.0, 1.0], dtype=np.float64)
+
+            for chain in chains:
+                arr = _resample_polyline_xy(chain, max(4.0, road_step_m), max_points=180)
+                if len(arr) < 2:
+                    continue
+                rxs = arr[:, 0]
+                rys = arr[:, 1]
+                # Segment tangent normals via forward/backward/central differences.
+                tang = np.empty_like(arr)
+                if len(arr) == 2:
+                    d = arr[1] - arr[0]
+                    tang[:] = d
+                else:
+                    tang[0] = arr[1] - arr[0]
+                    tang[-1] = arr[-1] - arr[-2]
+                    tang[1:-1] = arr[2:] - arr[:-2]
+                t_len = np.hypot(tang[:, 0], tang[:, 1])
+                t_len = np.where(t_len > 1e-9, t_len, 1.0)
+                nx_perp = -tang[:, 1] / t_len
+                ny_perp = tang[:, 0] / t_len
+
+                wx_grid = rxs[:, None] + nx_perp[:, None] * offsets[None, :]
+                wy_grid = rys[:, None] + ny_perp[:, None] * offsets[None, :]
+                wz_base = np.asarray(elevation_sampler(wx_grid, wy_grid), dtype=np.float64)
+                wz_grid = wz_base + z_deltas[None, :]
+                nrm_grid = _sample_world_normals(elevation_sampler, wx_grid, wy_grid, eps=0.5)
+
+                local_pos = np.stack([wx_grid - origin_x, wy_grid - origin_y, wz_grid - float(base_z)], axis=-1).reshape(-1, 3)
+                flat_nrm = nrm_grid.reshape(-1, 3)
+                seg_d = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(rxs), np.diff(rys)))])
+                v_grid = np.broadcast_to((seg_d / 12.0)[:, None], wx_grid.shape)
+                u_grid = np.broadcast_to(u_vals[None, :], wx_grid.shape)
+                uvs = np.stack([u_grid, v_grid], axis=-1).reshape(-1, 2)
+
+                stride = len(offsets)
+                n_seg = len(arr) - 1
+                for i in range(n_seg):
+                    base_i = vert_offset + i * stride
+                    next_i = vert_offset + (i + 1) * stride
+                    for j in range(stride - 1):
+                        a = base_i + j
+                        b = next_i + j
+                        c = next_i + j + 1
+                        d_idx = base_i + j + 1
+                        mat = MAT_ROAD_ASPHALT if (j in (1, 2)) else MAT_GRAVEL
+                        mat_tris[mat].append((a, b, c))
+                        mat_tris[mat].append((a, c, d_idx))
+
+                pos_parts.append(local_pos)
+                nrm_parts.append(flat_nrm)
+                uv_parts.append(uvs)
+                vert_offset += len(local_pos)
+                min_y = min(min_y, float(np.min(wy_grid)))
+                max_y = max(max_y, float(np.max(wy_grid)))
+                road_count += 1
+
+        if not mat_tris[MAT_ROAD_ASPHALT] and not mat_tris[MAT_GRAVEL]:
+            continue
+
+        ribbon_id = f"{slot}_road_c{col}"
+        dae_path = ribbon_dir / f"road_c{col}.dae"
+        positions = np.concatenate(pos_parts, axis=0)
+        normals = np.concatenate(nrm_parts, axis=0)
+        uvs_all = np.concatenate(uv_parts, axis=0)
+        _write_collada_mesh_with_detail_hierarchy(
+            dae_path,
+            shape_name=ribbon_id,
+            positions=positions,
+            normals=normals,
+            uvs=uvs_all,
+            material_triangles=mat_tris,
+            detail_size_px=200,
+            nulldetail_px=4,
+        )
+        tri_count = sum(len(ts) for ts in mat_tris.values())
+        ribbons_meta.append(
+            {
+                "id": ribbon_id,
+                "slot": slot,
+                "col": col,
+                "path": dae_path.relative_to(cache_root).as_posix(),
+                "bounds": [round(rx0, 4), round(min_y, 4), round(rx1, 4), round(max_y, 4)],
+                "origin": [round(origin_x, 4), round(origin_y, 4), round(float(base_z), 4)],
+                "vertex_count": int(len(positions)),
+                "triangle_count": int(tri_count),
+                "road_segment_count": int(road_count),
+                "materials": [m for m, ts in mat_tris.items() if ts],
+            }
+        )
+    return ribbons_meta
+
+
+def _setup_building_materials(
+    out_root: Path,
+    level_id: str,
+    building_atlas_dir: Path | None,
+) -> tuple[str, str, bool]:
+    """Copy ``bld_atlas_*`` emissive textures when present, else emit zero-missing-texture fallback materials."""
+    bldg_art_dir = out_root / "art" / "shapes" / "buildings"
+    bldg_art_dir.mkdir(parents=True, exist_ok=True)
+    mats_path = bldg_art_dir / "main.materials.json"
+
+    has_atlas = False
+    if building_atlas_dir is not None and Path(building_atlas_dir).is_dir():
+        src_dir = Path(building_atlas_dir)
+        facade_ok = (src_dir / "t_bld_atlas_facade_b.color.dds").is_file()
+        strips_ok = (src_dir / "t_bld_atlas_strips_b.color.dds").is_file()
+        if facade_ok and strips_ok:
+            for fname in _BLD_ATLAS_TEXTURE_FILES:
+                src_fp = src_dir / fname
+                if src_fp.is_file():
+                    dst_fp = bldg_art_dir / fname
+                    if not dst_fp.is_file() or dst_fp.stat().st_size != src_fp.stat().st_size:
+                        shutil.copy2(src_fp, dst_fp)
+            base_url = f"/levels/{level_id}/art/shapes/buildings"
+
+            def _atlas_mat(name: str, prefix: str) -> dict[str, Any]:
+                stage0: dict[str, Any] = {
+                    "baseColorMap": f"{base_url}/{prefix}_b.color.dds",
+                    "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                    "roughnessFactor": 1.0,
+                    "metallicFactor": 1.0,
+                }
+                if (bldg_art_dir / f"{prefix}_nm.normal.dds").is_file():
+                    stage0["normalMap"] = f"{base_url}/{prefix}_nm.normal.dds"
+                    stage0["normalMapStrength"] = 0.7
+                if (bldg_art_dir / f"{prefix}_r.data.dds").is_file():
+                    stage0["roughnessMap"] = f"{base_url}/{prefix}_r.data.dds"
+                if (bldg_art_dir / f"{prefix}_m.data.dds").is_file():
+                    stage0["metallicMap"] = f"{base_url}/{prefix}_m.data.dds"
+                if (bldg_art_dir / f"{prefix}_e.color.dds").is_file():
+                    stage0["emissive"] = True
+                    stage0["emissiveMap"] = f"{base_url}/{prefix}_e.color.dds"
+                    stage0["emissiveFactor"] = [1.0, 0.9, 0.72]
+                    stage0["emissiveIntensityNits"] = 2400.0
+                    stage0["instanceEmissive"] = True
+                return {
+                    "name": name,
+                    "mapTo": name,
+                    "class": "Material",
+                    "persistentId": stable_uuid(level_id, "Material", name),
+                    "Stages": [stage0, {}, {}, {}],
+                    "annotation": "BUILDINGS",
+                    "groundType": "CONCRETE",
+                    "materialTag0": "beamng",
+                    "materialTag1": "building",
+                    "materialTag2": "rusng",
+                    "translucentBlendOp": "None",
+                    "version": 1.5,
+                }
+
+            mats = {
+                "bld_atlas_facade": _atlas_mat("bld_atlas_facade", "t_bld_atlas_facade"),
+                "bld_atlas_strips": _atlas_mat("bld_atlas_strips", "t_bld_atlas_strips"),
+            }
+            mats_path.write_text(json.dumps(mats, indent=2, sort_keys=True), encoding="utf-8")
+            has_atlas = True
+            return ("bld_atlas_facade", "bld_atlas_strips", True)
+
+    fallback_mats = {
+        "bld_fallback_wall": {
+            "name": "bld_fallback_wall",
+            "mapTo": "bld_fallback_wall",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_fallback_wall"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.72, 0.68, 0.63, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.85,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "CONCRETE",
+            "materialTag0": "beamng",
+            "materialTag1": "building",
+            "materialTag2": "rusng",
+            "version": 1.5,
+        },
+        "bld_fallback_roof": {
+            "name": "bld_fallback_roof",
+            "mapTo": "bld_fallback_roof",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_fallback_roof"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.34, 0.35, 0.37, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.90,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "CONCRETE",
+            "materialTag0": "beamng",
+            "materialTag1": "building",
+            "materialTag2": "rusng",
+            "version": 1.5,
+        },
+    }
+    mats_path.write_text(json.dumps(fallback_mats, indent=2, sort_keys=True), encoding="utf-8")
+    return ("bld_fallback_wall", "bld_fallback_roof", has_atlas)
+
+
+def _extrude_footprint_to_arrays(
+    coords: Sequence[tuple[float, float]],
+    base_z_local: float,
+    height_m: float,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]], list[tuple[float, float]], list[tuple[int, int, int]], list[tuple[int, int, int]]]:
+    """Extrude a closed 2D building polygon ring into wall and roof triangles."""
+    ring = [(float(p[0]), float(p[1])) for p in coords]
+    if len(ring) >= 2 and ring[0] == ring[-1]:
+        ring = ring[:-1]
+    if len(ring) < 3:
+        return ([], [], [], [], [])
+
+    # Ensure counter-clockwise winding for outward-facing wall normals.
+    signed_area = 0.5 * sum(
+        ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
+        for i in range(len(ring))
+    )
+    if signed_area < 0.0:
+        ring.reverse()
+
+    positions: list[tuple[float, float, float]] = []
+    normals: list[tuple[float, float, float]] = []
+    uvs: list[tuple[float, float]] = []
+    wall_tris: list[tuple[int, int, int]] = []
+    roof_tris: list[tuple[int, int, int]] = []
+
+    z0 = float(base_z_local)
+    z1 = z0 + max(2.5, float(height_m))
+    v_top = max(0.25, float(height_m) / 15.0)
+    perim = 0.0
+    for i in range(len(ring)):
+        ax, ay = ring[i]
+        bx, by = ring[(i + 1) % len(ring)]
+        edge_len = math.hypot(bx - ax, by - ay)
+        if edge_len < 0.15:
+            continue
+        nx = (by - ay) / edge_len
+        ny = -(bx - ax) / edge_len
+        base = len(positions)
+        u0 = perim / 12.0
+        u1 = (perim + edge_len) / 12.0
+        perim += edge_len
+        positions.extend([(ax, ay, z0), (bx, by, z0), (bx, by, z1), (ax, ay, z1)])
+        normals.extend([(nx, ny, 0.0)] * 4)
+        uvs.extend([(u0, 0.0), (u1, 0.0), (u1, v_top), (u0, v_top)])
+        wall_tris.append((base, base + 1, base + 2))
+        wall_tris.append((base, base + 2, base + 3))
+
+    # Flat roof cap using fan from centroid (always valid for convex & star-shaped footprints).
+    cx = sum(p[0] for p in ring) / len(ring)
+    cy = sum(p[1] for p in ring) / len(ring)
+    center_idx = len(positions)
+    positions.append((cx, cy, z1))
+    normals.append((0.0, 0.0, 1.0))
+    uvs.append((0.5, 0.5))
+    ring_start = len(positions)
+    for px, py in ring:
+        positions.append((px, py, z1))
+        normals.append((0.0, 0.0, 1.0))
+        uvs.append(((px - cx) / 12.0 + 0.5, (py - cy) / 12.0 + 0.5))
+    for i in range(len(ring)):
+        i0 = ring_start + i
+        i1 = ring_start + ((i + 1) % len(ring))
+        roof_tris.append((center_idx, i0, i1))
+
+    return (positions, normals, uvs, wall_tris, roof_tris)
+
+
+def _emit_sector_building_chunks(
+    *,
+    slot: str,
+    sector_dir: Path,
+    cache_root: Path,
+    bounds: tuple[float, float, float, float],
+    base_z: float,
+    buildings: Sequence[Any],
+    elevation_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
+    wall_material: str,
+    roof_material: str,
+    chunks_per_side: int = 2,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Emit extruded real OSM building chunk ``.dae`` files and JSON descriptors."""
+    if not buildings:
+        return ([], [])
+
+    x0, y0, x1, y1 = bounds
+    cw = (x1 - x0) / float(chunks_per_side)
+    ch = (y1 - y0) / float(chunks_per_side)
+    bldg_dir = sector_dir / "buildings"
+    bldg_dir.mkdir(parents=True, exist_ok=True)
+
+    buckets: dict[tuple[int, int], list[Any]] = {}
+    records: list[dict[str, Any]] = []
+    for b in buildings:
+        cx_val, cy_val = b.centroid
+        col = min(chunks_per_side - 1, max(0, int((float(cx_val) - x0) / cw)))
+        row = min(chunks_per_side - 1, max(0, int((float(cy_val) - y0) / ch)))
+        buckets.setdefault((col, row), []).append(b)
+        records.append(
+            {
+                "id": f"osm_b_{b.osm_id}",
+                "osm_id": int(b.osm_id),
+                "kind": str(b.klass),
+                "height_m": round(float(b.height_m), 2),
+                "levels": round(float(b.levels), 1),
+                "center_xy": [round(float(cx_val), 2), round(float(cy_val), 2)],
+                "chunk": [col, row],
+            }
+        )
+
+    chunk_meta: list[dict[str, Any]] = []
+    for (col, row), items in sorted(buckets.items()):
+        ox = x0 + col * cw
+        oy = y0 + row * ch
+        all_pos: list[tuple[float, float, float]] = []
+        all_nrm: list[tuple[float, float, float]] = []
+        all_uv: list[tuple[float, float]] = []
+        mat_tris: dict[str, list[tuple[int, int, int]]] = {wall_material: [], roof_material: []}
+
+        for b in items:
+            ring_arr = np.asarray(b.ring, dtype=np.float64)
+            if ring_arr.ndim != 2 or len(ring_arr) < 3:
+                continue
+            ground_zs = np.asarray(elevation_sampler(ring_arr[:, 0], ring_arr[:, 1]), dtype=np.float64)
+            # Seat foundation 0.5 m below lowest corner so sloped parcels never float.
+            b_base_local = float(np.min(ground_zs)) - 0.5 - float(base_z) + float(b.min_height_m or 0.0)
+            local_ring = [(float(px) - ox, float(py) - oy) for px, py in ring_arr]
+            eff_h = max(2.5, float(b.height_m) - float(b.min_height_m or 0.0))
+            pos, nrm, uv, wtris, rtris = _extrude_footprint_to_arrays(local_ring, b_base_local, eff_h)
+            if not wtris:
+                continue
+            v_off = len(all_pos)
+            all_pos.extend(pos)
+            all_nrm.extend(nrm)
+            all_uv.extend(uv)
+            mat_tris[wall_material].extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in wtris)
+            mat_tris[roof_material].extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in rtris)
+
+        if not mat_tris[wall_material]:
+            continue
+
+        chunk_id = f"{slot}_bldg_c{col}_r{row}"
+        dae_path = bldg_dir / f"bldg_c{col}_r{row}.dae"
+        _write_collada_mesh_with_detail_hierarchy(
+            dae_path,
+            shape_name=chunk_id,
+            positions=np.asarray(all_pos, dtype=np.float64),
+            normals=np.asarray(all_nrm, dtype=np.float64),
+            uvs=np.asarray(all_uv, dtype=np.float64),
+            material_triangles=mat_tris,
+            detail_size_px=200,
+            nulldetail_px=4,
+        )
+        chunk_meta.append(
+            {
+                "id": chunk_id,
+                "slot": slot,
+                "col": col,
+                "row": row,
+                "path": dae_path.relative_to(cache_root).as_posix(),
+                "bounds": [round(ox, 4), round(oy, 4), round(ox + cw, 4), round(oy + ch, 4)],
+                "origin": [round(ox, 4), round(oy, 4), round(float(base_z), 4)],
+                "building_count": len(items),
+                "vertex_count": len(all_pos),
+                "triangle_count": sum(len(ts) for ts in mat_tris.values()),
+                "materials": [m for m, ts in mat_tris.items() if ts],
+            }
+        )
+    return (chunk_meta, records)
+
+
+def _pick_real_seam_spawn(
+    sector_a_dir: Path,
+    sector_b_dir: Path,
+    meta_a: dict[str, Any],
+    base_z: float,
+) -> tuple[float, float, float, float]:
+    """Choose a real OSM road spawn point inside sector A approaching the shared east seam."""
+    seam_x = float(meta_a["bounds"][2])
+    mid_y = 0.5 * (float(meta_a["bounds"][1]) + float(meta_a["bounds"][3]))
+    nav_a = json.loads((sector_a_dir / "navgraph.json").read_text(encoding="utf-8")).get("nodes", {})
+    nav_b = json.loads((sector_b_dir / "navgraph.json").read_text(encoding="utf-8")).get("nodes", {})
+    shared = sorted(set(nav_a) & set(nav_b))
+
+    hw_rank = {
+        "motorway": 0,
+        "trunk": 1,
+        "primary": 2,
+        "secondary": 3,
+        "tertiary": 4,
+        "unclassified": 5,
+        "residential": 6,
+        "service": 7,
+    }
+    if shared:
+        best_seam = min(
+            shared,
+            key=lambda nid: (
+                hw_rank.get(str(nav_a[nid].get("highway", "")), 9),
+                abs(float(nav_a[nid]["pos"][1]) - mid_y),
+            ),
+        )
+        sx, sy, sz = (float(v) for v in nav_a[best_seam]["pos"])
+        # Walk up to ~200 m west along connected links inside sector A.
+        cur = best_seam
+        visited = {cur}
+        prev = cur
+        while True:
+            cx, cy, _ = (float(v) for v in nav_a[cur]["pos"])
+            if seam_x - cx >= 150.0:
+                break
+            cands = [
+                lid
+                for lid in nav_a[cur].get("links", {})
+                if lid in nav_a and lid not in visited and float(nav_a[lid]["pos"][0]) < cx
+            ]
+            if not cands:
+                break
+            nxt = min(cands, key=lambda lid: abs(float(nav_a[lid]["pos"][1]) - sy))
+            visited.add(nxt)
+            prev = cur
+            cur = nxt
+        px, py, pz = (float(v) for v in nav_a[cur]["pos"])
+        tx, ty, _ = (float(v) for v in nav_a[prev]["pos"]) if prev != cur else (sx, sy, sz)
+        dx, dy = tx - px, ty - py
+        heading = math.atan2(dy, dx) + 0.5 * math.pi if math.hypot(dx, dy) > 1e-3 else 0.5 * math.pi
+        return (px, py, pz + 0.35, heading)
+
+    return (seam_x - 250.0, mid_y, float(base_z) + 45.0, 0.5 * math.pi)
+
+
+def build_oblast_level_directory(
+    sectors_dir: str | Path,
+    level_dir: str | Path,
+    cfg: OblastSectorConfig,
+    *,
+    sector_slots: Sequence[str] | None = None,
+    level_id: str | None = None,
+    building_atlas_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Assemble a complete playable BeamNG 0.41 level directory from built Oblast sectors.
+
+    Aliases the first two sectors as ``sector_0_0`` and ``sector_1_0`` inside
+    ``streamCache/`` so unmodified ``rusngStreamProto.lua`` adopts and streams them
+    directly without modifying ``streaming/*``.
+    """
+    src_root = Path(sectors_dir)
+    out_dir = Path(level_dir)
+    lid = level_id or cfg.real_gis_level_id
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if sector_slots is None:
+        discovered = sorted(
+            p.name for p in src_root.iterdir() if p.is_dir() and (p / "sector_meta.json").is_file()
+        )
+        slots = discovered[:2]
+    else:
+        slots = list(sector_slots)
+    if not slots:
+        raise ValueError(f"no built sectors found in {src_root}")
+
+    stream_cache = out_dir / "streamCache"
+    stream_cache.mkdir(parents=True, exist_ok=True)
+
+    alias_map: dict[str, str] = {}
+    alias_names = ("sector_0_0", "sector_1_0")
+    for idx, src_slot in enumerate(slots):
+        dst_slot = alias_names[idx] if idx < len(alias_names) else src_slot
+        alias_map[dst_slot] = src_slot
+        src_sdir = src_root / src_slot
+        dst_sdir = stream_cache / dst_slot
+        shutil.copytree(src_sdir, dst_sdir, dirs_exist_ok=True)
+        # Rewrite relative paths inside sector_meta.json to match aliased slot folder.
+        meta_fp = dst_sdir / "sector_meta.json"
+        meta = json.loads(meta_fp.read_text(encoding="utf-8"))
+        meta["canonical_sector_id"] = src_slot
+        meta["slot"] = dst_slot
+        for key in ("ground_tiles", "road_ribbons", "building_chunks"):
+            for entry in meta.get(key, []):
+                if isinstance(entry.get("path"), str) and entry["path"].startswith(f"{src_slot}/"):
+                    entry["path"] = f"{dst_slot}/" + entry["path"][len(src_slot) + 1 :]
+        meta_fp.write_text(json.dumps(meta, sort_keys=True, indent=2), encoding="utf-8")
+
+    (stream_cache / "sector_alias_map.json").write_text(
+        json.dumps(alias_map, indent=2, sort_keys=True), encoding="utf-8"
+    )
+
+    # Buried 256x256 flat anchor TerrainBlock (never swapped at runtime).
+    anchor_size = ANCHOR_TERRAIN_SIZE
+    anchor_z = cfg.base_z + ANCHOR_Z_OFFSET_M
+    anchor_span_m = cfg.sector_size_m * max(2, len(slots))
+    anchor_sq = anchor_span_m / float(anchor_size - 1)
+    anchor_ter = build_anchor_terrain_file(cfg.materials, size=anchor_size)
+    write_ter(out_dir / "theTerrain.ter", anchor_ter)
+    ter_desc = {
+        "binaryFormat": "version(char), size(unsigned int), heightMap(heightMapSize * heightMapItemSize), layerMap(layerMapSize * layerMapItemSize), layerTextureMap(layerMapSize * layerMapItemSize), materialNames",
+        "datafile": f"/levels/{lid}/theTerrain.ter",
+        "heightMapItemSize": 2,
+        "heightMapSize": anchor_size * anchor_size,
+        "heightmapImage": f"/levels/{lid}/theTerrain.terrainheightmap.png",
+        "layerMapItemSize": 1,
+        "layerMapSize": anchor_size * anchor_size,
+        "materials": list(cfg.materials),
+        "name": "theTerrain",
+        "size": anchor_size,
+        "version": 9,
+    }
+    (out_dir / "theTerrain.terrain.json").write_text(json.dumps(ter_desc, indent=2), encoding="utf-8")
+
+    # Materials: terrain, roads (de-duplicated), stream_ground, buildings (atlas or fallback).
+    mats_dir = out_dir / "art" / "terrains"
+    mats_dir.mkdir(parents=True, exist_ok=True)
+    tex_set_name = f"{lid}TerrainMaterialTextureSet"
+    mats_json = build_materials_json(lid, cfg.materials, base_tex_size=DEFAULT_BASE_TEX_SIZE)
+    (mats_dir / "main.materials.json").write_text(json.dumps(mats_json, indent=2), encoding="utf-8")
+    write_terrain_base_textures(out_dir, cfg.materials, size=DEFAULT_BASE_TEX_SIZE)
+    write_road_materials(out_dir, lid)
+    write_stream_ground_materials(out_dir, lid)
+    write_stream_building_dae(out_dir)
+
+    road_mats_path = out_dir / "art" / "road" / "main.materials.json"
+    if road_mats_path.is_file():
+        road_mats_doc = json.loads(road_mats_path.read_text(encoding="utf-8"))
+        if MAT_ROAD_ASPHALT in road_mats_doc:
+            del road_mats_doc[MAT_ROAD_ASPHALT]
+            road_mats_path.write_text(json.dumps(road_mats_doc, indent=2), encoding="utf-8")
+
+    atlas_src = Path(building_atlas_dir) if building_atlas_dir is not None else cfg.building_atlas_dir
+    wall_mat, roof_mat, has_atlas = _setup_building_materials(out_dir, lid, atlas_src)
+
+    # Copy built art/shapes/buildings textures if already emitted inside src_root.
+    if not has_atlas and (src_root / "art" / "shapes" / "buildings").is_dir():
+        shutil.copytree(
+            src_root / "art" / "shapes" / "buildings",
+            out_dir / "art" / "shapes" / "buildings",
+            dirs_exist_ok=True,
+        )
+
+    # SceneTree with buried anchor TerrainBlock, Sky, spawn, and initial sector_0_0 meshes.
+    tree = SceneTree(level_id=lid)
+    level_obj_grp = ("level_objects",)
+    terrain_grp = ("level_objects", "terrain")
+    ground_grp = ("level_objects", "stream_ground")
+    bldg_grp = ("level_objects", "stream_buildings")
+    spawns_grp = ("level_objects", "spawns")
+    for grp in (level_obj_grp, terrain_grp, ground_grp, bldg_grp, spawns_grp):
+        tree.add_group(grp)
+
+    placement = TerrainPlacement(
+        name="theTerrain",
+        origin_x=cfg.origin_x,
+        origin_y=cfg.origin_y,
+        base_z=anchor_z,
+        max_height=1.0,
+        square_size=anchor_sq,
+        grid_size=anchor_size,
+        terrain_file=f"/levels/{lid}/theTerrain.ter",
+        base_tex_size=DEFAULT_BASE_TEX_SIZE,
+        material_texture_set=tex_set_name,
+    )
+    tree.add_object(terrain_grp, placement.to_object(lid))
+
+    build_sun_and_sky(
+        tree,
+        level_obj_grp,
+        latitude=DEFAULT_ORIGIN_LON_LAT[1],
+        longitude=DEFAULT_ORIGIN_LON_LAT[0],
+        elevation_m=cfg.base_z + 40.0,
+        time_of_day=0.28,
+    )
+
+    sec0_meta = json.loads((stream_cache / "sector_0_0" / "sector_meta.json").read_text(encoding="utf-8"))
+    for gt in sec0_meta.get("ground_tiles", []):
+        obj_name = f"rusngGround_sector_0_0_c{gt['col']}_r{gt['row']}"
+        tree.add_object(
+            ground_grp,
+            {
+                "class": "TSStatic",
+                "name": obj_name,
+                "persistentId": stable_uuid(lid, "TSStatic", obj_name),
+                "__parent": ground_grp[-1],
+                "position": list(gt["origin"]),
+                "shapeName": f"/levels/{lid}/streamCache/{gt['path']}",
+                "scale": [1.0, 1.0, 1.0],
+                "collisionType": "Collision Mesh",
+                "decalType": "None",
+            },
+        )
+    for rr in sec0_meta.get("road_ribbons", []):
+        obj_name = f"rusngRoad_sector_0_0_c{rr['col']}"
+        tree.add_object(
+            ground_grp,
+            {
+                "class": "TSStatic",
+                "name": obj_name,
+                "persistentId": stable_uuid(lid, "TSStatic", obj_name),
+                "__parent": ground_grp[-1],
+                "position": list(rr["origin"]),
+                "shapeName": f"/levels/{lid}/streamCache/{rr['path']}",
+                "scale": [1.0, 1.0, 1.0],
+                "collisionType": "Collision Mesh",
+                "decalType": "None",
+            },
+        )
+    # Mount initial building chunks statically for both sectors if small enough (2-sector level).
+    for slot_key in [k for k in ("sector_0_0", "sector_1_0") if (stream_cache / k / "sector_meta.json").is_file()]:
+        sm = json.loads((stream_cache / slot_key / "sector_meta.json").read_text(encoding="utf-8"))
+        for bc in sm.get("building_chunks", []):
+            obj_name = f"rusngBldg_{slot_key}_c{bc['col']}_r{bc['row']}"
+            tree.add_object(
+                bldg_grp,
+                {
+                    "class": "TSStatic",
+                    "name": obj_name,
+                    "persistentId": stable_uuid(lid, "TSStatic", obj_name),
+                    "__parent": bldg_grp[-1],
+                    "position": list(bc["origin"]),
+                    "shapeName": f"/levels/{lid}/streamCache/{bc['path']}",
+                    "scale": [1.0, 1.0, 1.0],
+                    "collisionType": "Collision Mesh",
+                    "decalType": "None",
+                },
+            )
+
+    if (stream_cache / "sector_1_0" / "sector_meta.json").is_file():
+        spawn_x, spawn_y, spawn_z, heading_rad = _pick_real_seam_spawn(
+            stream_cache / "sector_0_0",
+            stream_cache / "sector_1_0",
+            sec0_meta,
+            cfg.base_z,
+        )
+    else:
+        b = sec0_meta["bounds"]
+        spawn_x = 0.5 * (float(b[0]) + float(b[2]))
+        spawn_y = 0.5 * (float(b[1]) + float(b[3]))
+        spawn_z = cfg.base_z + 45.0
+        heading_rad = 0.5 * math.pi
+
+    add_spawn_point(
+        tree,
+        spawns_grp,
+        key="spawn_default",
+        name="spawn_default",
+        x=spawn_x,
+        y=spawn_y,
+        z=spawn_z,
+        heading_rad=heading_rad,
+    )
+    write_level_files(out_dir, tree.render())
+
+    info = build_info_json(
+        lid,
+        "RusNG Real-GIS Oblast 2-Sector Stream",
+        "Real Copernicus DEM + OpenStreetMap Option B/C chunked streaming across Ivanovo Oblast sector boundary.",
+        extent_m=anchor_span_m,
+        features="Real DEM ground sub-tiles, OSM ASPHALT road ribbons, OSM building chunks, seamless navgraph",
+    )
+    (out_dir / "info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+
+    lua_src = generate_lua_streamer(
+        LuaStreamerConfig(
+            level_id=lid,
+            sector_size_m=cfg.sector_size_m,
+            grid_size=cfg.grid_size,
+            base_z=cfg.base_z,
+            max_height=cfg.max_height,
+            rebase_threshold_m=cfg.rebase_threshold_m,
+            snap_grid_m=cfg.snap_grid_m,
+            stream_mode="chunked_mesh",
+        )
+    )
+    ext_dir = out_dir / "lua" / "ge" / "extensions"
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    ext_path = ext_dir / LUA_EXTENSION_FILENAME
+    ext_path.write_text(lua_src, encoding="utf-8")
+
+    main_level = out_dir / "mainLevel.lua"
+    main_level.write_text(
+        f"-- Generated bootstrap for {lid}.\n"
+        "local function onWorldReadyState(state)\n"
+        "  if state == 2 then\n"
+        "    extensions.load('rusngStreamProto')\n"
+        "    pcall(function()\n"
+        "      if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then\n"
+        "        ui_apps_minimap_roads.reset()\n"
+        "      end\n"
+        "    end)\n"
+        "  end\n"
+        "end\n"
+        "return { onWorldReadyState = onWorldReadyState }\n",
+        encoding="utf-8",
+    )
+
+    return {
+        "level_id": lid,
+        "level_dir": str(out_dir),
+        "extension_path": str(ext_path),
+        "alias_map": alias_map,
+        "spawn": [round(spawn_x, 3), round(spawn_y, 3), round(spawn_z, 3)],
+        "wall_material": wall_mat,
+        "roof_material": roof_mat,
+        "building_atlas_copied": has_atlas,
+    }
+
+
+def _verify_ground_only_seam_parity(
+    cache_root: Path,
+    meta_a: dict[str, Any],
+    meta_b: dict[str, Any],
+) -> dict[str, Any]:
+    """Verify real-GIS ground sub-tile Z parity and BeamNG ``68a510b`` hierarchy across a seam."""
+    invalid_hier: list[str] = []
+    parsed_a: dict[tuple[int, int], tuple[NDArray[np.float64], dict[str, Any]]] = {}
+    parsed_b: dict[tuple[int, int], tuple[NDArray[np.float64], dict[str, Any]]] = {}
+
+    for target, meta in ((parsed_a, meta_a), (parsed_b, meta_b)):
+        for gt in meta.get("ground_tiles", []):
+            pts, _, nodes = parse_dae_mesh_world(cache_root / gt["path"], gt["origin"])
+            if not has_valid_detail_hierarchy(nodes):
+                invalid_hier.append(gt["path"])
+            target[(int(gt["col"]), int(gt["row"]))] = (pts, gt)
+        for key in ("road_ribbons", "building_chunks"):
+            for entry in meta.get(key, []):
+                _, _, nodes = parse_dae_mesh_world(cache_root / entry["path"], entry["origin"])
+                if not has_valid_detail_hierarchy(nodes):
+                    invalid_hier.append(entry["path"])
+
+    max_seam_dz = 0.0
+    seam_x = float(meta_a["bounds"][2])
+    cols_a = sorted({c for c, _ in parsed_a})
+    rows = sorted({r for _, r in parsed_a})
+    east_col = cols_a[-1] if cols_a else 0
+    for r in rows:
+        if (east_col, r) in parsed_a and (0, r) in parsed_b:
+            pa, _ = parsed_a[(east_col, r)]
+            pb, _ = parsed_b[(0, r)]
+            ea = pa[np.abs(pa[:, 0] - seam_x) <= 1e-2]
+            eb = pb[np.abs(pb[:, 0] - seam_x) <= 1e-2]
+            if len(ea) > 0 and len(ea) == len(eb):
+                oa = np.argsort(ea[:, 1])
+                ob = np.argsort(eb[:, 1])
+                max_seam_dz = max(max_seam_dz, float(np.max(np.abs(ea[oa, 2] - eb[ob, 2]))))
+
+    return {
+        "pair": [meta_a.get("slot"), meta_b.get("slot")],
+        "max_seam_dz_m": max_seam_dz,
+        "invalid_detail_hierarchies": invalid_hier,
+        "ok": max_seam_dz <= 1e-4 and not invalid_hier,
+    }
+
+
+def _emit_real_dem_ground_tiles(
+    *,
+    slot: str,
+    sector_dir: Path,
+    cache_root: Path,
+    bounds: tuple[float, float, float, float],
+    base_z: float,
+    roads: Sequence[dict[str, Any]],
+    elevation_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
+    subtiles_per_side: int = DEFAULT_SUBTILES_PER_SIDE,
+    subtile_segments: int = DEFAULT_SUBTILE_SEGMENTS,
+) -> list[dict[str, Any]]:
+    """Emit ``N x N`` real-DEM ground sub-tiles painted ``Gravel`` near real OSM roads and ``Grass`` elsewhere."""
+    x0, y0, x1, y1 = bounds
+    tile_w = (x1 - x0) / float(subtiles_per_side)
+    tile_h = (y1 - y0) / float(subtiles_per_side)
+    ground_dir = sector_dir / "ground_tiles"
+    ground_dir.mkdir(parents=True, exist_ok=True)
+    n = subtile_segments + 1
+
+    # Pre-collect segment endpoints for fast vectorized distance-to-road gravel shoulders.
+    seg_ax: list[float] = []
+    seg_ay: list[float] = []
+    seg_bx: list[float] = []
+    seg_by: list[float] = []
+    for road in roads:
+        if road.get("highway") not in ("motorway", "trunk", "primary", "secondary", "tertiary"):
+            continue
+        pts = road.get("points") or []
+        for a, b in zip(pts[:-1], pts[1:], strict=True):
+            seg_ax.append(float(a[0]))
+            seg_ay.append(float(a[1]))
+            seg_bx.append(float(b[0]))
+            seg_by.append(float(b[1]))
+    ax_arr = np.asarray(seg_ax, dtype=np.float64)
+    ay_arr = np.asarray(seg_ay, dtype=np.float64)
+    bx_arr = np.asarray(seg_bx, dtype=np.float64)
+    by_arr = np.asarray(seg_by, dtype=np.float64)
+    has_segs = len(ax_arr) > 0
+
+    ground_meta: list[dict[str, Any]] = []
+    for col in range(subtiles_per_side):
+        tx0 = x0 + col * tile_w
+        tx1 = x0 + (col + 1) * tile_w
+        for row in range(subtiles_per_side):
+            ty0 = y0 + row * tile_h
+            ty1 = y0 + (row + 1) * tile_h
+            xs = np.linspace(tx0, tx1, n, dtype=np.float64)
+            ys = np.linspace(ty0, ty1, n, dtype=np.float64)
+            wx, wy = np.meshgrid(xs, ys)
+            wz = np.asarray(elevation_sampler(wx, wy), dtype=np.float64)
+            normals = _sample_world_normals(elevation_sampler, wx, wy, eps=0.5)
+
+            local_pos = np.stack([wx - tx0, wy - ty0, wz - float(base_z)], axis=-1).reshape(-1, 3)
+            flat_nrm = normals.reshape(-1, 3)
+            uvs = np.stack([wx / 16.0, wy / 16.0], axis=-1).reshape(-1, 2)
+
+            near_road = np.zeros((subtile_segments, subtile_segments), dtype=bool)
+            if has_segs:
+                # Filter segments overlapping this sub-tile padded by 20 m.
+                mask = (
+                    (np.maximum(ax_arr, bx_arr) >= tx0 - 20.0)
+                    & (np.minimum(ax_arr, bx_arr) <= tx1 + 20.0)
+                    & (np.maximum(ay_arr, by_arr) >= ty0 - 20.0)
+                    & (np.minimum(ay_arr, by_arr) <= ty1 + 20.0)
+                )
+                if np.any(mask):
+                    sax, say, sbx, sby = ax_arr[mask], ay_arr[mask], bx_arr[mask], by_arr[mask]
+                    dx = sbx - sax
+                    dy = sby - say
+                    len2 = np.maximum(dx * dx + dy * dy, 1e-9)
+                    cx = 0.5 * (wx[:-1, :-1] + wx[1:, 1:])
+                    cy = 0.5 * (wy[:-1, :-1] + wy[1:, 1:])
+                    px = cx.reshape(-1, 1)
+                    py = cy.reshape(-1, 1)
+                    t = np.clip(((px - sax) * dx + (py - say) * dy) / len2, 0.0, 1.0)
+                    dist2 = (px - (sax + t * dx)) ** 2 + (py - (say + t * dy)) ** 2
+                    near_road = (np.min(dist2, axis=1) <= 22.0**2).reshape(subtile_segments, subtile_segments)
+
+            mat_tris: dict[str, list[tuple[int, int, int]]] = {MAT_GRASS: [], MAT_GRAVEL: []}
+            for r in range(subtile_segments):
+                for c in range(subtile_segments):
+                    i00 = r * n + c
+                    i10 = i00 + 1
+                    i01 = (r + 1) * n + c
+                    i11 = i01 + 1
+                    mat = MAT_GRAVEL if near_road[r, c] else MAT_GRASS
+                    mat_tris[mat].append((i00, i10, i11))
+                    mat_tris[mat].append((i00, i11, i01))
+
+            tile_id = f"{slot}_g_c{col}_r{row}"
+            dae_path = ground_dir / f"ground_c{col}_r{row}.dae"
+            _write_collada_mesh_with_detail_hierarchy(
+                dae_path,
+                shape_name=tile_id,
+                positions=local_pos,
+                normals=flat_nrm,
+                uvs=uvs,
+                material_triangles=mat_tris,
+                detail_size_px=200,
+                nulldetail_px=4,
+            )
+            ground_meta.append(
+                {
+                    "id": tile_id,
+                    "slot": slot,
+                    "col": col,
+                    "row": row,
+                    "path": dae_path.relative_to(cache_root).as_posix(),
+                    "bounds": [round(tx0, 4), round(ty0, 4), round(tx1, 4), round(ty1, 4)],
+                    "origin": [round(tx0, 4), round(ty0, 4), round(float(base_z), 4)],
+                    "vertex_count": int(len(local_pos)),
+                    "triangle_count": int(sum(len(ts) for ts in mat_tris.values())),
+                    "materials": [m for m, ts in mat_tris.items() if ts],
+                }
+            )
+    return ground_meta
+
+
 def build_oblast_sectors(
     sectors: Sequence[SectorId],
     cfg: OblastSectorConfig | None = None,
@@ -683,26 +2299,24 @@ def build_oblast_sectors(
     resume: bool = False,
     max_sectors: int | None = None,
     elevation_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]] | None = None,
+    osm_data: Any | None = None,
+    real_gis: bool = False,
+    dem_path: str | Path | None = None,
+    osm_cache: str | Path | None = None,
+    building_atlas_dir: str | Path | None = None,
+    emit_level_dir: str | Path | None = None,
     free_bytes_override: int | None = None,
     abort_on_disk_budget: bool = True,
     progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> OblastBuildReport:
     """Build or resume a batch of seamless Option B/C Ivanovo Oblast sectors.
 
-    Args:
-        sectors: Ordered list of :class:`SectorId` values to build.
-        cfg: Optional pipeline configuration.
-        corridor: Optional corridor preset label recorded in the report/manifest.
-        dry_run: If ``True``, run selection + disk preflight check without writing files.
-        resume: If ``True``, skip sectors already marked ``built`` in ``sector_state.json``
-            whose SHA-256 digest still matches the on-disk ``sector_meta.json`` bundle.
-        max_sectors: Optional cap on the number of sectors processed in this call.
-        elevation_sampler: Optional world-coordinate ``(wx, wy) -> z`` callable (e.g. real DEM).
-            Defaults to :func:`default_oblast_elevation_m`.
-        free_bytes_override: Optional override for disk free bytes (used in tests).
-        abort_on_disk_budget: If ``True``, raise ``RuntimeError`` when remaining free space
-            would drop below ``cfg.min_free_disk_gib``.
-        progress_cb: Optional callback ``(index, total, sector_key)`` per sector.
+    When ``real_gis=True`` (or ``osm_data`` is supplied), loads real Copernicus
+    DEM elevations and OpenStreetMap roads, buildings, railways, AZS fuel
+    stations, and streetlamps, emitting seam-exact ``4x4`` DEM ground sub-tiles,
+    clipped ``ASPHALT`` road collider ribbons, extruded building chunks, and
+    stitched global-node-ID navgraph fragments. When ``real_gis=False`` and
+    ``elevation_sampler=None``, keeps the fast deterministic synthetic fallback.
     """
     config = cfg if cfg is not None else OblastSectorConfig()
     grid, proj = make_oblast_grid(config)
@@ -739,6 +2353,7 @@ def build_oblast_sectors(
             total_bytes=0,
             max_seam_dz_m=0.0,
             errors=(disk_budget.warning,) if disk_budget.warning else (),
+            real_gis=bool(real_gis),
         )
 
     if not disk_budget.ok and abort_on_disk_budget:
@@ -752,11 +2367,84 @@ def build_oblast_sectors(
 
     anchor_path, fo_path, _ = _write_shared_runtime_artifacts(root, config)
 
-    elev_sampler = elevation_sampler or (
-        lambda wx, wy: default_oblast_elevation_m(
-            wx, wy, base_z=config.base_z, size_m=config.sector_size_m
+    use_real_gis = bool(real_gis or osm_data is not None)
+    resolved_dem_path: str | None = None
+    owned_dem_sampler: DemElevationSampler | None = None
+    loaded_osm = osm_data
+    osm_stats: dict[str, Any] | None = None
+    wall_mat = "bld_fallback_wall"
+    roof_mat = "bld_fallback_roof"
+    atlas_copied = False
+
+    if use_real_gis and selected:
+        all_bounds = [grid.bounds_of(s) for s in selected]
+        ux0 = min(b.x0 for b in all_bounds)
+        uy0 = min(b.y0 for b in all_bounds)
+        ux1 = max(b.x1 for b in all_bounds)
+        uy1 = max(b.y1 for b in all_bounds)
+        corners_geo = [
+            proj.world_to_geo(ux0, uy0),
+            proj.world_to_geo(ux1, uy0),
+            proj.world_to_geo(ux1, uy1),
+            proj.world_to_geo(ux0, uy1),
+        ]
+        union_bbox = BBox(
+            west=min(c[0] for c in corners_geo) - 0.004,
+            south=min(c[1] for c in corners_geo) - 0.004,
+            east=max(c[0] for c in corners_geo) + 0.004,
+            north=max(c[1] for c in corners_geo) + 0.004,
         )
-    )
+
+        if elevation_sampler is None:
+            dem_src = dem_path if dem_path is not None else config.dem_path
+            if dem_src is not None:
+                owned_dem_sampler = make_dem_elevation_sampler(
+                    dem_src,
+                    proj,
+                    target_bbox=union_bbox,
+                    fallback_z=config.base_z + 40.0,
+                )
+                elev_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]] = owned_dem_sampler
+                resolved_dem_path = str(owned_dem_sampler.source_path)
+            elif real_gis:
+                raise FileNotFoundError(
+                    "real_gis=True requires dem_path (pass --dem or configure real_gis.dem_path)"
+                )
+            else:
+                elev_sampler = lambda wx, wy: default_oblast_elevation_m(
+                    wx, wy, base_z=config.base_z, size_m=config.sector_size_m
+                )
+        else:
+            elev_sampler = elevation_sampler
+
+        if loaded_osm is None:
+            osm_src = osm_cache if osm_cache is not None else (config.osm_pbf_path or config.osm_cache_dir)
+            if osm_src is None:
+                raise FileNotFoundError(
+                    "real_gis=True requires osm_cache or osm_pbf (pass --osm-cache or configure real_gis.osm_cache)"
+                )
+            loaded_osm = load_osm_for_bounds(osm_src, union_bbox)
+
+        atlas_src = Path(building_atlas_dir) if building_atlas_dir is not None else config.building_atlas_dir
+        wall_mat, roof_mat, atlas_copied = _setup_building_materials(root, config.real_gis_level_id, atlas_src)
+        osm_stats = {
+            "source_nodes": len(loaded_osm.nodes),
+            "source_ways": len(loaded_osm.ways),
+            "roads": 0,
+            "buildings": 0,
+            "railways": 0,
+            "azs": 0,
+            "streetlamps": 0,
+            "building_atlas_copied": atlas_copied,
+            "wall_material": wall_mat,
+            "roof_material": roof_mat,
+        }
+    else:
+        elev_sampler = elevation_sampler or (
+            lambda wx, wy: default_oblast_elevation_m(
+                wx, wy, base_z=config.base_z, size_m=config.sector_size_m
+            )
+        )
 
     built_keys: list[str] = []
     skipped_keys: list[str] = []
@@ -868,108 +2556,263 @@ def build_oblast_sectors(
                 TerrainFile(size=n, heights=heights_u16, layers=layers_u8, materials=config.materials),
             )
 
-            # Emit Option B/C 4x4 chunked .dae ground sub-tiles + ASPHALT road collider ribbons.
-            ground_meta, road_meta = generate_sector_ground_and_road_tiles(
-                slot=slot,
-                sector_dir=sdir,
-                cache_root=root,
-                bounds=[x0, y0, x1, y1],
-                base_z=config.base_z,
-                size_m=config.sector_size_m,
-                origin_y=y0,
-                road_half_width_m=config.road_half_width_m,
-                elevation_sampler=elev_sampler,
-                centerline_fn=_corridor_centerline_y,
-                subtiles_per_side=config.subtiles_per_side,
-                subtile_segments=config.subtile_segments,
-                road_step_m=config.road_step_m,
-                road_z_offset_m=config.road_z_offset_m,
-            )
+            if use_real_gis and loaded_osm is not None:
+                feats = extract_sector_osm_features(
+                    loaded_osm,
+                    proj,
+                    (x0, y0, x1, y1),
+                    max_buildings=config.max_buildings_per_sector,
+                )
+                ground_dicts = _emit_real_dem_ground_tiles(
+                    slot=slot,
+                    sector_dir=sdir,
+                    cache_root=root,
+                    bounds=(x0, y0, x1, y1),
+                    base_z=config.base_z,
+                    roads=feats["roads"],
+                    elevation_sampler=elev_sampler,
+                    subtiles_per_side=config.subtiles_per_side,
+                    subtile_segments=config.subtile_segments,
+                )
+                road_dicts = _emit_real_osm_road_ribbons(
+                    slot=slot,
+                    sector_dir=sdir,
+                    cache_root=root,
+                    bounds=(x0, y0, x1, y1),
+                    base_z=config.base_z,
+                    roads=feats["roads"],
+                    elevation_sampler=elev_sampler,
+                    subtiles_per_side=config.subtiles_per_side,
+                    road_step_m=config.road_step_m,
+                    road_z_offset_m=config.road_z_offset_m,
+                )
+                bldg_chunks, bldg_records = _emit_sector_building_chunks(
+                    slot=slot,
+                    sector_dir=sdir,
+                    cache_root=root,
+                    bounds=(x0, y0, x1, y1),
+                    base_z=config.base_z,
+                    buildings=feats["buildings"],
+                    elevation_sampler=elev_sampler,
+                    wall_material=wall_mat,
+                    roof_material=roof_mat,
+                    chunks_per_side=2,
+                )
+                nav_nodes = _build_osm_sector_navgraph(
+                    feats["roads"],
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    elev_sampler=elev_sampler,
+                    base_z=config.base_z,
+                    max_height=config.max_height,
+                    sample_spacing_m=config.nav_step_m,
+                )
+                nav_path = sdir / "navgraph.json"
+                nav_path.write_text(json.dumps({"slot": slot, "nodes": nav_nodes}, sort_keys=True), encoding="utf-8")
 
-            # Per-sector roads, buildings, railways, AZS, night metadata, forest pivots, navgraph.
-            nav_nodes = _build_sector_navgraph(
-                sid,
-                x0,
-                y0,
-                x1,
-                y1,
-                size_m=config.sector_size_m,
-                nav_step_m=config.nav_step_m,
-                road_half_width_m=config.road_half_width_m,
-                elev_sampler=elev_sampler,
-                base_z=config.base_z,
-                max_height=config.max_height,
-            )
-            nav_path = sdir / "navgraph.json"
-            nav_path.write_text(json.dumps({"slot": slot, "nodes": nav_nodes}, sort_keys=True), encoding="utf-8")
+                roads_path = sdir / "roads.json"
+                roads_path.write_text(
+                    json.dumps(
+                        {
+                            "slot": slot,
+                            "material": MAT_ROAD_ASPHALT,
+                            "road_count": len(feats["roads"]),
+                            "ribbon_count": len(road_dicts),
+                            "roads": feats["roads"],
+                            "road_ribbons": road_dicts,
+                        },
+                        sort_keys=True,
+                    ),
+                    encoding="utf-8",
+                )
 
-            roads_path = sdir / "roads.json"
-            roads_path.write_text(
-                json.dumps(
-                    {
-                        "slot": slot,
-                        "material": MAT_ROAD_ASPHALT,
-                        "ribbon_count": len(road_meta),
-                        "road_ribbons": [rr.to_dict() for rr in road_meta],
-                    },
-                    sort_keys=True,
-                ),
-                encoding="utf-8",
-            )
+                bld_path = sdir / "buildings.json"
+                bld_path.write_text(
+                    json.dumps(
+                        {
+                            "slot": slot,
+                            "shape": STREAM_BUILDING_DAE_REL,
+                            "wall_material": wall_mat,
+                            "roof_material": roof_mat,
+                            "building_count": len(bldg_records),
+                            "building_chunks": bldg_chunks,
+                            "buildings": bldg_records,
+                        },
+                        sort_keys=True,
+                    ),
+                    encoding="utf-8",
+                )
 
-            bld_path = sdir / "buildings.json"
-            bld_path.write_text(
-                json.dumps({"slot": slot, "shape": STREAM_BUILDING_DAE_REL, "buildings": []}, sort_keys=True),
-                encoding="utf-8",
-            )
+                rail_path = sdir / "railways.json"
+                rail_path.write_text(
+                    json.dumps({"slot": slot, "segments": feats["railways"]}, sort_keys=True),
+                    encoding="utf-8",
+                )
 
-            rail_path = sdir / "railways.json"
-            rail_path.write_text(
-                json.dumps({"slot": slot, "segments": []}, sort_keys=True),
-                encoding="utf-8",
-            )
+                azs_path = sdir / "azs.json"
+                azs_path.write_text(
+                    json.dumps({"slot": slot, "stations": feats["azs"]}, sort_keys=True),
+                    encoding="utf-8",
+                )
 
-            azs_path = sdir / "azs.json"
-            azs_path.write_text(
-                json.dumps({"slot": slot, "stations": []}, sort_keys=True),
-                encoding="utf-8",
-            )
+                night_path = sdir / "night_meta.json"
+                night_path.write_text(
+                    json.dumps(
+                        {
+                            "slot": slot,
+                            "emissive_materials": [wall_mat, roof_mat] if atlas_copied else [],
+                            "azs_canopy_lights": len(feats["azs"]),
+                            "streetlights": len(feats["streetlamps"]),
+                            "streetlamp_positions": feats["streetlamps"],
+                        },
+                        sort_keys=True,
+                    ),
+                    encoding="utf-8",
+                )
 
-            night_path = sdir / "night_meta.json"
-            night_path.write_text(
-                json.dumps(
-                    {
-                        "slot": slot,
-                        "emissive_materials": ["bld_atlas_facade", "bld_atlas_strips"],
-                        "azs_canopy_lights": 0,
-                        "streetlights": 0,
-                    },
-                    sort_keys=True,
-                ),
-                encoding="utf-8",
-            )
+                forest_path = sdir / "forest_pivots.json"
+                forest_path.write_text(
+                    json.dumps({"slot": slot, "pivots": []}, sort_keys=True),
+                    encoding="utf-8",
+                )
 
-            forest_path = sdir / "forest_pivots.json"
-            forest_path.write_text(
-                json.dumps({"slot": slot, "pivots": []}, sort_keys=True),
-                encoding="utf-8",
-            )
+                if osm_stats is not None:
+                    osm_stats["roads"] += len(feats["roads"])
+                    osm_stats["buildings"] += len(bldg_records)
+                    osm_stats["railways"] += len(feats["railways"])
+                    osm_stats["azs"] += len(feats["azs"])
+                    osm_stats["streetlamps"] += len(feats["streetlamps"])
 
-            meta_payload = {
-                "bounds": [x0, y0, x1, y1],
-                "base_z": config.base_z,
-                "max_height": config.max_height,
-                "grid_size": n,
-                "square_size_m": config.square_size_m,
-                "materials": list(config.materials),
-                "sector_id": slot,
-                "slot": slot,
-                "stream_mode": "chunked_mesh",
-                "subtiles_per_side": config.subtiles_per_side,
-                "road_z_offset_m": config.road_z_offset_m,
-                "ground_tiles": [gt.to_dict() for gt in ground_meta],
-                "road_ribbons": [rr.to_dict() for rr in road_meta],
-            }
+                has_roads_flag = len(feats["roads"]) > 0
+                has_bldgs_flag = len(bldg_records) > 0
+                has_rails_flag = len(feats["railways"]) > 0
+                meta_payload = {
+                    "bounds": [x0, y0, x1, y1],
+                    "base_z": config.base_z,
+                    "max_height": config.max_height,
+                    "grid_size": n,
+                    "square_size_m": config.square_size_m,
+                    "materials": list(config.materials),
+                    "sector_id": slot,
+                    "slot": slot,
+                    "stream_mode": "chunked_mesh",
+                    "real_gis": True,
+                    "subtiles_per_side": config.subtiles_per_side,
+                    "road_z_offset_m": config.road_z_offset_m,
+                    "ground_tiles": ground_dicts,
+                    "road_ribbons": road_dicts,
+                    "building_chunks": bldg_chunks,
+                }
+            else:
+                # Emit Option B/C 4x4 chunked .dae ground sub-tiles + ASPHALT road collider ribbons.
+                ground_meta, road_meta = generate_sector_ground_and_road_tiles(
+                    slot=slot,
+                    sector_dir=sdir,
+                    cache_root=root,
+                    bounds=[x0, y0, x1, y1],
+                    base_z=config.base_z,
+                    size_m=config.sector_size_m,
+                    origin_y=y0,
+                    road_half_width_m=config.road_half_width_m,
+                    elevation_sampler=elev_sampler,
+                    centerline_fn=_corridor_centerline_y,
+                    subtiles_per_side=config.subtiles_per_side,
+                    subtile_segments=config.subtile_segments,
+                    road_step_m=config.road_step_m,
+                    road_z_offset_m=config.road_z_offset_m,
+                )
+
+                # Per-sector roads, buildings, railways, AZS, night metadata, forest pivots, navgraph.
+                nav_nodes = _build_sector_navgraph(
+                    sid,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    size_m=config.sector_size_m,
+                    nav_step_m=config.nav_step_m,
+                    road_half_width_m=config.road_half_width_m,
+                    elev_sampler=elev_sampler,
+                    base_z=config.base_z,
+                    max_height=config.max_height,
+                )
+                nav_path = sdir / "navgraph.json"
+                nav_path.write_text(json.dumps({"slot": slot, "nodes": nav_nodes}, sort_keys=True), encoding="utf-8")
+
+                roads_path = sdir / "roads.json"
+                roads_path.write_text(
+                    json.dumps(
+                        {
+                            "slot": slot,
+                            "material": MAT_ROAD_ASPHALT,
+                            "ribbon_count": len(road_meta),
+                            "road_ribbons": [rr.to_dict() for rr in road_meta],
+                        },
+                        sort_keys=True,
+                    ),
+                    encoding="utf-8",
+                )
+
+                bld_path = sdir / "buildings.json"
+                bld_path.write_text(
+                    json.dumps({"slot": slot, "shape": STREAM_BUILDING_DAE_REL, "buildings": []}, sort_keys=True),
+                    encoding="utf-8",
+                )
+
+                rail_path = sdir / "railways.json"
+                rail_path.write_text(
+                    json.dumps({"slot": slot, "segments": []}, sort_keys=True),
+                    encoding="utf-8",
+                )
+
+                azs_path = sdir / "azs.json"
+                azs_path.write_text(
+                    json.dumps({"slot": slot, "stations": []}, sort_keys=True),
+                    encoding="utf-8",
+                )
+
+                night_path = sdir / "night_meta.json"
+                night_path.write_text(
+                    json.dumps(
+                        {
+                            "slot": slot,
+                            "emissive_materials": ["bld_atlas_facade", "bld_atlas_strips"],
+                            "azs_canopy_lights": 0,
+                            "streetlights": 0,
+                        },
+                        sort_keys=True,
+                    ),
+                    encoding="utf-8",
+                )
+
+                forest_path = sdir / "forest_pivots.json"
+                forest_path.write_text(
+                    json.dumps({"slot": slot, "pivots": []}, sort_keys=True),
+                    encoding="utf-8",
+                )
+
+                has_roads_flag = True
+                has_bldgs_flag = True
+                has_rails_flag = True
+                meta_payload = {
+                    "bounds": [x0, y0, x1, y1],
+                    "base_z": config.base_z,
+                    "max_height": config.max_height,
+                    "grid_size": n,
+                    "square_size_m": config.square_size_m,
+                    "materials": list(config.materials),
+                    "sector_id": slot,
+                    "slot": slot,
+                    "stream_mode": "chunked_mesh",
+                    "real_gis": False,
+                    "subtiles_per_side": config.subtiles_per_side,
+                    "road_z_offset_m": config.road_z_offset_m,
+                    "ground_tiles": [gt.to_dict() for gt in ground_meta],
+                    "road_ribbons": [rr.to_dict() for rr in road_meta],
+                    "building_chunks": [],
+                }
             meta_path.write_text(json.dumps(meta_payload, sort_keys=True, indent=2), encoding="utf-8")
             meta_by_id[sid] = meta_payload
 
@@ -1005,9 +2848,9 @@ def build_oblast_sectors(
                     vegetation_bytes=veg_bytes,
                     navgraph_bytes=nav_bytes,
                     estimated_ram_bytes=max(1, slot_bytes * 4),
-                    has_roads=True,
-                    has_buildings=True,
-                    has_railways=True,
+                    has_roads=has_roads_flag,
+                    has_buildings=has_bldgs_flag,
+                    has_railways=has_rails_flag,
                 )
             )
             sector_entries[slot] = {
@@ -1060,16 +2903,36 @@ def build_oblast_sectors(
     for sid in sorted(meta_by_id):
         east_sid = SectorId(sid.ix + 1, sid.iy)
         if east_sid in meta_by_id:
-            gp = verify_ground_and_road_parity(root, meta_by_id[sid], meta_by_id[east_sid])
-            max_seam_dz = max(max_seam_dz, gp.max_seam_dz_m)
-            ground_parity_dict = {
-                "pair": [str(sid), str(east_sid)],
-                "max_seam_dz_m": gp.max_seam_dz_m,
-                "max_internal_dz_m": gp.max_internal_dz_m,
-                "invalid_detail_hierarchies": list(gp.invalid_detail_hierarchies),
-                "ok": gp.ok,
-            }
+            if use_real_gis:
+                ground_parity_dict = _verify_ground_only_seam_parity(root, meta_by_id[sid], meta_by_id[east_sid])
+                max_seam_dz = max(max_seam_dz, float(ground_parity_dict["max_seam_dz_m"]))
+            else:
+                gp = verify_ground_and_road_parity(root, meta_by_id[sid], meta_by_id[east_sid])
+                max_seam_dz = max(max_seam_dz, gp.max_seam_dz_m)
+                ground_parity_dict = {
+                    "pair": [str(sid), str(east_sid)],
+                    "max_seam_dz_m": gp.max_seam_dz_m,
+                    "max_internal_dz_m": gp.max_internal_dz_m,
+                    "invalid_detail_hierarchies": list(gp.invalid_detail_hierarchies),
+                    "ok": gp.ok,
+                }
             break
+
+    if owned_dem_sampler is not None:
+        owned_dem_sampler.close()
+
+    emitted_level_dir: Path | None = None
+    target_level_dir = Path(emit_level_dir) if emit_level_dir is not None else (config.emit_level_dir if use_real_gis else None)
+    if target_level_dir is not None and not failed_keys and (built_keys or skipped_keys):
+        build_oblast_level_directory(
+            root,
+            target_level_dir,
+            config,
+            sector_slots=selected_keys[:2],
+            level_id=config.real_gis_level_id if use_real_gis else config.level_id,
+            building_atlas_dir=building_atlas_dir,
+        )
+        emitted_level_dir = target_level_dir
 
     sector_manifest_path = root / "sector_manifest.json"
     sec_manifest.write_json(sector_manifest_path)
@@ -1077,8 +2940,11 @@ def build_oblast_sectors(
     manifest_payload: dict[str, Any] = {
         "schema_version": OBLAST_SCHEMA_VERSION,
         "region_id": config.region_id,
-        "level_id": config.level_id,
+        "level_id": config.real_gis_level_id if use_real_gis else config.level_id,
         "corridor": corridor,
+        "real_gis": use_real_gis,
+        "dem_path": resolved_dem_path,
+        "osm_stats": osm_stats,
         "sector_size_m": config.sector_size_m,
         "grid_size": config.grid_size,
         "subtiles_per_side": config.subtiles_per_side,
@@ -1111,6 +2977,10 @@ def build_oblast_sectors(
         total_bytes=total_bytes,
         max_seam_dz_m=max_seam_dz,
         errors=tuple(errors),
+        real_gis=use_real_gis,
+        dem_path=resolved_dem_path,
+        osm_stats=osm_stats,
+        level_dir=emitted_level_dir,
     )
 
 
@@ -1139,17 +3009,24 @@ __all__ = [
     "DEFAULT_MIN_FREE_DISK_GIB",
     "OBLAST_MATERIALS",
     "OBLAST_SCHEMA_VERSION",
+    "REAL_GIS_DRIVABLE_HIGHWAYS",
     "WAYPOINTS_LONLAT",
     "CorridorPreset",
+    "DemElevationSampler",
     "DiskBudgetReport",
     "OblastBuildReport",
     "OblastSectorConfig",
+    "build_oblast_level_directory",
     "build_oblast_sectors",
     "check_disk_budget",
     "default_oblast_elevation_m",
+    "extract_sector_osm_features",
     "load_oblast_config",
+    "load_osm_for_bounds",
+    "make_dem_elevation_sampler",
     "make_oblast_grid",
     "parse_sector_list",
+    "resolve_dem_path",
     "select_corridor_sectors",
     "verify_oblast_manifest",
 ]
