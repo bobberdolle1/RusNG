@@ -86,6 +86,7 @@ __all__ = [
     "UrbanExportIR",
     "UrbanInfrastructureInterface",
     "build_road_network_ir",
+    "classify_street_archetype",
     "compute_incoming_stop_line_geometry",
     "load_rule_overrides",
     "parse_rule_overrides",
@@ -230,6 +231,34 @@ class RoadRole(str, Enum):
     SERVICE_DRIVEWAY = "service_driveway"
     UNPAVED = "unpaved"
     RAMP = "ramp"
+
+
+def classify_street_archetype(segment: RoadSegmentIR | Any) -> str:
+    """Classify a road segment into a RusNG streetscape archetype.
+
+    Returns one of ``"avenue"``, ``"arterial"``, ``"collector"``,
+    ``"residential"``, or ``"highway"``.
+    """
+    hw = str(getattr(segment, "highway", "") or "").lower()
+    role = str(getattr(segment, "role", "") or "").lower()
+    in_settlement = bool(getattr(segment, "in_settlement", False))
+    total_lanes = int(getattr(segment, "total_lanes", 2) or 2)
+    width_m = float(getattr(segment, "width_m", 0.0) or 0.0)
+
+    if hw in {"motorway", "motorway_link"}:
+        return "highway"
+    if hw in {"trunk", "trunk_link"} and not in_settlement:
+        return "highway"
+    if in_settlement and hw in {"primary", "secondary", "trunk"} and (total_lanes >= 4 or width_m >= 12.0):
+        return "avenue"
+    if hw in {"primary", "primary_link", "secondary", "secondary_link", "trunk", "trunk_link"} or role in {
+        RoadRole.ARTERIAL.value,
+        RoadRole.HIGHWAY.value,
+    }:
+        return "arterial"
+    if hw in {"tertiary", "tertiary_link"} or role == RoadRole.COLLECTOR.value:
+        return "collector"
+    return "residential"
 
 
 class LaneDirection(str, Enum):

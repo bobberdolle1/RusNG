@@ -33,6 +33,7 @@ from ivanovo2beam.roads.semantics import (
     ReservationKind,
     RoadNetworkIR,
     SpatialReservationIndex,
+    classify_street_archetype,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -85,11 +86,11 @@ DEFAULT_PROP_CHUNK_SIZE_M = 750.0
 RUSNG_POLE_MATERIAL = "rusng_pole_atlas"
 RUSNG_POLE_LAMP_MATERIAL = "rusng_pole_lamp"
 POLE_ATLAS_SIZE = 512
-STREETLIGHT_SPOT_SPACING_M = 64.0
-DEFAULT_MAX_STREETLIGHT_SPOTS = 800
+STREETLIGHT_SPOT_SPACING_M = 36.0
+DEFAULT_MAX_STREETLIGHT_SPOTS = 1600
 
-_LAMP_COLOR_SODIUM: list[float] = [1.0, 0.78, 0.46, 1.0]
-_LAMP_COLOR_LED: list[float] = [0.92, 0.96, 1.0, 1.0]
+_LAMP_COLOR_SODIUM: list[float] = [1.0, 0.76, 0.44, 1.0]
+_LAMP_COLOR_LED: list[float] = [0.94, 0.96, 1.0, 1.0]
 _LAMP_COLOR_COURTYARD: list[float] = [1.0, 0.80, 0.50, 1.0]
 
 _LIT_HIGHWAYS = frozenset({"motorway", "trunk", "primary", "primary_link", "secondary"})
@@ -465,9 +466,9 @@ def _make_streetlight_spotlight(
     z: float,
     parent: str,
     lamp_kind: str = "sodium",
-    range_m: float = 30.0,
-    brightness: float = 2.4,
-    intensity: int = 2500,
+    range_m: float = 32.0,
+    brightness: float = 2.6,
+    intensity: int = 2800,
 ) -> dict[str, Any]:
     """Build a native BeamNG ``SpotLight`` aimed downward (-Z) aligned with RusNG Night Controller V1.
 
@@ -493,8 +494,8 @@ def _make_streetlight_spotlight(
         "isEnabled": False,
         "castShadows": False,
         "color": color,
-        "innerAngle": 68,
-        "outerAngle": 148,
+        "innerAngle": 64,
+        "outerAngle": 132,
         "range": int(round(range_m)),
         "brightness": float(brightness),
         "intensity": int(intensity),
@@ -924,7 +925,8 @@ def _pole_atlas_uv(x0: int, y0: int, x1: int, y1: int) -> tuple[float, float, fl
     return (x0 / s, 1.0 - y1 / s, x1 / s, 1.0 - y0 / s)
 
 
-_POLE_UV_GALV = _pole_atlas_uv(8, 8, 248, 248)
+_POLE_UV_GALV = _pole_atlas_uv(8, 8, 248, 188)
+_POLE_UV_HAZARD = _pole_atlas_uv(8, 198, 248, 248)
 _POLE_UV_HOUSING = _pole_atlas_uv(264, 8, 504, 248)
 _POLE_UV_WOOD = _pole_atlas_uv(8, 264, 248, 504)
 _POLE_UV_LAMP = _pole_atlas_uv(264, 264, 376, 504)
@@ -945,13 +947,24 @@ def _cached_rusng_pole_atlas_png_bytes() -> tuple[bytes, bytes, bytes]:
     rd = ImageDraw.Draw(rough)
     md = ImageDraw.Draw(metal)
 
-    # Quadrant (0,0): Galvanized steel mast
-    bd.rectangle((0, 0, 255, 255), fill=(164, 170, 176, 255))
+    # Quadrant (0,0) upper: Galvanized steel mast
+    bd.rectangle((0, 0, 255, 194), fill=(164, 170, 176, 255))
     for px in range(0, 256, 4):
         shade = 156 + ((px * 11) % 14)
-        bd.line([(px, 0), (px, 255)], fill=(shade, shade + 5, shade + 9, 255), width=2)
-    rd.rectangle((0, 0, 255, 255), fill=118)
-    md.rectangle((0, 0, 255, 255), fill=212)
+        bd.line([(px, 0), (px, 194)], fill=(shade, shade + 5, shade + 9, 255), width=2)
+    rd.rectangle((0, 0, 255, 194), fill=118)
+    md.rectangle((0, 0, 255, 194), fill=212)
+
+    # Quadrant (0,0) lower strip: Russian GOST 2.1.1 diagonal black-and-white hazard stripes
+    bd.rectangle((0, 195, 255, 255), fill=(238, 238, 234, 255))
+    stripe_w = 24
+    for sx in range(-64, 320, stripe_w * 2):
+        bd.polygon(
+            [(sx, 255), (sx + stripe_w, 255), (sx + stripe_w + 48, 195), (sx + 48, 195)],
+            fill=(24, 26, 28, 255),
+        )
+    rd.rectangle((0, 195, 255, 255), fill=92)
+    md.rectangle((0, 195, 255, 255), fill=24)
 
     # Quadrant (1,0): Dark slate luminaire housing
     bd.rectangle((256, 0, 511, 255), fill=(68, 74, 82, 255))
@@ -1181,7 +1194,9 @@ def _append_pole_instance(
     c_t: list[tuple[int, int, int]] = []
 
     if kind == "pole_lit":
-        _append_tapered_prism(l0_p, l0_n, l0_u, l0_t, z0=-0.25, z1=7.80, r_bot=0.095, r_top=0.060, sides=6, uv_rect=_POLE_UV_GALV)
+        # Lower galvanized mast sleeve with Russian 2.1.1 diagonal black-and-white hazard stripes
+        _append_tapered_prism(l0_p, l0_n, l0_u, l0_t, z0=-0.25, z1=1.35, r_bot=0.098, r_top=0.090, sides=6, uv_rect=_POLE_UV_HAZARD)
+        _append_tapered_prism(l0_p, l0_n, l0_u, l0_t, z0=1.35, z1=7.80, r_bot=0.088, r_top=0.060, sides=6, uv_rect=_POLE_UV_GALV)
         # Angled cantilever arm along local +X toward roadway
         hw_a, hh_a = 0.036, 0.036
         z_a0, z_a1, rx = 7.25, 7.95, 1.55
@@ -2227,9 +2242,9 @@ def add_roadside_props_to_scene(
         ly: float,
         lz: float,
         min_sep: float = STREETLIGHT_SPOT_SPACING_M,
-        range_m: float = 30.0,
-        brightness: float = 2.4,
-        intensity: int = 2500,
+        range_m: float = 32.0,
+        brightness: float = 2.6,
+        intensity: int = 2800,
     ) -> bool:
         nonlocal spot_seq
         if counts["spot_lights"] >= eff_max_spots:
@@ -2265,8 +2280,16 @@ def add_roadside_props_to_scene(
             continue
         explicit_lit = ir_lit_by_way.get(road.osm_id)
         is_urban = ir_urban_by_way.get(road.osm_id, False)
-        is_lit = (road.highway in _LIT_HIGHWAYS) or (explicit_lit is True) or (
-            road.highway == "tertiary" and is_urban
+        archetype = classify_street_archetype(road)
+        if is_urban and road.highway in {"primary", "secondary", "trunk"} and (
+            getattr(road, "total_lanes", 2) >= 4 or road.width_m >= 12.0
+        ):
+            archetype = "avenue"
+        is_lit = (
+            (road.highway in _LIT_HIGHWAYS)
+            or (explicit_lit is True)
+            or (road.highway == "tertiary")
+            or (archetype in {"avenue", "arterial", "collector"})
         )
         is_util = (road.highway in _UTILITY_POLE_HIGHWAYS) and not is_lit
         if not is_lit and not is_util:
@@ -2277,15 +2300,19 @@ def add_roadside_props_to_scene(
 
         emit_spot_for_road = True
         lamp_kind = "sodium"
+        spot_min_sep = STREETLIGHT_SPOT_SPACING_M
+        spot_range_m = 32.0
         if road.highway == "residential":
             if explicit_lit is True:
                 if total_len < 65.0:
                     continue
-                spacing = 48.0 / eff_density
-                dedupe_dist = 36.0 / eff_density
+                spacing = 45.0 / eff_density
+                dedupe_dist = 34.0 / eff_density
                 pole_cat = "pole_lit"
                 lamp_kind = "courtyard"
                 emit_spot_for_road = True
+                spot_min_sep = 45.0
+                spot_range_m = 28.0
             else:
                 if not road.name or road.width_m < 6.0 or total_len < 130.0:
                     continue
@@ -2295,44 +2322,46 @@ def add_roadside_props_to_scene(
                 pole_cat = "pole_wood_lit" if is_urban else "pole_wood"
                 lamp_kind = "courtyard"
                 emit_spot_for_road = expand_res_spots and is_urban
-        elif road.highway == "tertiary":
-            if is_lit:
-                if total_len < 70.0:
-                    continue
-                spacing = 52.0 / eff_density
-                dedupe_dist = 40.0 / eff_density
-                pole_cat = "pole_lit"
-                lamp_kind = "led"
-                emit_spot_for_road = True
-            else:
-                if total_len < 85.0:
-                    continue
-                spacing = 58.0 / eff_density
-                dedupe_dist = 44.0 / eff_density
-                pole_cat = "pole_wood"
-                emit_spot_for_road = False
-        elif road.highway == "secondary":
-            if total_len < 100.0:
+                spot_min_sep = 48.0
+                spot_range_m = 26.0
+        elif road.highway == "tertiary" or archetype == "collector":
+            if total_len < 65.0:
                 continue
-            spacing = 55.0 / eff_density
-            dedupe_dist = 42.0 / eff_density
+            spacing = 45.0 / eff_density
+            dedupe_dist = 34.0 / eff_density
+            pole_cat = "pole_lit"
+            lamp_kind = "led"
+            emit_spot_for_road = True
+            spot_min_sep = 45.0
+            spot_range_m = 30.0
+        elif archetype in {"avenue", "arterial"} or road.highway == "secondary":
+            if total_len < 75.0:
+                continue
+            spacing = 36.0 / eff_density
+            dedupe_dist = 28.0 / eff_density
             pole_cat = "pole_lit"
             lamp_kind = "sodium"
+            spot_min_sep = 36.0
+            spot_range_m = 32.0
         elif road.highway in _LIT_HIGHWAYS:
-            if "_link" in road.highway and total_len < 75.0:
+            if "_link" in road.highway and total_len < 65.0:
                 continue
-            spacing = 50.0 / eff_density
-            dedupe_dist = 38.0 / eff_density
+            spacing = 36.0 / eff_density
+            dedupe_dist = 28.0 / eff_density
             pole_cat = "pole_lit"
             lamp_kind = "led" if road.highway in {"motorway", "trunk"} else "sodium"
+            spot_min_sep = 36.0
+            spot_range_m = 32.0
         else:
             # Explicit lit=yes on unclassified / living_street / service
             if total_len < 65.0:
                 continue
-            spacing = 52.0 / eff_density
-            dedupe_dist = 38.0 / eff_density
+            spacing = 45.0 / eff_density
+            dedupe_dist = 34.0 / eff_density
             pole_cat = "pole_lit"
             lamp_kind = "courtyard"
+            spot_min_sep = 45.0
+            spot_range_m = 28.0
 
         if total_len < spacing:
             continue
@@ -2382,10 +2411,10 @@ def add_roadside_props_to_scene(
                                 lx=lx,
                                 ly=ly,
                                 lz=lz,
-                                min_sep=STREETLIGHT_SPOT_SPACING_M,
-                                range_m=(26.0 if lamp_kind == "courtyard" else 30.0),
-                                brightness=(2.0 if lamp_kind == "courtyard" else 2.4),
-                                intensity=(1800 if lamp_kind == "courtyard" else 2500),
+                                min_sep=spot_min_sep * 0.90,
+                                range_m=spot_range_m,
+                                brightness=(2.1 if lamp_kind == "courtyard" else 2.6),
+                                intensity=(2000 if lamp_kind == "courtyard" else 2800),
                             )
                         if prev_pole is not None:
                             p_cat, p_sx, p_sy, p_gz, p_yaw, p_ck, p_tx, p_ty = prev_pole
@@ -2449,7 +2478,10 @@ def add_roadside_props_to_scene(
                             lx=lx,
                             ly=ly,
                             lz=lz,
-                            min_sep=STREETLIGHT_SPOT_SPACING_M,
+                            min_sep=spot_min_sep,
+                            range_m=spot_range_m,
+                            brightness=(2.1 if lamp_kind == "courtyard" else 2.6),
+                            intensity=(2000 if lamp_kind == "courtyard" else 2800),
                         )
             d += spacing
 

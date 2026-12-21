@@ -2087,14 +2087,27 @@ def generate_junction_gost_markings(
                     emitted_keys.add(str(obj["name"]))
                     out.append(obj)
 
+    emitted_crosswalks: list[tuple[float, float, float, float]] = []
     for cw in network_ir.crosswalks:
         seg = network_ir.get_segment(cw.segment_id)
         if not _seg_exported(seg):
             continue
+        cwx, cwy = float(cw.xy[0]), float(cw.xy[1])
+        hx, hy = float(cw.heading_xy[0]), float(cw.heading_xy[1])
+        hl = math.hypot(hx, hy) or 1.0
+        hx, hy = hx / hl, hy / hl
+        # Deduplicate overlapping crosswalk decals mapped to adjacent OSM ways / dual nodes
+        is_dup = False
+        for ex, ey, ehx, ehy in emitted_crosswalks:
+            if math.hypot(cwx - ex, cwy - ey) < 6.0 and abs(hx * ehx + hy * ehy) >= 0.70:
+                is_dup = True
+                break
+        if is_dup:
+            continue
         cw_on_bridge = False
         if seg is not None and seg.bridge:
             cw_on_bridge = _points_on_bridge_deck(
-                np.array([[float(cw.xy[0]), float(cw.xy[1])]], dtype=np.float64),
+                np.array([[cwx, cwy]], dtype=np.float64),
                 bridge_decks,
             )
         obj = generate_crosswalk_decal(
@@ -2107,6 +2120,7 @@ def generate_junction_gost_markings(
         )
         if obj is not None and obj["name"] not in emitted_keys:
             emitted_keys.add(str(obj["name"]))
+            emitted_crosswalks.append((cwx, cwy, hx, hy))
             out.append(obj)
 
     return out

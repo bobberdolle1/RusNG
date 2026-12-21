@@ -965,3 +965,91 @@ class TestGostCrossbuckGeometry:
             )
             counts[code] = len(l0_t)
         assert counts["1.3.2"] == counts["1.3.1"] + 24
+
+
+class TestRusNGRebootPddAndStreetlights:
+    def test_crosswalk_spatial_deduplication_within_6m(self) -> None:
+        from ivanovo2beam.roads.markings import generate_junction_gost_markings
+
+        pts = np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64)
+        seg_a = _make_seg("seg_a", 901, pts, highway="primary", role=RoadRole.ARTERIAL.value, lanes_fwd=2, lanes_bwd=2, width_m=14.0, in_settlement=True)
+        seg_b = _make_seg("seg_b", 902, pts + np.array([0.0, 1.0]), highway="primary", role=RoadRole.ARTERIAL.value, lanes_fwd=2, lanes_bwd=2, width_m=14.0, in_settlement=True)
+        # Identical/overlapping crosswalks (like gost_cw_3146743567 & gost_cw_3146743568)
+        cw1 = PedestrianCrossingIR("cw_3146743567", 3146743567, "seg_a", 50.0, (50.0, 0.0), (1.0, 0.0), 4.0, "traffic_signals", True, True, "1.14.1", ("5.19.1", "5.19.2"), (), _prov())
+        cw2 = PedestrianCrossingIR("cw_3146743568", 3146743568, "seg_b", 50.0, (50.0, 1.5), (1.0, 0.0), 4.0, "traffic_signals", True, True, "1.14.1", ("5.19.1", "5.19.2"), (), _prov())
+        # Distinct crosswalk 25 m further down the road must NOT be dropped
+        cw3 = PedestrianCrossingIR("cw_far", 3146743569, "seg_a", 75.0, (75.0, 0.0), (1.0, 0.0), 4.0, "traffic_signals", True, True, "1.14.1", ("5.19.1", "5.19.2"), (), _prov())
+
+        ir = RoadNetworkIR(
+            segments=(seg_a, seg_b),
+            junctions=(),
+            crosswalks=(cw1, cw2, cw3),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        decals = generate_junction_gost_markings(ir, "dedup_lvl")
+        cw_names = [d["name"] for d in decals if "gost_cw_" in d["name"]]
+        assert len(cw_names) == 2
+        assert "gost_cw_3146743567" in cw_names
+        assert "gost_cw_3146743568" not in cw_names
+        assert "gost_cw_far" in cw_names
+
+    def test_street_archetype_and_dense_streetlights_without_lit_tag(self, tmp_path: Path) -> None:
+        from ivanovo2beam.roads.props import (
+            DEFAULT_MAX_STREETLIGHT_SPOTS,
+            STREETLIGHT_SPOT_SPACING_M,
+        )
+        from ivanovo2beam.roads.semantics import classify_street_archetype
+
+        assert STREETLIGHT_SPOT_SPACING_M == 36.0
+        assert DEFAULT_MAX_STREETLIGHT_SPOTS == 1600
+
+        pts = np.array([[0.0, 0.0], [220.0, 0.0]], dtype=np.float64)
+        seg_ave = _make_seg("ave", 910, pts, highway="primary", role=RoadRole.ARTERIAL.value, lanes_fwd=2, lanes_bwd=2, width_m=14.0, in_settlement=True, lit=None)
+        seg_art = _make_seg("art", 911, pts, highway="secondary", role=RoadRole.ARTERIAL.value, lanes_fwd=1, lanes_bwd=1, width_m=9.0, in_settlement=True, lit=None)
+        seg_col = _make_seg("col", 912, pts, highway="tertiary", role=RoadRole.COLLECTOR.value, lanes_fwd=1, lanes_bwd=1, width_m=8.0, in_settlement=False, lit=None)
+        seg_res = _make_seg("res", 913, pts, highway="residential", role=RoadRole.RESIDENTIAL.value, lanes_fwd=1, lanes_bwd=1, width_m=6.0, in_settlement=True, lit=None)
+        seg_hwy = _make_seg("hwy", 914, pts, highway="trunk", role=RoadRole.HIGHWAY.value, lanes_fwd=2, lanes_bwd=2, width_m=14.0, in_settlement=False, lit=None)
+
+        assert classify_street_archetype(seg_ave) == "avenue"
+        assert classify_street_archetype(seg_art) == "arterial"
+        assert classify_street_archetype(seg_col) == "collector"
+        assert classify_street_archetype(seg_res) == "residential"
+        assert classify_street_archetype(seg_hwy) == "highway"
+
+        ir = RoadNetworkIR(
+            segments=(seg_ave,),
+            junctions=(),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        roads = [
+            Road(910, "primary", pts, 14.0, 4, "asphalt", False, False, False, 0, "пр. Ленина", 60.0, 80, True, "Asphalt", "road_asphalt_4lane"),
+        ]
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=20.0)
+        tree = SceneTree(level_id="ave_lights_lvl")
+        counts = add_roadside_props_to_scene(
+            tree,
+            roads,
+            build,
+            level_dir=tmp_path,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=True,
+        )
+        # On a 220 m avenue (from 22 m to 198 m at 36 m spacing), expect >= 5 lit poles & SpotLights
+        assert counts["poles"] >= 5
+        assert counts["spot_lights"] >= 5
+        spots = [o for o in tree.objects[ROAD_PROPS_GROUP] if o.get("class") == "SpotLight"]
+        assert spots[0]["outerAngle"] == 132
+        assert spots[0]["range"] == 32

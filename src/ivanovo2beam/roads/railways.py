@@ -117,8 +117,8 @@ BALLAST_DEPTH_M = 0.42
 #: Level crossing deck dimensions (in metres)
 CROSSING_DECK_HALF_WIDTH_M = 1.65
 CROSSING_DECK_THICKNESS_M = 0.10
-CROSSING_DECK_RAISE_M = 0.038
-CROSSING_RAIL_HEAD_PROTRUSION_M = 0.006
+CROSSING_DECK_RAISE_M = 0.035
+CROSSING_RAIL_HEAD_PROTRUSION_M = 0.013
 CROSSING_FLANGEWAY_WIDTH_M = 0.065
 CROSSING_FLANGEWAY_DEPTH_M = 0.028
 CROSSING_APRON_WIDTH_M = 0.55
@@ -2444,11 +2444,29 @@ def build_level_crossing_props_geometry(
             ay = cy + approach_sign * track_clear * rdy - approach_sign * lat_off * right_y
 
             if road_index is not None and road_index.min_clearance_to_carriageway(ax, ay) < 0.8:
-                # Push further onto shoulder if another road curves nearby
-                ax -= approach_sign * 1.2 * right_x
-                ay -= approach_sign * 1.2 * right_y
-                if road_index.min_clearance_to_carriageway(ax, ay) < 0.6:
-                    continue
+                # Radial/stepped shoulder search so arterial crossings never silently drop masts/barriers
+                best_xy = (ax, ay)
+                best_clr = road_index.min_clearance_to_carriageway(ax, ay)
+                found_clear = False
+                for extra_clear in (0.0, 0.75, 1.5, 2.25, 3.0):
+                    for extra_lat in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5):
+                        cand_x = cx + approach_sign * (track_clear + extra_clear) * rdx - approach_sign * (lat_off + extra_lat) * right_x
+                        cand_y = cy + approach_sign * (track_clear + extra_clear) * rdy - approach_sign * (lat_off + extra_lat) * right_y
+                        clr = road_index.min_clearance_to_carriageway(cand_x, cand_y)
+                        if clr > best_clr:
+                            best_clr = clr
+                            best_xy = (cand_x, cand_y)
+                        if clr >= 0.8:
+                            ax, ay = cand_x, cand_y
+                            found_clear = True
+                            break
+                    if found_clear:
+                        break
+                if not found_clear:
+                    if best_clr >= 0.25 or cr.has_barrier or cr.has_lights:
+                        ax, ay = best_xy
+                    else:
+                        continue
 
             gz = float(ground_sampler(ax, ay)) if ground_sampler is not None else 0.0
             face_u = (approach_sign * rdx, approach_sign * rdy, 0.0)
@@ -2522,8 +2540,16 @@ def build_level_crossing_props_geometry(
             if cr.has_barrier:
                 bx = ax + 0.95 * face_u[0]
                 by = ay + 0.95 * face_u[1]
+                if road_index is not None and road_index.min_clearance_to_carriageway(bx, by) < 0.7:
+                    # Step barrier pedestal slightly outward onto the shoulder if needed
+                    for extra_out in (0.6, 1.2, 1.8, 2.4):
+                        cand_bx = bx + extra_out * face_v[0]
+                        cand_by = by + extra_out * face_v[1]
+                        if road_index.min_clearance_to_carriageway(cand_bx, cand_by) >= 0.7:
+                            bx, by = cand_bx, cand_by
+                            break
                 bz = float(ground_sampler(bx, by)) if ground_sampler is not None else gz
-                if road_index is None or road_index.min_clearance_to_carriageway(bx, by) >= 0.7:
+                if True:
                     # Concrete plinth + pedestal housing box
                     lod0.add_oriented_box((bx, by, bz + 0.08), face_u, face_v, up_w, 0.34, 0.34, 0.12, MATERIAL_RAIL_CONCRETE, skip_bottom=True)
                     for tgt in (lod0, lod1, col):
@@ -2763,6 +2789,14 @@ def build_railway_geometry_bundle(
         crossing_flags = [
             is_crossing_road((float(p[0]), float(p[1])), None, road_index=idx) for p in pts
         ]
+        # Guarantee crossing rail base never sinks beneath sampled road/ground surface
+        if ground_sampler is not None and any(crossing_flags):
+            base_z = np.array(base_z, dtype=np.float64, copy=True)
+            for i in range(n):
+                if crossing_flags[i]:
+                    gz_here = float(ground_sampler(float(pts[i, 0]), float(pts[i, 1])))
+                    if gz_here > float(base_z[i]):
+                        base_z[i] = gz_here
 
     # Parallel double-track & switch ballast clamping
     l_top_hw, r_top_hw, l_bot_hw, r_bot_hw, near_switch = compute_parallel_ballast_widths(
@@ -3252,12 +3286,12 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
         MATERIAL_RAIL_BALLAST: _mat(
             MATERIAL_RAIL_BALLAST,
             {
-                "ambientOcclusionMap": "/assets/materials/decalroad/dirt/dirt_road_gravels/t_dirt_road_gravels_ao.data.dds",
-                "baseColorMap": "/assets/materials/decalroad/dirt/dirt_road_gravels/t_dirt_road_gravels_b.color.dds",
-                "normalMap": "/assets/materials/decalroad/dirt/dirt_road_gravels/t_dirt_road_gravels_nm.normal.dds",
-                "roughnessMap": "/assets/materials/decalroad/dirt/dirt_road_gravels/t_dirt_road_gravels_r.data.dds",
-                "baseColorFactor": [0.64, 0.62, 0.59, 1.0],
-                "roughnessFactor": 0.94,
+                "ambientOcclusionMap": "/assets/materials/terrain/soil/t_gravel/t_gravel_ao.png",
+                "baseColorMap": "/assets/materials/terrain/soil/t_gravel/t_gravel_b.png",
+                "normalMap": "/assets/materials/terrain/soil/t_gravel/t_gravel_nm.png",
+                "roughnessMap": "/assets/materials/terrain/soil/t_gravel/t_gravel_r.png",
+                "baseColorFactor": [0.62, 0.64, 0.68, 1.0],
+                "roughnessFactor": 0.90,
             },
             ground_type="GRAVEL",
         ),
@@ -3267,9 +3301,9 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_d.dds",
                 "normalMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_n.dds",
                 "roughnessMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_r.dds",
-                "baseColorFactor": [0.95, 0.96, 0.99, 1.0],
-                "metallicFactor": 0.98,
-                "roughnessFactor": 0.14,
+                "baseColorFactor": [0.98, 0.99, 1.0, 1.0],
+                "metallicFactor": 0.99,
+                "roughnessFactor": 0.12,
             },
             ground_type="METAL",
         ),
@@ -3294,8 +3328,8 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_b.color.dds",
                 "normalMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_nm.normal.dds",
                 "roughnessMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_r.data.dds",
-                "baseColorFactor": [0.84, 0.82, 0.78, 1.0],
-                "roughnessFactor": 0.88,
+                "baseColorFactor": [0.88, 0.89, 0.91, 1.0],
+                "roughnessFactor": 0.84,
             },
             ground_type="CONCRETE",
         ),
