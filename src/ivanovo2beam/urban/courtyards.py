@@ -776,9 +776,9 @@ def plan_courtyard_blocks(
         b_polys = [p for _, p in group]
         hull: Any = unary_union(b_polys).convex_hull
         if len(group) == 1:
-            hull = b_polys[0].buffer(18.0, join_style="mitre")
+            hull = b_polys[0].buffer(22.0, join_style="mitre")
         else:
-            hull = hull.buffer(6.0, join_style="mitre")
+            hull = hull.buffer(10.0, join_style="mitre")
         if not isinstance(hull, Polygon):
             hull = hull.convex_hull
         interior: Any = hull.difference(unary_union([p.buffer(1.5) for p in b_polys]))
@@ -806,19 +806,25 @@ def plan_courtyard_blocks(
         blk_spots: list[ParkingSpot] = []
         blk_lamps: list[tuple[float, float, float]] = []
 
-        # Build candidate grid points inside the block interior
+        # Build dense candidate grid points inside the block interior, prioritizing
+        # clear spots closer to the nearest road/driveway so street-visible front/side
+        # lawns of panel blocks get populated instead of staying bare empty grass.
         c_pts: list[tuple[float, float]] = [(float(interior.representative_point().x), float(interior.representative_point().y))]
         minx, miny, maxx, maxy = interior.bounds
-        step_x = max(8.0, (maxx - minx) / 6.0)
-        step_y = max(8.0, (maxy - miny) / 6.0)
+        step_x = max(5.5, min(9.5, (maxx - minx) / 8.0))
+        step_y = max(5.5, min(9.5, (maxy - miny) / 8.0))
         gx = minx + step_x * 0.5
-        while gx <= maxx - 3.0:
+        while gx <= maxx - 2.5:
             gy = miny + step_y * 0.5
-            while gy <= maxy - 3.0:
+            while gy <= maxy - 2.5:
                 if interior.contains(Point(gx, gy)):
                     c_pts.append((gx, gy))
                 gy += step_y
             gx += step_x
+        if road_pt is not None and len(c_pts) > 2:
+            rx_ref, ry_ref = road_pt
+            # Blend slight preference toward street-visible half while keeping interior centroid eligible
+            c_pts.sort(key=lambda pt: (math.hypot(pt[0] - rx_ref, pt[1] - ry_ref) * 0.55 + math.hypot(pt[0] - float(ic.x), pt[1] - float(ic.y)) * 0.45))
 
         def _try_place_zone(
             kind: str,
@@ -874,7 +880,7 @@ def plan_courtyard_blocks(
                     lamp_positions=(lamp_pos,),
                 )
                 # Claim immediately so subsequent elements in the same block never overlap!
-                ko.add_exclusion_polygons([cand], margin_m=1.2)
+                ko.add_exclusion_polygons([cand], margin_m=1.0)
                 return zone
             return None
 
@@ -897,6 +903,12 @@ def plan_courtyard_blocks(
                         radius=15.0,
                     )
                 )
+            # Large multi-building quarters (3+ panel blocks) can hold a second smaller tot-lot
+            if len(group) >= 3:
+                pg2 = _try_place_zone("playground", hl=4.4, hw=3.2)
+                if pg2 is not None:
+                    blk_zones.append(pg2)
+                    blk_lamps.extend(pg2.lamp_positions)
 
         if not has_osm_pitch and len(group) >= 2:
             pitch = _try_place_zone("pitch", hl=9.0, hw=5.5)
@@ -917,10 +929,33 @@ def plan_courtyard_blocks(
         if dump is not None:
             blk_zones.append(dump)
 
-        # Flowerbed (small green accent)
-        flower = _try_place_zone("flowerbed", hl=2.2, hw=1.0)
-        if flower is not None:
-            blk_zones.append(flower)
+        # Seating nook (paved pad with 2 benches, trash bin, & lamp post)
+        max_seat = 2 if len(group) >= 2 else 1
+        for _ in range(max_seat):
+            seat = _try_place_zone("seating", hl=2.6, hw=1.4)
+            if seat is not None:
+                blk_zones.append(seat)
+                blk_lamps.extend(seat.lamp_positions)
+            else:
+                break
+
+        # Flowerbeds (colorful green/floral raised beds breaking up empty lawns)
+        max_flowers = 3 if len(group) >= 2 else 2
+        for _ in range(max_flowers):
+            flower = _try_place_zone("flowerbed", hl=2.2, hw=1.0)
+            if flower is not None:
+                blk_zones.append(flower)
+            else:
+                break
+
+        # Trimmed courtyard hedges framing walkways & residential lawns
+        max_hedges = 3 if len(group) >= 2 else 2
+        for _ in range(max_hedges):
+            hedge = _try_place_zone("hedge", hl=3.0, hw=0.45)
+            if hedge is not None:
+                blk_zones.append(hedge)
+            else:
+                break
 
         result.blocks.append(
             CourtyardBlockPlan(

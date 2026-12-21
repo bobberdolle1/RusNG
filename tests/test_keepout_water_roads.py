@@ -478,11 +478,11 @@ class TestGroundCoverExclusionsAndAntiBleed:
                     assert slot["clumpRadius"] <= 0.16
                     assert slot.get("clumpExponent", 1.0) >= 2.0
                     assert slot["maxSlope"] <= 30.0
-                    assert slot["sizeMax"] <= 0.085
+                    assert slot["sizeMax"] <= 0.28
                 elif lyr == "Grass":
                     assert slot["clumpRadius"] <= 0.18
                     assert slot.get("clumpExponent", 1.0) >= 1.8
-                    assert slot["sizeMax"] <= 0.115
+                    assert slot["sizeMax"] <= 0.48
 
 
 class TestSeasonalHooksAndBeamNG041Water:

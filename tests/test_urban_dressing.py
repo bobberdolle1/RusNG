@@ -343,10 +343,10 @@ class TestUrbanDressingExport:
         junc_intrusions = [p for p in pts_world if 115.0 <= p[0] <= 125.0 and -3.5 <= p[1] <= 3.5]
         assert not junc_intrusions, f"urban geometry intruded on junction: {junc_intrusions[:3]}"
 
-        # 3. Every vertex z tracks slope_z within [-0.35, +2.60] (skirt to 2.35 m bus shelter height)
+        # 3. Every vertex z tracks slope_z within [-0.35, +4.30] (skirt up to 4.14 m courtyard lamp post / 3.30 m playground roof)
         for wx, wy, wz in pts_world:
             gz = slope_z(wx, wy)
-            assert gz - 0.35 <= wz <= gz + 2.60
+            assert gz - 0.35 <= wz <= gz + 4.30
 
     def test_delineator_posts_clear_carriageways_and_deterministic_output(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
@@ -690,7 +690,8 @@ class TestUrbanFabricStitchingAndAzs:
         assert stats.waste_enclosures >= 1
         assert stats.citylight_frames >= 1
         assert stats.max_batches_per_chunk <= 10
-        assert len(URBAN_MATERIALS) == 6
+        assert len(URBAN_MATERIALS) == 7
+        assert "urb_courtyard_atlas" in URBAN_MATERIALS
 
         # Verify urban atlas texture was synthesized cleanly with rich colorful variation (not monochrome grey)
         try:

@@ -2216,47 +2216,126 @@ def _append_overhead_gantry_geometry(
     steel_l0 = l0_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
     steel_l1 = l1_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
 
-    # 1. Vertical galvanized tubular support column(s) + base flange + Colmesh-1 ONLY on columns
-    col_r = 0.15 if plan.kind == "p_portal" else 0.12
+    # 1. Vertical galvanized tubular support column(s), concrete plinth bases, bolted collars & Colmesh-1
+    col_r = 0.16 if plan.kind == "p_portal" else 0.13
+    plinth_h = 0.44
     for cx_col in col_xs:
         b0 = len(l0_p)
         _append_prism_pole(l0_p, l0_n, l0_u, steel_l0, pole_bot, pole_top, col_r, 8, steel_uv_rect)
         for k in range(b0, len(l0_p)):
             x, y, z = l0_p[k]
             l0_p[k] = (x + cx_col, y, z)
-        # Concrete/steel anchor pedestal flange at ground
-        _append_box(l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, pole_bot, 0.22, col_r + 0.08, col_r + 0.08, steel_uv_rect)
+        # Stepped concrete plinth footing & bolted steel base flange plate at ground
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, pole_bot, plinth_h, col_r + 0.17, col_r + 0.17, steel_uv_rect
+        )
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, plinth_h, plinth_h + 0.06, col_r + 0.12, col_r + 0.12, steel_uv_rect
+        )
+        # Bolted steel gusset collar where truss joins column + weather cap at top
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, bz - truss_h * 0.5 - 0.10, bz + truss_h * 0.5 + 0.10,
+            col_r + 0.06, col_r + 0.06, steel_uv_rect,
+        )
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, pole_top, pole_top + 0.05, col_r + 0.04, col_r + 0.04, steel_uv_rect
+        )
 
         b1 = len(l1_p)
         _append_prism_pole(l1_p, l1_n, l1_u, steel_l1, pole_bot, pole_top, col_r, 4, steel_uv_rect)
         for k in range(b1, len(l1_p)):
             x, y, z = l1_p[k]
             l1_p[k] = (x + cx_col, y, z)
+        _append_box(
+            l1_p, l1_n, l1_u, steel_l1, cx_col, 0.0, pole_bot, plinth_h, col_r + 0.16, col_r + 0.16, steel_uv_rect
+        )
 
-        _append_box(c_p, c_n, c_u, c_t, cx_col, 0.0, 0.0, pole_top, col_r + 0.03, col_r + 0.03, steel_uv_rect)
+        _append_box(c_p, c_n, c_u, c_t, cx_col, 0.0, 0.0, pole_top, col_r + 0.04, col_r + 0.04, steel_uv_rect)
 
-    # 2. Horizontal overhead truss beam (upper & lower chords + vertical lattice web posts)
+    # 2. Horizontal galvanized 3D lattice/tubular truss beam (upper & lower paired chords + vertical posts + diagonals)
     beam_cx = 0.5 * (boom_x0 + boom_x1)
     beam_hx = max(0.25, 0.5 * (boom_x1 - boom_x0))
-    chord_r = 0.065 if plan.kind == "p_portal" else 0.055
+    chord_r = 0.058 if plan.kind == "p_portal" else 0.050
+    truss_hy = 0.18 if plan.kind == "p_portal" else 0.12
     z_lo = bz - truss_h * 0.5
     z_hi = bz + truss_h * 0.5
-    _append_box(l0_p, l0_n, l0_u, steel_l0, beam_cx, 0.0, z_lo - chord_r, z_lo + chord_r, beam_hx, chord_r, steel_uv_rect)
-    _append_box(l0_p, l0_n, l0_u, steel_l0, beam_cx, 0.0, z_hi - chord_r, z_hi + chord_r, beam_hx, chord_r, steel_uv_rect)
+    # Four corner longitudinal chords (gives authentic boxy tubular truss depth instead of a flat bare bar!)
+    for cy_off in (-truss_hy, truss_hy):
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, beam_cx, cy_off, z_lo - chord_r, z_lo + chord_r,
+            beam_hx, chord_r, steel_uv_rect,
+        )
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, beam_cx, cy_off, z_hi - chord_r, z_hi + chord_r,
+            beam_hx, chord_r, steel_uv_rect,
+        )
 
-    # Lattice struts every ~1.25 m along the horizontal truss
+    def _append_diag_strut(
+        p0: tuple[float, float, float],
+        p1: tuple[float, float, float],
+        half_w: float,
+    ) -> None:
+        vx, vy, vz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        vlen = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if vlen < 1e-4:
+            return
+        tx_s, ty_s, tz_s = vx / vlen, vy / vlen, vz / vlen
+        # Build orthonormal cross basis perpendicular to strut
+        ref = (0.0, 1.0, 0.0) if abs(ty_s) < 0.8 else (1.0, 0.0, 0.0)
+        nx_s = ty_s * ref[2] - tz_s * ref[1]
+        ny_s = tz_s * ref[0] - tx_s * ref[2]
+        nz_s = tx_s * ref[1] - ty_s * ref[0]
+        nl = max(1e-6, math.sqrt(nx_s * nx_s + ny_s * ny_s + nz_s * nz_s))
+        nx_s, ny_s, nz_s = (nx_s / nl) * half_w, (ny_s / nl) * half_w, (nz_s / nl) * half_w
+        bx_s = (ty_s * nz_s - tz_s * ny_s)
+        by_s = (tz_s * nx_s - tx_s * nz_s)
+        bz_s = (tx_s * ny_s - ty_s * nx_s)
+        su0_s, sv0_s, su1_s, sv1_s = steel_uv_rect
+        for s_vec in ((nx_s, ny_s, nz_s), (-nx_s, -ny_s, -nz_s), (bx_s, by_s, bz_s), (-bx_s, -by_s, -bz_s)):
+            q_s = [
+                (p0[0] + s_vec[0] - bx_s * 0.6, p0[1] + s_vec[1] - by_s * 0.6, p0[2] + s_vec[2] - bz_s * 0.6),
+                (p1[0] + s_vec[0] - bx_s * 0.6, p1[1] + s_vec[1] - by_s * 0.6, p1[2] + s_vec[2] - bz_s * 0.6),
+                (p1[0] + s_vec[0] + bx_s * 0.6, p1[1] + s_vec[1] + by_s * 0.6, p1[2] + s_vec[2] + bz_s * 0.6),
+                (p0[0] + s_vec[0] + bx_s * 0.6, p0[1] + s_vec[1] + by_s * 0.6, p0[2] + s_vec[2] + bz_s * 0.6),
+            ]
+            # Approximate outward normal along s_vec
+            sl_n = max(1e-6, math.sqrt(s_vec[0] ** 2 + s_vec[1] ** 2 + s_vec[2] ** 2))
+            _append_poly_fan(
+                l0_p, l0_n, l0_u, steel_l0, q_s,
+                [(su0_s, sv0_s), (su1_s, sv0_s), (su1_s, sv1_s), (su0_s, sv1_s)],
+                (s_vec[0] / sl_n, s_vec[1] / sl_n, s_vec[2] / sl_n),
+            )
+
+    # Vertical posts, cross-ties, and Warren diagonal lattice lacing along the truss bays
     span_len = boom_x1 - boom_x0
-    n_bays = max(2, int(round(span_len / 1.25)))
+    n_bays = max(2, int(round(span_len / 1.15)))
     for bi in range(n_bays + 1):
         sx = boom_x0 + (span_len * bi) / n_bays
-        _append_box(l0_p, l0_n, l0_u, steel_l0, sx, 0.0, z_lo, z_hi, 0.028, 0.028, steel_uv_rect)
+        for cy_off in (-truss_hy, truss_hy):
+            _append_box(l0_p, l0_n, l0_u, steel_l0, sx, cy_off, z_lo, z_hi, 0.026, 0.026, steel_uv_rect)
+        # Transverse tie bars connecting front & back chords
+        for tz_bar in (z_lo, z_hi):
+            _append_box(l0_p, l0_n, l0_u, steel_l0, sx, 0.0, tz_bar - 0.022, tz_bar + 0.022, 0.022, truss_hy, steel_uv_rect)
+        if bi < n_bays:
+            sx_nxt = boom_x0 + (span_len * (bi + 1)) / n_bays
+            z_a, z_b = (z_lo, z_hi) if (bi % 2 == 0) else (z_hi, z_lo)
+            for cy_off in (-truss_hy, truss_hy):
+                _append_diag_strut((sx, cy_off, z_a), (sx_nxt, cy_off, z_b), 0.024)
+            # Top horizontal plan bracing zig-zag
+            ya, yb = (-truss_hy, truss_hy) if (bi % 2 == 0) else (truss_hy, -truss_hy)
+            _append_diag_strut((sx, ya, z_hi), (sx_nxt, yb, z_hi), 0.018)
 
-    # LOD1 simplified single horizontal box beam
-    _append_box(l1_p, l1_n, l1_u, steel_l1, beam_cx, 0.0, z_lo, z_hi, beam_hx, chord_r, steel_uv_rect)
+    # End cap diagonal gussets on cantilever/portal shoulders
+    for cx_col in col_xs:
+        brace_dir = -1.0 if cx_col >= beam_cx else 1.0
+        _append_diag_strut((cx_col, 0.0, z_lo - 0.65), (cx_col + brace_dir * 0.85, 0.0, z_lo), 0.038)
 
-    # 3. Mounted overhead sign plates facing local -Y (oncoming traffic), with galvanized backs & clamps
-    front_y = -(chord_r + 0.055)
-    back_y = -(chord_r + 0.025)
+    # LOD1 simplified boxy galvanized truss envelope
+    _append_box(l1_p, l1_n, l1_u, steel_l1, beam_cx, 0.0, z_lo, z_hi, beam_hx, truss_hy, steel_uv_rect)
+
+    # 3. Mounted overhead sign plates facing local -Y (oncoming traffic), with twin C-channel brackets & clamps
+    front_y = -(truss_hy + chord_r + 0.075)
+    back_y = -(truss_hy + chord_r + 0.042)
     su0, sv0, su1, sv1 = steel_uv_rect
     for mount, (mat_name, f_uv, b_uv) in zip(plan.mounts, mounts_uv, strict=True):
         hw = mount.width_m * 0.5
@@ -2282,8 +2361,18 @@ def _append_overhead_gantry_geometry(
         ]
         _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
         _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
-        # Clamp bars attaching plate to truss
-        _append_box(l0_p, l0_n, l0_u, steel_l0, mx, back_y + 0.018, bz - hh * 0.45, bz + hh * 0.45, 0.025, 0.018, steel_uv_rect)
+        # Twin vertical mounting rails + horizontal C-channels + clamp collars tying plate to front truss chord
+        rail_xs = (mx - hw * 0.55, mx + hw * 0.55) if mount.width_m >= 1.1 else (mx,)
+        for rx_m in rail_xs:
+            _append_box(
+                l0_p, l0_n, l0_u, steel_l0, rx_m, 0.5 * (back_y - truss_hy),
+                bz - hh * 0.72, bz + hh * 0.72, 0.028, abs(back_y - (-truss_hy)) * 0.52, steel_uv_rect,
+            )
+        for rz_m in (bz - hh * 0.52, bz + hh * 0.52):
+            _append_box(
+                l0_p, l0_n, l0_u, steel_l0, mx, back_y + 0.022,
+                rz_m - 0.028, rz_m + 0.028, hw * 0.90, 0.024, steel_uv_rect,
+            )
 
         _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
         _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
