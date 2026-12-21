@@ -496,3 +496,19 @@ def test_lua_streamer_raycast_and_mapmgr_sync_contracts() -> None:
     qa_src = QA_SCRIPT.read_text(encoding="utf-8")
     assert "autoEnterVehicle=false" in qa_src
     assert "be:enterVehicle(0, orig)" in qa_src
+
+
+def test_qa_script_stream_optb_v4_fixes() -> None:
+    qa_src = QA_SCRIPT.read_text(encoding="utf-8")
+    # Never pass nil material table to particles.getMaterialByID.
+    assert "particles.getMaterialByID(nil," not in qa_src
+    assert "particles.getMaterialsParticlesTable()" in qa_src
+    assert "particles.getMaterialByID(mats, wd.contactMaterialID1)" in qa_src
+    # Safe GE map.request sync instead of immediate mapmgr.setMap before mailbox population.
+    assert "map.request(v:getID(), -1)" in qa_src
+    assert "mapmgr.setMap(" not in qa_src
+    # Align player vehicle along +X centerline tangent and drive forward through approach/seam/target nodes.
+    assert "_align_vehicle_to_ribbon_tangent(" in qa_src
+    assert "approach_node = f\"p152_{seam_node_idx - 2:04d}\"" in qa_src
+    assert "setGearboxMode('arcade')" in qa_src
+    assert "input.event('parkingbrake', 0, 1)" in qa_src

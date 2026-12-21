@@ -371,9 +371,13 @@ class TestNightLightingController:
         assert "onExtensionUnloaded" in ext_lua
         assert "onClientEndMission" in ext_lua
         assert "resetMinimapRoadsOnce" in ext_lua
+        assert "getMinimapRoads" in ext_lua
+        assert "extensions.ui_apps_minimap_roads" in ext_lua
         assert "ui_apps_minimap_roads.reset()" in ext_lua
         assert "map.getMap" in ext_lua
         assert "rusngNight: minimap roads reset" in ext_lua
+        assert "rusngNight: waiting for ui_apps_minimap_roads" in ext_lua
+        assert "minimapRoadsReset = minimapRoadsReset" in ext_lua
         assert "minimapRoadsTimer >= 1.0" in ext_lua
         assert result.extension_stem in main_lua
 

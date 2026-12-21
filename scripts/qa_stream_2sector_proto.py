@@ -57,6 +57,7 @@ from ivanovo2beam.streaming.lua_streamer import (  # noqa: E402
 from ivanovo2beam.streaming.sector_pack import (  # noqa: E402
     SectorPackConfig,
     build_proto_level,
+    r152_centerline_y,
     r152_elevation_m,
     validate_sector_cache,
 )
@@ -303,9 +304,45 @@ def _wait_for_rebase_settled(mcp: BeamNgMcpClient, timeout_s: float = 0.5) -> bo
     return False
 
 
-def _settle_vehicle_and_start_ai(mcp: BeamNgMcpClient, seam_node: str, target_node: str) -> dict[str, Any]:
-    """Wait until vehicle rests on the road ribbon, then engage ``ai.driveUsingPath`` with 1 retry."""
-    settle_deadline = time.perf_counter() + 2.0
+def _align_vehicle_to_ribbon_tangent(
+    mcp: BeamNgMcpClient,
+    *,
+    spawn_x: float,
+    sector_size_m: float,
+    base_z: float,
+) -> dict[str, Any]:
+    """Place player vehicle strictly on the +X centerline tangent of the P152 ASPHALT ribbon."""
+    sy = float(r152_centerline_y(spawn_x, sector_size_m, 0.0))
+    y_prev = float(r152_centerline_y(spawn_x - 5.0, sector_size_m, 0.0))
+    y_next = float(r152_centerline_y(spawn_x + 5.0, sector_size_m, 0.0))
+    dy_dx = (y_next - y_prev) / 10.0
+    z_prev = float(r152_elevation_m(spawn_x - 5.0, y_prev, base_z=base_z, size_m=sector_size_m))
+    z_next = float(r152_elevation_m(spawn_x + 5.0, y_next, base_z=base_z, size_m=sector_size_m))
+    dz_dx = (z_next - z_prev) / 10.0
+    fallback_z = float(r152_elevation_m(spawn_x, sy, base_z=base_z, size_m=sector_size_m)) + ROAD_RIBBON_Z_OFFSET_M
+    # BeamNG vehicle local forward axis is -Y, so orient -Y along the +X tangent (+1, dy_dx, dz_dx).
+    lua = (
+        "local v = be:getPlayerVehicle(0); if not v then return jsonEncode({ok=false, err='no vehicle'}) end; "
+        f"local sx, sy = {spawn_x:.4f}, {sy:.4f}; "
+        f"local gz = rusngStreamProto.castGroundZ(sx, sy, 220.0) or {fallback_z:.4f}; "
+        "local sz = gz + 0.35; "
+        f"local fwd = vec3({-1.0:.6f}, {-dy_dx:.6f}, {-dz_dx:.6f}):normalized(); "
+        "local q = quatFromDir(fwd, vec3(0, 0, 1)); "
+        "v:setPosRot(sx, sy, sz, q.x, q.y, q.z, q.w); "
+        "v:queueLuaCommand(\"input.event('parkingbrake', 0, 1); input.event('brake', 0, 1); if controller and controller.mainController and controller.mainController.setGearboxMode then controller.mainController.setGearboxMode('arcade') end\"); "
+        "return jsonEncode({ok=true, x=sx, y=sy, z=sz, gz=gz})"
+    )
+    return _run_lua_json(mcp, lua)
+
+
+def _settle_vehicle_and_start_ai(
+    mcp: BeamNgMcpClient,
+    approach_node: str,
+    seam_node: str,
+    target_node: str,
+) -> dict[str, Any]:
+    """Wait until vehicle rests on the road ribbon, sync navgraph safely, then engage ``ai.driveUsingPath``."""
+    settle_deadline = time.perf_counter() + 2.5
     settled = False
     while time.perf_counter() < settle_deadline:
         st = _run_lua_json(
@@ -323,10 +360,22 @@ def _settle_vehicle_and_start_ai(mcp: BeamNgMcpClient, seam_node: str, target_no
             break
         time.sleep(0.15)
 
+    # Push the fresh navgraph mailbox via GE map.request(vehId, -1) instead of forcing
+    # mapmgr.setMap before the vehicle mailbox is populated (avoids mapmgr.lua:235 nil edge errors).
+    _run_lua_json(
+        mcp,
+        (
+            "local v = be:getPlayerVehicle(0); if not v then return jsonEncode({ok=false}) end; "
+            "if map and map.request then map.request(v:getID(), -1) end; "
+            "return jsonEncode({ok=true, serial=map and map.buildSerial or nil})"
+        ),
+    )
+    time.sleep(0.45)
+
     drive_lua = (
         "local v = be:getPlayerVehicle(0); if not v then return jsonEncode({ok=false, err='no vehicle'}) end; "
-        "if map and map.buildSerial then v:queueLuaCommand(string.format('mapmgr.setMap(%d)', tonumber(map.buildSerial))) end; "
-        f"local ok, err = pcall(function() v:queueLuaCommand(\"ai.driveUsingPath{{wpTargetList={{'{seam_node}','{target_node}'}}, noOfLaps=1, routeSpeed=22, routeSpeedMode='limit', driveInLane='off'}}\") end); "
+        "v:queueLuaCommand(\"input.event('parkingbrake', 0, 1); input.event('brake', 0, 1); if controller and controller.mainController and controller.mainController.setGearboxMode then controller.mainController.setGearboxMode('arcade') end\"); "
+        f"local ok, err = pcall(function() v:queueLuaCommand(\"ai.driveUsingPath{{wpTargetList={{'{approach_node}','{seam_node}','{target_node}'}}, noOfLaps=1, routeSpeed=22, routeSpeedMode='limit', driveInLane='off'}}\") end); "
         "return jsonEncode({ok=ok, err=err and tostring(err) or nil})"
     )
     res = _run_lua_json(mcp, drive_lua)
@@ -628,14 +677,20 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
                     f"local sz = (rusngStreamProto.castGroundZ(sx, sy, 220.0) or {fallback_z_t - 0.35:.4f}) + 0.35; "
                     f"local ok, v = pcall(function() return core_vehicles.spawnNewVehicle('{args.vehicle}', {{pos=vec3(sx, sy, sz), autoEnterVehicle=false}}) end); "
                     "if ok and v then "
-                    "  if map and map.buildSerial then v:queueLuaCommand(string.format('mapmgr.setMap(%d)', tonumber(map.buildSerial))) end; "
-                    "  v:queueLuaCommand(\"ai.setMode('traffic')\"); "
+                    "  if map and map.request then map.request(v:getID(), -1) end; "
                     "  return jsonEncode({ok=true, id=v:getID()}) "
                     "end; return jsonEncode({ok=false})"
                 ),
             )
             if spawn_res.get("ok") and spawn_res.get("id") is not None:
                 traffic_spawned.append(int(spawn_res["id"]))
+        if traffic_spawned:
+            time.sleep(0.45)
+            for vid in traffic_spawned:
+                _run_lua_json(
+                    mcp,
+                    f"local tv = scenetree.findObjectById({vid}); if tv then tv:queueLuaCommand(\"ai.setMode('traffic')\") end; return jsonEncode({{ok=tv ~= nil}})",
+                )
         if orig_player_id is not None:
             _run_lua_json(
                 mcp,
@@ -652,12 +707,15 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
     # Screenshot 1: approach to seam (sector_0_0).
     screenshots["01_pre_seam"] = _snap_screenshot(mcp, shots_dir, "01_pre_seam.png", "Pre-seam approach in sector_0_0")
 
-    # Drive continuously east along the curved P152 asphalt ribbon after vehicle settles on ribbon.
+    # Drive continuously east along the curved P152 asphalt ribbon after aligning & settling on centerline.
     seam_x = float(args.sector_size_m)
+    spawn_x = seam_x - 300.0
+    _align_vehicle_to_ribbon_tangent(mcp, spawn_x=spawn_x, sector_size_m=seam_x, base_z=base_z)
     seam_node_idx = round(seam_x / 100.0)
-    target_node = f"p152_{seam_node_idx + 6:04d}"
+    approach_node = f"p152_{seam_node_idx - 2:04d}"
     seam_node = f"p152_{seam_node_idx:04d}"
-    ai_start_result = _settle_vehicle_and_start_ai(mcp, seam_node, target_node)
+    target_node = f"p152_{seam_node_idx + 6:04d}"
+    ai_start_result = _settle_vehicle_and_start_ai(mcp, approach_node, seam_node, target_node)
 
     drive_samples: list[dict[str, Any]] = []
     ground_models_seen: set[str] = set()
@@ -674,7 +732,7 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
             mcp,
             (
                 "local v = be:getPlayerVehicle(0); if not v then return jsonEncode({veh=false}) end; "
-                "v:queueLuaCommand(\"local gm=''; if wheels and wheels.wheels and wheels.wheels[0] and wheels.wheels[0].contactMaterialID1 then local m=particles.getMaterialByID(nil, wheels.wheels[0].contactMaterialID1); if m then gm=tostring(m.name or '') end end; obj:queueGameEngineLua('_rusngLastGM=' .. string.format('%q', gm))\"); "
+                "v:queueLuaCommand(\"local gm=''; local wd=wheels and wheels.wheels and wheels.wheels[0]; if wd and wd.contactMaterialID1 and wd.contactMaterialID1>=0 and particles and particles.getMaterialsParticlesTable then local mats=particles.getMaterialsParticlesTable(); local m=mats and particles.getMaterialByID(mats, wd.contactMaterialID1); if m then gm=tostring(m.name or '') end end; obj:queueGameEngineLua('_rusngLastGM=' .. string.format('%q', gm))\"); "
                 "local m = rusngStreamProto.getMetrics(); "
                 "local ax = (m.anchor and m.anchor[1]) or 0; "
                 "local ay = (m.anchor and m.anchor[2]) or 0; "
@@ -692,7 +750,7 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
                 if peak_spd < 5.0:
                     _run_lua_json(
                         mcp,
-                        "local v = be:getPlayerVehicle(0); if v then v:queueLuaCommand(\"ai.setMode('disabled'); input.event('throttle', 0.65, 1)\") end; return jsonEncode({ok=true})",
+                        "local v = be:getPlayerVehicle(0); if v then v:queueLuaCommand(\"ai.setMode('disabled'); input.event('parkingbrake', 0, 1); input.event('brake', 0, 1); if controller and controller.mainController and controller.mainController.setGearboxMode then controller.mainController.setGearboxMode('arcade') end; input.event('throttle', 0.65, 1)\") end; return jsonEncode({ok=true})",
                     )
                     ai_fallback_applied = True
             gm = str(sample.get("gm", "")).strip()
