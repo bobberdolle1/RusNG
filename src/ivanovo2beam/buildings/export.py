@@ -652,7 +652,7 @@ def export_buildings(
     nulldetail_px: int = DEFAULT_NULLDETAIL_PX,
     priority_selection: bool = True,
     generate_textures: bool = True,
-    road_corridor_lod0_radius_m: float = 20.0,
+    road_corridor_lod0_radius_m: float = 35.0,
     generate_yard_pads: bool = False,
     local_overrides: dict[str, Any] | None = None,
     split_phase_per_chunk: bool | None = None,
@@ -871,6 +871,7 @@ def _export_buildings_chunked(
             is_street_adjacent
             or fp.area_m2 >= 350.0
             or fp.levels >= 3.0
+            or fp.height_m >= 8.5
             or fp.klass in {"church", "school", "hospital", "industrial", "commercial", "apartments"}
         )
         lod0_flags.append(is_hero)

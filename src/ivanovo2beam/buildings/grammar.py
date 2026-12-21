@@ -687,10 +687,10 @@ def classify_building_grammar(
         plinth_height_m = 0.40
     elif typology in {"commercial_retail", "civic_soviet", "church"}:
         plinth_height_m = 0.42
-    elif typology == "brezhnevka_panel":
-        plinth_height_m = 0.60
+    elif typology in {"brezhnevka_panel", "modern_residential"}:
+        plinth_height_m = 0.65
     else:
-        plinth_height_m = 0.48
+        plinth_height_m = 0.54
 
     storey_height_m = max(2.4, float(footprint.height_m) / float(levels_int))
 
@@ -880,7 +880,7 @@ def classify_building_grammar(
         night_role = "residential"
 
     has_ac_units = (is_apartment or typology == "commercial_retail") and levels_int >= 2 and not footprint.part
-    has_downspouts = (is_apartment or typology in {"commercial_retail", "civic_soviet", "industrial_mill"}) and not footprint.part
+    has_downspouts = (is_apartment or typology in {"commercial_retail", "civic_soviet", "industrial_mill", "church"}) and not footprint.part
     has_street_plaque = (is_apartment or typology in {"commercial_retail", "civic_soviet"}) and not footprint.part
 
     # Private-sector yard & fence assignment
