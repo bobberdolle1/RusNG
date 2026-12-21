@@ -325,6 +325,7 @@ def _settle_vehicle_and_start_ai(mcp: BeamNgMcpClient, seam_node: str, target_no
 
     drive_lua = (
         "local v = be:getPlayerVehicle(0); if not v then return jsonEncode({ok=false, err='no vehicle'}) end; "
+        "if map and map.buildSerial then v:queueLuaCommand(string.format('mapmgr.setMap(%d)', tonumber(map.buildSerial))) end; "
         f"local ok, err = pcall(function() v:queueLuaCommand(\"ai.driveUsingPath{{wpTargetList={{'{seam_node}','{target_node}'}}, noOfLaps=1, routeSpeed=22, routeSpeedMode='limit', driveInLane='off'}}\") end); "
         "return jsonEncode({ok=ok, err=err and tostring(err) or nil})"
     )
@@ -607,20 +608,27 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
     _run_lua_json(mcp, "rusngStreamProto.setAutoStream(true); return jsonEncode({ok=true})")
 
     # Optional AI traffic vehicles testing map.reset continuity across the seam.
+    # Preserve the player vehicle so traffic spawns never steal player focus past the seam.
     traffic_count = max(0, min(6, int(getattr(args, "traffic_count", 0))))
     traffic_spawned: list[int] = []
     if traffic_count > 0:
+        orig_player_res = _run_lua_json(mcp, "return jsonEncode({id=be:getPlayerVehicleID(0)})")
+        orig_player_id = orig_player_res.get("id")
         seam_x_t = float(args.sector_size_m)
         for ti in range(traffic_count):
             offset_x = -260.0 + ti * 35.0 if ti < 3 else 120.0 + (ti - 3) * 40.0
+            spawn_x_t = seam_x_t + offset_x
+            spawn_y_t = float(seam_x_t * 0.5)
+            fallback_z_t = float(r152_elevation_m(spawn_x_t, spawn_y_t, base_z=base_z, size_m=seam_x_t)) + ROAD_RIBBON_Z_OFFSET_M + 0.35
             spawn_res = _run_lua_json(
                 mcp,
                 (
-                    f"local sx = {seam_x_t + offset_x}; "
+                    f"local sx = {spawn_x_t}; "
                     f"local sy = {seam_x_t * 0.5} + 0.08 * {seam_x_t} * math.sin(2.0 * math.pi * (sx / (2.0 * {seam_x_t}))); "
-                    "local sz = (rusngStreamProto.castGroundZ(sx, sy, 220.0) or 115.0) + 0.35; "
-                    f"local ok, v = pcall(function() return core_vehicles.spawnNewVehicle('{args.vehicle}', {{pos=vec3(sx, sy, sz)}}) end); "
+                    f"local sz = (rusngStreamProto.castGroundZ(sx, sy, 220.0) or {fallback_z_t - 0.35:.4f}) + 0.35; "
+                    f"local ok, v = pcall(function() return core_vehicles.spawnNewVehicle('{args.vehicle}', {{pos=vec3(sx, sy, sz), autoEnterVehicle=false}}) end); "
                     "if ok and v then "
+                    "  if map and map.buildSerial then v:queueLuaCommand(string.format('mapmgr.setMap(%d)', tonumber(map.buildSerial))) end; "
                     "  v:queueLuaCommand(\"ai.setMode('traffic')\"); "
                     "  return jsonEncode({ok=true, id=v:getID()}) "
                     "end; return jsonEncode({ok=false})"
@@ -628,6 +636,11 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
             )
             if spawn_res.get("ok") and spawn_res.get("id") is not None:
                 traffic_spawned.append(int(spawn_res["id"]))
+        if orig_player_id is not None:
+            _run_lua_json(
+                mcp,
+                f"local orig = scenetree.findObjectById({int(orig_player_id)}); if orig then be:enterVehicle(0, orig) end; return jsonEncode({{ok=orig ~= nil}})",
+            )
 
     shots_dir = Path(args.shots_dir)
     screenshots: dict[str, str] = {}

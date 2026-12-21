@@ -118,6 +118,7 @@ local state = {{
   worstCommitMs = 0.0,
   raycastMisses = 0,
   raycastHits = 0,
+  navLoadedKey = nil,
   lastHitchMs = 0.0,
   captureHitchFrames = 0,
   hitchPeakMs = 0.0,
@@ -240,10 +241,22 @@ local function probeApis()
 end
 
 local function rawCastGroundZ(px, py, startZ)
-  if not castRayStatic then return nil end
-  local hitDist = castRayStatic(vec3(px, py, startZ), vec3(0, 0, -1), 300.0)
-  if hitDist and hitDist > 0 and hitDist < 299.0 then
-    return startZ - hitDist
+  local minZ = state.baseZ - 20.0
+  local maxDist = math.max(10.0, startZ - minZ)
+  if castRayStatic then
+    local hitDist = castRayStatic(vec3(px, py, startZ), vec3(0, 0, -1), maxDist)
+    if hitDist and hitDist > 0 and hitDist < (maxDist - 0.5) then
+      local z = startZ - hitDist
+      if z >= minZ and z <= startZ then
+        return z
+      end
+    end
+  end
+  if castRay then
+    local ok, res = pcall(castRay, vec3(px, py, startZ), vec3(px, py, startZ - maxDist), true, false)
+    if ok and res and res.pt and res.pt.z >= minZ and res.pt.z <= startZ then
+      return res.pt.z
+    end
   end
   return nil
 end
@@ -901,21 +914,27 @@ local function updateNavgraphWindow(sectorKeys)
   end
 
   -- BeamNG 0.41 map.lua:2619 requires inPos/outPos/inRadius/outRadius on every link.
+  -- Drop any link whose endpoint node is missing to prevent vehicle mapmgr.lua:235 nil indexing.
   for nid, nd in pairs(merged) do
     if nd.links then
+      local cleanLinks = {{}}
       for lid, ld in pairs(nd.links) do
         local inId = ld.inNode or nid
         local outId = ld.outNode or lid
-        local inNd = merged[inId] or nd
-        local outNd = merged[outId] or nd
-        ld.inNode = inId
-        ld.outNode = outId
-        ld.inPos = inNd.pos
-        ld.outPos = outNd.pos
-        ld.inRadius = ld.inRadius or inNd.radius or 4.5
-        ld.outRadius = ld.outRadius or outNd.radius or 4.5
-        ld.lanes = ld.lanes or "+"
+        local inNd = merged[inId]
+        local outNd = merged[outId]
+        if inNd and outNd and merged[lid] then
+          ld.inNode = inId
+          ld.outNode = outId
+          ld.inPos = inNd.pos
+          ld.outPos = outNd.pos
+          ld.inRadius = ld.inRadius or inNd.radius or 4.5
+          ld.outRadius = ld.outRadius or outNd.radius or 4.5
+          ld.lanes = ld.lanes or "+"
+          cleanLinks[lid] = ld
+        end
       end
+      nd.links = cleanLinks
     end
   end
 
@@ -925,6 +944,23 @@ local function updateNavgraphWindow(sectorKeys)
   if not ok then
     recordError("mapReset", err)
     return {{ ok = false, error = tostring(err), navgraphResetMs = navMs }}
+  end
+
+  -- Push new mapData buildSerial to all active vehicles so mapmgr never queries a stale edgeKdTree.
+  if map.buildSerial then
+    local serial = tonumber(map.buildSerial)
+    if serial then
+      for _, vObj in ipairs(getAllVehicles()) do
+        if vObj and vObj.queueLuaCommand then
+          pcall(function()
+            vObj:queueLuaCommand(string.format("mapmgr.setMap(%d)", serial))
+          end)
+        end
+      end
+    end
+  end
+  if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
+    pcall(ui_apps_minimap_roads.reset)
   end
 
   local seamConnected = nil
@@ -937,6 +973,7 @@ local function updateNavgraphWindow(sectorKeys)
     end
   end
 
+  state.navLoadedKey = table.concat(sectorKeys, "|")
   state.lastReport["navgraph_reset_ms"] = navMs
   state.lastReport.navNodeCount = nodeCount
   state.lastReport.navSeamConnected = seamConnected
@@ -1203,7 +1240,9 @@ local function onUpdate(dtReal, dtSim, dtRaw)
       swapTerrainSector(targetSector, true)
     end
     swapSectorObjects(targetSector, prev)
-    updateNavgraphWindow({{ "sector_0_0", "sector_1_0" }})
+    if state.navLoadedKey ~= "sector_0_0|sector_1_0" then
+      updateNavgraphWindow({{ "sector_0_0", "sector_1_0" }})
+    end
   end
   local localDist = math.sqrt(p.x * p.x + p.y * p.y)
   if state.rebaseThresholdM > 0 and state.rebaseCooldownS <= 0.0 and localDist >= state.rebaseThresholdM then

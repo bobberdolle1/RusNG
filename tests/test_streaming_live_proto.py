@@ -479,3 +479,20 @@ def test_qa_script_rigor_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         base_z=100.0,
     )
     assert v_zero["hit_z_valid"] is False
+
+
+def test_lua_streamer_raycast_and_mapmgr_sync_contracts() -> None:
+    lua = generate_lua_streamer(LuaStreamerConfig(level_id="rusng_stream_proto"))
+    # Raycast clamps maxDist above z=0 and falls back to castRay(..., true, false).
+    assert "local minZ = state.baseZ - 20.0" in lua
+    assert "local maxDist = math.max(10.0, startZ - minZ)" in lua
+    assert "pcall(castRay, vec3(px, py, startZ), vec3(px, py, startZ - maxDist), true, false)" in lua
+    # map.reset filters dangling links, syncs mapmgr.setMap to vehicles, refreshes minimap roads, and avoids redundant mid-drive reset.
+    assert "if inNd and outNd and merged[lid] then" in lua
+    assert 'vObj:queueLuaCommand(string.format("mapmgr.setMap(%d)", serial))' in lua
+    assert "ui_apps_minimap_roads.reset" in lua
+    assert 'if state.navLoadedKey ~= "sector_0_0|sector_1_0" then' in lua
+    # QA script keeps traffic spawns from stealing player vehicle focus.
+    qa_src = QA_SCRIPT.read_text(encoding="utf-8")
+    assert "autoEnterVehicle=false" in qa_src
+    assert "be:enterVehicle(0, orig)" in qa_src
