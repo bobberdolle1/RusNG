@@ -117,8 +117,11 @@ BALLAST_DEPTH_M = 0.42
 #: Level crossing deck dimensions (in metres)
 CROSSING_DECK_HALF_WIDTH_M = 1.65
 CROSSING_DECK_THICKNESS_M = 0.10
-CROSSING_FLANGEWAY_WIDTH_M = 0.06
-CROSSING_FLANGEWAY_DEPTH_M = 0.032
+CROSSING_DECK_RAISE_M = 0.038
+CROSSING_RAIL_HEAD_PROTRUSION_M = 0.006
+CROSSING_FLANGEWAY_WIDTH_M = 0.065
+CROSSING_FLANGEWAY_DEPTH_M = 0.028
+CROSSING_APRON_WIDTH_M = 0.55
 
 #: Railway bridge dimensions (in metres)
 RAIL_BRIDGE_DECK_THICKNESS_M = 0.85
@@ -157,7 +160,7 @@ _MATERIAL_DIFFUSE_RGBA: dict[str, tuple[float, float, float, float]] = {
     MATERIAL_RAIL_SLEEPER_CONCRETE: (0.64, 0.63, 0.60, 1.0),
     MATERIAL_RAIL_SLEEPER_WOOD: (0.32, 0.24, 0.18, 1.0),
     MATERIAL_RAIL_CONCRETE: (0.62, 0.62, 0.60, 1.0),
-    MATERIAL_RAIL_CROSSING_DECK: (0.24, 0.25, 0.27, 1.0),
+    MATERIAL_RAIL_CROSSING_DECK: (0.18, 0.19, 0.21, 1.0),
     MATERIAL_RAIL_SIGN_RED: (0.82, 0.11, 0.10, 1.0),
     MATERIAL_RAIL_SIGN_WHITE: (0.93, 0.93, 0.90, 1.0),
     MATERIAL_RAIL_SIGNAL_DARK: (0.15, 0.16, 0.17, 1.0),
@@ -1787,6 +1790,7 @@ def detect_level_crossings(
                                 "trunk_link",
                                 "primary_link",
                                 "secondary_link",
+                                "tertiary_link",
                             }
                             raw.append(
                                 LevelCrossingNode(
@@ -1921,8 +1925,10 @@ def _emit_r65_rails(
         z0_base = float(base_z[i])
         z1_base = float(base_z[i + 1])
 
-        h0 = 0.0 if crossing_flags[i] else RAIL_HEIGHT_M
-        h1 = 0.0 if crossing_flags[i + 1] else RAIL_HEIGHT_M
+        crossing_rail_h = CROSSING_DECK_RAISE_M + CROSSING_RAIL_HEAD_PROTRUSION_M
+        h0 = crossing_rail_h if crossing_flags[i] else RAIL_HEIGHT_M
+        h1 = crossing_rail_h if crossing_flags[i + 1] else RAIL_HEIGHT_M
+        is_crossing_seg = crossing_flags[i] or crossing_flags[i + 1]
 
         for off_idx, offset in enumerate(offsets):
             is_guard = off_idx >= 2
@@ -1949,7 +1955,7 @@ def _emit_r65_rails(
                 (1.0, s0),
             )
 
-            if lod_level == 0 and rh0 > 1e-6 and rh1 > 1e-6:
+            if lod_level == 0 and not is_crossing_seg and rh0 > 1e-6 and rh1 > 1e-6:
                 # Two-tier R65 profile: upper head vertical cheeks + lower sloped rusted web/foot
                 hb0 = z0_base + head_bot_h * scale_h
                 hb1 = z1_base + head_bot_h * scale_h
@@ -2111,10 +2117,12 @@ def _emit_crossing_deck_panels(
     *,
     gauge_m: float,
 ) -> None:
-    """Emit flush rubberized level crossing deck panels (переездной настил) + flangeways.
+    """Emit raised rubberized level crossing deck panels (переездной настил) + flangeways.
 
-    Top surfaces sit at exact ``base_z`` (zero rail/deck protrusion above road)
-    so vehicles drive over at 40–60 km/h with ``damage = 0``.
+    Top deck surfaces sit cleanly above road ``DecalRoad`` overlays
+    (``base_z + CROSSING_DECK_RAISE_M``) with smooth beveled approach lips so
+    crossing slabs, dark flangeways, and silver rail heads stay unmistakable
+    at driver eye level while driving smoothly at 40–60 km/h (``damage = 0``).
     """
     n = pts.shape[0]
     rail_off = gauge_m * 0.5
@@ -2122,7 +2130,9 @@ def _emit_crossing_deck_panels(
     center_hw = max(0.25, rail_off - half_head - CROSSING_FLANGEWAY_WIDTH_M)
     outer_in = rail_off + half_head + 0.015
     outer_out = max(outer_in + 0.55, CROSSING_DECK_HALF_WIDTH_M)
-    apron_out = outer_out + 0.35
+    apron_out = outer_out + CROSSING_APRON_WIDTH_M
+    deck_dz = CROSSING_DECK_RAISE_M
+    flange_dz = max(0.008, deck_dz - CROSSING_FLANGEWAY_DEPTH_M)
 
     cum_s = 0.0
     for i in range(n - 1):
@@ -2150,22 +2160,26 @@ def _emit_crossing_deck_panels(
                 (0.0, s0), (0.0, s1), (1.0, s1), (1.0, s0),
             )
 
-        # Center inter-rail rubberized deck panel (flush at z = base_z)
-        _strip(-center_hw, center_hw, 0.0, 0.0, MATERIAL_RAIL_CROSSING_DECK, mesh)
+        # Center inter-rail dark rubber/concrete deck panel raised cleanly above DecalRoad
+        _strip(-center_hw, center_hw, deck_dz, deck_dz, MATERIAL_RAIL_CROSSING_DECK, mesh)
 
-        # Recessed flangeway troughs inside each rail (z = base_z - 0.032)
-        _strip(-(rail_off - half_head), -center_hw, -CROSSING_FLANGEWAY_DEPTH_M, -CROSSING_FLANGEWAY_DEPTH_M, MATERIAL_RAIL_SIGNAL_DARK, mesh)
-        _strip(center_hw, rail_off - half_head, -CROSSING_FLANGEWAY_DEPTH_M, -CROSSING_FLANGEWAY_DEPTH_M, MATERIAL_RAIL_SIGNAL_DARK, mesh)
+        # Recessed dark flangeway grooves inside and directly outside each rail head
+        _strip(-(rail_off - half_head), -center_hw, flange_dz, flange_dz, MATERIAL_RAIL_SIGNAL_DARK, mesh)
+        _strip(center_hw, rail_off - half_head, flange_dz, flange_dz, MATERIAL_RAIL_SIGNAL_DARK, mesh)
+        _strip(-outer_in, -(rail_off + half_head), flange_dz, flange_dz, MATERIAL_RAIL_SIGNAL_DARK, mesh)
+        _strip(rail_off + half_head, outer_in, flange_dz, flange_dz, MATERIAL_RAIL_SIGNAL_DARK, mesh)
 
-        # Outer rubberized crossing panels + smooth approach aprons
-        _strip(-outer_out, -outer_in, 0.0, 0.0, MATERIAL_RAIL_CROSSING_DECK, mesh)
-        _strip(outer_in, outer_out, 0.0, 0.0, MATERIAL_RAIL_CROSSING_DECK, mesh)
-        _strip(-apron_out, -outer_out, -0.025, 0.0, MATERIAL_RAIL_CROSSING_DECK, mesh)
-        _strip(outer_out, apron_out, 0.0, -0.025, MATERIAL_RAIL_CROSSING_DECK, mesh)
+        # Outer dark rubberized crossing panels + smooth beveled approach aprons
+        _strip(-outer_out, -outer_in, deck_dz, deck_dz, MATERIAL_RAIL_CROSSING_DECK, mesh)
+        _strip(outer_in, outer_out, deck_dz, deck_dz, MATERIAL_RAIL_CROSSING_DECK, mesh)
+        _strip(-apron_out, -outer_out, 0.0, deck_dz, MATERIAL_RAIL_CROSSING_DECK, mesh)
+        _strip(outer_out, apron_out, deck_dz, 0.0, MATERIAL_RAIL_CROSSING_DECK, mesh)
 
-        # Flat, seamless collision plane in Colmesh-1 (bridges across flangeways at exact base_z!)
+        # Smooth beveled collision deck in Colmesh-1 (bridges across flangeways with gentle ramps)
         if colmesh is not None:
-            _strip(-apron_out, apron_out, 0.0, 0.0, MATERIAL_RAIL_CROSSING_DECK, colmesh)
+            _strip(-outer_out, outer_out, deck_dz, deck_dz, MATERIAL_RAIL_CROSSING_DECK, colmesh)
+            _strip(-apron_out, -outer_out, 0.0, deck_dz, MATERIAL_RAIL_CROSSING_DECK, colmesh)
+            _strip(outer_out, apron_out, deck_dz, 0.0, MATERIAL_RAIL_CROSSING_DECK, colmesh)
 
 
 def _emit_railway_bridge_structure(
@@ -2525,10 +2539,10 @@ def build_level_crossing_props_geometry(
                         sy = pivot_y + d_mid * arm_axis[1]
                         sz = pivot_z + d_mid * arm_axis[2]
                         mat = MATERIAL_RAIL_SIGN_RED if k % 2 == 0 else MATERIAL_RAIL_SIGN_WHITE
-                        lod0.add_oriented_box((sx, sy, sz), face_u, arm_perp, arm_axis, 0.055, 0.068, 0.5 * seg_l, mat)
+                        lod0.add_oriented_box((sx, sy, sz), face_u, arm_perp, arm_axis, 0.068, 0.082, 0.5 * seg_l, mat)
                     lod1.add_oriented_box(
                         (pivot_x + 0.5 * arm_len * arm_axis[0], pivot_y + 0.5 * arm_len * arm_axis[1], pivot_z + 0.5 * arm_len * arm_axis[2]),
-                        face_u, arm_perp, arm_axis, 0.06, 0.072, 0.5 * arm_len, MATERIAL_RAIL_SIGN_RED,
+                        face_u, arm_perp, arm_axis, 0.072, 0.086, 0.5 * arm_len, MATERIAL_RAIL_SIGN_RED,
                     )
 
             # 5. Protective red-white guard bollards flanking the crossing mast
@@ -3249,9 +3263,9 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_d.dds",
                 "normalMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_n.dds",
                 "roughnessMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_r.dds",
-                "baseColorFactor": [0.92, 0.93, 0.96, 1.0],
+                "baseColorFactor": [0.95, 0.96, 0.99, 1.0],
                 "metallicFactor": 0.98,
-                "roughnessFactor": 0.16,
+                "roughnessFactor": 0.14,
             },
             ground_type="METAL",
         ),
@@ -3310,8 +3324,8 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_b.color.dds",
                 "normalMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_nm.normal.dds",
                 "roughnessMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_r.data.dds",
-                "baseColorFactor": [0.42, 0.43, 0.45, 1.0],
-                "roughnessFactor": 0.78,
+                "baseColorFactor": [0.22, 0.23, 0.25, 1.0],
+                "roughnessFactor": 0.84,
             },
             ground_type="ASPHALT",
         ),
