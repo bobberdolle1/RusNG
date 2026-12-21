@@ -408,3 +408,27 @@ class TestMaterialsJsonAndTextureSynthesis:
             assert s0["emissiveIntensityNits"] == pytest.approx(950.0)
             assert (tmp_path / s0["emissiveMap"].removeprefix(prefix)).is_file()
             assert s1 == {}
+
+    def test_facade_albedo_clamped_and_diverse_roofs_present(self, tmp_path: Path) -> None:
+        from ivanovo2beam.buildings.materials import ALL_BUILDING_MATERIALS
+
+        shapes = tmp_path / "art" / "shapes" / "buildings"
+        extended_roofs = ("bld_roof_metal_blue", "bld_roof_graphite", "bld_roof_terracotta")
+        for rkey in extended_roofs:
+            assert rkey in ALL_BUILDING_MATERIALS
+
+        facade_keys = (
+            "bld_plaster_civic",
+            "bld_concrete_panel",
+            "bld_brick_industrial",
+            "bld_brick_khrushchevka",
+            "bld_brick_residential",
+        )
+        write_building_textures(shapes, tex_size=64, atlas_size=256, materials=(*facade_keys, *extended_roofs))
+        for fkey in facade_keys:
+            spec = ALL_BUILDING_MATERIALS[fkey]
+            alb = _decode_png(shapes / f"{spec.texture_stem}_b.color.png").astype(np.float32) / 255.0
+            assert float(np.max(alb)) <= 0.75, f"{fkey} albedo too bright: {float(np.max(alb)):.3f}"
+        for rkey in extended_roofs:
+            spec = ALL_BUILDING_MATERIALS[rkey]
+            assert (shapes / f"{spec.texture_stem}_b.color.png").is_file()

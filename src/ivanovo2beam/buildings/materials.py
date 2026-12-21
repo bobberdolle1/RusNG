@@ -458,8 +458,53 @@ _DOME_MATERIAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
 #: Orthodox dome materials keyed by material name.
 DOME_MATERIALS: dict[str, BuildingMaterialSpec] = {m.key: m for m in _DOME_MATERIAL_SPECS}
 
-#: Combined catalog of core 20 building materials plus Orthodox dome materials.
-ALL_BUILDING_MATERIALS: dict[str, BuildingMaterialSpec] = {**BUILDING_MATERIALS, **DOME_MATERIALS}
+#: Additional regional roof palette variants (keeps core ``BUILDING_MATERIALS`` at 20).
+_EXTENDED_ROOF_SPECS: tuple[BuildingMaterialSpec, ...] = (
+    BuildingMaterialSpec(
+        key="bld_roof_metal_blue",
+        title="Deep muted cobalt-blue coated profnastil roofing",
+        ground_type="METAL",
+        texture_stem="t_bld_roof_metal_blue",
+        geom_stem="t_bld_roof_metal",
+        tile_width_m=2.0,
+        tile_height_m=2.0,
+        normal_strength=0.62,
+        metallic_factor=0.35,
+        has_metallic=True,
+    ),
+    BuildingMaterialSpec(
+        key="bld_roof_graphite",
+        title="Matte dark graphite standing-seam/profnastil urban roofing",
+        ground_type="METAL",
+        texture_stem="t_bld_roof_graphite",
+        geom_stem="t_bld_roof_metal",
+        tile_width_m=2.0,
+        tile_height_m=2.0,
+        normal_strength=0.64,
+        metallic_factor=0.30,
+        has_metallic=True,
+    ),
+    BuildingMaterialSpec(
+        key="bld_roof_terracotta",
+        title="Warm weathered terracotta-red pitched roofing",
+        ground_type="CONCRETE",
+        texture_stem="t_bld_roof_terracotta",
+        geom_stem="t_bld_roof_slate",
+        tile_width_m=2.2,
+        tile_height_m=2.2,
+        normal_strength=0.66,
+    ),
+)
+
+#: Extended roof materials keyed by material name.
+EXTENDED_ROOF_MATERIALS: dict[str, BuildingMaterialSpec] = {m.key: m for m in _EXTENDED_ROOF_SPECS}
+
+#: Combined catalog of core 20 building materials plus Orthodox dome & extended roof materials.
+ALL_BUILDING_MATERIALS: dict[str, BuildingMaterialSpec] = {
+    **BUILDING_MATERIALS,
+    **DOME_MATERIALS,
+    **EXTENDED_ROOF_MATERIALS,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -835,8 +880,18 @@ def _height_to_normal(
     return rgb
 
 
+#: Maximum sRGB facade wall albedo (0..1) to prevent blown-out white walls in HDR sun.
+MAX_FACADE_ALBEDO_SRGB: float = 0.72
+_MAX_FACADE_U8: float = 255.0 * MAX_FACADE_ALBEDO_SRGB
+
+
 def _clamp_u8(arr: NDArray[np.float32]) -> NDArray[np.uint8]:
     return np.clip(np.rint(arr), 0.0, 255.0).astype(np.uint8)
+
+
+def _clamp_facade_u8(arr: NDArray[np.float32]) -> NDArray[np.uint8]:
+    """Clamp facade wall albedo so no channel exceeds :data:`MAX_FACADE_ALBEDO_SRGB`."""
+    return np.clip(np.rint(arr), 0.0, _MAX_FACADE_U8).astype(np.uint8)
 
 
 def _resize_bilinear(arr: NDArray[Any], out_h: int, out_w: int) -> NDArray[Any]:
@@ -1053,7 +1108,7 @@ def _synth_brick(
     height = relief * 0.88 + grain * 0.14
     normal = _height_to_normal(height, strength=3.6)
     rough = np.where(mask > 0.5, 0.82 + grain * 0.08 - jitter * 0.03, 0.94 + grain * 0.03)
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.62, 0.98) * 255.0)
+    return _clamp_facade_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.62, 0.98) * 255.0)
 
 
 def _synth_concrete_panel(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
@@ -1085,7 +1140,7 @@ def _synth_concrete_panel(size: int, seed_key: str) -> tuple[NDArray[np.uint8], 
     height = seam_mask * 0.84 - spandrel * 0.16 + aggregate * 0.14 + coarse * 0.06
     normal = _height_to_normal(height, strength=3.8)
     rough = 0.84 + aggregate * 0.08 - (1.0 - seam_mask) * 0.18 + damp_base * 0.06
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.52, 0.97) * 255.0)
+    return _clamp_facade_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.52, 0.97) * 255.0)
 
 
 def _synth_plaster_civic(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
@@ -1093,17 +1148,22 @@ def _synth_plaster_civic(size: int, seed_key: str) -> tuple[NDArray[np.uint8], N
     coarse = _periodic_fbm(size, size, ((3, 3, 0.5), (6, 6, 0.3), (12, 12, 0.2)), rng)
     trowel = _periodic_fbm(size, size, ((20, 20, 0.5), (48, 48, 0.5)), rng)
     damp = _periodic_fbm(size, size, ((2, 14, 0.6), (5, 28, 0.4)), rng)
+    # Subtle vertical weathering gradient (bottom splash darkening + soft top cornice drip)
+    v_norm = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
+    splash_bot = np.clip((v_norm - 0.82) / 0.18, 0.0, 1.0) * 0.10
+    drip_top = np.clip((0.14 - v_norm) / 0.14, 0.0, 1.0) * 0.06
+    weather_mult = 1.0 - splash_bot - drip_top
 
     # Muted Central Russian heritage ochre-stone plaster (never bleached pastel in HDR sun)
     rain_d = np.clip(damp, 0.0, 1.0)
-    base_r = 148.0 + coarse * 13.0 + trowel * 6.5 - rain_d * 24.0
-    base_g = 131.0 + coarse * 11.5 + trowel * 6.0 - rain_d * 22.0
-    base_b = 100.0 + coarse * 9.0 + trowel * 5.0 - rain_d * 18.0
+    base_r = (148.0 + coarse * 13.0 + trowel * 6.5 - rain_d * 24.0) * weather_mult
+    base_g = (131.0 + coarse * 11.5 + trowel * 6.0 - rain_d * 22.0) * weather_mult
+    base_b = (100.0 + coarse * 9.0 + trowel * 5.0 - rain_d * 18.0) * weather_mult
     albedo = np.stack((base_r, base_g, base_b), axis=-1)
     height = coarse * 0.24 + trowel * 0.18
     normal = _height_to_normal(height, strength=2.6)
-    rough = 0.86 + trowel * 0.07
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.68, 0.98) * 255.0)
+    rough = 0.86 + trowel * 0.07 + splash_bot * 0.25
+    return _clamp_facade_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.68, 0.98) * 255.0)
 
 
 def _synth_wood_clapboard(
@@ -1180,11 +1240,11 @@ def _synth_plinth_stone(size: int, seed_key: str) -> tuple[NDArray[np.uint8], ND
     # Subtle wide precast concrete/plaster expansion seams (low contrast, periodic)
     xx = np.linspace(0.0, 2.0, size, endpoint=False, dtype=np.float32)[None, :]
     fx = xx - np.floor(xx)
-    # Natural weathered dark-medium concrete plaster (~114-122 mean) with damp splash-back grime
+    # Grounded weathered concrete plaster tsokol (~108-114 mean) with damp splash-back grime
     v_seam = np.clip(np.minimum(fx, 1.0 - fx) / 0.022, 0.0, 1.0)
     seam_shade = 0.80 + 0.20 * v_seam
-    val = (118.0 + coarse * 11.0 + grain * 7.5 - np.clip(streaks, 0.0, 1.0) * 22.0) * seam_shade
-    albedo = np.stack((val + 2.5, val + 1.0, val - 3.5), axis=-1)
+    val = (112.0 + coarse * 10.5 + grain * 6.5 - np.clip(streaks, 0.0, 1.0) * 16.0) * seam_shade
+    albedo = np.stack((val + 2.0, val + 0.8, val - 3.0), axis=-1)
     height = 0.62 + v_seam * 0.24 + coarse * 0.14 + grain * 0.12
     normal = _height_to_normal(height, strength=2.6)
     rough = 0.86 + grain * 0.07 - coarse * 0.04
@@ -1993,15 +2053,19 @@ def _synth_tinted_plaster(
     coarse = _periodic_fbm(size, size, ((3, 3, 0.5), (6, 6, 0.3), (12, 12, 0.2)), rng)
     trowel = _periodic_fbm(size, size, ((20, 20, 0.5), (48, 48, 0.5)), rng)
     damp = _periodic_fbm(size, size, ((2, 14, 0.6), (5, 30, 0.4)), rng)
+    v_norm = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
+    splash_bot = np.clip((v_norm - 0.82) / 0.18, 0.0, 1.0) * 0.10
+    drip_top = np.clip((0.14 - v_norm) / 0.14, 0.0, 1.0) * 0.06
+    weather_mult = 1.0 - splash_bot - drip_top
     rain = np.clip(damp, 0.0, 1.0)
-    r = base_rgb[0] + coarse * 12.0 + trowel * 6.0 - rain * 22.0
-    g = base_rgb[1] + coarse * 11.0 + trowel * 5.5 - rain * 20.0
-    b = base_rgb[2] + coarse * 9.5 + trowel * 5.0 - rain * 17.0
+    r = (base_rgb[0] + coarse * 12.0 + trowel * 6.0 - rain * 22.0) * weather_mult
+    g = (base_rgb[1] + coarse * 11.0 + trowel * 5.5 - rain * 20.0) * weather_mult
+    b = (base_rgb[2] + coarse * 9.5 + trowel * 5.0 - rain * 17.0) * weather_mult
     albedo = np.stack((r, g, b), axis=-1)
     height = coarse * 0.24 + trowel * 0.18
     normal = _height_to_normal(height, strength=2.6)
-    rough = 0.87 + trowel * 0.07
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.68, 0.98) * 255.0)
+    rough = 0.87 + trowel * 0.07 + splash_bot * 0.20
+    return _clamp_facade_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.68, 0.98) * 255.0)
 
 
 def _synth_tinted_panel(
@@ -2034,7 +2098,7 @@ def _synth_tinted_panel(
     height = seam_mask * 0.85 - is_span * 0.14 + agg * 0.15
     normal = _height_to_normal(height, strength=3.6)
     rough = 0.85 + agg * 0.07 - (1.0 - seam_mask) * 0.16
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.52, 0.97) * 255.0)
+    return _clamp_facade_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.52, 0.97) * 255.0)
 
 
 def _strip_window_dims(work_w: int, work_bh: int, win_kind: str) -> tuple[int, int, int]:
@@ -2961,6 +3025,18 @@ def write_building_textures(
         surface_specs["bld_roof_metal_green"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_green", base_rgb=(58.0, 88.0, 66.0), metallic_val=0.16, rough_base=0.66)
     if "bld_roof_metal_red" in selected_set:
         surface_specs["bld_roof_metal_red"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_red", base_rgb=(98.0, 66.0, 60.0), metallic_val=0.18, rough_base=0.62)
+    if "bld_roof_metal_blue" in selected_set:
+        surface_specs["bld_roof_metal_blue"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_blue", base_rgb=(54.0, 74.0, 102.0), metallic_val=0.22, rough_base=0.58)
+    if "bld_roof_graphite" in selected_set:
+        surface_specs["bld_roof_graphite"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_graphite", base_rgb=(58.0, 61.0, 66.0), metallic_val=0.26, rough_base=0.54)
+    if "bld_roof_terracotta" in selected_set:
+        slate_a, slate_nm, slate_r = _synth_roof_slate(tex_size, "bld_roof_terracotta")
+        terra = np.clip(
+            slate_a.astype(np.float32) * np.array([1.32, 0.78, 0.60], dtype=np.float32),
+            0.0,
+            _MAX_FACADE_U8,
+        ).astype(np.uint8)
+        surface_specs["bld_roof_terracotta"] = (terra, slate_nm, slate_r, None)
     if "bld_roof_tar" in selected_set:
         surface_specs["bld_roof_tar"] = (*_synth_roof_tar(tex_size, "bld_roof_tar"), None)
     if "bld_dome_gold" in selected_set:

@@ -7,6 +7,7 @@ import json
 import math
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -855,6 +856,8 @@ class AssetExportStats:
     redistributable: bool = True
     provenance_records: list[AssetProvenanceRecord] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    replaced_road_prop_roles: list[str] = field(default_factory=list)
+    replaced_road_prop_slots: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -867,6 +870,8 @@ class AssetExportStats:
             "triangles_collision": self.triangles_collision,
             "bytes_written": self.bytes_written,
             "redistributable": self.redistributable,
+            "replaced_road_prop_roles": list(self.replaced_road_prop_roles),
+            "replaced_road_prop_slots_count": len(self.replaced_road_prop_slots),
             "warnings": list(self.warnings),
         }
 
@@ -994,6 +999,65 @@ def _make_external_tsstatic(
     }
 
 
+# Fallback OSM tag selectors used when ``road_prop_placements`` does not supply
+# explicit slots for a ``road_prop_role`` entry.
+_ROAD_PROP_ROLE_OSM_FALLBACKS: dict[str, tuple[dict[str, str], ...]] = {
+    "bus_stop": ({"highway": "bus_stop"},),
+    "fuel": ({"amenity": "fuel"},),
+    "kiosk": ({"shop": "kiosk"}, {"building": "kiosk"}),
+    "traffic_light": ({"highway": "traffic_signals"},),
+    "railway_barrier": ({"railway": "level_crossing"},),
+    "speed_bump": ({"traffic_calming": "bump"},),
+}
+
+
+def _normalize_road_prop_placements(
+    raw: (
+        Sequence[dict[str, Any]]
+        | Mapping[str, Sequence[Any]]
+        | None
+    ),
+) -> dict[str, list[tuple[str, float, float, float | None]]]:
+    """Normalize ``road_prop_placements`` into ``role -> [(key, x, y, yaw_rad), ...]``."""
+    out: dict[str, list[tuple[str, float, float, float | None]]] = {}
+    if not raw:
+        return out
+    if isinstance(raw, Mapping):
+        for role_raw, items in raw.items():
+            role = str(role_raw).strip().lower()
+            if not role or not items:
+                continue
+            bucket = out.setdefault(role, [])
+            for idx, item in enumerate(items):
+                if isinstance(item, Mapping):
+                    wx = float(item["x"])
+                    wy = float(item["y"])
+                    yaw = item.get("yaw_rad")
+                    yaw_f = float(yaw) if yaw is not None else None
+                    key = str(item.get("key") or item.get("id") or f"{role}_{idx}")
+                    bucket.append((key, wx, wy, yaw_f))
+                elif isinstance(item, (tuple, list)) and len(item) >= 3:
+                    key = str(item[0])
+                    wx = float(item[1])
+                    wy = float(item[2])
+                    yaw_f = float(item[3]) if len(item) >= 4 and item[3] is not None else None
+                    bucket.append((key, wx, wy, yaw_f))
+    else:
+        for idx, item in enumerate(raw):
+            if not isinstance(item, Mapping):
+                continue
+            role = str(item.get("role") or item.get("road_prop_role") or "").strip().lower()
+            if not role:
+                continue
+            wx = float(item["x"])
+            wy = float(item["y"])
+            yaw = item.get("yaw_rad")
+            yaw_f = float(yaw) if yaw is not None else None
+            key = str(item.get("key") or item.get("id") or f"{role}_{idx}")
+            out.setdefault(role, []).append((key, wx, wy, yaw_f))
+    return out
+
+
 def export_external_assets(
     manifest: AssetManifest,
     build: Any,
@@ -1004,6 +1068,11 @@ def export_external_assets(
     footprints: Sequence[BuildingFootprint] = (),
     osm_data: OsmData | None = None,
     roads: Sequence[Any] = (),
+    road_prop_placements: (
+        Sequence[dict[str, Any]]
+        | Mapping[str, Sequence[Any]]
+        | None
+    ) = None,
     cache_dir: Path | None = None,
     parent_group: str = "external_assets",
 ) -> tuple[list[dict[str, Any]], AssetExportStats]:
@@ -1013,6 +1082,8 @@ def export_external_assets(
     shapes_root = Path(level_dir) / "art" / "shapes" / "external"
     cache = ArtifactCache(cache_dir / "external_assets") if cache_dir is not None else None
     dedupe = _PlacementDedupe()
+    norm_prop_placements = _normalize_road_prop_placements(road_prop_placements)
+    replaced_roles_seen: set[str] = set()
 
     # Order geo_pinned first so hero overrides win duplicate suppression over DSF/rule batches
     mode_order = {"geo_pinned": 0, "osm_tag_rule": 1, "dsf_import": 2}
@@ -1235,7 +1306,8 @@ def export_external_assets(
             selector = entry.placement.osm_selector
             targets = set(entry.placement.osm_targets or ("node", "way"))
             b_role = entry.placement.building_role
-            matched_items: list[tuple[str, float, float, float | None]] = []
+            r_role = entry.placement.road_prop_role
+            matched_items: list[tuple[str, float, float, float | None, bool]] = []
 
             if b_role and footprints:
                 for fp in footprints:
@@ -1243,7 +1315,45 @@ def export_external_assets(
                         cx, cy = fp.centroid
                         if _in_terrain_bounds(build, cx, cy):
                             _, _, obb_ang = compute_obb_2d(fp.ring[:, :2])
-                            matched_items.append((f"b_{fp.osm_id}", cx, cy, obb_ang))
+                            matched_items.append((f"b_{fp.osm_id}", cx, cy, obb_ang, False))
+
+            if r_role:
+                role_slots = norm_prop_placements.get(r_role)
+                if role_slots:
+                    for slot_key, wx, wy, yaw_opt in role_slots:
+                        if _in_terrain_bounds(build, wx, wy):
+                            matched_items.append((slot_key, wx, wy, yaw_opt, yaw_opt is not None))
+                elif (
+                    not selector
+                    and r_role in _ROAD_PROP_ROLE_OSM_FALLBACKS
+                    and osm_data is not None
+                    and projection is not None
+                ):
+                    for fb_sel in _ROAD_PROP_ROLE_OSM_FALLBACKS[r_role]:
+                        for nid, tags in osm_data.node_tags.items():
+                            if all(tags.get(k) == v for k, v in fb_sel.items()):
+                                ll = osm_data.nodes.get(nid)
+                                if ll is not None:
+                                    wx, wy = projection.geo_to_world(ll[0], ll[1])
+                                    if _in_terrain_bounds(build, wx, wy):
+                                        matched_items.append((f"n_{nid}", wx, wy, None, False))
+                        for way in osm_data.ways:
+                            if all(way.tags.get(k) == v for k, v in fb_sel.items()):
+                                coords = osm_data.way_coords(way)
+                                if not coords:
+                                    continue
+                                pts_w = np.array(
+                                    [projection.geo_to_world(lon, lat) for lon, lat in coords],
+                                    dtype=np.float64,
+                                )
+                                wx = float(pts_w[:, 0].mean())
+                                wy = float(pts_w[:, 1].mean())
+                                if not _in_terrain_bounds(build, wx, wy):
+                                    continue
+                                obb_ang = None
+                                if pts_w.shape[0] >= 3:
+                                    _, _, obb_ang = compute_obb_2d(pts_w)
+                                matched_items.append((f"w_{way.id}", wx, wy, obb_ang, False))
 
             if selector and (osm_data is not None and projection is not None):
                 if "node" in targets:
@@ -1253,7 +1363,7 @@ def export_external_assets(
                             if ll is not None:
                                 wx, wy = projection.geo_to_world(ll[0], ll[1])
                                 if _in_terrain_bounds(build, wx, wy):
-                                    matched_items.append((str(nid), wx, wy, None))
+                                    matched_items.append((str(nid), wx, wy, None, False))
                 if "way" in targets:
                     for way in osm_data.ways:
                         if all(way.tags.get(k) == v for k, v in selector.items()):
@@ -1271,8 +1381,8 @@ def export_external_assets(
                             obb_ang = None
                             if pts_w.shape[0] >= 3:
                                 _, _, obb_ang = compute_obb_2d(pts_w)
-                            matched_items.append((f"w_{way.id}", wx, wy, obb_ang))
-            elif selector and (osm_data is None or projection is None) and not b_role:
+                            matched_items.append((f"w_{way.id}", wx, wy, obb_ang, False))
+            elif selector and (osm_data is None or projection is None) and not b_role and not r_role:
                 stats.warnings.append(
                     f"osm_tag_rule asset {entry.id!r} skipped (osm_data or projection missing)"
                 )
@@ -1287,7 +1397,7 @@ def export_external_assets(
             all_tex_meta: list[dict[str, Any]] = []
             rule_placed = 0
 
-            for item_key, wx, wy, obb_ang in matched_items:
+            for item_key, wx, wy, obb_ang, yaw_is_explicit in matched_items:
                 if not dedupe.allow(wx, wy, entry.id, entry.category, entry.placement.dedupe_radius_m):
                     stats.duplicates_suppressed += 1
                     continue
@@ -1346,8 +1456,14 @@ def export_external_assets(
 
                 shape_url, has_col, _v_ir, _ = compiled_variants[v_idx]
                 yaw_rad = 0.0
-                if entry.placement.yaw_deg == "auto_osm_obb" and obb_ang is not None:
+                if yaw_is_explicit and obb_ang is not None:
+                    yaw_rad = float(obb_ang)
+                    if isinstance(entry.placement.yaw_deg, (int, float)):
+                        yaw_rad += math.radians(float(entry.placement.yaw_deg))
+                elif entry.placement.yaw_deg == "auto_osm_obb" and obb_ang is not None:
                     yaw_rad = obb_ang
+                elif isinstance(entry.placement.yaw_deg, (int, float)) and entry.placement.yaw_deg != 0.0:
+                    yaw_rad = math.radians(float(entry.placement.yaw_deg))
                 elif entry.placement.yaw_deg == "road_inward" and roads:
                     best_d2 = math.inf
                     for road in roads:
@@ -1386,6 +1502,13 @@ def export_external_assets(
                 )
                 rule_placed += 1
                 stats.placements_emitted += 1
+                if r_role:
+                    if r_role not in replaced_roles_seen:
+                        replaced_roles_seen.add(r_role)
+                        stats.replaced_road_prop_roles.append(r_role)
+                    stats.replaced_road_prop_slots.append(
+                        {"role": r_role, "key": item_key, "x": wx, "y": wy, "asset_id": entry.id}
+                    )
 
             stats.provenance_records.append(
                 AssetProvenanceRecord(

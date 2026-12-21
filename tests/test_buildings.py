@@ -1534,5 +1534,73 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         assert max(p[2] for p in uphill_canopy) >= 129.6, "Uphill entrance canopy must stay proud of uphill terrain"
 
 
+class TestArchitectureV2ChurchesAndChimneys:
+    def test_five_dome_cathedral_has_smooth_uvs_bell_tower_crosses_and_fence(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        ring = rectangle(22.0, 18.0, x=-11.0, y=-9.0)
+        fp = BuildingFootprint(
+            osm_id=99001,
+            ring=ring,
+            klass="church",
+            name="Test Cathedral",
+            height_m=42.0,
+            height_source="tag",
+            levels=2.0,
+            area_m2=22.0 * 18.0,
+            tags={"building": "church", "religion": "christian", "denomination": "orthodox"},
+        )
+        grammar = classify_building_grammar(fp)
+        mesh = build_procedural_building_mesh(
+            ring,
+            grammar=grammar,
+            height_m=42.0,
+            lod=0,
+        )
+        mats = set(mesh.triangle_materials)
+        assert "bld_dome_gold" in mats or "bld_dome_green" in mats or "bld_dome_blue" in mats
+        assert "bld_atlas_fence" in mats, "Expected white-brick perimeter church fence on cathedral"
+        # Cathedral with attached bell tower should rise well above the nave wall height
+        max_z = max(p[2] for p in mesh.positions)
+        assert max_z >= 32.0, f"Expected cathedral domes/bell tower spire height >= 32m, got {max_z:.2f}"
+        # Wall plaster UVs must stay cleanly bounded (not stretched by full 42m spire height)
+        plaster_uvs = [
+            mesh.uvs[ui][1]
+            for ti, m in enumerate(mesh.triangle_materials)
+            if m == "bld_plaster_civic"
+            for ui in mesh.triangle_uvs[ti]
+        ]
+        assert plaster_uvs and max(plaster_uvs) < 12.0, f"Unexpected vertical UV stretch on church walls: {max(plaster_uvs):.2f}"
+
+    def test_narrow_tall_industrial_footprint_emits_banded_chimney(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        ring = rectangle(5.0, 5.0, x=-2.5, y=-2.5)
+        fp = BuildingFootprint(
+            osm_id=99002,
+            ring=ring,
+            klass="industrial",
+            name="Test Chimney",
+            height_m=36.0,
+            height_source="tag",
+            levels=1.0,
+            area_m2=25.0,
+            tags={"building": "industrial", "man_made": "chimney"},
+        )
+        grammar = classify_building_grammar(fp)
+        mesh = build_procedural_building_mesh(
+            ring,
+            grammar=grammar,
+            height_m=36.0,
+            lod=0,
+        )
+        mats = set(mesh.triangle_materials)
+        assert "bld_brick_industrial" in mats
+        assert "bld_plaster_civic" in mats, "Expected red-and-white aviation bands on tall chimney"
+        assert max(p[2] for p in mesh.positions) >= 35.0
+
+
 
 
