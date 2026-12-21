@@ -328,6 +328,7 @@ def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
     dem_arg = getattr(args, "dem", None)
     osm_arg = getattr(args, "osm_cache", None)
     emit_level_arg = getattr(args, "emit_level_dir", None)
+    level_id_arg = getattr(args, "level_id", None)
     if dem_arg is not None:
         dem_path = Path(dem_arg)
         if not dem_path.is_absolute():
@@ -384,6 +385,7 @@ def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
             osm_cache=osm_cache if use_real_gis else None,
             building_atlas_dir=atlas_dir if use_real_gis else None,
             emit_level_dir=emit_level_dir,
+            level_id=level_id_arg,
             fetch_dem=fetch_dem if use_real_gis else False,
         )
     except (RuntimeError, ValueError, FileNotFoundError) as exc:
@@ -546,6 +548,7 @@ def build_parser() -> argparse.ArgumentParser:
     oblast.add_argument("--dem", default=None, help="path to cached DEM GeoTIFF or DEM cache directory")
     oblast.add_argument("--osm-cache", default=None, help="path to cached .osm.pbf, .osm XML, or .cache/osm directory")
     oblast.add_argument("--emit-level-dir", default=None, help="optional playable BeamNG level output directory")
+    oblast.add_argument("--level-id", default=None, help="override BeamNG level_id (defaults to sanitized --emit-level-dir basename when provided)")
     oblast.set_defaults(func=cmd_build_oblast_sectors)
 
     return parser

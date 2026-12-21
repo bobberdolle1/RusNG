@@ -1147,3 +1147,146 @@ def test_deploy_license_plates_copies_rusng37_and_level_folder(tmp_path: Path) -
     assert (
         user_dir_2 / "vehicles" / "common" / "licenseplates" / level_id / "licensePlate-default.sktemplate.json"
     ).is_file()
+
+
+def test_multi_sector_lua_streamer_navgraph_normalization_and_rebase_refresh() -> None:
+    """Multi-sector Lua streamer normalizes BeamNG 0.41 navgraph links and refreshes on origin shift."""
+    from ivanovo2beam.sectors.oblast import _generate_multi_sector_lua_streamer
+
+    lua_text = _generate_multi_sector_lua_streamer(
+        level_id="rusng_oblast_nav_test",
+        sector_size_m=2000.0,
+        grid_size=256,
+        base_z=100.0,
+        max_height=120.0,
+        rebase_threshold_m=8000.0,
+        snap_grid_m=4.0,
+        origin_sector="sector_x0000_y0000",
+        active_radius=1,
+        night_extension_stem="rusngOblastNavTestNight",
+    )
+
+    for token in (
+        "ld.inPos = inNd.pos",
+        "ld.outPos = outNd.pos",
+        "ld.inRadius =",
+        "ld.outRadius =",
+        "ld.inNode = inId",
+        "normalizedLinks[outId][inId] = ld",
+        "mapmgr.setMap(%d)",
+        "navSeamConnected",
+        "navProbeCount",
+        "state.activeNavSectors = keys",
+        "useInstanceRenderData",
+        "rusngNightRole",
+        "rusngOblastNavTestNight",
+    ):
+        assert token in lua_text, f"missing expected token {token!r} in multi-sector Lua streamer"
+
+    # applyOriginShift must refresh navgraph for activeNavSectors after reloadStaticCollision.
+    rebase_idx = lua_text.index("local function applyOriginShift(")
+    on_update_idx = lua_text.index("local function onUpdate(", rebase_idx)
+    rebase_body = lua_text[rebase_idx:on_update_idx]
+    assert "be:reloadStaticCollision()" in rebase_body
+    assert "updateNavgraphWindow(state.activeNavSectors)" in rebase_body
+    assert rebase_body.index("updateNavgraphWindow(state.activeNavSectors)") > rebase_body.index(
+        "be:reloadStaticCollision()"
+    )
+
+
+def test_build_oblast_derives_level_id_and_emits_night_lighting(tmp_path: Path) -> None:
+    """build_oblast_sectors derives level_id from emit_level_dir.name and wires rusngNight cleanly."""
+    from ivanovo2beam.beamng.night_lighting import NightLightingSpec
+    from ivanovo2beam.sectors.oblast import OBLAST_WINDOW_EMISSIVE_NITS
+
+    assert OBLAST_WINDOW_EMISSIVE_NITS == 950.0
+
+    # Intentionally leave real_gis_level_id at default to verify derivation from emit_level_dir.name.
+    derived_id = "rusng_oblast_corridor_v2"
+    emit_dir = tmp_path / "levels" / derived_id
+    cfg = _fast_cfg(tmp_path)
+    sectors = [SectorId(0, 0), SectorId(1, 0), SectorId(2, 0)]
+
+    report = build_oblast_sectors(
+        sectors,
+        cfg,
+        corridor="corridor_v2_test",
+        emit_level_dir=emit_dir,
+        free_bytes_override=50 * 1024**3,
+    )
+    assert report.failed_sectors == ()
+    assert report.level_dir == emit_dir
+
+    info = json.loads((emit_dir / "info.json").read_text(encoding="utf-8"))
+    assert derived_id in json.dumps(info)
+    ter_desc = json.loads((emit_dir / "theTerrain.terrain.json").read_text(encoding="utf-8"))
+    assert ter_desc["datafile"] == f"/levels/{derived_id}/theTerrain.ter"
+
+    manifest = json.loads((emit_dir / "streamCache" / "sector_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["level_id"] == derived_id
+
+    # Night lighting config & camelCase extension must be emitted.
+    expected_ext = NightLightingSpec(level_id=derived_id).extension_stem
+    assert "_" not in expected_ext
+    assert (emit_dir / "night_lighting.json").is_file()
+    night_cfg = json.loads((emit_dir / "night_lighting.json").read_text(encoding="utf-8"))
+    assert night_cfg["level_id"] == derived_id
+    assert night_cfg["extension_stem"] == expected_ext
+    assert (emit_dir / "lua" / "ge" / "extensions" / f"{expected_ext}.lua").is_file()
+
+    # mainLevel.lua must load BOTH rusngStreamProto and the camelCase night extension.
+    main_lua = (emit_dir / "mainLevel.lua").read_text(encoding="utf-8")
+    assert "extensions.load('rusngStreamProto')" in main_lua
+    assert f"extensions.load('{expected_ext}')" in main_lua
+    assert "onClientEndMission" in main_lua
+
+    # Verify static rusngBldg_* chunks in stream_buildings carry native night fields.
+    bldg_items_fp = emit_dir / "main" / "MissionGroup" / "level_objects" / "stream_buildings" / "items.level.json"
+    if bldg_items_fp.is_file():
+        bldg_lines = [json.loads(line) for line in bldg_items_fp.read_text(encoding="utf-8").splitlines() if line.strip()]
+        bldg_objs = [o for o in bldg_lines if str(o.get("name", "")).startswith("rusngBldg_")]
+        for obj in bldg_objs:
+            assert obj.get("useInstanceRenderData") is True
+            assert obj.get("instanceColor") == [0.0, 0.0, 0.0, 1.0]
+            assert obj.get("rusngNightRole") == "residential"
+            assert obj.get("rusngNightTint") == "1.0000 0.9000 0.7200"
+            assert "rusngNightGroup" in obj
+
+
+def test_derive_roadside_streetlamps_rejects_intersecting_road_clip() -> None:
+    """derive_roadside_streetlamps offsets to half_w + 2.5 and rejects poles clipping crossing roads."""
+    from ivanovo2beam.sectors.oblast import derive_roadside_streetlamps
+
+    # Horizontal primary road at y=100 (width 10m -> half_w=5.0, offset=7.5 -> lamps at y=107.5 / y=92.5).
+    # Vertical secondary crossing road at x=25 (width 8m -> half_w=4.0, clearance pad=5.8 -> x in [19.2, 30.8]).
+    roads = [
+        {
+            "id": "r_ew",
+            "osm_id": 1,
+            "highway": "primary",
+            "width_m": 10.0,
+            "points": [[0.0, 100.0], [160.0, 100.0]],
+        },
+        {
+            "id": "r_ns",
+            "osm_id": 2,
+            "highway": "secondary",
+            "width_m": 8.0,
+            "points": [[25.0, 0.0], [25.0, 200.0]],
+        },
+    ]
+    buildings = [{"center_xy": [25.0, 120.0]}, {"center_xy": [100.0, 120.0]}]
+    lamps = derive_roadside_streetlamps(
+        roads,
+        buildings,
+        (0.0, 0.0, 200.0, 200.0),
+        spacing_m=50.0,
+        building_proximity_m=120.0,
+    )
+    assert len(lamps) >= 1
+    for lp in lamps:
+        lx, ly = float(lp["pos_xy"][0]), float(lp["pos_xy"][1])
+        # Never inside crossing vertical road clearance band.
+        assert abs(lx - 25.0) >= (4.0 + 1.8) - 1e-3, f"lamp {lp} clips vertical road"
+        # Never inside horizontal road clearance band.
+        assert abs(ly - 100.0) >= (5.0 + 1.8) - 1e-3, f"lamp {lp} clips horizontal road"

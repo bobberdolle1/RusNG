@@ -45,6 +45,12 @@ from ivanovo2beam.beamng.materials import (
     build_materials_json,
     write_terrain_base_textures,
 )
+from ivanovo2beam.beamng.night_lighting import (
+    NightLightingSpec,
+    emit_night_lighting_runtime,
+    make_lit_tsstatic_fields,
+    sanitize_level_id,
+)
 from ivanovo2beam.beamng.ter import MAX_SIZE, MIN_SIZE, TerrainFile, write_ter
 from ivanovo2beam.gis.projection import BBox, RegionProjection
 from ivanovo2beam.roads.materials import write_road_materials
@@ -3741,6 +3747,71 @@ def derive_roadside_streetlamps(
         )
     )
 
+    # Spatial grid of ALL road segments so lamps never clip intersecting/perpendicular asphalt.
+    road_cell_size = 40.0
+    road_clearance_pad = 1.8
+    r_seg_cells: dict[tuple[int, int], list[tuple[float, float, float, float, float]]] = {}
+    for r_all in roads:
+        pts_all = r_all.get("points") or []
+        if len(pts_all) < 2:
+            continue
+        r_hw = str(r_all.get("highway", "residential"))
+        other_half_w = max(_MIN_ROAD_HALF_WIDTH_M.get(r_hw, 3.0), float(r_all.get("width_m", 6.0)) * 0.5)
+        pad = other_half_w + road_clearance_pad
+        for (ax_r, ay_r), (bx_r, by_r) in zip(pts_all[:-1], pts_all[1:], strict=True):
+            sax, say = float(ax_r), float(ay_r)
+            sbx, sby = float(bx_r), float(by_r)
+            if abs(sbx - sax) < 1e-6 and abs(sby - say) < 1e-6:
+                continue
+            seg_rec = (sax, say, sbx, sby, pad)
+            gx0 = int(math.floor((min(sax, sbx) - pad) / road_cell_size))
+            gx1 = int(math.floor((max(sax, sbx) + pad) / road_cell_size))
+            gy0 = int(math.floor((min(say, sby) - pad) / road_cell_size))
+            gy1 = int(math.floor((max(say, sby) + pad) / road_cell_size))
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    r_seg_cells.setdefault((gx, gy), []).append(seg_rec)
+
+    def _clips_any_road(px: float, py: float) -> bool:
+        segs = r_seg_cells.get((int(math.floor(px / road_cell_size)), int(math.floor(py / road_cell_size))))
+        if not segs:
+            return False
+        for sax, say, sbx, sby, pad in segs:
+            dx = sbx - sax
+            dy = sby - say
+            denom = dx * dx + dy * dy
+            if denom <= 1e-12:
+                dist_sq = (px - sax) ** 2 + (py - say) ** 2
+            else:
+                t = ((px - sax) * dx + (py - say) * dy) / denom
+                if t < 0.0:
+                    t = 0.0
+                elif t > 1.0:
+                    t = 1.0
+                proj_x = sax + t * dx
+                proj_y = say + t * dy
+                dist_sq = (px - proj_x) ** 2 + (py - proj_y) ** 2
+            if dist_sq < pad * pad:
+                return True
+        return False
+
+    bldg_clear_sq = 1.5 * 1.5
+
+    def _hits_building(px: float, py: float) -> bool:
+        if not b_cells:
+            return False
+        cx = int(math.floor(px / eff_prox))
+        cy = int(math.floor(py / eff_prox))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                pts = b_cells.get((cx + dx, cy + dy))
+                if not pts:
+                    continue
+                for bx, by in pts:
+                    if (bx - px) ** 2 + (by - py) ** 2 < bldg_clear_sq:
+                        return True
+        return False
+
     proc_idx = 0
     for rd in eligible:
         if len(out) >= max_lamps:
@@ -3750,7 +3821,7 @@ def derive_roadside_streetlamps(
             continue
         hw_kind = str(rd.get("highway", "residential"))
         half_w = max(_MIN_ROAD_HALF_WIDTH_M.get(hw_kind, 3.0), float(rd.get("width_m", 6.0)) * 0.5)
-        offset = half_w + 1.8
+        offset = half_w + 2.5
 
         dist_accum = eff_spacing * 0.5
         lamp_ordinal = 0
@@ -3777,6 +3848,10 @@ def derive_roadside_streetlamps(
                 if not (x0 + margin <= lx <= x1 - margin and y0 + margin <= ly <= y1 - margin):
                     continue
                 if not _near_building(cx, cy):
+                    continue
+                if _clips_any_road(lx, ly):
+                    continue
+                if _hits_building(lx, ly):
                     continue
                 if _too_close(lx, ly):
                     continue
@@ -4253,6 +4328,7 @@ def _generate_multi_sector_lua_streamer(
     origin_sector: str,
     active_radius: int = 1,
     max_commits_per_frame: int = 1,
+    night_extension_stem: str = "",
 ) -> str:
     """Generate a multi-sector ``rusngStreamProto.lua`` extension with a 3x3 sliding window."""
     cache_root = f"/levels/{level_id}/streamCache"
@@ -4302,6 +4378,8 @@ local state = {{
   commitCount = 0,
   seenChunkIds = {{}},
   navLoadedKey = nil,
+  activeNavSectors = {{}},
+  nightExtensionStem = "{night_extension_stem}",
   lastReport = {{}},
   errors = {{}},
 }}
@@ -4437,6 +4515,8 @@ local function loadSectorCatalog(slot)
           kind = kind,
           path = item.path,
           origin = item.origin,
+          col = item.col,
+          row = item.row,
           colType = colType,
           groupName = groupName,
         }}
@@ -4459,7 +4539,11 @@ local function spawnChunk(entry)
   obj:setField("collisionType", 0, entry.colType or "Collision Mesh")
   obj:setField("decalType", 0, "None")
   if entry.kind == "building" then
+    obj:setField("useInstanceRenderData", 0, "1")
     obj:setField("instanceColor", 0, "0 0 0 1")
+    obj:setField("rusngNightTint", 0, "1.0000 0.9000 0.7200")
+    obj:setField("rusngNightRole", 0, "residential")
+    obj:setField("rusngNightGroup", 0, tostring((tonumber(entry.col or 0) + tonumber(entry.row or 0)) % 6))
   end
   local lx = tonumber(entry.origin[1]) - state.anchorX
   local ly = tonumber(entry.origin[2]) - state.anchorY
@@ -4470,6 +4554,12 @@ local function spawnChunk(entry)
   if grp and grp.addObject then grp:addObject(obj) end
   state.chunkHandles[entry.id] = {{ obj = obj, slot = entry.slot, kind = entry.kind }}
   state.chunksSpawned = state.chunksSpawned + 1
+  if entry.kind == "building" and state.nightExtensionStem ~= "" and extensions then
+    local nExt = extensions[state.nightExtensionStem]
+    if nExt and nExt.load then
+      pcall(nExt.load)
+    end
+  end
   return true
 end
 
@@ -4633,10 +4723,10 @@ local function updateNavgraphWindow(sectorKeys)
   if not map or not map.reset then return {{ ok = false, error = "map.reset unavailable" }} end
   local keys = sectorKeys or {{}}
   local merged = {{}}
+  local sectorsById = {{}}
   local nodeCount = 0
-  local edgeCount = 0
   for _, sk in ipairs(keys) do
-    local nav = safeReadJson(state.cacheRoot .. "/" .. sk .. "/navgraph.json")
+    local nav, err = safeReadJson(state.cacheRoot .. "/" .. sk .. "/navgraph.json")
     if nav and type(nav.nodes) == "table" then
       for nid, nd in pairs(nav.nodes) do
         local p = nd.pos
@@ -4652,35 +4742,203 @@ local function updateNavgraphWindow(sectorKeys)
             merged[nid] = cur
             nodeCount = nodeCount + 1
           end
+          sectorsById[nid] = sectorsById[nid] or {{}}
+          sectorsById[nid][sk] = true
           if type(nd.links) == "table" then
             for lid, ld in pairs(nd.links) do
               cur.links[lid] = {{
                 drivability = ld.drivability or 1.0,
-                speedLimit = ld.speedLimit or 20.0,
-                oneWay = ld.oneWay == true,
+                speedLimit = ld.speedLimit or 25.0,
+                oneWay = ld.oneWay or false,
                 inNode = ld.inNode or lid,
                 outNode = ld.outNode or nid,
+                inRadius = ld.inRadius,
+                outRadius = ld.outRadius,
+                lanes = ld.lanes or "+",
                 type = ld.type or "public",
               }}
-              edgeCount = edgeCount + 1
             end
+          end
+        end
+      end
+    elseif err then
+      recordError("navgraphLoad", err or ("empty navgraph for " .. tostring(sk)))
+    end
+  end
+
+  -- BeamNG 0.41 map.lua:2619 requires inPos/outPos/inRadius/outRadius on every link.
+  -- BeamNG 0.41 map.lua:2136 convertToSingleSided() keeps ONLY links where data.inNode == lid!
+  -- Normalize links before map.reset() so both canonical and legacy navgraph.json files survive intact.
+  local normalizedLinks = {{}}
+  local adjUndirected = {{}}
+  for nid, _ in pairs(merged) do
+    normalizedLinks[nid] = {{}}
+    adjUndirected[nid] = {{}}
+  end
+  local navEdgeCount = 0
+  for nid, nd in pairs(merged) do
+    if nd.links then
+      for lid, ld in pairs(nd.links) do
+        local targetNd = merged[lid]
+        if targetNd and nid ~= lid then
+          local inId = ld.inNode or lid
+          local outId = ld.outNode or nid
+          -- If a legacy link stored inId == nid, flip ownership onto outId.links[inId] so inNode == key.
+          if inId ~= lid and outId == lid then
+            inId = nid
+            outId = lid
+          end
+          local inNd = merged[inId]
+          local outNd = merged[outId]
+          if inNd and outNd and merged[lid] then
+            ld.inNode = inId
+            ld.outNode = outId
+            ld.inPos = inNd.pos
+            ld.outPos = outNd.pos
+            ld.inRadius = ld.inRadius or inNd.radius or 4.5
+            ld.outRadius = ld.outRadius or outNd.radius or 4.5
+            ld.lanes = ld.lanes or "+"
+            ld.type = ld.type or "public"
+            ld.drivability = ld.drivability or 1.0
+            ld.speedLimit = ld.speedLimit or 25.0
+            ld.oneWay = ld.oneWay or false
+            if not normalizedLinks[outId][inId] and (ld.oneWay or not normalizedLinks[inId][outId]) then
+              normalizedLinks[outId][inId] = ld
+              navEdgeCount = navEdgeCount + 1
+            end
+            adjUndirected[inId][outId] = true
+            adjUndirected[outId][inId] = true
           end
         end
       end
     end
   end
-  local t0 = makeTimer()
+  for nid, nd in pairs(merged) do
+    nd.links = normalizedLinks[nid]
+  end
+
+  -- Collect cross-seam probes BEFORE map.reset(merged), because BeamNG convertToSingleSided()
+  -- mutates merged[nid].links in-place and removes one direction from each node.
+  local seamProbes = {{}}
+  for nid, nd in pairs(merged) do
+    local secSet = sectorsById[nid]
+    local isShared = false
+    if secSet then
+      local cnt = 0
+      for _, _ in pairs(secSet) do cnt = cnt + 1 end
+      isShared = cnt >= 2
+    end
+    if isShared and adjUndirected[nid] then
+      local westNbr, eastNbr = nil, nil
+      local southNbr, northNbr = nil, nil
+      local seamX = nd.pos.x + state.anchorX
+      local seamY = nd.pos.y + state.anchorY
+      for lid, _ in pairs(adjUndirected[nid]) do
+        local lnd = merged[lid]
+        if lnd then
+          local lx = lnd.pos.x + state.anchorX
+          local ly = lnd.pos.y + state.anchorY
+          if lx < seamX - 1.0 and westNbr == nil then
+            westNbr = lid
+          elseif lx > seamX + 1.0 and eastNbr == nil then
+            eastNbr = lid
+          end
+          if ly < seamY - 1.0 and southNbr == nil then
+            southNbr = lid
+          elseif ly > seamY + 1.0 and northNbr == nil then
+            northNbr = lid
+          end
+        end
+      end
+      if westNbr and eastNbr then
+        seamProbes[#seamProbes + 1] = {{ westNbr, eastNbr, nid }}
+      elseif southNbr and northNbr then
+        seamProbes[#seamProbes + 1] = {{ southNbr, northNbr, nid }}
+      end
+      if #seamProbes >= 8 then break end
+    end
+  end
+
+  local tNav = makeTimer()
   local ok, err = pcall(function() map.reset(merged) end)
-  local navMs = t0:stopMs()
+  local navMs = tNav:stopMs()
   if not ok then
     recordError("mapReset", err)
     return {{ ok = false, error = tostring(err), navgraphResetMs = navMs }}
   end
+
+  -- Push new mapData buildSerial to all active vehicles so mapmgr never queries a stale edgeKdTree.
+  if map.buildSerial then
+    local serial = tonumber(map.buildSerial)
+    if serial then
+      for _, vObj in ipairs(getAllVehicles()) do
+        if vObj and vObj.queueLuaCommand then
+          pcall(function()
+            vObj:queueLuaCommand(string.format("mapmgr.setMap(%d)", serial))
+          end)
+        end
+      end
+    end
+  end
+  if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
+    pcall(ui_apps_minimap_roads.reset)
+  end
+
+  local seamConnected = nil
+  local navSeamStart = nil
+  local navSeamEnd = nil
+  if map.getPath and nodeCount >= 2 then
+    seamConnected = false
+    for _, pr in ipairs(seamProbes) do
+      local pok, path = pcall(function() return map.getPath(pr[1], pr[2]) end)
+      if pok and type(path) == "table" and #path > 0 then
+        seamConnected = true
+        navSeamStart = pr[1]
+        navSeamEnd = pr[2]
+        break
+      end
+    end
+    if not seamConnected and #seamProbes > 0 and map.getMap then
+      local mok, mdata = pcall(map.getMap)
+      local liveNodes = mok and mdata and mdata.nodes or nil
+      if liveNodes then
+        for _, pr in ipairs(seamProbes) do
+          local wId, eId, midId = pr[1], pr[2], pr[3]
+          local function linkedLive(aId, bId)
+            local a = liveNodes[aId]
+            local b = liveNodes[bId]
+            return (a and a.links and a.links[bId] ~= nil) or (b and b.links and b.links[aId] ~= nil)
+          end
+          if linkedLive(wId, eId) or (midId and linkedLive(wId, midId) and linkedLive(midId, eId)) then
+            navSeamStart = wId
+            navSeamEnd = eId
+            seamConnected = true
+            break
+          end
+        end
+      end
+    end
+  end
+
+  state.activeNavSectors = keys
   state.navLoadedKey = table.concat(keys, "|")
   state.lastReport["navgraph_reset_ms"] = navMs
   state.lastReport.navNodeCount = nodeCount
-  state.lastReport.navEdgeCount = edgeCount
-  return {{ ok = true, navgraphResetMs = navMs, navNodeCount = nodeCount, navEdgeCount = edgeCount }}
+  state.lastReport.navEdgeCount = navEdgeCount
+  state.lastReport.navProbeCount = #seamProbes
+  state.lastReport.navSeamConnected = seamConnected
+  state.lastReport.navSeamStart = navSeamStart
+  state.lastReport.navSeamEnd = navSeamEnd
+  return {{
+    ok = true,
+    navgraphResetMs = navMs,
+    navNodeCount = nodeCount,
+    navEdgeCount = navEdgeCount,
+    navProbeCount = #seamProbes,
+    navSeamConnected = seamConnected,
+    navSeamStart = navSeamStart,
+    navSeamEnd = navSeamEnd,
+  }}
 end
 
 local function syncActiveWindow(worldX, worldY)
@@ -4799,6 +5057,9 @@ local function applyOriginShift(dx, dy, dz)
   if be and be.reloadStaticCollision then
     pcall(function() be:reloadStaticCollision() end)
   end
+  if #state.activeNavSectors > 0 then
+    updateNavgraphWindow(state.activeNavSectors)
+  end
   state.pendingRebaseCheck = {{ preWorldPos = preWorldPos, waitFrames = 6 }}
   return {{ ok = true, pending = true, epoch = state.epoch, shift = {{ shiftX, shiftY, shiftZ }} }}
 end
@@ -4859,6 +5120,30 @@ local function load()
   installLoadingScreenGuard()
   loadManifest()
   adoptInitialChunks()
+  local initialKeys = {{}}
+  for sk, _ in pairs(state.loadedSectors) do
+    initialKeys[#initialKeys + 1] = sk
+  end
+  table.sort(initialKeys)
+  local veh = getPlayerVeh()
+  if veh and veh.getPosition then
+    local p = veh:getPosition()
+    local wx = p.x + state.anchorX
+    local wy = p.y + state.anchorY
+    local desired = syncActiveWindow(wx, wy)
+    if #desired > 0 then
+      initialKeys = desired
+    end
+  end
+  if #initialKeys == 0 and state.activeSector then
+    initialKeys = {{ state.activeSector }}
+  end
+  if #initialKeys > 0 then
+    local navKey = table.concat(initialKeys, "|")
+    if navKey ~= state.navLoadedKey then
+      updateNavgraphWindow(initialKeys)
+    end
+  end
   state.lastReport.activeRadius = state.activeRadius
   state.lastReport.streamMode = state.streamMode
   if log then
@@ -5149,6 +5434,11 @@ def build_oblast_level_directory(
         sm = json.loads((stream_cache / slot_key / "sector_meta.json").read_text(encoding="utf-8"))
         for bc in sm.get("building_chunks", []):
             obj_name = f"rusngBldg_{slot_key}_c{bc['col']}_r{bc['row']}"
+            lit_fields = make_lit_tsstatic_fields(
+                role="residential",
+                group_index=(int(bc["col"]) + int(bc["row"])) % 6,
+                tint_rgb=(1.0, 0.90, 0.72),
+            )
             tree.add_object(
                 bldg_grp,
                 {
@@ -5161,8 +5451,7 @@ def build_oblast_level_directory(
                     "scale": [1.0, 1.0, 1.0],
                     "collisionType": "Collision Mesh",
                     "decalType": "None",
-                    "instanceColor": [0.0, 0.0, 0.0, 1.0],
-                    "rusngNightTint": [1.0, 0.90, 0.72, 1.0],
+                    **lit_fields,
                 },
             )
         for pc in sm.get("prop_chunks", []):
@@ -5251,6 +5540,8 @@ def build_oblast_level_directory(
     )
     (out_dir / "info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
 
+    night_res = emit_night_lighting_runtime(out_dir, NightLightingSpec(level_id=lid), mod_root=out_dir)
+
     if is_multi_sector:
         lua_src = _generate_multi_sector_lua_streamer(
             level_id=lid,
@@ -5262,6 +5553,7 @@ def build_oblast_level_directory(
             snap_grid_m=cfg.snap_grid_m,
             origin_sector=origin_slot,
             active_radius=eff_radius,
+            night_extension_stem=night_res.extension_stem,
         )
     else:
         lua_src = generate_lua_streamer(
@@ -5281,6 +5573,7 @@ def build_oblast_level_directory(
     ext_path = ext_dir / LUA_EXTENSION_FILENAME
     ext_path.write_text(lua_src, encoding="utf-8")
 
+    night_ext = night_res.extension_stem
     main_level = out_dir / "mainLevel.lua"
     auto_line = "    if rusngStreamProto and rusngStreamProto.setAutoStream then rusngStreamProto.setAutoStream(true) end\n" if is_multi_sector else ""
     main_level.write_text(
@@ -5288,6 +5581,7 @@ def build_oblast_level_directory(
         "local function onWorldReadyState(state)\n"
         "  if state == 2 then\n"
         "    extensions.load('rusngStreamProto')\n"
+        f"    extensions.load('{night_ext}')\n"
         f"{auto_line}"
         "    pcall(function()\n"
         "      if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then\n"
@@ -5296,7 +5590,12 @@ def build_oblast_level_directory(
         "    end)\n"
         "  end\n"
         "end\n"
-        "return { onWorldReadyState = onWorldReadyState }\n",
+        "local function onClientEndMission()\n"
+        f"  if extensions and extensions['{night_ext}'] and extensions['{night_ext}'].onExtensionUnloaded then\n"
+        f"    pcall(extensions['{night_ext}'].onExtensionUnloaded)\n"
+        "  end\n"
+        "end\n"
+        "return { onWorldReadyState = onWorldReadyState, onClientEndMission = onClientEndMission }\n",
         encoding="utf-8",
     )
 
@@ -5304,6 +5603,8 @@ def build_oblast_level_directory(
         "level_id": lid,
         "level_dir": str(out_dir),
         "extension_path": str(ext_path),
+        "night_extension_stem": night_ext,
+        "night_config_path": str(night_res.config_path),
         "alias_map": alias_map,
         "sector_manifest_path": str(stream_cache / "sector_manifest.json"),
         "mode": "multi_sector" if is_multi_sector else "2sector",
@@ -5458,6 +5759,7 @@ def build_oblast_sectors(
     osm_cache: str | Path | None = None,
     building_atlas_dir: str | Path | None = None,
     emit_level_dir: str | Path | None = None,
+    level_id: str | None = None,
     fetch_dem: bool = False,
     free_bytes_override: int | None = None,
     abort_on_disk_budget: bool = True,
@@ -6129,13 +6431,19 @@ def build_oblast_sectors(
 
     emitted_level_dir: Path | None = None
     target_level_dir = Path(emit_level_dir) if emit_level_dir is not None else (config.emit_level_dir if use_real_gis else None)
+    if level_id is not None and str(level_id).strip():
+        effective_level_id = sanitize_level_id(str(level_id))
+    elif emit_level_dir is not None and Path(emit_level_dir).name:
+        effective_level_id = sanitize_level_id(Path(emit_level_dir).name)
+    else:
+        effective_level_id = config.real_gis_level_id if use_real_gis else config.level_id
     if target_level_dir is not None and not failed_keys and (built_keys or skipped_keys):
         build_oblast_level_directory(
             root,
             target_level_dir,
             config,
             sector_slots=selected_keys,
-            level_id=config.real_gis_level_id if use_real_gis else config.level_id,
+            level_id=effective_level_id,
             building_atlas_dir=building_atlas_dir,
         )
         emitted_level_dir = target_level_dir
@@ -6146,7 +6454,7 @@ def build_oblast_sectors(
     manifest_payload: dict[str, Any] = {
         "schema_version": OBLAST_SCHEMA_VERSION,
         "region_id": config.region_id,
-        "level_id": config.real_gis_level_id if use_real_gis else config.level_id,
+        "level_id": effective_level_id,
         "corridor": corridor,
         "real_gis": use_real_gis,
         "dem_path": resolved_dem_path,
