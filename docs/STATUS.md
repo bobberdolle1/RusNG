@@ -6,7 +6,30 @@
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Waves 8–11 Complete — SDR Live Video Trailer, Sparse `950-nit` Windows, BC7/BC5 DDS, Russian `37` Plates, and Real-GIS 2-Sector Seamless Streaming `6/6` Gates PASS (`18.67 GiB` Stratified Full Oblast Budget!) (`85060a4`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **Waves 8–12 Complete — `83/83` Priority Ivanovo Oblast Real-GIS Sectors Packed (`1.17 GiB`!), `shuya_v2` `950-nit` Clamp & `37` Plates LIVE, SDR Live Trailer (`v0.9`) (`35915a2`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+
+---
+
+## Wave 12 — `950-nit` Clamp, `GOST 1.3.1` Crossbuck, Composite DEM & `83/83` Priority Real-GIS Corridors Packed (`35915a2`)
+
+- **Code delivered & pushed (`e1ea77d` + `0b61c69` → `35915a2`, `69/69` targeted pytest green):**
+  - `beamng/night_lighting.py`: bidirectional `emissiveIntensityNits` clamp (`2400 → 950` down as well as up, cleanly restored on unload).
+  - `roads/railways.py`: real Russian GOST R 52290-2004 `1.3.1` St. Andrew's cross proportions (`1.21×0.70 m`, ratio `1.73`, `+0.004 m` depth offset).
+  - `sectors/oblast.py` + `cli.py` + `configs/ivanovo_oblast_sectors.yaml`: `CompositeDemElevationSampler` (14 cached `.tif`s), `--fetch-dem` (Copernicus GLO-30 opt-in), `--corridors` union/dedup, procedural roadside streetlamps (~50 m spacing), multi-sector `3×3` sliding-window `rusngStreamProto.lua`, and `deploy_license_plates()` in `scripts/qa_oblast_2sector_real_gis.py`.
+- **Live BeamNG `0.41.0.0.332972` Results (`.scratch/wave12_qa/`):**
+  - **`ivanovo_shuya_v2` `950-nit` clamp (`check1_shuya_950.json`):** **PASS** — `bld_atlas_facade.nits == 950` & `bld_atlas_strips.nits == 950` (`2400→950 changed=true`), Russian plate **`C911PO 37`**, `minimapRoadsReset=true`.
+  - **`stream_optb_v6` (`stream_optb_v6.json`):** **`6/8` gates PASS** (`has_asphalt=true`, `hit_z_valid=true (0.0 m)`, `mapmgr_errors=0`, `loading_screen_triggers=0`, `rebase_settled=true` @ `57.59 km/h` `damageDelta=0`, `nav_seam_connected=true` `1.57 ms`, soak RAM `-2.37 MiB` / VRAM `-3.0 MiB`, `worstCommitMs=2.02 ms`; open: `crossed_seam_driving=false` `last_wx=3999.30`, `max_damage=455860`).
+  - **Priority Real-GIS Ivanovo Oblast Corridors Packed (`build/oblast_sectors/`):**
+    - `ivanovo_shuya` (`10` sectors): `built=10, failed=0`, `max_seam_dz_m=0.0`, `455.24 MiB`, `2,028` streetlamps, `12,258` buildings, `3,716` trees, `6,927` roads, `327` railways, `37` AZS.
+    - `ivanovo_teikovo,ivanovo_plyos,ivanovo_kineshma_yuryevets` (`--fetch-dem --resume`): `selected=74, built=73, skipped=1, failed=0`, `max_seam_dz_m=0.0`, `14` DEM sources.
+    - **Grand total packed:** **`83 / 83` unique real-GIS sectors**, **`1.17 GiB` (`1,193.86 MiB`)** on disk, **`6,790` streetlamps**, **`F:` free: `57.26 GiB`**.
+    - Live drive (`check3_corridor_live.json`): **`T081PA 37`** plate visible, `loading_screen_triggers=0`, `managed_chunks=75` (`3×3` window), `81 km/h` drive across pitched roofs/panelki/streetlamps.
+- **Honest Open Items (Post Wave 12 `35915a2`):**
+  1. Multi-sector Lua streamer: `map.lua:2619: attempt to index field 'inPos' (a nil value)` (`navSeamConnected=null`); `--emit-level-dir build/levels/rusng_oblast_corridors` still writes `levelId = "rusng_oblast_2sector"`; wire `rusngNight` into corridor build so night windows glow; shift 1 roadside lamp post off road edge.
+  2. `roads/signage.py:555-563`: `1.3.1`/`1.3.2` still drawn on a wide solid white rectangle (separate from `roads/railways.py`).
+  3. **Circular HUD minimap** root cause identified in BeamNG 0.41 UI (`ui/modules/apps/Navigation/app.vue:328` + `minimap.lua:826` + `roads.lua:32-35` nil `mapNodes[lid]` / `drivability` throwing before `drawPlayer`/`drawCompass`, outside level-scoped Lua).
+  4. `stream_optb_v6`: `crossed_seam_driving=false` (`last_wx=3999.30` drop).
+  5. Optional Tier 4 `room_box`/`interactive` live benchmarks deferred; `2560×1440` remains `NOT_TESTED`.
 
 ---
 
