@@ -1126,11 +1126,12 @@ def build_level(
                     try:
                         from ivanovo2beam.buildings.footprints import filter_suppressed_buildings
 
-                        buildings = filter_suppressed_buildings(
+                        _filt_res = filter_suppressed_buildings(
                             buildings,
                             suppressed_osm_ids=suppressed_osm_ids,
                             suppression_geoms=suppression_geoms,
                         )
+                        buildings = list(_filt_res[0]) if isinstance(_filt_res, tuple) else _filt_res
                     except ImportError:
                         if suppressed_osm_ids:
                             buildings = [b for b in buildings if int(b.osm_id) not in suppressed_osm_ids]
@@ -2161,7 +2162,7 @@ def build_level(
         season=config.season,
     )
     if minimap_entry is not None:
-        info_payload["minimap"] = minimap_entry
+        info_payload["minimap"] = minimap_entry if isinstance(minimap_entry, list) else [minimap_entry]
     if bigmap_bundle is not None:
         try:
             from ivanovo2beam.beamng.bigmap import merge_spawn_points_into_info
@@ -2314,7 +2315,7 @@ def build_level(
 
                 src_plate = getattr(lw_res, "plate_template_path", None)
                 plate_dst = (
-                    mod_root
+                    config.build_dir
                     / "vehicles"
                     / "common"
                     / "licenseplates"
