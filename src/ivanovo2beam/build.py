@@ -1053,6 +1053,7 @@ def build_level(
     asset_manifest_obj: Any = None
     suppressed_osm_ids: set[int] = set()
     suppression_geoms: list[Any] = []
+    prop_rules: list[Any] = []
     if raw_manifest_path is not None:
         m_path = Path(raw_manifest_path)
         if not m_path.is_absolute():
@@ -1113,11 +1114,14 @@ def build_level(
             try:
                 from ivanovo2beam.assets import compute_suppression_plan
 
-                suppressed_osm_ids, suppression_geoms, _prop_rules = compute_suppression_plan(
+                plan = compute_suppression_plan(
                     asset_manifest_obj,
                     config.projection,
                     footprints=raw_buildings_for_assets,
                 )
+                suppressed_osm_ids.update(plan.osm_ids)
+                suppression_geoms.extend(plan.polygons)
+                prop_rules = list(plan.prop_rules)
                 if suppressed_osm_ids or suppression_geoms:
                     try:
                         from ivanovo2beam.buildings.footprints import filter_suppressed_buildings
@@ -1747,6 +1751,7 @@ def build_level(
                 "roads": roads,
                 "explicit_barriers": explicit_barriers,
                 "generate_fences": getattr(config, "buildings_generate_fences", True),
+                "living_windows": getattr(config, "buildings_living_windows", "off"),
                 "chunk_size_m": eff_buildings_chunk_m,
                 "lod_thresholds": tuple(getattr(config, "buildings_lod_thresholds", (600, 200, 14))),
                 "nulldetail_px": int(getattr(config, "buildings_nulldetail_px", 6)),
@@ -2166,6 +2171,25 @@ def build_level(
     write_road_materials(level_dir, level.id)
     terrain_bytes = write_ter(level_dir / "theTerrain.ter", build.to_terrain_file())
 
+    # Pre-bake emitted procedural PBR PNG textures to BC7/BC5 DDS when ispc_texcomp
+    # is available so BeamNG 0.41 skips async TextureCooker imports on cold loads.
+    texture_bake_stats: dict[str, Any] = {"enabled": False, "skipped_reason": "not_run"}
+    try:
+        from ivanovo2beam.beamng.textures import bake_procedural_textures_to_dds
+
+        texture_bake_stats = bake_procedural_textures_to_dds(
+            level_dir,
+            enabled=bool(getattr(config, "bake_procedural_dds", False)),
+            cache_dir=config.cache_dir,
+        )
+        if texture_bake_stats.get("failed", 0):
+            warnings.append(
+                f"procedural DDS baking had {texture_bake_stats['failed']} failure(s): "
+                f"{texture_bake_stats.get('errors', [])[:3]}"
+            )
+    except Exception as exc:
+        warnings.append(f"procedural DDS baking failed cleanly: {exc}")
+
     # -- world features IR export ------------------------------------------
     world_features_path = level_dir / "world_features.json"
     registry.export_json(world_features_path)
@@ -2425,7 +2449,13 @@ def build_level(
             try:
                 from ivanovo2beam.assets import augment_attribution_manifest
 
-                manifest = augment_attribution_manifest(manifest, asset_export_stats_obj)
+                records = getattr(asset_export_stats_obj, "provenance_records", None)
+                if records is None and isinstance(asset_export_stats_obj, (list, tuple)):
+                    records = asset_export_stats_obj
+                if records is not None:
+                    gate_report = augment_attribution_manifest(manifest, records)
+                    if gate_report is not None and getattr(gate_report, "warnings", ()):
+                        warnings.extend(gate_report.warnings)
             except ImportError:
                 pass
         write_attribution_files(manifest, level_dir=level_dir, build_dir=config.build_dir)
@@ -2457,6 +2487,7 @@ def build_level(
         "buildings": building_stats,
         "urban_dressing": urban_dressing_stats,
         "external_assets": external_asset_stats,
+        "texture_bake": texture_bake_stats,
         "vegetation": veg_export_stats,
         "road_colliders": road_collider_stats,
         "world_features": world_features_stats,
