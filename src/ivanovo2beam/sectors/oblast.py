@@ -858,7 +858,33 @@ _ROOF_TILE_SIZES_M: dict[str, tuple[float, float]] = {
     "bld_roof_tar": (4.0, 4.0),
     "bld_roof_slate": (2.2, 2.2),
     "bld_roof_metal": (2.0, 2.0),
+    "bld_roof_metal_green": (2.0, 2.0),
+    "bld_roof_metal_red": (2.0, 2.0),
     "bld_fallback_roof": (4.0, 4.0),
+}
+
+#: Verified BeamNG 0.41 stock tree species keys matching vegetation/forest.py.
+_OBLAST_FOREST_SPECIES_BROADLEAF: tuple[str, ...] = (
+    "tree_aspen_forest_a",
+    "tree_aspen_forest_b",
+    "tree_aspen_large_a",
+    "tree_beech_forest_a",
+    "tree_oak_forest_a",
+)
+_OBLAST_FOREST_SPECIES_CONIFER: tuple[str, ...] = (
+    "tree_douglasfir_large_a",
+    "tree_douglasfir_small_a",
+    "scots_pine_tree",
+)
+_OBLAST_FOREST_SPECIES_MIXED: tuple[str, ...] = (
+    _OBLAST_FOREST_SPECIES_BROADLEAF + _OBLAST_FOREST_SPECIES_CONIFER
+)
+
+#: Default stratified land-cover shares across the ~220 x 145 km Ivanovo Oblast grid.
+STRATIFIED_OBLAST_SHARES: dict[str, float] = {
+    "urban": 0.03,
+    "suburban": 0.12,
+    "rural": 0.85,
 }
 
 #: Window night emissive intensity in nits (matches buildings/materials.py 950-nit standard).
@@ -1203,6 +1229,64 @@ def extract_sector_osm_features(
     railways: list[dict[str, Any]] = []
     azs: list[dict[str, Any]] = []
     streetlamps: list[dict[str, Any]] = []
+    forests: list[dict[str, Any]] = []
+    trees: list[dict[str, Any]] = []
+    tree_rows: list[dict[str, Any]] = []
+
+    clip_poly = None
+    try:
+        from shapely.geometry import Polygon as _ShpPoly
+        from shapely.geometry import box as _shp_box
+
+        clip_poly = _shp_box(x0, y0, x1, y1)
+    except Exception:
+        _ShpPoly = None  # type: ignore[assignment]
+
+    def _clip_forest_ring(raw_pts: Sequence[tuple[float, float]], wid: int, leaf_type: str | None) -> None:
+        if len(raw_pts) < 4 or raw_pts[0] != raw_pts[-1]:
+            return
+        if _ShpPoly is None or clip_poly is None:
+            xs = [p[0] for p in raw_pts]
+            ys = [p[1] for p in raw_pts]
+            if max(xs) < x0 or min(xs) > x1 or max(ys) < y0 or min(ys) > y1:
+                return
+            forests.append(
+                {
+                    "id": f"osm_forest_{wid}",
+                    "osm_id": int(wid),
+                    "leaf_type": leaf_type or "mixed",
+                    "ring": [[round(p[0], 2), round(p[1], 2)] for p in raw_pts],
+                }
+            )
+            return
+        try:
+            poly = _ShpPoly(raw_pts)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if poly.is_empty or poly.area < 120.0:
+                return
+            inter = poly.intersection(clip_poly)
+            if inter.is_empty:
+                return
+            geoms = [inter] if inter.geom_type == "Polygon" else list(getattr(inter, "geoms", ()))
+            for g_idx, g in enumerate(geoms):
+                if g.geom_type != "Polygon" or g.area < 120.0:
+                    continue
+                simp = g.simplify(2.5, preserve_topology=True)
+                if simp.is_empty or simp.geom_type != "Polygon":
+                    simp = g
+                coords = list(simp.exterior.coords)
+                if len(coords) >= 4:
+                    forests.append(
+                        {
+                            "id": f"osm_forest_{wid}_{g_idx}",
+                            "osm_id": int(wid),
+                            "leaf_type": leaf_type or "mixed",
+                            "ring": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in coords],
+                        }
+                    )
+        except Exception:
+            return
 
     for way in osm.ways:
         tags = way.tags
@@ -1256,6 +1340,32 @@ def extract_sector_osm_features(
                 )
             continue
 
+        nat = tags.get("natural")
+        lu = tags.get("landuse")
+        if nat == "wood" or lu == "forest":
+            raw_pts = [pt for nid in way.nodes if (pt := _to_world(nid)) is not None]
+            if len(raw_pts) >= 4:
+                if raw_pts[0] != raw_pts[-1]:
+                    raw_pts.append(raw_pts[0])
+                leaf_t = str(tags.get("leaf_type") or "").strip().lower() or None
+                _clip_forest_ring(raw_pts, int(way.id), leaf_t)
+            continue
+
+        if nat == "tree_row":
+            raw_pts = [pt for nid in way.nodes if (pt := _to_world(nid)) is not None]
+            if len(raw_pts) >= 2:
+                leaf_t = str(tags.get("leaf_type") or "").strip().lower() or None
+                for chain_idx, chain in enumerate(_clip_polyline_to_rect(raw_pts, x0, y0, x1, y1)):
+                    tree_rows.append(
+                        {
+                            "id": f"osm_trow_{way.id}_{chain_idx}",
+                            "osm_id": int(way.id),
+                            "leaf_type": leaf_t or "broadleaved",
+                            "points": [[round(p[0], 2), round(p[1], 2)] for p in chain],
+                        }
+                    )
+            continue
+
         if tags.get("amenity") == "fuel":
             raw_pts = [pt for nid in way.nodes if (pt := _to_world(nid)) is not None]
             if raw_pts:
@@ -1289,6 +1399,18 @@ def extract_sector_osm_features(
             pt = _to_world(nid)
             if pt is not None and x0 <= pt[0] <= x1 and y0 <= pt[1] <= y1:
                 streetlamps.append({"id": f"osm_lamp_{nid}", "pos_xy": [round(pt[0], 3), round(pt[1], 3)]})
+        elif tags.get("natural") == "tree":
+            pt = _to_world(nid)
+            if pt is not None and x0 <= pt[0] <= x1 and y0 <= pt[1] <= y1:
+                leaf_t = str(tags.get("leaf_type") or "").strip().lower() or None
+                trees.append(
+                    {
+                        "id": f"osm_tree_{nid}",
+                        "osm_id": int(nid),
+                        "leaf_type": leaf_t or "broadleaved",
+                        "pos_xy": [round(pt[0], 3), round(pt[1], 3)],
+                    }
+                )
 
     buildings = []
     if max_buildings != 0:
@@ -1307,6 +1429,9 @@ def extract_sector_osm_features(
         "railways": railways,
         "azs": azs,
         "streetlamps": streetlamps,
+        "forests": forests,
+        "trees": trees,
+        "tree_rows": tree_rows,
     }
 
 
@@ -1380,7 +1505,9 @@ def _build_osm_sector_navgraph(
         for a_id, b_id in zip(chain_ids[:-1], chain_ids[1:], strict=True):
             if a_id == b_id:
                 continue
-            nodes[a_id]["links"][b_id] = {
+            # BeamNG 0.41 map.lua:2136 convertToSingleSided() keeps ONLY links where data.inNode == lid.
+            # Storing edge (a -> b) under nodes[b]["links"][a] with inNode=a, outNode=b preserves direction!
+            nodes[b_id]["links"][a_id] = {
                 "drivability": 1.0,
                 "speedLimit": round(speed_ms, 2),
                 "oneWay": oneway,
@@ -1389,7 +1516,7 @@ def _build_osm_sector_navgraph(
                 "type": "public",
             }
             if not oneway:
-                nodes[b_id]["links"][a_id] = {
+                nodes[a_id]["links"][b_id] = {
                     "drivability": 1.0,
                     "speedLimit": round(speed_ms, 2),
                     "oneWay": False,
@@ -1927,6 +2054,64 @@ def _setup_building_materials(
                     ground_type="CONCRETE",
                 ),
             }
+            # Zero-missing-texture PBR materials for roofs, Orthodox domes, AZS canopies, and streetlamps.
+            _extra_pbr_specs = (
+                ("bld_roof_metal_green", [0.22, 0.34, 0.25, 1.0], 0.48, 0.62, "METAL"),
+                ("bld_roof_metal_red", [0.44, 0.20, 0.17, 1.0], 0.48, 0.62, "METAL"),
+                ("bld_dome_gold", [0.86, 0.67, 0.24, 1.0], 0.22, 0.94, "METAL"),
+                ("bld_dome_green", [0.16, 0.38, 0.24, 1.0], 0.34, 0.65, "METAL"),
+                ("bld_dome_blue", [0.14, 0.26, 0.50, 1.0], 0.34, 0.65, "METAL"),
+                ("bld_azs_canopy", [0.82, 0.84, 0.86, 1.0], 0.42, 0.25, "METAL"),
+                ("bld_azs_accent", [0.84, 0.32, 0.10, 1.0], 0.38, 0.18, "METAL"),
+                ("bld_lamp_pole", [0.28, 0.30, 0.32, 1.0], 0.55, 0.72, "METAL"),
+            )
+            for _mname, _mrgb, _mrgh, _mmet, _mgtype in _extra_pbr_specs:
+                mats[_mname] = {
+                    "name": _mname,
+                    "mapTo": _mname,
+                    "class": "Material",
+                    "persistentId": stable_uuid(level_id, "Material", _mname),
+                    "Stages": [
+                        {
+                            "baseColorFactor": _mrgb,
+                            "roughnessFactor": _mrgh,
+                            "metallicFactor": _mmet,
+                        },
+                        {},
+                        {},
+                        {},
+                    ],
+                    "annotation": "BUILDINGS",
+                    "groundType": _mgtype,
+                    "materialTag0": "beamng",
+                    "materialTag1": "building",
+                    "materialTag2": "rusng",
+                    "version": 1.5,
+                }
+            mats["bld_lamp_glow"] = {
+                "name": "bld_lamp_glow",
+                "mapTo": "bld_lamp_glow",
+                "class": "Material",
+                "persistentId": stable_uuid(level_id, "Material", "bld_lamp_glow"),
+                "Stages": [
+                    {
+                        "baseColorFactor": [1.0, 0.90, 0.68, 1.0],
+                        "roughnessFactor": 0.25,
+                        "metallicFactor": 0.0,
+                        "emissive": True,
+                        "emissiveFactor": [1.0, 0.86, 0.58],
+                        "emissiveIntensityNits": 1200.0,
+                    },
+                    {},
+                    {},
+                    {},
+                ],
+                "annotation": "BUILDINGS",
+                "groundType": "GLASS",
+                "materialTag0": "beamng",
+                "materialTag1": "rusng",
+                "version": 1.5,
+            }
             if (bldg_art_dir / "t_bld_atlas_facade_b.color.dds").is_file():
                 mats["bld_atlas_facade"] = _atlas_mat("bld_atlas_facade", "t_bld_atlas_facade")
             mats_path.write_text(json.dumps(mats, indent=2, sort_keys=True), encoding="utf-8")
@@ -1978,6 +2163,156 @@ def _setup_building_materials(
             "materialTag2": "rusng",
             "version": 1.5,
         },
+        "bld_dome_gold": {
+            "name": "bld_dome_gold",
+            "mapTo": "bld_dome_gold",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_dome_gold"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.86, 0.67, 0.24, 1.0],
+                    "metallicFactor": 0.94,
+                    "roughnessFactor": 0.22,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "METAL",
+            "materialTag0": "beamng",
+            "materialTag1": "rusng",
+            "version": 1.5,
+        },
+        "bld_dome_green": {
+            "name": "bld_dome_green",
+            "mapTo": "bld_dome_green",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_dome_green"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.16, 0.38, 0.24, 1.0],
+                    "metallicFactor": 0.65,
+                    "roughnessFactor": 0.34,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "METAL",
+            "materialTag0": "beamng",
+            "materialTag1": "rusng",
+            "version": 1.5,
+        },
+        "bld_dome_blue": {
+            "name": "bld_dome_blue",
+            "mapTo": "bld_dome_blue",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_dome_blue"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.14, 0.26, 0.50, 1.0],
+                    "metallicFactor": 0.65,
+                    "roughnessFactor": 0.34,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "METAL",
+            "materialTag0": "beamng",
+            "materialTag1": "rusng",
+            "version": 1.5,
+        },
+        "bld_azs_canopy": {
+            "name": "bld_azs_canopy",
+            "mapTo": "bld_azs_canopy",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_azs_canopy"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.82, 0.84, 0.86, 1.0],
+                    "metallicFactor": 0.25,
+                    "roughnessFactor": 0.42,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "METAL",
+            "materialTag0": "beamng",
+            "materialTag1": "rusng",
+            "version": 1.5,
+        },
+        "bld_azs_accent": {
+            "name": "bld_azs_accent",
+            "mapTo": "bld_azs_accent",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_azs_accent"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.84, 0.32, 0.10, 1.0],
+                    "metallicFactor": 0.18,
+                    "roughnessFactor": 0.38,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "METAL",
+            "materialTag0": "beamng",
+            "materialTag1": "rusng",
+            "version": 1.5,
+        },
+        "bld_lamp_pole": {
+            "name": "bld_lamp_pole",
+            "mapTo": "bld_lamp_pole",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_lamp_pole"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.28, 0.30, 0.32, 1.0],
+                    "metallicFactor": 0.72,
+                    "roughnessFactor": 0.55,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "METAL",
+            "materialTag0": "beamng",
+            "materialTag1": "rusng",
+            "version": 1.5,
+        },
+        "bld_lamp_glow": {
+            "name": "bld_lamp_glow",
+            "mapTo": "bld_lamp_glow",
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", "bld_lamp_glow"),
+            "Stages": [
+                {
+                    "baseColorFactor": [1.0, 0.90, 0.68, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.25,
+                    "emissive": True,
+                    "emissiveFactor": [1.0, 0.86, 0.58],
+                    "emissiveIntensityNits": 1200.0,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "BUILDINGS",
+            "groundType": "GLASS",
+            "materialTag0": "beamng",
+            "materialTag1": "rusng",
+            "version": 1.5,
+        },
     }
     mats_path.write_text(json.dumps(fallback_mats, indent=2, sort_keys=True), encoding="utf-8")
     return ("bld_fallback_wall", "bld_fallback_roof", has_atlas)
@@ -2010,8 +2345,8 @@ def _select_oblast_building_style(
             "strip_izba_painted_ochre",
             "strip_izba_brick_cottage",
         )
-        roof = "bld_roof_metal" if (seed % 5 == 0) else "bld_roof_slate"
-        return (strips[seed % len(strips)], None, roof)
+        roof_palette = ("bld_roof_slate", "bld_roof_slate", "bld_roof_metal", "bld_roof_metal_green", "bld_roof_metal_red")
+        return (strips[seed % len(strips)], None, roof_palette[seed % len(roof_palette)])
     if k in ("commercial", "retail", "supermarket", "office", "hotel", "kiosk"):
         strips = ("strip_commercial_shop", "strip_commercial_shop_brick")
         gf = strips[seed % len(strips)]
@@ -2069,6 +2404,393 @@ def _triangulate_flat_roof(ring: Sequence[tuple[float, float]]) -> list[tuple[tu
     ]
 
 
+def _resolve_oblast_roof_shape(klass: str, levels: float, raw_roof_shape: str | None, seed: int, is_ortho: bool) -> str:
+    """Choose roof geometry (``flat``, ``gable``, ``hip``) honoring explicit OSM tags."""
+    from ivanovo2beam.buildings.mesh import normalize_roof_shape
+
+    if is_ortho:
+        return "hip"
+    if raw_roof_shape:
+        norm = normalize_roof_shape(raw_roof_shape, fallback="gable")
+        if norm in ("flat", "gable", "hip"):
+            return norm
+    k = str(klass or "yes").lower()
+    lv = max(1, int(round(float(levels or 1.0))))
+    if k in ("house", "detached", "semidetached_house", "terrace", "bungalow", "cabin", "farm", "chapel"):
+        return "hip" if (seed % 3 == 0) else "gable"
+    if k in ("shed", "barn", "outbuilding") and lv <= 2:
+        return "gable"
+    if k in ("church", "cathedral"):
+        return "hip"
+    if lv >= 3 or k in ("apartments", "dormitory", "commercial", "retail", "supermarket", "office", "hotel", "school", "hospital", "civic", "public", "government", "industrial", "warehouse", "factory", "garage", "garages"):
+        return "flat"
+    return "gable" if (seed % 2 == 0) else "flat"
+
+
+def _add_oriented_quad(
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+    tris: list[tuple[int, int, int]],
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+    p3: tuple[float, float, float],
+    *,
+    uv0: tuple[float, float] = (0.0, 0.0),
+    uv1: tuple[float, float] = (1.0, 0.0),
+    uv2: tuple[float, float] = (1.0, 1.0),
+    uv3: tuple[float, float] = (0.0, 1.0),
+) -> None:
+    ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    nx = uy * vz - uz * vy
+    ny = uz * vx - ux * vz
+    nz = ux * vy - uy * vx
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if ln < 1e-6:
+        return
+    nrm = (nx / ln, ny / ln, nz / ln)
+    b = len(positions)
+    positions.extend([p0, p1, p2, p3])
+    normals.extend([nrm] * 4)
+    uvs.extend([uv0, uv1, uv2, uv3])
+    tris.append((b, b + 1, b + 2))
+    tris.append((b, b + 2, b + 3))
+
+
+def _add_oriented_tri(
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+    tris: list[tuple[int, int, int]],
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    p2: tuple[float, float, float],
+    *,
+    uv0: tuple[float, float] = (0.0, 0.0),
+    uv1: tuple[float, float] = (1.0, 0.0),
+    uv2: tuple[float, float] = (0.5, 1.0),
+) -> None:
+    ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    nx = uy * vz - uz * vy
+    ny = uz * vx - ux * vz
+    nz = ux * vy - uy * vx
+    ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if ln < 1e-6:
+        return
+    nrm = (nx / ln, ny / ln, nz / ln)
+    b = len(positions)
+    positions.extend([p0, p1, p2])
+    normals.extend([nrm] * 3)
+    uvs.extend([uv0, uv1, uv2])
+    tris.append((b, b + 1, b + 2))
+
+
+def _emit_pitched_roof_arrays(
+    ring: Sequence[tuple[float, float]],
+    z_eave: float,
+    roof_shape: str,
+    *,
+    strip_region: str,
+    roof_tile_size: tuple[float, float],
+    overhang_m: float = 0.35,
+    roof_h_cap: float = 4.2,
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+    wall_tris: list[tuple[int, int, int]],
+    roof_tris: list[tuple[int, int, int]],
+) -> float:
+    """Emit lean gable or hipped roof (with eaves overhang) and return peak Z."""
+    from ivanovo2beam.buildings.mesh import map_atlas_uv_safe
+
+    rtw, rth = max(0.5, float(roof_tile_size[0])), max(0.5, float(roof_tile_size[1]))
+    # Pick longest edge as ridge direction for clean alignment on rotated parcels.
+    best_len = 0.0
+    ux, uy = 1.0, 0.0
+    for i in range(len(ring)):
+        ax, ay = ring[i]
+        bx, by = ring[(i + 1) % len(ring)]
+        ln = math.hypot(bx - ax, by - ay)
+        if ln > best_len:
+            best_len = ln
+            ux, uy = (bx - ax) / ln, (by - ay) / ln
+    vx, vy = -uy, ux
+
+    cx = sum(p[0] for p in ring) / len(ring)
+    cy = sum(p[1] for p in ring) / len(ring)
+    ss = [(p[0] - cx) * ux + (p[1] - cy) * uy for p in ring]
+    ds = [(p[0] - cx) * vx + (p[1] - cy) * vy for p in ring]
+    s_min, s_max = min(ss), max(ss)
+    d_min, d_max = min(ds), max(ds)
+    span_s = max(1.0, s_max - s_min)
+    span_d = max(1.0, d_max - d_min)
+    if span_d > span_s:
+        ux, uy, vx, vy = vx, vy, -ux, -uy
+        ss = [(p[0] - cx) * ux + (p[1] - cy) * uy for p in ring]
+        ds = [(p[0] - cx) * vx + (p[1] - cy) * vy for p in ring]
+        s_min, s_max = min(ss), max(ss)
+        d_min, d_max = min(ds), max(ds)
+        span_s = max(1.0, s_max - s_min)
+        span_d = max(1.0, d_max - d_min)
+
+    roof_h = max(1.15, min(roof_h_cap, span_d * 0.34))
+    z_peak = z_eave + roof_h
+    d_mid = 0.5 * (d_min + d_max)
+
+    def _pt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (cx + s * ux + d * vx, cy + s * uy + d * vy, z)
+
+    # Check if footprint is close to a rectangle (fast, ultra-lean 4-8 tri gable/hip!).
+    rect_area = span_s * span_d
+    poly_area = abs(
+        0.5
+        * sum(
+            ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
+            for i in range(len(ring))
+        )
+    )
+    if len(ring) <= 6 and rect_area > 1.0 and (poly_area / rect_area) >= 0.78:
+        oh = min(overhang_m, span_d * 0.18)
+        s0, s1 = s_min - oh, s_max + oh
+        d0, d1 = d_min - oh, d_max + oh
+        eave_z = z_eave - 0.10
+        if roof_shape == "hip" and span_s > span_d * 0.9:
+            inset = min(0.45 * span_d, 0.36 * span_s)
+            rs0 = s_min + inset
+            rs1 = s_max - inset
+            # 2 trapezoidal long slopes + 2 triangular hip ends
+            _add_oriented_quad(
+                positions, normals, uvs, roof_tris,
+                _pt(s0, d0, eave_z), _pt(s1, d0, eave_z), _pt(rs1, d_mid, z_peak), _pt(rs0, d_mid, z_peak),
+                uv0=(s0 / rtw, d0 / rth), uv1=(s1 / rtw, d0 / rth), uv2=(rs1 / rtw, d_mid / rth), uv3=(rs0 / rtw, d_mid / rth),
+            )
+            _add_oriented_quad(
+                positions, normals, uvs, roof_tris,
+                _pt(s1, d1, eave_z), _pt(s0, d1, eave_z), _pt(rs0, d_mid, z_peak), _pt(rs1, d_mid, z_peak),
+                uv0=(s1 / rtw, d1 / rth), uv1=(s0 / rtw, d1 / rth), uv2=(rs0 / rtw, d_mid / rth), uv3=(rs1 / rtw, d_mid / rth),
+            )
+            _add_oriented_tri(
+                positions, normals, uvs, roof_tris,
+                _pt(s1, d0, eave_z), _pt(s1, d1, eave_z), _pt(rs1, d_mid, z_peak),
+                uv0=(d0 / rtw, 0.0), uv1=(d1 / rtw, 0.0), uv2=(d_mid / rtw, roof_h / rth),
+            )
+            _add_oriented_tri(
+                positions, normals, uvs, roof_tris,
+                _pt(s0, d1, eave_z), _pt(s0, d0, eave_z), _pt(rs0, d_mid, z_peak),
+                uv0=(d1 / rtw, 0.0), uv1=(d0 / rtw, 0.0), uv2=(d_mid / rtw, roof_h / rth),
+            )
+        else:
+            # Gable: 2 crisp roof slopes + 2 solid-UV gable attic wall triangles.
+            _add_oriented_quad(
+                positions, normals, uvs, roof_tris,
+                _pt(s0, d0, eave_z), _pt(s1, d0, eave_z), _pt(s1, d_mid, z_peak), _pt(s0, d_mid, z_peak),
+                uv0=(s0 / rtw, d0 / rth), uv1=(s1 / rtw, d0 / rth), uv2=(s1 / rtw, d_mid / rth), uv3=(s0 / rtw, d_mid / rth),
+            )
+            _add_oriented_quad(
+                positions, normals, uvs, roof_tris,
+                _pt(s1, d1, eave_z), _pt(s0, d1, eave_z), _pt(s0, d_mid, z_peak), _pt(s1, d_mid, z_peak),
+                uv0=(s1 / rtw, d1 / rth), uv1=(s0 / rtw, d1 / rth), uv2=(s0 / rtw, d_mid / rth), uv3=(s1 / rtw, d_mid / rth),
+            )
+            uv_att = map_atlas_uv_safe(strip_region, 0.02, 0.04) if strip_region else (0.02, 0.04)
+            _add_oriented_tri(
+                positions, normals, uvs, wall_tris,
+                _pt(s_max, d_min, z_eave), _pt(s_max, d_max, z_eave), _pt(s_max, d_mid, z_peak),
+                uv0=uv_att, uv1=uv_att, uv2=uv_att,
+            )
+            _add_oriented_tri(
+                positions, normals, uvs, wall_tris,
+                _pt(s_min, d_max, z_eave), _pt(s_min, d_min, z_eave), _pt(s_min, d_mid, z_peak),
+                uv0=uv_att, uv1=uv_att, uv2=uv_att,
+            )
+        return z_peak
+
+    # Arbitrary concave/L-shaped polygon fallback: Shapely distance-to-exterior hip lift.
+    try:
+        from shapely.geometry import Point as _ShpPt
+        from shapely.geometry import Polygon as _ShpPoly
+
+        poly = _ShpPoly(ring)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if not poly.is_empty:
+            rep = poly.representative_point()
+            max_dist = max(0.5, float(poly.exterior.distance(rep)))
+            for p0, p1, p2 in _triangulate_flat_roof(ring):
+                z0r = z_eave + roof_h * min(1.0, float(poly.exterior.distance(_ShpPt(p0))) / max_dist)
+                z1r = z_eave + roof_h * min(1.0, float(poly.exterior.distance(_ShpPt(p1))) / max_dist)
+                z2r = z_eave + roof_h * min(1.0, float(poly.exterior.distance(_ShpPt(p2))) / max_dist)
+                _add_oriented_tri(
+                    positions, normals, uvs, roof_tris,
+                    (p0[0], p0[1], z0r), (p1[0], p1[1], z1r), (p2[0], p2[1], z2r),
+                    uv0=(p0[0] / rtw, p0[1] / rth), uv1=(p1[0] / rtw, p1[1] / rth), uv2=(p2[0] / rtw, p2[1] / rth),
+                )
+            return z_peak
+    except Exception:
+        pass
+    for p0, p1, p2 in _triangulate_flat_roof(ring):
+        _add_oriented_tri(
+            positions, normals, uvs, roof_tris,
+            (p0[0], p0[1], z_eave), (p1[0], p1[1], z_eave), (p2[0], p2[1], z_eave),
+            uv0=(p0[0] / rtw, p0[1] / rth), uv1=(p1[0] / rtw, p1[1] / rth), uv2=(p2[0] / rtw, p2[1] / rth),
+        )
+    return z_eave
+
+
+def _emit_lean_balconies(
+    ring: Sequence[tuple[float, float]],
+    z_plinth: float,
+    storey_h: float,
+    n_floors: int,
+    seed: int,
+    *,
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+    balcony_tris: list[tuple[int, int, int]],
+    max_balconies: int = 20,
+) -> None:
+    """Emit lean projecting 3D balconies (slab + front/side parapets) on multi-storey apartments."""
+    if n_floors < 3 or max_balconies <= 0:
+        return
+    depth = 0.85
+    parapet_h = 0.98
+    slab_t = 0.14
+    placed = 0
+    for edge_idx in range(len(ring)):
+        if placed >= max_balconies:
+            break
+        ax, ay = ring[edge_idx]
+        bx, by = ring[(edge_idx + 1) % len(ring)]
+        elen = math.hypot(bx - ax, by - ay)
+        if elen < 9.0:
+            continue
+        tx, ty = (bx - ax) / elen, (by - ay) / elen
+        nx, ny = ty, -tx
+        n_bays = max(1, int(elen // 6.0))
+        bay_w = elen / float(n_bays)
+        for bay in range(n_bays):
+            if placed >= max_balconies:
+                break
+            # Deterministic sparse pattern so balconies look lived-in, not solid stripes.
+            if ((seed + edge_idx * 7 + bay * 13) % 3) != 0:
+                continue
+            s0 = bay * bay_w + 0.55
+            s1 = min((bay + 1) * bay_w - 0.55, s0 + 3.0)
+            if s1 - s0 < 1.8:
+                continue
+            for fl in range(1, n_floors):
+                if placed >= max_balconies:
+                    break
+                if ((seed + fl * 5 + bay) % 7) == 0:
+                    continue
+                zf = z_plinth + fl * storey_h
+                zt = zf + parapet_h
+                zb = zf - slab_t
+
+                def _bpt(s: float, d: float, z: float) -> tuple[float, float, float]:
+                    return (ax + tx * s + nx * d, ay + ty * s + ny * d, z)
+
+                # Floor slab top & bottom lip + front parapet + 2 side parapets (10 tris!).
+                _add_oriented_quad(
+                    positions, normals, uvs, balcony_tris,
+                    _bpt(s0, 0.0, zf), _bpt(s1, 0.0, zf), _bpt(s1, depth, zf), _bpt(s0, depth, zf),
+                )
+                _add_oriented_quad(
+                    positions, normals, uvs, balcony_tris,
+                    _bpt(s0, depth, zb), _bpt(s1, depth, zb), _bpt(s1, depth, zt), _bpt(s0, depth, zt),
+                )
+                _add_oriented_quad(
+                    positions, normals, uvs, balcony_tris,
+                    _bpt(s0, 0.0, zb), _bpt(s0, depth, zb), _bpt(s0, depth, zt), _bpt(s0, 0.0, zt),
+                )
+                _add_oriented_quad(
+                    positions, normals, uvs, balcony_tris,
+                    _bpt(s1, depth, zb), _bpt(s1, 0.0, zb), _bpt(s1, 0.0, zt), _bpt(s1, depth, zt),
+                )
+                placed += 1
+
+
+def _emit_orthodox_church_top_arrays(
+    ring: Sequence[tuple[float, float]],
+    z_base: float,
+    area_m2: float,
+    height_m: float,
+    seed: int,
+    *,
+    wall_mat: str,
+    has_atlas: bool,
+) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]], list[tuple[float, float]], dict[str, list[tuple[int, int, int]]]]:
+    """Reuse ``buildings/mesh.py`` drum, onion dome & 8-point Russian Orthodox cross (lean LOD1)."""
+    from ivanovo2beam.buildings.mesh import MeshBuilder, _emit_drum_and_onion_dome
+
+    cx = sum(p[0] for p in ring) / len(ring)
+    cy = sum(p[1] for p in ring) / len(ring)
+    xs = [p[0] for p in ring]
+    ys = [p[1] for p in ring]
+    span = max(4.0, min(max(xs) - min(xs), max(ys) - min(ys)))
+    dome_mats = ("bld_dome_gold", "bld_dome_gold", "bld_dome_green", "bld_dome_blue")
+    dome_mat = dome_mats[seed % len(dome_mats)]
+    drum_wall_mat = "bld_plinth_stone" if has_atlas else wall_mat
+
+    mb = MeshBuilder()
+    is_cathedral = area_m2 >= 220.0 and height_m >= 10.0
+    main_r = max(1.0, min(2.8, span * 0.20))
+    _emit_drum_and_onion_dome(
+        mb,
+        cx,
+        cy,
+        z_base,
+        drum_r=main_r,
+        drum_h=max(2.6, main_r * 1.9),
+        dome_r=main_r * 1.16,
+        dome_h=max(2.4, main_r * 1.85),
+        wall_mat=drum_wall_mat,
+        dome_mat=dome_mat,
+        lod=1,
+        with_cross=True,
+    )
+    if is_cathedral:
+        off = max(2.2, min(4.8, span * 0.30))
+        sr = main_r * 0.56
+        for dx, dy in ((off, off), (-off, off), (-off, -off), (off, -off)):
+            _emit_drum_and_onion_dome(
+                mb,
+                cx + dx,
+                cy + dy,
+                z_base,
+                drum_r=sr,
+                drum_h=max(1.8, sr * 1.8),
+                dome_r=sr * 1.14,
+                dome_h=max(1.6, sr * 1.7),
+                wall_mat=drum_wall_mat,
+                dome_mat=dome_mat,
+                lod=1,
+                with_cross=True,
+            )
+
+    pos_out: list[tuple[float, float, float]] = []
+    nrm_out: list[tuple[float, float, float]] = []
+    uv_out: list[tuple[float, float]] = []
+    mat_tris: dict[str, list[tuple[int, int, int]]] = {}
+    mesh = mb.mesh
+    for tri_idx, tri in enumerate(mesh.triangles):
+        mat_name = mesh.triangle_materials[tri_idx]
+        if not has_atlas and mat_name == "bld_atlas_facade":
+            mat_name = wall_mat
+        uv_tri = mesh.triangle_uvs[tri_idx]
+        base = len(pos_out)
+        for corner in range(3):
+            vi, ni = tri[corner]
+            pos_out.append(mesh.positions[vi])
+            nrm_out.append(mesh.normals[ni])
+            uv_out.append(mesh.uvs[uv_tri[corner]])
+        mat_tris.setdefault(mat_name, []).append((base, base + 1, base + 2))
+    return (pos_out, nrm_out, uv_out, mat_tris)
+
+
 def _extrude_footprint_to_arrays(
     coords: Sequence[tuple[float, float]],
     base_z_local: float,
@@ -2081,6 +2803,8 @@ def _extrude_footprint_to_arrays(
     use_plinth: bool = False,
     roof_tile_size: tuple[float, float] = (4.0, 4.0),
     add_parapet: bool = False,
+    roof_shape: str = "flat",
+    add_balconies: bool = False,
 ) -> tuple[
     list[tuple[float, float, float]],
     list[tuple[float, float, float]],
@@ -2089,7 +2813,7 @@ def _extrude_footprint_to_arrays(
     list[tuple[int, int, int]],
     list[tuple[int, int, int]],
 ]:
-    """Extrude a closed 2D building polygon ring into plinth, per-storey walls, parapet, and roof."""
+    """Extrude a closed 2D building polygon ring into plinth, per-storey walls, balconies, cornice/parapet, and roof."""
     from ivanovo2beam.buildings.mesh import _strip_floor_u_phases, map_atlas_uv_safe
 
     ring = [(float(p[0]), float(p[1])) for p in coords]
@@ -2120,7 +2844,8 @@ def _extrude_footprint_to_arrays(
     upper_h = max(1.8, z1 - z_plinth)
     n_floors = max(1, min(16, int(round(max(float(levels), upper_h / 3.0))))) if strip_region else 1
     storey_h = upper_h / float(n_floors)
-    parapet_h = 0.28 if (add_parapet and n_floors >= 3) else 0.0
+    is_flat = roof_shape == "flat"
+    parapet_h = 0.35 if (is_flat and add_parapet and n_floors >= 2) else 0.0
     z_roof = z1 - parapet_h if parapet_h > 0.0 else z1
     rtw, rth = max(0.5, float(roof_tile_size[0])), max(0.5, float(roof_tile_size[1]))
 
@@ -2174,26 +2899,59 @@ def _extrude_footprint_to_arrays(
             wall_tris.append((base, base + 2, base + 3))
 
         if parapet_h > 0.0:
-            # Subtle raised concrete cornice/parapet rim around flat Soviet roofs.
+            # Projecting concrete cornice ledge + raised parapet rim around flat roofs.
+            cx_a, cy_a = ax + nx * 0.20, ay + ny * 0.20
+            cx_b, cy_b = bx + nx * 0.20, by + ny * 0.20
+            target_parapet = plinth_tris if use_plinth else roof_tris
+            _add_oriented_quad(
+                positions, normals, uvs, target_parapet,
+                (cx_a, cy_a, z_roof - 0.14), (cx_b, cy_b, z_roof - 0.14), (cx_b, cy_b, z_roof + 0.04), (cx_a, cy_a, z_roof + 0.04),
+                uv0=(perim / 3.2, 0.0), uv1=((perim + edge_len) / 3.2, 0.0), uv2=((perim + edge_len) / 3.2, 0.12), uv3=(perim / 3.2, 0.12),
+            )
             px_a, py_a = ax + nx * 0.06, ay + ny * 0.06
             px_b, py_b = bx + nx * 0.06, by + ny * 0.06
-            base = len(positions)
-            positions.extend([(px_a, py_a, z_roof), (px_b, py_b, z_roof), (px_b, py_b, z1 + 0.06), (px_a, py_a, z1 + 0.06)])
-            normals.extend([(nx, ny, 0.0)] * 4)
-            uvs.extend([(perim / 3.2, 0.0), ((perim + edge_len) / 3.2, 0.0), ((perim + edge_len) / 3.2, 0.2), (perim / 3.2, 0.2)])
-            target_parapet = plinth_tris if use_plinth else roof_tris
-            target_parapet.append((base, base + 1, base + 2))
-            target_parapet.append((base, base + 2, base + 3))
+            _add_oriented_quad(
+                positions, normals, uvs, target_parapet,
+                (px_a, py_a, z_roof), (px_b, py_b, z_roof), (px_b, py_b, z1 + 0.08), (px_a, py_a, z1 + 0.08),
+                uv0=(perim / 3.2, 0.0), uv1=((perim + edge_len) / 3.2, 0.0), uv2=((perim + edge_len) / 3.2, 0.25), uv3=(perim / 3.2, 0.25),
+            )
 
         perim += edge_len
 
-    # Concave-safe flat roof cap mapped onto dedicated roof PBR material (never window atlas!).
-    for p0, p1, p2 in _triangulate_flat_roof(ring):
-        base = len(positions)
-        positions.extend([(p0[0], p0[1], z_roof), (p1[0], p1[1], z_roof), (p2[0], p2[1], z_roof)])
-        normals.extend([(0.0, 0.0, 1.0)] * 3)
-        uvs.extend([(p0[0] / rtw, p0[1] / rth), (p1[0] / rtw, p1[1] / rth), (p2[0] / rtw, p2[1] / rth)])
-        roof_tris.append((base, base + 1, base + 2))
+    if add_balconies and n_floors >= 3:
+        _emit_lean_balconies(
+            ring,
+            z_plinth,
+            storey_h,
+            n_floors,
+            building_seed,
+            positions=positions,
+            normals=normals,
+            uvs=uvs,
+            balcony_tris=plinth_tris if use_plinth else wall_tris,
+        )
+
+    if roof_shape in ("gable", "hip"):
+        _emit_pitched_roof_arrays(
+            ring,
+            z1,
+            roof_shape,
+            strip_region=strip_region,
+            roof_tile_size=(rtw, rth),
+            positions=positions,
+            normals=normals,
+            uvs=uvs,
+            wall_tris=wall_tris,
+            roof_tris=roof_tris,
+        )
+    else:
+        # Concave-safe flat roof cap mapped onto dedicated roof PBR material (never window atlas!).
+        for p0, p1, p2 in _triangulate_flat_roof(ring):
+            base = len(positions)
+            positions.extend([(p0[0], p0[1], z_roof), (p1[0], p1[1], z_roof), (p2[0], p2[1], z_roof)])
+            normals.extend([(0.0, 0.0, 1.0)] * 3)
+            uvs.extend([(p0[0] / rtw, p0[1] / rth), (p1[0] / rtw, p1[1] / rth), (p2[0] / rtw, p2[1] / rth)])
+            roof_tris.append((base, base + 1, base + 2))
 
     return (positions, normals, uvs, wall_tris, plinth_tris, roof_tris)
 
@@ -2214,6 +2972,7 @@ def _emit_sector_building_chunks(
     """Emit real OSM building chunk ``.dae`` files with proper strip UVs, plinths, and separate PBR roofs."""
     if not buildings:
         return ([], [])
+    from ivanovo2beam.buildings.footprints import is_orthodox_church_footprint
     from ivanovo2beam.buildings.mesh import _det_mix32
 
     x0, y0, x1, y1 = bounds
@@ -2268,6 +3027,14 @@ def _emit_sector_building_chunks(
                 has_atlas=has_atlas,
                 default_roof=roof_material,
             )
+            is_ortho = False
+            try:
+                is_ortho = is_orthodox_church_footprint(b)
+            except Exception:
+                is_ortho = False
+            raw_rs = getattr(b, "roof_shape", None) or (getattr(b, "tags", None) or {}).get("roof:shape")
+            r_shape = _resolve_oblast_roof_shape(str(b.klass), float(b.levels), raw_rs, seed, is_ortho)
+            is_apt_block = str(b.klass or "").lower() in ("apartments", "dormitory", "residential") and float(b.levels or 1.0) >= 3.0
             pos, nrm, uv, wtris, ptris, rtris = _extrude_footprint_to_arrays(
                 local_ring,
                 b_base_local,
@@ -2278,7 +3045,9 @@ def _emit_sector_building_chunks(
                 ground_strip_region=gf_reg,
                 use_plinth=has_atlas,
                 roof_tile_size=_ROOF_TILE_SIZES_M.get(chosen_roof, (4.0, 4.0)),
-                add_parapet=(chosen_roof == "bld_roof_tar"),
+                add_parapet=(r_shape == "flat"),
+                roof_shape=r_shape,
+                add_balconies=(is_apt_block and not is_ortho),
             )
             if not wtris:
                 continue
@@ -2291,6 +3060,23 @@ def _emit_sector_building_chunks(
                 mat_tris.setdefault(plinth_mat, []).extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in ptris)
             if rtris:
                 mat_tris.setdefault(chosen_roof, []).extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in rtris)
+            if is_ortho:
+                d_pos, d_nrm, d_uv, d_mats = _emit_orthodox_church_top_arrays(
+                    local_ring,
+                    b_base_local + eff_h,
+                    float(getattr(b, "area_m2", 0.0) or 0.0),
+                    eff_h,
+                    seed,
+                    wall_mat=wall_material,
+                    has_atlas=has_atlas,
+                )
+                if d_pos:
+                    dv_off = len(all_pos)
+                    all_pos.extend(d_pos)
+                    all_nrm.extend(d_nrm)
+                    all_uv.extend(d_uv)
+                    for dm, dts in d_mats.items():
+                        mat_tris.setdefault(dm, []).extend((a + dv_off, b_i + dv_off, c + dv_off) for a, b_i, c in dts)
 
         if not mat_tris.get(wall_material):
             continue
@@ -2323,6 +3109,469 @@ def _emit_sector_building_chunks(
             }
         )
     return (chunk_meta, records)
+
+
+def _build_sector_forest_pivots(
+    *,
+    bounds: tuple[float, float, float, float],
+    forests: Sequence[dict[str, Any]],
+    trees: Sequence[dict[str, Any]],
+    tree_rows: Sequence[dict[str, Any]],
+    roads: Sequence[dict[str, Any]],
+    buildings: Sequence[Any],
+    elevation_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
+    max_trees: int = 450,
+    spacing_m: float = 28.0,
+) -> list[dict[str, Any]]:
+    """Generate lean deterministic tree placements from OSM forests, tree rows, and tree nodes."""
+    if max_trees <= 0 or (not forests and not trees and not tree_rows):
+        return []
+
+    x0, y0, x1, y1 = bounds
+    raw_pts: list[tuple[float, float, str, int]] = []
+
+    def _pick_species(leaf_type: str | None, seed: int) -> str:
+        lt = (leaf_type or "").lower()
+        if "needle" in lt:
+            pool = _OBLAST_FOREST_SPECIES_CONIFER
+        elif "broad" in lt:
+            pool = _OBLAST_FOREST_SPECIES_BROADLEAF
+        else:
+            pool = _OBLAST_FOREST_SPECIES_MIXED
+        return pool[seed % len(pool)]
+
+    # 1. Explicit OSM natural=tree nodes.
+    for idx, tr in enumerate(trees):
+        if len(raw_pts) >= max_trees:
+            break
+        px, py = float(tr["pos_xy"][0]), float(tr["pos_xy"][1])
+        if x0 <= px <= x1 and y0 <= py <= y1:
+            oid = int(tr.get("osm_id", idx))
+            raw_pts.append((px, py, _pick_species(tr.get("leaf_type"), oid + idx), oid))
+
+    # 2. Sampled OSM natural=tree_row polylines.
+    for r_idx, row in enumerate(tree_rows):
+        if len(raw_pts) >= max_trees:
+            break
+        pts = row.get("points") or []
+        if len(pts) < 2:
+            continue
+        sampled = _resample_polyline_xy([(float(p[0]), float(p[1])) for p in pts], 12.0, max_points=48)
+        oid = int(row.get("osm_id", r_idx))
+        for p_i in range(len(sampled)):
+            if len(raw_pts) >= max_trees:
+                break
+            px, py = float(sampled[p_i, 0]), float(sampled[p_i, 1])
+            if x0 <= px <= x1 and y0 <= py <= y1:
+                raw_pts.append((px, py, _pick_species(row.get("leaf_type"), oid + p_i * 7), oid + p_i))
+
+    # 3. Jittered grid placements inside clipped natural=wood / landuse=forest polygons.
+    rem = max_trees - len(raw_pts)
+    if rem > 0 and forests:
+        try:
+            from shapely import contains_xy as _contains_xy
+            from shapely.geometry import LineString as _ShpLine
+            from shapely.geometry import Polygon as _ShpPoly
+            from shapely.ops import unary_union as _unary_union
+
+            keepout_parts: list[Any] = []
+            for rd in roads:
+                rpts = rd.get("points") or []
+                if len(rpts) >= 2:
+                    hw_buf = max(7.0, float(rd.get("width_m", 6.0)) * 0.5 + 4.5)
+                    keepout_parts.append(_ShpLine(rpts).buffer(hw_buf, cap_style=2, quad_segs=2))
+            for b in buildings:
+                ring = getattr(b, "ring", None)
+                if ring is not None and len(ring) >= 3:
+                    keepout_parts.append(_ShpPoly(ring).buffer(3.0))
+            keepout_tree = None
+            if keepout_parts:
+                from shapely import STRtree as _STRtree
+
+                keepout_tree = _STRtree(keepout_parts)
+
+            per_poly_cap = max(8, rem // max(1, min(len(forests), 16)))
+            for f_idx, f_rec in enumerate(forests):
+                if len(raw_pts) >= max_trees:
+                    break
+                ring = f_rec.get("ring") or []
+                if len(ring) < 4:
+                    continue
+                poly = _ShpPoly(ring)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                if poly.is_empty or poly.area < 200.0:
+                    continue
+                minx, miny, maxx, maxy = poly.bounds
+                area_m2 = float(poly.area)
+                eff_step = max(spacing_m, math.sqrt(area_m2 / max(1.0, float(per_poly_cap))))
+                gx = np.arange(minx + eff_step * 0.4, maxx, eff_step, dtype=np.float64)
+                gy = np.arange(miny + eff_step * 0.4, maxy, eff_step, dtype=np.float64)
+                if len(gx) == 0 or len(gy) == 0:
+                    continue
+                mgx, mgy = np.meshgrid(gx, gy)
+                cxs = mgx.ravel()
+                cys = mgy.ravel()
+                rng = np.random.default_rng(int(f_rec.get("osm_id", f_idx)) & 0xFFFFFFFF)
+                jx = rng.uniform(-0.32 * eff_step, 0.32 * eff_step, size=len(cxs))
+                jy = rng.uniform(-0.32 * eff_step, 0.32 * eff_step, size=len(cys))
+                cxs = np.clip(cxs + jx, x0 + 2.0, x1 - 2.0)
+                cys = np.clip(cys + jy, y0 + 2.0, y1 - 2.0)
+                inside = _contains_xy(poly, cxs, cys)
+                cand_x = cxs[inside]
+                cand_y = cys[inside]
+                oid = int(f_rec.get("osm_id", f_idx))
+                for ci in range(len(cand_x)):
+                    if len(raw_pts) >= max_trees:
+                        break
+                    px, py = float(cand_x[ci]), float(cand_y[ci])
+                    if keepout_tree is not None:
+                        from shapely.geometry import Point as _ShpPt
+
+                        hits = keepout_tree.query(_ShpPt(px, py), predicate="intersects")
+                        if len(hits) > 0:
+                            continue
+                    raw_pts.append((px, py, _pick_species(f_rec.get("leaf_type"), oid + ci * 13), oid + ci))
+        except Exception:
+            pass
+
+    if not raw_pts:
+        return []
+    xs_arr = np.array([p[0] for p in raw_pts], dtype=np.float64)
+    ys_arr = np.array([p[1] for p in raw_pts], dtype=np.float64)
+    zs_arr = np.asarray(elevation_sampler(xs_arr, ys_arr), dtype=np.float64)
+
+    pivots: list[dict[str, Any]] = []
+    for i, (px, py, sp, seed) in enumerate(raw_pts):
+        yaw = ((seed * 2654435761) & 0xFFFF) / 65535.0 * (2.0 * math.pi)
+        scale = 0.85 + (((seed * 40503) & 0xFF) / 255.0) * 0.38
+        pivots.append(
+            {
+                "type": sp,
+                "pos": [round(px, 3), round(py, 3), round(float(zs_arr[i]) - 0.12, 3)],
+                "yaw_rad": round(yaw, 4),
+                "scale": round(scale, 3),
+            }
+        )
+    return pivots
+
+
+def _emit_box_prism(
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+    tris: list[tuple[int, int, int]],
+    cx: float,
+    cy: float,
+    z0: float,
+    z1: float,
+    hx: float,
+    hy: float,
+) -> None:
+    """Append an axis-aligned 6-face rectangular prism (skipping bottom face)."""
+    x0, x1 = cx - hx, cx + hx
+    y0, y1 = cy - hy, cy + hy
+    # Top
+    _add_oriented_quad(positions, normals, uvs, tris, (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1))
+    # 4 sides
+    _add_oriented_quad(positions, normals, uvs, tris, (x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1))
+    _add_oriented_quad(positions, normals, uvs, tris, (x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1))
+    _add_oriented_quad(positions, normals, uvs, tris, (x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1))
+    _add_oriented_quad(positions, normals, uvs, tris, (x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1))
+
+
+def _emit_sector_props_chunk(
+    *,
+    slot: str,
+    sector_dir: Path,
+    cache_root: Path,
+    bounds: tuple[float, float, float, float],
+    base_z: float,
+    azs: Sequence[dict[str, Any]],
+    streetlamps: Sequence[dict[str, Any]],
+    roads: Sequence[dict[str, Any]],
+    elevation_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
+    max_lamps: int = 40,
+) -> list[dict[str, Any]]:
+    """Emit a single lightweight COLLADA chunk for AZS fuel canopies and roadside streetlamps."""
+    x0, y0, x1, y1 = bounds
+    lamp_pts: list[tuple[float, float, float, float]] = []
+    for lp in streetlamps:
+        if len(lamp_pts) >= max_lamps:
+            break
+        px, py = float(lp["pos_xy"][0]), float(lp["pos_xy"][1])
+        if x0 + 2.0 <= px <= x1 - 2.0 and y0 + 2.0 <= py <= y1 - 2.0:
+            lamp_pts.append((px, py, 1.0, 0.0))
+
+    # Synthesize sparse roadside lamp posts along major roads when OSM lamps are missing.
+    if len(lamp_pts) < 12:
+        major = [r for r in roads if r.get("highway") in ("motorway", "trunk", "primary", "secondary")]
+        for rd in major:
+            if len(lamp_pts) >= max_lamps:
+                break
+            rpts = rd.get("points") or []
+            if len(rpts) < 2:
+                continue
+            hw = max(4.2, float(rd.get("width_m", 7.0)) * 0.5)
+            arr = _resample_polyline_xy([(float(p[0]), float(p[1])) for p in rpts], 75.0, max_points=12)
+            for idx in range(len(arr) - 1):
+                if len(lamp_pts) >= max_lamps:
+                    break
+                dx = float(arr[idx + 1, 0] - arr[idx, 0])
+                dy = float(arr[idx + 1, 1] - arr[idx, 1])
+                ln = math.hypot(dx, dy)
+                if ln < 20.0:
+                    continue
+                nx, ny = -dy / ln, dx / ln
+                side = 1.0 if (idx % 2 == 0) else -1.0
+                off = hw + 2.2
+                lx = float(arr[idx, 0]) + nx * off * side
+                ly = float(arr[idx, 1]) + ny * off * side
+                if x0 + 3.0 <= lx <= x1 - 3.0 and y0 + 3.0 <= ly <= y1 - 3.0:
+                    lamp_pts.append((lx, ly, -nx * side, -ny * side))
+
+    if not azs and not lamp_pts:
+        return []
+
+    ox, oy = x0, y0
+    pos: list[tuple[float, float, float]] = []
+    nrm: list[tuple[float, float, float]] = []
+    uv: list[tuple[float, float]] = []
+    mat_tris: dict[str, list[tuple[int, int, int]]] = {}
+
+    # 1. AZS canopies (4 columns, roof deck, bright fascia accent band, 2 fuel islands).
+    if azs:
+        azs_xy = np.array([[float(a["pos_xy"][0]), float(a["pos_xy"][1])] for a in azs], dtype=np.float64)
+        azs_z = np.asarray(elevation_sampler(azs_xy[:, 0], azs_xy[:, 1]), dtype=np.float64)
+        canopy_tris = mat_tris.setdefault("bld_azs_canopy", [])
+        accent_tris = mat_tris.setdefault("bld_azs_accent", [])
+        glow_tris = mat_tris.setdefault("bld_lamp_glow", [])
+        for i in range(len(azs)):
+            cx = float(azs_xy[i, 0]) - ox
+            cy = float(azs_xy[i, 1]) - oy
+            gz = float(azs_z[i]) - float(base_z) - 0.15
+            # 4 corner steel support columns
+            for dx in (-4.8, 4.8):
+                for dy in (-2.8, 2.8):
+                    _emit_box_prism(pos, nrm, uv, canopy_tris, cx + dx, cy + dy, gz, gz + 5.1, 0.24, 0.24)
+            # Roof canopy deck + accent fascia band + warm underside light strip
+            _emit_box_prism(pos, nrm, uv, canopy_tris, cx, cy, gz + 5.1, gz + 5.75, 6.8, 4.2)
+            _emit_box_prism(pos, nrm, uv, accent_tris, cx, cy, gz + 5.35, gz + 5.90, 6.95, 4.35)
+            _emit_box_prism(pos, nrm, uv, glow_tris, cx, cy, gz + 5.02, gz + 5.12, 4.8, 0.45)
+            # 2 pump islands
+            for dy in (-1.3, 1.3):
+                _emit_box_prism(pos, nrm, uv, canopy_tris, cx, cy + dy, gz, gz + 1.6, 1.8, 0.42)
+
+    # 2. Roadside streetlamp posts (pole + overhanging arm + warm emissive luminaire).
+    if lamp_pts:
+        l_xy = np.array([[lp[0], lp[1]] for lp in lamp_pts], dtype=np.float64)
+        l_z = np.asarray(elevation_sampler(l_xy[:, 0], l_xy[:, 1]), dtype=np.float64)
+        pole_tris = mat_tris.setdefault("bld_lamp_pole", [])
+        glow_tris = mat_tris.setdefault("bld_lamp_glow", [])
+        for i, (px, py, ax, ay) in enumerate(lamp_pts):
+            lx = px - ox
+            ly = py - oy
+            gz = float(l_z[i]) - float(base_z) - 0.15
+            _emit_box_prism(pos, nrm, uv, pole_tris, lx, ly, gz, gz + 7.2, 0.11, 0.11)
+            head_x = lx + ax * 1.15
+            head_y = ly + ay * 1.15
+            _emit_box_prism(pos, nrm, uv, pole_tris, lx + ax * 0.58, ly + ay * 0.58, gz + 7.05, gz + 7.22, max(0.10, abs(ax) * 0.62), max(0.10, abs(ay) * 0.62))
+            _emit_box_prism(pos, nrm, uv, glow_tris, head_x, head_y, gz + 6.92, gz + 7.08, 0.24, 0.24)
+
+    mat_tris = {m: ts for m, ts in mat_tris.items() if ts}
+    if not mat_tris:
+        return []
+
+    props_dir = sector_dir / "props"
+    props_dir.mkdir(parents=True, exist_ok=True)
+    chunk_id = f"{slot}_props_c0"
+    dae_path = props_dir / "props_c0.dae"
+    _write_collada_mesh_with_detail_hierarchy(
+        dae_path,
+        shape_name=chunk_id,
+        positions=np.asarray(pos, dtype=np.float64),
+        normals=np.asarray(nrm, dtype=np.float64),
+        uvs=np.asarray(uv, dtype=np.float64),
+        material_triangles=mat_tris,
+        detail_size_px=150,
+        nulldetail_px=4,
+    )
+    return [
+        {
+            "id": chunk_id,
+            "slot": slot,
+            "path": dae_path.relative_to(cache_root).as_posix(),
+            "bounds": [round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)],
+            "origin": [round(ox, 4), round(oy, 4), round(float(base_z), 4)],
+            "azs_count": len(azs),
+            "lamp_count": len(lamp_pts),
+            "vertex_count": len(pos),
+            "triangle_count": sum(len(ts) for ts in mat_tris.values()),
+            "materials": sorted(mat_tris),
+        }
+    ]
+
+
+def _emit_level_forest(
+    out_dir: Path,
+    level_id: str,
+    stream_cache: Path,
+    slot_keys: Sequence[str],
+    tree: SceneTree,
+    center_xy: tuple[float, float],
+    base_z: float,
+) -> dict[str, Any]:
+    """Emit BeamNG ``.forest4.json``, ``managedItemData.json`` and stock ``.link`` pointers for sector trees."""
+    from ivanovo2beam.vegetation.forest import (
+        build_forest_materials_json,
+        build_managed_item_data_json,
+        discover_beamng_dir,
+        prepare_linked_species,
+    )
+
+    by_species: dict[str, list[dict[str, Any]]] = {}
+    total_trees = 0
+    for sk in slot_keys:
+        fp = stream_cache / sk / "forest_pivots.json"
+        if not fp.is_file():
+            continue
+        data = json.loads(fp.read_text(encoding="utf-8"))
+        for pv in data.get("pivots", []):
+            sp = str(pv.get("type", "tree_aspen_forest_a"))
+            pos = pv.get("pos") or [0.0, 0.0, 0.0]
+            yaw = float(pv.get("yaw_rad", 0.0))
+            sc = float(pv.get("scale", 1.0))
+            c, s = math.cos(yaw), math.sin(yaw)
+            by_species.setdefault(sp, []).append(
+                {
+                    "ctxid": 0,
+                    "pos": [round(float(pos[0]), 4), round(float(pos[1]), 4), round(float(pos[2]), 4)],
+                    "rotationMatrix": [round(c, 5), round(-s, 5), 0.0, round(s, 5), round(c, 5), 0.0, 0.0, 0.0, 1.0],
+                    "scale": round(sc, 3),
+                    "type": sp,
+                }
+            )
+            total_trees += 1
+
+    if total_trees == 0:
+        return {"total_trees": 0, "species_count": 0, "linked_species": 0}
+
+    art_forest_dir = out_dir / "art" / "forest"
+    forest_dir = out_dir / "forest"
+    art_forest_dir.mkdir(parents=True, exist_ok=True)
+    forest_dir.mkdir(parents=True, exist_ok=True)
+
+    bng_dir = discover_beamng_dir()
+    linked_extra, _, _ = prepare_linked_species(level_id, out_dir, bng_dir)
+    mid_doc = build_managed_item_data_json(extra_species=linked_extra or None)
+    mats_doc = build_forest_materials_json(season="summer")
+    (art_forest_dir / "managedItemData.json").write_text(json.dumps(mid_doc, indent=2), encoding="utf-8")
+    (art_forest_dir / "main.materials.json").write_text(json.dumps(mats_doc, indent=2), encoding="utf-8")
+
+    for sp_key, items in sorted(by_species.items()):
+        lines = [json.dumps(item, separators=(",", ":"), ensure_ascii=False) for item in items]
+        (forest_dir / f"{sp_key}.forest4.json").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    veg_grp = ("level_objects", "vegetation")
+    tree.add_group(veg_grp)
+    tree.add_object(
+        veg_grp,
+        {
+            "class": "Forest",
+            "name": "theForest",
+            "persistentId": stable_uuid(level_id, "forest", "theForest"),
+            "__parent": "vegetation",
+            "lodReflectScalar": 0.0,
+        },
+    )
+    tree.add_object(
+        veg_grp,
+        {
+            "class": "ForestWindEmitter",
+            "name": "windEmitter",
+            "persistentId": stable_uuid(level_id, "forest", "windEmitter"),
+            "__parent": "vegetation",
+            "position": [round(center_xy[0], 2), round(center_xy[1], 2), round(base_z + 60.0, 2)],
+            "strength": 0.15,
+            "gustYawFrequency": 0.1,
+        },
+    )
+    return {"total_trees": total_trees, "species_count": len(by_species), "linked_species": len(linked_extra)}
+
+
+def _emit_level_license_plates(out_dir: Path, level_id: str) -> list[str]:
+    """Emit Ivanovo 37-region plate templates under both ``rusng_37/`` and ``<level_id>/``."""
+    from ivanovo2beam.urban.living_world import LivingWorldConfig, build_license_plate_template
+
+    tpl = json.dumps(build_license_plate_template(LivingWorldConfig(enabled=True)), indent=2) + "\n"
+    written: list[str] = []
+    for folder in dict.fromkeys(("rusng_37", level_id)):
+        dst = out_dir / "vehicles" / "common" / "licenseplates" / folder / "licensePlate-default.sktemplate.json"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(tpl, encoding="utf-8")
+        written.append(str(dst))
+    return written
+
+
+def compute_stratified_oblast_budget(
+    sector_sizes: Sequence[dict[str, Any]],
+    full_oblast_sector_count: int,
+    *,
+    tier_slots: dict[str, str] | None = None,
+    urban_share: float = 0.03,
+    suburban_share: float = 0.12,
+    rural_share: float = 0.85,
+    free_gib: float | None = None,
+    min_free_gib: float = DEFAULT_MIN_FREE_DISK_GIB,
+) -> dict[str, Any]:
+    """Project full Ivanovo Oblast disk usage using stratified urban/suburban/rural weights."""
+    by_slot = {str(s["slot"]): float(s["total_bytes"]) for s in sector_sizes if "slot" in s and "total_bytes" in s}
+    mapping = tier_slots or {
+        "urban": "sector_x0000_y0000",
+        "suburban": "sector_x0001_y0000",
+        "rural": "sector_x0003_y0000",
+    }
+    raw_avg_bytes = (sum(by_slot.values()) / len(by_slot)) if by_slot else 0.0
+    raw_linear_gib = round((raw_avg_bytes * max(0, int(full_oblast_sector_count))) / (1024**3), 2)
+
+    shares = {"urban": float(urban_share), "suburban": float(suburban_share), "rural": float(rural_share)}
+    share_sum = sum(shares.values())
+    if share_sum <= 0.0:
+        raise ValueError("stratified share weights must sum to a positive value")
+    norm_shares = {k: v / share_sum for k, v in shares.items()}
+
+    measured_bytes: dict[str, float] = {}
+    measured_mib: dict[str, float] = {}
+    available_weight = 0.0
+    weighted_sum = 0.0
+    for tier, slot_name in mapping.items():
+        if slot_name in by_slot:
+            bval = by_slot[slot_name]
+            measured_bytes[tier] = bval
+            measured_mib[tier] = round(bval / (1024**2), 3)
+            w = norm_shares.get(tier, 0.0)
+            available_weight += w
+            weighted_sum += w * bval
+
+    weighted_avg_bytes = (weighted_sum / available_weight) if available_weight > 0.0 else raw_avg_bytes
+    stratified_gib = round((weighted_avg_bytes * max(0, int(full_oblast_sector_count))) / (1024**3), 2)
+    fits_strat = (stratified_gib + float(min_free_gib) <= float(free_gib)) if free_gib is not None else None
+    fits_raw = (raw_linear_gib + float(min_free_gib) <= float(free_gib)) if free_gib is not None else None
+    return {
+        "tier_slots": dict(mapping),
+        "tier_shares": {k: round(v, 4) for k, v in norm_shares.items()},
+        "tier_measured_mib": measured_mib,
+        "complete_tiers": all(t in measured_bytes for t in ("urban", "suburban", "rural")),
+        "full_oblast_sector_count": int(full_oblast_sector_count),
+        "raw_avg_sector_mib": round(raw_avg_bytes / (1024**2), 3),
+        "raw_linear_projected_gib": raw_linear_gib,
+        "stratified_avg_sector_mib": round(weighted_avg_bytes / (1024**2), 3),
+        "stratified_projected_gib": stratified_gib,
+        "free_gib": free_gib,
+        "min_free_gib": float(min_free_gib),
+        "fits_drive_stratified": fits_strat,
+        "fits_drive_raw_linear": fits_raw,
+    }
 
 
 def _pick_real_seam_spawn_info(
@@ -2513,7 +3762,7 @@ def build_oblast_level_directory(
         meta = json.loads(meta_fp.read_text(encoding="utf-8"))
         meta["canonical_sector_id"] = src_slot
         meta["slot"] = dst_slot
-        for key in ("ground_tiles", "road_ribbons", "building_chunks"):
+        for key in ("ground_tiles", "road_ribbons", "building_chunks", "prop_chunks"):
             for entry in meta.get(key, []):
                 if isinstance(entry.get("path"), str) and entry["path"].startswith(f"{src_slot}/"):
                     entry["path"] = f"{dst_slot}/" + entry["path"][len(src_slot) + 1 :]
@@ -2581,8 +3830,9 @@ def build_oblast_level_directory(
     terrain_grp = ("level_objects", "terrain")
     ground_grp = ("level_objects", "stream_ground")
     bldg_grp = ("level_objects", "stream_buildings")
+    props_grp = ("level_objects", "stream_props")
     spawns_grp = ("level_objects", "spawns")
-    for grp in (level_obj_grp, terrain_grp, ground_grp, bldg_grp, spawns_grp):
+    for grp in (level_obj_grp, terrain_grp, ground_grp, bldg_grp, props_grp, spawns_grp):
         tree.add_group(grp)
 
     placement = TerrainPlacement(
@@ -2641,8 +3891,9 @@ def build_oblast_level_directory(
                 "decalType": "None",
             },
         )
-    # Mount initial building chunks statically for both sectors if small enough (2-sector level).
-    for slot_key in [k for k in ("sector_0_0", "sector_1_0") if (stream_cache / k / "sector_meta.json").is_file()]:
+    # Mount initial building chunks & prop chunks statically for both sectors (2-sector level).
+    active_slots = [k for k in ("sector_0_0", "sector_1_0") if (stream_cache / k / "sector_meta.json").is_file()]
+    for slot_key in active_slots:
         sm = json.loads((stream_cache / slot_key / "sector_meta.json").read_text(encoding="utf-8"))
         for bc in sm.get("building_chunks", []):
             obj_name = f"rusngBldg_{slot_key}_c{bc['col']}_r{bc['row']}"
@@ -2662,6 +3913,34 @@ def build_oblast_level_directory(
                     "rusngNightTint": [1.0, 0.90, 0.72, 1.0],
                 },
             )
+        for pc in sm.get("prop_chunks", []):
+            obj_name = f"rusngProps_{slot_key}"
+            tree.add_object(
+                props_grp,
+                {
+                    "class": "TSStatic",
+                    "name": obj_name,
+                    "persistentId": stable_uuid(lid, "TSStatic", obj_name),
+                    "__parent": props_grp[-1],
+                    "position": list(pc["origin"]),
+                    "shapeName": f"/levels/{lid}/streamCache/{pc['path']}",
+                    "scale": [1.0, 1.0, 1.0],
+                    "collisionType": "None",
+                    "decalType": "None",
+                },
+            )
+
+    sec0_b = sec0_meta["bounds"]
+    forest_info = _emit_level_forest(
+        out_dir,
+        lid,
+        stream_cache,
+        active_slots,
+        tree,
+        center_xy=(0.5 * (float(sec0_b[0]) + float(sec0_b[2])), 0.5 * (float(sec0_b[1]) + float(sec0_b[3]))),
+        base_z=cfg.base_z,
+    )
+    plate_templates = _emit_level_license_plates(out_dir, lid)
 
     if (stream_cache / "sector_1_0" / "sector_meta.json").is_file():
         spawn_info = _pick_real_seam_spawn_info(
@@ -2757,6 +4036,8 @@ def build_oblast_level_directory(
         "wall_material": wall_mat,
         "roof_material": roof_mat,
         "building_atlas_copied": has_atlas,
+        "forest": forest_info,
+        "plate_templates": plate_templates,
     }
 
 
@@ -3266,10 +4547,31 @@ def build_oblast_sectors(
                     encoding="utf-8",
                 )
 
+                forest_pivots = _build_sector_forest_pivots(
+                    bounds=(x0, y0, x1, y1),
+                    forests=feats.get("forests", ()),
+                    trees=feats.get("trees", ()),
+                    tree_rows=feats.get("tree_rows", ()),
+                    roads=feats["roads"],
+                    buildings=feats["buildings"],
+                    elevation_sampler=elev_sampler,
+                )
                 forest_path = sdir / "forest_pivots.json"
                 forest_path.write_text(
-                    json.dumps({"slot": slot, "pivots": []}, sort_keys=True),
+                    json.dumps({"slot": slot, "pivots": forest_pivots}, sort_keys=True),
                     encoding="utf-8",
+                )
+
+                prop_chunks = _emit_sector_props_chunk(
+                    slot=slot,
+                    sector_dir=sdir,
+                    cache_root=root,
+                    bounds=(x0, y0, x1, y1),
+                    base_z=config.base_z,
+                    azs=feats["azs"],
+                    streetlamps=feats["streetlamps"],
+                    roads=feats["roads"],
+                    elevation_sampler=elev_sampler,
                 )
 
                 if osm_stats is not None:
@@ -3278,6 +4580,7 @@ def build_oblast_sectors(
                     osm_stats["railways"] += len(feats["railways"])
                     osm_stats["azs"] += len(feats["azs"])
                     osm_stats["streetlamps"] += len(feats["streetlamps"])
+                    osm_stats["forest_trees"] = int(osm_stats.get("forest_trees", 0)) + len(forest_pivots)
 
                 has_roads_flag = len(feats["roads"]) > 0
                 has_bldgs_flag = len(bldg_records) > 0
@@ -3298,6 +4601,7 @@ def build_oblast_sectors(
                     "ground_tiles": ground_dicts,
                     "road_ribbons": road_dicts,
                     "building_chunks": bldg_chunks,
+                    "prop_chunks": prop_chunks,
                 }
             else:
                 # Emit Option B/C 4x4 chunked .dae ground sub-tiles + ASPHALT road collider ribbons.
@@ -3604,6 +4908,7 @@ __all__ = [
     "OBLAST_MATERIALS",
     "OBLAST_SCHEMA_VERSION",
     "REAL_GIS_DRIVABLE_HIGHWAYS",
+    "STRATIFIED_OBLAST_SHARES",
     "WAYPOINTS_LONLAT",
     "CorridorPreset",
     "DemElevationSampler",
@@ -3613,6 +4918,7 @@ __all__ = [
     "build_oblast_level_directory",
     "build_oblast_sectors",
     "check_disk_budget",
+    "compute_stratified_oblast_budget",
     "default_oblast_elevation_m",
     "extract_sector_osm_features",
     "load_oblast_config",

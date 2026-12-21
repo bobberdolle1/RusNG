@@ -116,6 +116,11 @@ local state = {{
   chunksSpawned = 0,
   chunksEvicted = 0,
   worstCommitMs = 0.0,
+  steadyWorstCommitMs = 0.0,
+  warmupCommitMaxMs = 0.0,
+  lastCommitMs = 0.0,
+  commitCount = 0,
+  seenChunkIds = {{}},
   raycastMisses = 0,
   raycastHits = 0,
   navLoadedKey = nil,
@@ -506,7 +511,15 @@ local function spawnChunk(entry, skipColReload)
       end
     end
     local ms = tStart:stopMs()
-    if ms > state.worstCommitMs then state.worstCommitMs = ms end
+    state.lastCommitMs = ms
+    state.commitCount = state.commitCount + 1
+    if state.seenChunkIds[entry.id] then
+      if ms > state.steadyWorstCommitMs then state.steadyWorstCommitMs = ms end
+      state.worstCommitMs = state.steadyWorstCommitMs
+    else
+      state.seenChunkIds[entry.id] = true
+      if ms > state.warmupCommitMaxMs then state.warmupCommitMaxMs = ms end
+    end
     return true
   end
   recordError("spawnChunk", obj)
@@ -526,7 +539,10 @@ local function deleteChunk(chunkId)
   state.chunkHandles[chunkId] = nil
   state.chunksEvicted = state.chunksEvicted + 1
   local ms = tStart:stopMs()
-  if ms > state.worstCommitMs then state.worstCommitMs = ms end
+  state.lastCommitMs = ms
+  state.commitCount = state.commitCount + 1
+  if ms > state.steadyWorstCommitMs then state.steadyWorstCommitMs = ms end
+  state.worstCommitMs = state.steadyWorstCommitMs
   return true
 end
 
@@ -617,6 +633,65 @@ local function clearSectorChunks(sectorKey)
     end
   end
   return removed
+end
+
+local function isCommitQueueEmpty()
+  return #state.commitQueue == 0
+end
+
+local function drainCommitQueueOne()
+  local prevBudget = state.maxCommitsPerFrame
+  state.maxCommitsPerFrame = 1
+  local processed = processCommitQueue()
+  state.maxCommitsPerFrame = prevBudget
+  return {{
+    processed = processed,
+    remaining = #state.commitQueue,
+    commitMs = state.lastCommitMs,
+    worstCommitMs = state.worstCommitMs,
+    steadyWorstCommitMs = state.steadyWorstCommitMs,
+    warmupCommitMaxMs = state.warmupCommitMaxMs,
+  }}
+end
+
+local function resetPerfMetrics()
+  state.worstCommitMs = 0.0
+  state.steadyWorstCommitMs = 0.0
+  state.lastCommitMs = 0.0
+  state.commitCount = 0
+  state.hitchPeakMs = 0.0
+  state.captureHitchFrames = 0
+  return true
+end
+
+local function enqueueSectorSwap(loadSector, unloadSector)
+  local queuedDeletes = 0
+  local queuedSpawns = 0
+  if unloadSector then
+    for cid, rec in pairs(state.chunkHandles) do
+      if rec.slot == unloadSector then
+        if enqueueCommit("delete", cid, 100.0 + queuedDeletes) then
+          queuedDeletes = queuedDeletes + 1
+        end
+      end
+    end
+  end
+  local entries = loadSectorCatalog(loadSector)
+  if entries then
+    for idx, entry in ipairs(entries) do
+      if not state.chunkHandles[entry.id] then
+        local prio = entry.kind == "road" and idx or (50.0 + idx)
+        if enqueueCommit("spawn", entry, prio) then
+          queuedSpawns = queuedSpawns + 1
+        end
+      end
+    end
+  end
+  return {{
+    queuedSpawns = queuedSpawns,
+    queuedDeletes = queuedDeletes,
+    queueDepth = #state.commitQueue,
+  }}
 end
 
 local function swapChunkSector(loadSector, unloadSector)
@@ -929,27 +1004,103 @@ local function updateNavgraphWindow(sectorKeys)
   end
 
   -- BeamNG 0.41 map.lua:2619 requires inPos/outPos/inRadius/outRadius on every link.
-  -- Drop any link whose endpoint node is missing to prevent vehicle mapmgr.lua:235 nil indexing.
+  -- BeamNG 0.41 map.lua:2136 convertToSingleSided() keeps ONLY links where data.inNode == lid!
+  -- Normalize links before map.reset() so both canonical and legacy navgraph.json files survive intact.
+  local normalizedLinks = {{}}
+  for nid, _ in pairs(merged) do
+    normalizedLinks[nid] = {{}}
+  end
+  local adjUndirected = {{}}
+  for nid, _ in pairs(merged) do
+    adjUndirected[nid] = {{}}
+  end
+  local navEdgeCount = 0
   for nid, nd in pairs(merged) do
     if nd.links then
-      local cleanLinks = {{}}
       for lid, ld in pairs(nd.links) do
-        local inId = ld.inNode or nid
-        local outId = ld.outNode or lid
-        local inNd = merged[inId]
-        local outNd = merged[outId]
-        if inNd and outNd and merged[lid] then
-          ld.inNode = inId
-          ld.outNode = outId
-          ld.inPos = inNd.pos
-          ld.outPos = outNd.pos
-          ld.inRadius = ld.inRadius or inNd.radius or 4.5
-          ld.outRadius = ld.outRadius or outNd.radius or 4.5
-          ld.lanes = ld.lanes or "+"
-          cleanLinks[lid] = ld
+        local targetNd = merged[lid]
+        if targetNd and nid ~= lid then
+          local inId = ld.inNode or lid
+          local outId = ld.outNode or nid
+          -- If a legacy link stored inId == nid, flip ownership onto outId.links[inId] so inNode == key.
+          if inId ~= lid and outId == lid then
+            inId = nid
+            outId = lid
+          end
+          local inNd = merged[inId]
+          local outNd = merged[outId]
+          if inNd and outNd and merged[lid] then
+            ld.inNode = inId
+            ld.outNode = outId
+            ld.inPos = inNd.pos
+            ld.outPos = outNd.pos
+            ld.inRadius = ld.inRadius or inNd.radius or 4.5
+            ld.outRadius = ld.outRadius or outNd.radius or 4.5
+            ld.lanes = ld.lanes or "+"
+            ld.type = ld.type or "public"
+            ld.drivability = ld.drivability or 1.0
+            ld.speedLimit = ld.speedLimit or 25.0
+            ld.oneWay = ld.oneWay or false
+            if not normalizedLinks[outId][inId] and (ld.oneWay or not normalizedLinks[inId][outId]) then
+              normalizedLinks[outId][inId] = ld
+              navEdgeCount = navEdgeCount + 1
+            end
+            adjUndirected[inId][outId] = true
+            adjUndirected[outId][inId] = true
+          end
         end
       end
-      nd.links = cleanLinks
+    end
+  end
+  for nid, nd in pairs(merged) do
+    nd.links = normalizedLinks[nid]
+  end
+
+  -- Collect cross-seam probes BEFORE map.reset(merged), because BeamNG convertToSingleSided()
+  -- mutates merged[nid].links in-place and removes one direction from each node.
+  local seamProbes = {{}}
+  for nid, nd in pairs(merged) do
+    local secSet = sectorsById[nid]
+    local isShared = false
+    if secSet then
+      local cnt = 0
+      for _, _ in pairs(secSet) do cnt = cnt + 1 end
+      isShared = cnt >= 2
+    end
+    if isShared and adjUndirected[nid] then
+      local westNbr = nil
+      local eastNbr = nil
+      local seamX = nd.pos.x + state.anchorX
+      for lid, _ in pairs(adjUndirected[nid]) do
+        local lnd = merged[lid]
+        if lnd then
+          local lx = lnd.pos.x + state.anchorX
+          if lx < seamX - 1.0 and westNbr == nil then
+            westNbr = lid
+          elseif lx > seamX + 1.0 and eastNbr == nil then
+            eastNbr = lid
+          end
+        end
+      end
+      if westNbr and eastNbr then
+        seamProbes[#seamProbes + 1] = {{ westNbr, eastNbr, nid }}
+        if #seamProbes >= 8 then break end
+      end
+    end
+  end
+  if #seamProbes == 0 then
+    for nid, nd in pairs(merged) do
+      local nx = nd.pos.x + state.anchorX
+      if nx <= state.sectorSizeM + 1.0 and adjUndirected[nid] then
+        for lid, _ in pairs(adjUndirected[nid]) do
+          local lnd = merged[lid]
+          if lnd and (lnd.pos.x + state.anchorX) >= state.sectorSizeM + 1.0 then
+            seamProbes[#seamProbes + 1] = {{ nid, lid, nid }}
+            if #seamProbes >= 8 then break end
+          end
+        end
+      end
+      if #seamProbes >= 8 then break end
     end
   end
 
@@ -988,55 +1139,8 @@ local function updateNavgraphWindow(sectorKeys)
       local pok, path = pcall(function() return map.getPath(navSeamStart, navSeamEnd) end)
       seamConnected = pok and type(path) == "table" and #path > 0 or false
     else
-      -- Real-GIS navgraph: pick adjacent west/east neighbors across any shared seam node.
-      local probes = {{}}
-      for nid, nd in pairs(merged) do
-        local secSet = sectorsById[nid]
-        local isShared = false
-        if secSet then
-          local cnt = 0
-          for _, _ in pairs(secSet) do cnt = cnt + 1 end
-          isShared = cnt >= 2
-        end
-        if isShared and nd.links then
-          local westNbr = nil
-          local eastNbr = nil
-          local seamX = nd.pos.x + state.anchorX
-          for lid, _ in pairs(nd.links) do
-            local lnd = merged[lid]
-            if lnd then
-              local lx = lnd.pos.x + state.anchorX
-              if lx < seamX - 1.0 and westNbr == nil then
-                westNbr = lid
-              elseif lx > seamX + 1.0 and eastNbr == nil then
-                eastNbr = lid
-              end
-            end
-          end
-          if westNbr and eastNbr then
-            probes[#probes + 1] = {{ westNbr, eastNbr }}
-            if #probes >= 8 then break end
-          end
-        end
-      end
-      if #probes == 0 then
-        -- Fallback: check any link crossing sectorSizeM boundary.
-        for nid, nd in pairs(merged) do
-          local nx = nd.pos.x + state.anchorX
-          if nx < state.sectorSizeM and nd.links then
-            for lid, _ in pairs(nd.links) do
-              local lnd = merged[lid]
-              if lnd and (lnd.pos.x + state.anchorX) >= state.sectorSizeM then
-                probes[#probes + 1] = {{ nid, lid }}
-                if #probes >= 8 then break end
-              end
-            end
-          end
-          if #probes >= 8 then break end
-        end
-      end
       seamConnected = false
-      for _, pr in ipairs(probes) do
+      for _, pr in ipairs(seamProbes) do
         local pok, path = pcall(function() return map.getPath(pr[1], pr[2]) end)
         if pok and type(path) == "table" and #path > 0 then
           seamConnected = true
@@ -1045,22 +1149,25 @@ local function updateNavgraphWindow(sectorKeys)
           break
         end
       end
-      if not seamConnected and #probes > 0 then
-        -- Structural fallback if BeamNG path query hasn't indexed yet on same frame: check shared seam node connectivity.
-        for _, pr in ipairs(probes) do
-          local wNd = merged[pr[1]]
-          if wNd and wNd.links then
-            for mid, _ in pairs(wNd.links) do
-              local mNd = merged[mid]
-              if mNd and mNd.links and mNd.links[pr[2]] then
-                navSeamStart = pr[1]
-                navSeamEnd = pr[2]
-                seamConnected = true
-                break
-              end
+      if not seamConnected and #seamProbes > 0 and map.getMap then
+        -- Verify live map.getMap().nodes retained a connecting edge across the seam node.
+        local mok, mdata = pcall(map.getMap)
+        local liveNodes = mok and mdata and mdata.nodes or nil
+        if liveNodes then
+          for _, pr in ipairs(seamProbes) do
+            local wId, eId, midId = pr[1], pr[2], pr[3]
+            local function linkedLive(aId, bId)
+              local a = liveNodes[aId]
+              local b = liveNodes[bId]
+              return (a and a.links and a.links[bId] ~= nil) or (b and b.links and b.links[aId] ~= nil)
+            end
+            if linkedLive(wId, eId) or (midId and linkedLive(wId, midId) and linkedLive(midId, eId)) then
+              navSeamStart = wId
+              navSeamEnd = eId
+              seamConnected = true
+              break
             end
           end
-          if seamConnected then break end
         end
       end
     end
@@ -1069,6 +1176,8 @@ local function updateNavgraphWindow(sectorKeys)
   state.navLoadedKey = table.concat(sectorKeys, "|")
   state.lastReport["navgraph_reset_ms"] = navMs
   state.lastReport.navNodeCount = nodeCount
+  state.lastReport.navEdgeCount = navEdgeCount
+  state.lastReport.navProbeCount = #seamProbes
   state.lastReport.navSeamConnected = seamConnected
   state.lastReport.navSeamStart = navSeamStart
   state.lastReport.navSeamEnd = navSeamEnd
@@ -1076,6 +1185,8 @@ local function updateNavgraphWindow(sectorKeys)
     ok = true,
     navgraphResetMs = navMs,
     navNodeCount = nodeCount,
+    navEdgeCount = navEdgeCount,
+    navProbeCount = #seamProbes,
     navSeamConnected = seamConnected,
     navSeamStart = navSeamStart,
     navSeamEnd = navSeamEnd,
@@ -1374,6 +1485,10 @@ local function getMetrics()
   state.lastReport.chunksEvicted = state.chunksEvicted
   state.lastReport.commitQueueDepth = #state.commitQueue
   state.lastReport.worstCommitMs = state.worstCommitMs
+  state.lastReport.steadyWorstCommitMs = state.steadyWorstCommitMs
+  state.lastReport.warmupCommitMaxMs = state.warmupCommitMaxMs
+  state.lastReport.lastCommitMs = state.lastCommitMs
+  state.lastReport.commitCount = state.commitCount
   state.lastReport.errors = state.errors
   return state.lastReport
 end
@@ -1425,6 +1540,10 @@ M.probeChunkCollision = probeChunkCollision
 M.prefetchSectorChunks = prefetchSectorChunks
 M.clearSectorChunks = clearSectorChunks
 M.swapChunkSector = swapChunkSector
+M.enqueueSectorSwap = enqueueSectorSwap
+M.drainCommitQueueOne = drainCommitQueueOne
+M.isCommitQueueEmpty = isCommitQueueEmpty
+M.resetPerfMetrics = resetPerfMetrics
 M.swapTerrainSector = swapTerrainSector
 M.swapSectorObjects = swapSectorObjects
 M.updateNavgraphWindow = updateNavgraphWindow
