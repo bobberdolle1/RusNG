@@ -6,7 +6,31 @@
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Waves 8–10 Core Polish, Live Night Windows (`950 nits`), BC7/BC5 DDS, Russian `37` Plates, Real-GIS 2-Sector Option B/C Streaming & Live Video Trailer Complete (`80cfd3a`, `1,330+` offline pytest)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **Waves 8–11 Complete — SDR Live Video Trailer, Sparse `950-nit` Windows, BC7/BC5 DDS, Russian `37` Plates, and Real-GIS 2-Sector Seamless Streaming `6/6` Gates PASS (`18.67 GiB` Stratified Full Oblast Budget!) (`85060a4`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+
+---
+
+## Wave 11 — SDR HDR-Fixed Trailer, `real_gis_2sector_v3` `6/6` Gates PASS & Stratified `18.67 GiB` Oblast Budget (`85060a4`)
+
+- **Live Video Trailer HDR Fix (`v0.9-live-video-trailer`, updated via `--clobber`):**
+  - Replaced clipped `gdigrab` daytime captures with 16-bit DXGI **`ddagrab=output_fmt=16bit` → `hwdownload,format=rgbaf16` → 65,536-entry `float16→uint8` sRGB LUT (`scRGB / 3.5`) → `libx264`**. All 6 verified frames (`t=5, 16, 28, 40, 52, 62 s`) are sharp with rich blue skies, natural colors, readable Cyrillic, active Russian `37` plates (`E638EK 37`, `M397BE 37`, `K312PX 37`), courtyard `blk_24`, cathedral, live rail crossing drive-over (`1022724814`), night city, and 33 km Р152 highway cruise.
+  - Files (`media/` untracked): `RusNG_Progress_Trailer_W9.mp4` (`173.59 MiB`) + `RusNG_Progress_Trailer_W9_web.mp4` (`23.60 MiB`), exact `66.454 s` AAC soundtrack.
+- **Real-GIS 2-Sector Seamless Streaming v3 (`85060a4`, `.scratch/wave11_qa/real_gis_2sector_v3.json`) — ALL `6/6` GATES PASS (`all_gates_ok=true`):**
+  - Added real pitched gable/hipped roofs, cornices/parapets, 3D balconies, Orthodox church domes/crosses (strict non-Orthodox guard), real OSM birch/pine trees (`653` forest trees across 2 sectors), AZS canopies, streetlamps, `rusng_37` plates, and fixed BeamNG 0.41 `map.lua:2136` `inNode` inversion (previously dropped 100% of real-GIS road edges!).
+  - **`zero_loading_screens = PASS (0)`**, **`zero_damage = PASS (0.0)`**, **`sub_30ms_chunk_swap = PASS (max 7.1 ms, steady 1.36–5.43 ms)`**, **`floating_origin_delta = PASS (0.00275 m)`**, **`no_large_elev_step = PASS (0.1026 m)`**, **`nav_seam_connected = PASS (6,644 nodes, 7,336 edges)`**. Soak: RAM `+69.59 MiB`, VRAM **`+0.0 MiB`**.
+  - **Stratified Full 3,055-Sector 1:1 Ivanovo Oblast Disk Budget (`--budget-sample`):** Urban `75.056 MiB` (`x0000_y0000`) · Suburban `9.151 MiB` (`x0001_y0000`) · Rural `3.423 MiB` (`x0003_y0000`) → stratified (`3%/12%/85%`) **`18.67 GiB` (`fits_drive_stratified=true`, `F:` `54.36 GiB` free!)**.
+- **`stream_optb_v5.json` (`main` `85060a4`):** `has_asphalt=true`, `hit_z_valid=true (0.0 m)`, `mapmgr_errors=0`, `loading_screen_triggers=0`, `rebase_settled=true` at **`78.91 km/h`** (`damageDelta=0`), `nav_seam_connected=true (1.63 ms)`, RAM `-1.73 MiB`, VRAM `+6.0 MiB`, `worst_commit_ms=2.75 ms`. Open: `crossed_seam_driving=false` past `x=4033` (synthetic ribbon overshoot).
+- **`ivanovo_city_slice` & `ivanovo_shuya_v2` Live Refreshes (`check1`/`check2`):**
+  - **Russian region-37 plates LIVE on all core builds:** `T195KX 37` / `Y582CT 37` (`city_slice`), **`C266TA 37`** (`shuya_v2`).
+  - `rusngIvanovoShuyaV2Night` now **`loaded=true`** (`491/510` windows, `11/2,412` active lights).
+
+### Honest Remaining Open Items (Post Wave 11 `85060a4`)
+1. **Circular HUD minimap** still blank dark-grey on `ivanovo_city_slice` even after `minimapRoadsReset=true` + `15,825` nodes + `ui_apps_minimap_roads.reset()` — BeamNG 0.41 `ui/modules/apps/Navigation` / `minimap.lua` needs live draw-state inspection.
+2. **`ivanovo_shuya_v2` `nits` clamp:** `bindMat` only raises `emissiveIntensityNits` upward, so pre-built `2400` in `shuya_v2` stayed `2400` instead of `950` (updates on next full rebuild or 1-line `>` check in `bindMat`).
+3. **Real-GIS Oblast `rusng_oblast_2sector` polish:** deploy `rusng_37` plate template to UserDir (still showed `XOJ-2354`), boost streetlamp extraction (`streetlamps=1`), visually verify AZS/church inside frustum, and begin T5-4 priority corridor packing (`18.67 GiB` fits `F:`!).
+4. **`osm_683784066` / `1022724814` rail crossing:** `GOST 1.3.1` St. Andrew's cross UV looks horizontally squashed; `1022724814` test spawn landed off-road on embankment.
+5. **`stream_optb_v5`** `crossed_seam_driving=false` past `x=4033` (synthetic ribbon AI overshoot).
+6. **`2560×1440`** remains **`NOT_TESTED`** (physical `1920×1080` monitor cap).
 
 ---
 
