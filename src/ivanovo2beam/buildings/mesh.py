@@ -1697,23 +1697,26 @@ def _emit_drum_and_onion_dome(
     with_cross: bool = True,
     cross_h: float | None = None,
 ) -> float:
-    """Emit a cylindrical/octagonal drum with arched windows, cornice, onion dome & cross."""
+    """Emit a cylindrical/octagonal drum with pilasters, kokoshnik collar, arched windows, onion dome & cross."""
     segs = 12 if lod == 0 else (8 if lod == 1 else 6)
     drum_prof = [
-        (drum_r, 0.0),
-        (drum_r, drum_h * 0.88),
-        (drum_r * 1.12, drum_h * 0.93),
+        (drum_r * 1.07, 0.0),
+        (drum_r, drum_h * 0.08),
+        (drum_r, drum_h * 0.80),
+        (drum_r * 1.11, drum_h * 0.85),
+        (drum_r * 1.15, drum_h * 0.90),
+        (drum_r * 1.06, drum_h * 0.95),
         (drum_r * 1.12, drum_h),
         (drum_r * 0.84, drum_h),
     ]
     _emit_lathe_profile(builder, cx, cy, z_base, drum_prof, segments=segs, material=wall_mat, uv_scale_u=2.0)
 
-    # Narrow arched slit windows around the drum on LOD0
-    if lod == 0 and drum_h >= 1.8 and drum_r >= 0.7:
-        n_win = 8 if drum_r >= 1.4 else 4
-        win_w = min(0.62, 2.0 * math.pi * drum_r / n_win * 0.44)
-        win_h = min(1.85, drum_h * 0.56)
-        wz0 = z_base + drum_h * 0.20
+    # Narrow arched slit windows + vertical pilasters around the drum on LOD0 & LOD1
+    if lod <= 1 and drum_h >= 1.6 and drum_r >= 0.65:
+        n_win = 8 if drum_r >= 1.35 else 4
+        win_w = min(0.66, 2.0 * math.pi * drum_r / n_win * 0.48)
+        win_h = min(2.05, drum_h * 0.56)
+        wz0 = z_base + drum_h * 0.19
         uv_w = (
             map_atlas_uv_safe("win_industrial_arch", 0.0, 0.0),
             map_atlas_uv_safe("win_industrial_arch", 1.0, 0.0),
@@ -1724,7 +1727,7 @@ def _emit_drum_and_onion_dome(
             th = 2.0 * math.pi * k / n_win
             nx, ny = math.cos(th), math.sin(th)
             tx, ty = -ny, nx
-            wr = drum_r + 0.04
+            wr = drum_r + 0.05
             wx, wy = cx + nx * wr, cy + ny * wr
             hw = 0.5 * win_w
             builder.add_quad(
@@ -1735,6 +1738,20 @@ def _emit_drum_and_onion_dome(
                 uvs=uv_w,
                 material="bld_atlas_facade",
             )
+            if lod == 0:
+                # Slim vertical drum pilaster rib midway between windows
+                th_p = 2.0 * math.pi * (k + 0.5) / n_win
+                pnx, pny = math.cos(th_p), math.sin(th_p)
+                ptx, pty = -pny, pnx
+                _emit_oriented_prism(
+                    builder,
+                    (cx + pnx * drum_r, cy + pny * drum_r),
+                    (ptx, pty),
+                    (pnx, pny),
+                    s0=-0.07, s1=0.07, d0=0.0, d1=0.09,
+                    z0=z_base + drum_h * 0.06, z1=z_base + drum_h * 0.84,
+                    material=wall_mat, tile_w=1.0, tile_h=2.0,
+                )
 
     dome_apex = _emit_onion_dome(builder, cx, cy, z_base + drum_h, dome_r, dome_h, segments=segs, material=dome_mat)
     if with_cross and lod <= 1:
@@ -1753,17 +1770,47 @@ def _emit_semicircular_apse(
     *,
     wall_mat: str,
     roof_mat: str,
+    with_window: bool = True,
 ) -> None:
-    """Emit a semicircular eastern altar apse with a half-dome (конха) roof cap."""
-    segs = 8
-    wall_prof = [(radius, 0.0), (radius, z_top - z_base)]
+    """Emit a semicircular eastern altar apse with cornice, half-dome (конха) roof & arched window."""
+    segs = 10
+    h = max(1.0, z_top - z_base)
+    wall_prof = [
+        (radius * 1.04, 0.0),
+        (radius, min(0.5, h * 0.12)),
+        (radius, max(min(0.5, h * 0.12), h - 0.28)),
+        (radius * 1.08, h),
+    ]
     _emit_lathe_profile(builder, cx, cy, z_base, wall_prof, segments=segs, material=wall_mat, uv_scale_u=2.0)
-    roof_h = max(0.9, radius * 0.72)
+    roof_h = max(0.9, radius * 0.78)
     cap_prof = [
-        (radius * 1.06 * math.cos(0.5 * math.pi * t / 4.0), roof_h * math.sin(0.5 * math.pi * t / 4.0))
+        (radius * 1.10 * math.cos(0.5 * math.pi * t / 4.0), roof_h * math.sin(0.5 * math.pi * t / 4.0))
         for t in range(5)
     ]
     _emit_lathe_profile(builder, cx, cy, z_top, cap_prof, segments=segs, material=roof_mat, uv_scale_u=2.0)
+    if with_window and radius >= 1.3 and h >= 3.2:
+        uv_w = (
+            map_atlas_uv_safe("win_industrial_arch", 0.0, 0.0),
+            map_atlas_uv_safe("win_industrial_arch", 1.0, 0.0),
+            map_atlas_uv_safe("win_industrial_arch", 1.0, 1.0),
+            map_atlas_uv_safe("win_industrial_arch", 0.0, 1.0),
+        )
+        win_w = min(0.95, radius * 0.44)
+        win_h = min(2.4, h * 0.46)
+        wz0 = z_base + h * 0.28
+        for ang in (-0.42, 0.0, 0.42) if radius >= 2.2 else (0.0,):
+            nx_a, ny_a = math.cos(ang), math.sin(ang)
+            tx_a, ty_a = -ny_a, nx_a
+            wx, wy = cx + nx_a * (radius + 0.06), cy + ny_a * (radius + 0.06)
+            hw = 0.5 * win_w
+            builder.add_quad(
+                (wx - tx_a * hw, wy - ty_a * hw, wz0),
+                (wx + tx_a * hw, wy + ty_a * hw, wz0),
+                (wx + tx_a * hw, wy + ty_a * hw, wz0 + win_h),
+                (wx - tx_a * hw, wy - ty_a * hw, wz0 + win_h),
+                uvs=uv_w,
+                material="bld_atlas_facade",
+            )
 
 
 def _emit_zakomara_row(
@@ -1774,36 +1821,48 @@ def _emit_zakomara_row(
     wall_mat: str,
     roof_mat: str,
 ) -> None:
-    """Emit decorative arched gables (закомары) crowning church walls."""
+    """Emit deep 3D arched gables (закомары) with projecting metal roof rims crowning church walls."""
     n = ring.shape[0] - 1
+    proj = 0.24
     for i in range(n):
         x0, y0 = float(ring[i, 0]), float(ring[i, 1])
         x1, y1 = float(ring[i + 1, 0]), float(ring[i + 1, 1])
         elen = math.hypot(x1 - x0, y1 - y0)
-        if elen < 5.0:
+        if elen < 4.5:
             continue
         tx, ty = (x1 - x0) / elen, (y1 - y0) / elen
         nx, ny = ty, -tx
+        # Projecting cornice band beneath the zakomary row
+        _emit_oriented_prism(
+            builder, (x0, y0), (tx, ty), (nx, ny),
+            s0=0.0, s1=elen, d0=0.0, d1=0.22,
+            z0=z_eave - 0.24, z1=z_eave + 0.04,
+            material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
+        )
         n_zak = max(2, min(5, round(elen / 4.2)))
         zw = elen / n_zak
-        zh = min(1.6, max(0.75, zw * 0.36))
+        zh = min(1.85, max(0.85, zw * 0.40))
         for k in range(n_zak):
             s_mid = (k + 0.5) * zw
-            hw = zw * 0.42
-            # 5-point arch profile proud of wall cornice
+            hw = zw * 0.44
             pts_arch = []
-            for a_i in range(6):
-                ang = math.pi * a_i / 5.0
+            pts_back = []
+            for a_i in range(7):
+                ang = math.pi * a_i / 6.0
                 s_a = s_mid - hw * math.cos(ang)
                 z_a = z_eave + zh * math.sin(ang)
-                pts_arch.append((x0 + tx * s_a + nx * 0.14, y0 + ty * s_a + ny * 0.14, z_a))
-            center_b = (x0 + tx * s_mid + nx * 0.14, y0 + ty * s_mid + ny * 0.14, z_eave)
-            for a_i in range(5):
-                builder.mesh.add_triangle(center_b, pts_arch[a_i], pts_arch[a_i + 1], material=wall_mat)
-                # Thin roof rim edge
-                p0_in = (pts_arch[a_i][0] - nx * 0.22, pts_arch[a_i][1] - ny * 0.22, pts_arch[a_i][2] + 0.05)
-                p1_in = (pts_arch[a_i + 1][0] - nx * 0.22, pts_arch[a_i + 1][1] - ny * 0.22, pts_arch[a_i + 1][2] + 0.05)
-                builder.add_quad(pts_arch[a_i], pts_arch[a_i + 1], p1_in, p0_in, material=roof_mat)
+                pts_arch.append((x0 + tx * s_a + nx * proj, y0 + ty * s_a + ny * proj, z_a))
+                pts_back.append((x0 + tx * s_a - nx * 0.08, y0 + ty * s_a - ny * 0.08, z_a))
+            center_f = (x0 + tx * s_mid + nx * proj, y0 + ty * s_mid + ny * proj, z_eave)
+            center_b = (x0 + tx * s_mid - nx * 0.08, y0 + ty * s_mid - ny * 0.08, z_eave)
+            for a_i in range(6):
+                # Front arch face + solid back face + projecting roof rim
+                builder.mesh.add_triangle(center_f, pts_arch[a_i], pts_arch[a_i + 1], material=wall_mat)
+                builder.mesh.add_triangle(center_b, pts_back[a_i + 1], pts_back[a_i], material=wall_mat)
+                p0_r = (pts_arch[a_i][0] + nx * 0.06, pts_arch[a_i][1] + ny * 0.06, pts_arch[a_i][2] + 0.09)
+                p1_r = (pts_arch[a_i + 1][0] + nx * 0.06, pts_arch[a_i + 1][1] + ny * 0.06, pts_arch[a_i + 1][2] + 0.09)
+                builder.add_quad(pts_arch[a_i], pts_arch[a_i + 1], p1_r, p0_r, material=roof_mat)
+                builder.add_quad(p0_r, p1_r, pts_back[a_i + 1], pts_back[a_i], material=roof_mat)
 
 
 def _orthodox_church_nave_height(total_h: float, ctype: str) -> float:
@@ -1887,7 +1946,7 @@ def _emit_orthodox_church(
                 [(tr * 1.06, 0.0), (tr, 0.4), (tr, zt - zb - 0.6), (tr * 1.09, zt - zb - 0.3), (tr * 1.09, zt - zb), (tr * 0.82, zt - zb)],
                 segments=segs, material=wall_mat, uv_scale_u=2.0,
             )
-            # Arched belfry sound openings on LOD0
+            # Arched belfry sound openings + corner pilasters on LOD0
             if lod == 0:
                 uv_w = (
                     map_atlas_uv_safe("win_industrial_arch", 0.0, 0.0),
@@ -1895,19 +1954,32 @@ def _emit_orthodox_church(
                     map_atlas_uv_safe("win_industrial_arch", 1.0, 1.0),
                     map_atlas_uv_safe("win_industrial_arch", 0.0, 1.0),
                 )
-                oh = max(1.6, (zt - zb) * 0.55)
-                ow = min(tr * 0.65, 2.4)
+                oh = max(1.8, (zt - zb) * 0.58)
+                ow = min(tr * 0.68, 2.6)
                 for k in range(4):
                     th = 0.5 * math.pi * k
                     nx_t, ny_t = math.cos(th), math.sin(th)
                     tx_t, ty_t = -ny_t, nx_t
-                    wx, wy = rx + nx_t * (tr + 0.06), ry + ny_t * (tr + 0.06)
+                    wx, wy = rx + nx_t * (tr + 0.07), ry + ny_t * (tr + 0.07)
                     builder.add_quad(
-                        (wx - tx_t * ow * 0.5, wy - ty_t * ow * 0.5, zb + (zt - zb) * 0.22),
-                        (wx + tx_t * ow * 0.5, wy + ty_t * ow * 0.5, zb + (zt - zb) * 0.22),
-                        (wx + tx_t * ow * 0.5, wy + ty_t * ow * 0.5, zb + (zt - zb) * 0.22 + oh),
-                        (wx - tx_t * ow * 0.5, wy - ty_t * ow * 0.5, zb + (zt - zb) * 0.22 + oh),
+                        (wx - tx_t * ow * 0.5, wy - ty_t * ow * 0.5, zb + (zt - zb) * 0.20),
+                        (wx + tx_t * ow * 0.5, wy + ty_t * ow * 0.5, zb + (zt - zb) * 0.20),
+                        (wx + tx_t * ow * 0.5, wy + ty_t * ow * 0.5, zb + (zt - zb) * 0.20 + oh),
+                        (wx - tx_t * ow * 0.5, wy - ty_t * ow * 0.5, zb + (zt - zb) * 0.20 + oh),
                         uvs=uv_w, material="bld_atlas_facade",
+                    )
+                    # Corner pilaster between belfry arches
+                    th_p = th + 0.25 * math.pi
+                    pnx, pny = math.cos(th_p), math.sin(th_p)
+                    ptx, pty = -pny, pnx
+                    _emit_oriented_prism(
+                        builder,
+                        (rx + pnx * (tr * 0.96), ry + pny * (tr * 0.96)),
+                        (ptx, pty),
+                        (pnx, pny),
+                        s0=-0.22, s1=0.22, d0=0.0, d1=0.20,
+                        z0=zb + 0.35, z1=zt - 0.55,
+                        material=wall_mat, tile_w=1.5, tile_h=2.0,
                     )
 
         # Tapered octagonal spire + small onion dome + orb + Orthodox cross
@@ -1931,15 +2003,26 @@ def _emit_orthodox_church(
     builder.add_roof_triangles(polygon, lambda _x, _y: z_eave, material=roof_mat, up=True, tile_size_m=roof_tw)
 
     if lod == 0:
-        # Decorative zakomaras along upper eaves + semicircular eastern apse
+        # Deep 3D zakomaras along upper eaves + semicircular eastern altar apse(s)
         _emit_zakomara_row(builder, ring, z_eave, wall_mat=wall_mat, roof_mat=roof_mat)
-        apse_r = max(1.4, min(3.8, min_span * 0.28))
-        apse_cx = maxx - apse_r * 0.18
-        apse_cy = ry
+        apse_r = max(1.5, min(3.9, min_span * 0.27))
+        apse_z0 = max(z_skirt, z_eave - nave_h)
+        apse_z1 = z_eave - nave_h * 0.16
+        apse_cx = maxx - apse_r * 0.16
         _emit_semicircular_apse(
-            builder, apse_cx, apse_cy, max(z_skirt, z_eave - nave_h), z_eave - nave_h * 0.18,
-            apse_r, wall_mat=wall_mat, roof_mat=roof_mat,
+            builder, apse_cx, ry, apse_z0, apse_z1,
+            apse_r, wall_mat=wall_mat, roof_mat=roof_mat, with_window=True,
         )
+        # Traditional triple eastern apses on five-dome cathedrals
+        if ctype == "five_dome" and span_y >= 10.0:
+            side_r = max(1.1, apse_r * 0.68)
+            side_off_y = min(span_y * 0.30, apse_r + side_r * 0.62)
+            for sy in (-1.0, 1.0):
+                _emit_semicircular_apse(
+                    builder, maxx - side_r * 0.24, ry + sy * side_off_y,
+                    apse_z0, apse_z1 - nave_h * 0.12,
+                    side_r, wall_mat=wall_mat, roof_mat=roof_mat, with_window=True,
+                )
 
     if ctype == "tent_roof":
         oct_r = max(1.8, min(4.8, min_span * 0.36))
@@ -2556,11 +2639,11 @@ def _build_procedural_body(
                             has_nalichniki=(grammar.has_nalichniki and not edge_blocked),
                             trim_region=grammar.trim_region,
                         )
-                    elif grammar.has_balconies and 1 <= s_idx <= min(10, levels_0 - 1) and not edge_blocked and elen >= 9.0:
+                    elif grammar.has_balconies and 1 <= s_idx <= min(12, levels_0 - 1) and not edge_blocked and elen >= 6.5:
                         emit_bal = (
-                            ((b_idx + s_idx) % 3 == 1)
+                            ((b_idx + s_idx) % 2 == 0)
                             if grammar.balcony_pattern == "alternating"
-                            else (b_idx % 3 == 1)
+                            else (b_idx % 3 != 0)
                         )
                         if emit_bal:
                             bal_var = (b_idx * 3 + s_idx * 5 + i) % 3
@@ -2571,7 +2654,7 @@ def _build_procedural_body(
                                 variant=bal_var,
                                 wall_mat=wall_mat,
                             )
-                        elif getattr(grammar, "has_ac_units", False) and ((b_idx * 7 + s_idx * 3 + i) % 11 == 0):
+                        elif getattr(grammar, "has_ac_units", False) and ((b_idx * 7 + s_idx * 3 + i) % 7 == 0):
                             _emit_ac_unit(
                                 builder, origin, (tx, ty), (nx, ny),
                                 s_center=0.5 * (bs0 + bs1) + bw * 0.24,
@@ -2589,6 +2672,35 @@ def _build_procedural_body(
                 _emit_house_plaque(
                     builder, origin, (tx, ty), (nx, ny),
                     s_pos=0.45, z_base=min(wall_top_z - 0.5, z_plinth + 2.35),
+                )
+
+            # Protruding dark plinth/tsokol coping collar for crisp base shadow line
+            if is_ground_volume and not edge_blocked and plinth_h >= 0.30 and elen >= 3.0 and (
+                is_apt or grammar.typology in {"commercial_retail", "civic_soviet", "industrial_mill", "church"}
+            ):
+                _emit_oriented_prism(
+                    builder, origin, (tx, ty), (nx, ny),
+                    s0=0.0, s1=elen, d0=0.0, d1=0.09,
+                    z0=max(z_skirt, z_plinth - 0.14), z1=z_plinth + 0.02,
+                    material="bld_plinth_stone", tile_w=2.4, tile_h=1.0,
+                )
+
+            # Projecting roofline cornice band (карниз) under flat-roof parapet
+            if (
+                not edge_blocked
+                and grammar.roof_shape == "flat"
+                and grammar.levels >= 3
+                and elen >= 4.0
+                and grammar.typology in {
+                    "khrushchevka_brick", "khrushchevka_panel", "stalinka",
+                    "brezhnevka_panel", "modern_residential", "commercial_retail", "civic_soviet",
+                }
+            ):
+                _emit_oriented_prism(
+                    builder, origin, (tx, ty), (nx, ny),
+                    s0=-0.04, s1=elen + 0.04, d0=0.0, d1=0.22,
+                    z0=z_eave - 0.24, z1=z_eave + 0.04,
+                    material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
                 )
 
             # Vertical pilasters on Ivanovo red-brick textile mills, stalinkas, civic & Orthodox churches

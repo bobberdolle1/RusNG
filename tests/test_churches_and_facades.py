@@ -406,3 +406,34 @@ class TestNightLightingContract13:
         assert len(lm_names) == 1
         assert len(nonlit_names) == 1
         assert len(objs) == 5
+
+    def test_strips_emissive_window_coverage_and_1200_nits(self, tmp_path: Path) -> None:
+        shapes_dir = tmp_path / "art" / "shapes" / "buildings"
+        write_building_textures(shapes_dir, tex_size=128, atlas_size=512)
+        doc = build_building_materials_json("test_w8")
+
+        for mat_key in ("bld_atlas_facade", "bld_atlas_strips"):
+            s1 = doc[mat_key]["Stages"][1]
+            assert s1["emissiveIntensityNits"] == pytest.approx(1200.0)
+
+        strips_em = _decode_png(shapes_dir / "t_bld_atlas_strips_e.color.png").astype(np.float32)
+        strips_eo = _decode_png(shapes_dir / "t_bld_atlas_strips_eo.data.png").astype(np.float32)
+        # Rectangular physical-proportion windows lift lit share well above old 3% arrow slits
+        assert float(np.mean(strips_em > 10.0)) > 0.10
+        assert float(np.mean(strips_em)) > 16.0
+        assert float(np.mean(strips_eo == 0.0)) > 0.55
+
+    def test_orthodox_five_dome_has_lod1_drum_windows_and_triple_apse(self) -> None:
+        ring = _rect(24.0, 20.0)
+        fp = BuildingFootprint(
+            5099, ring, "church", 18.0, 1.0, "Собор", 480.0, "height",
+            building_tag="cathedral", religion="christian", denomination="russian_orthodox",
+        )
+        gram = classify_building_grammar(fp)
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=18.0, lod=0)
+        m1 = build_procedural_building_mesh(ring, grammar=gram, height_m=18.0, lod=1)
+        # Triple eastern apses + 3D zakomary + drum pilasters + arched windows
+        assert m0.triangle_count > 1200
+        # LOD1 preserves drum windows via bld_atlas_facade
+        assert "bld_atlas_facade" in set(m1.unique_materials())
+        assert gram.dome_material in set(m1.unique_materials())
