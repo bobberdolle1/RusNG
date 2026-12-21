@@ -827,7 +827,7 @@ def build_azs_night_objects(
     """
     objs: list[dict[str, Any]] = []
     gz = ground_z(site.x, site.y)
-    # Canopy downlights: crisp white all-night SpotLights spaced across islands
+    # Canopy downlights: warm-neutral all-night SpotLights spaced across islands
     for idx, ix_off in enumerate(site.island_offsets_m, start=1):
         lx = site.x + ix_off * site.tx
         ly = site.y + ix_off * site.ty
@@ -841,19 +841,19 @@ def build_azs_night_objects(
                 position=(lx, ly, lz),
                 category="azs",
                 light_class="SpotLight",
-                brightness=1.65,
-                radius=18.0,
-                inner_angle=70.0,
-                outer_angle=128.0,
+                brightness=1.15,
+                radius=16.0,
+                inner_angle=68.0,
+                outer_angle=122.0,
                 cast_shadows=False,
-                color_rgb=(0.96, 0.98, 1.00),
+                color_rgb=(1.00, 0.94, 0.84),
             )
         )
     if include_lit_marker and shape_name:
         # Optional metadata/marker fields aligned with DEFAULT_WINDOW_PREFIXES["rusng_azs_lit_"]
         lit_fields = make_lit_tsstatic_fields(
             role="azs",
-            tint_rgb=(0.96, 0.98, 1.00),
+            tint_rgb=(1.00, 0.94, 0.84),
             all_night=True,
         )
         objs.append(

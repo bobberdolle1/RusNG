@@ -169,6 +169,7 @@ class CourtyardBlockPlan:
     lamp_positions: tuple[tuple[float, float, float], ...]
     linked_road_pt: tuple[float, float] | None = None
     accessible: bool = True
+    hardscape_polygons: tuple[Polygon, ...] = ()
 
 
 @dataclass(slots=True)
@@ -957,6 +958,40 @@ def plan_courtyard_blocks(
             else:
                 break
 
+        # Build cohesive paved yard polygons: driveways, parking pockets, and
+        # entrance walkway strips connecting facades to the courtyard drive so
+        # lawns are framed green islands rather than isolated pads on raw grass.
+        hs_parts: list[Any] = []
+        for bp in b_polys:
+            apron = bp.buffer(2.2)
+            if not apron.is_empty:
+                hs_parts.append(apron)
+        for z in blk_zones:
+            if z.kind in {"parking", "dumpster", "seating"}:
+                hs_parts.append(z.polygon.buffer(0.8))
+        anchor_pt = road_pt if road_pt is not None else (float(ic.x), float(ic.y))
+        if road_pt is not None:
+            for z in blk_zones:
+                if z.kind in {"parking", "playground", "seating"}:
+                    drive = LineString([road_pt, z.center_xy]).buffer(1.8, cap_style="flat")
+                    if not drive.is_empty:
+                        hs_parts.append(drive)
+        else:
+            for z in blk_zones:
+                if z.kind in {"parking", "playground", "seating"}:
+                    walk = LineString([anchor_pt, z.center_xy]).buffer(1.4, cap_style="flat")
+                    if not walk.is_empty:
+                        hs_parts.append(walk)
+        hardscape_polys: list[Polygon] = []
+        if hs_parts:
+            merged_hs = unary_union(hs_parts)
+            # Exclude inner lawns/buildings only outside aprons via building core cut
+            merged_hs = merged_hs.difference(unary_union(b_polys))
+            if isinstance(merged_hs, Polygon) and not merged_hs.is_empty:
+                hardscape_polys = [merged_hs]
+            elif isinstance(merged_hs, MultiPolygon):
+                hardscape_polys = [g for g in merged_hs.geoms if isinstance(g, Polygon) and not g.is_empty]
+
         result.blocks.append(
             CourtyardBlockPlan(
                 block_id=block_id,
@@ -971,6 +1006,7 @@ def plan_courtyard_blocks(
                 lamp_positions=tuple(blk_lamps),
                 linked_road_pt=road_pt,
                 accessible=block_accessible,
+                hardscape_polygons=tuple(hardscape_polys),
             )
         )
 

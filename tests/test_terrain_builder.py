@@ -1830,3 +1830,71 @@ class TestV2TerrainAndHydrologyRegressions:
         assert (build.layers[34, 15:45] == urban_idx).all()
         assert not (build.layers[34, 15:45] == grass_idx).any()
 
+    def test_hardscape_apron_for_untagged_and_church_plaza_and_keepout(self) -> None:
+        from types import SimpleNamespace
+        from shapely.geometry import Polygon
+        from ivanovo2beam.terrain.builder import (
+            _collect_azs_apron_polygons,
+            _collect_church_plaza_polygons,
+            _collect_hardscape_building_polygons,
+        )
+        from ivanovo2beam.vegetation.forest import (
+            CHURCH_TREE_KEEPOUT_M,
+            _collect_keepout_shapes,
+        )
+
+        # Untagged 1-story house (building=yes, levels=1) MUST get +2.2m apron
+        house = SimpleNamespace(
+            polygon=Polygon([(0, 0), (10, 0), (10, 10), (0, 10)]),
+            ring=np.array([[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]], dtype=np.float64),
+            levels=1,
+            archetype="detached",
+            building_tag="yes",
+            tags={"building": "yes"},
+        )
+        # Tiny shed < 16 m^2 must be skipped
+        shed = SimpleNamespace(
+            polygon=Polygon([(50, 50), (53, 50), (53, 53), (50, 53)]),
+            ring=np.array([[50, 50], [53, 50], [53, 53], [50, 53], [50, 50]], dtype=np.float64),
+            levels=1,
+            archetype="detached",
+            building_tag="shed",
+            tags={"building": "shed"},
+        )
+        # Church must get +15m tiled plaza and 15m tree keepout
+        church = SimpleNamespace(
+            polygon=Polygon([(100, 100), (120, 100), (120, 120), (100, 120)]),
+            ring=np.array([[100, 100], [120, 100], [120, 120], [100, 120], [100, 100]], dtype=np.float64),
+            levels=1,
+            archetype="landmark",
+            building_tag="cathedral",
+            tags={"building": "cathedral", "amenity": "place_of_worship"},
+        )
+        # AZS must get +12m asphalt access apron
+        azs = SimpleNamespace(
+            polygon=Polygon([(200, 200), (216, 200), (216, 208), (200, 208)]),
+            ring=np.array([[200, 200], [216, 200], [216, 208], [200, 208], [200, 200]], dtype=np.float64),
+            levels=1,
+            archetype="commercial",
+            building_tag="roof",
+            tags={"amenity": "fuel"},
+        )
+
+        hs = _collect_hardscape_building_polygons([house, shed, church, azs])
+        assert len(hs) == 1
+        assert hs[0].area > house.polygon.area + 80.0
+
+        plazas = _collect_church_plaza_polygons([house, shed, church, azs], plaza_buffer_m=15.0)
+        assert len(plazas) == 1
+        assert plazas[0].bounds[0] == pytest.approx(85.0, abs=0.5)
+
+        azs_aprons = _collect_azs_apron_polygons([house, shed, church, azs], apron_buffer_m=12.0)
+        assert len(azs_aprons) == 1
+        assert azs_aprons[0].bounds[0] == pytest.approx(188.0, abs=0.5)
+
+        ko_shapes = _collect_keepout_shapes(roads=None, buildings=[church], water=None, railways=None)
+        assert CHURCH_TREE_KEEPOUT_M == pytest.approx(15.0)
+        assert len(ko_shapes) == 1
+        assert ko_shapes[0].bounds[0] == pytest.approx(85.0, abs=0.5)
+
+

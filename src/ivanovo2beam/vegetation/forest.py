@@ -812,17 +812,17 @@ SHELTERBELT_SHRUB_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
 ]
 
 
-#: Riparian bank woodland mix (Ivanovo rivers/lakes: birch, alder/willow-like broadleaves & moist shrubs).
+#: Riparian bank woodland mix (Ivanovo rivers/lakes: birch, willow/alder & dense moist shrubs).
 RIPARIAN_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
-    ("tree_aspen_forest_a", 0.18),
-    ("tree_aspen_forest_b", 0.14),
-    ("tree_aspen_large_a", 0.12),
-    ("tree_aspen_small_a", 0.14),
-    ("tree_beech_forest_a", 0.10),
-    ("tree_beech_small_b", 0.12),
-    ("tree_beech_bush_a", 0.08),
-    ("tree_aspen_bush_a", 0.07),
-    ("tree_oak_sml_a", 0.05),
+    ("tree_aspen_forest_a", 0.14),
+    ("tree_aspen_forest_b", 0.10),
+    ("tree_aspen_large_a", 0.08),
+    ("tree_aspen_small_a", 0.18),
+    ("tree_beech_forest_a", 0.07),
+    ("tree_beech_small_b", 0.14),
+    ("tree_beech_bush_a", 0.13),
+    ("tree_aspen_bush_a", 0.12),
+    ("tree_oak_sml_a", 0.04),
 ]
 
 
@@ -1787,6 +1787,35 @@ def _collect_urban_hardscape_polygons(
     return out
 
 
+#: Strict tree keepout margin around religious buildings (churches, cathedrals, chapels).
+CHURCH_TREE_KEEPOUT_M: float = 15.0
+
+_RELIGIOUS_BUILDING_VALUES = frozenset({
+    "church",
+    "cathedral",
+    "chapel",
+    "monastery",
+    "mosque",
+    "synagogue",
+    "place_of_worship",
+})
+
+
+def _is_religious_building(bld: Any) -> bool:
+    """Return True if ``bld`` represents a church, cathedral, chapel, or place of worship."""
+    for attr in ("building_tag", "klass", "archetype"):
+        val = str(getattr(bld, attr, "") or "").strip().lower()
+        if val in _RELIGIOUS_BUILDING_VALUES:
+            return True
+    tags = getattr(bld, "tags", None) or {}
+    if isinstance(tags, dict):
+        if str(tags.get("building", "")).strip().lower() in _RELIGIOUS_BUILDING_VALUES:
+            return True
+        if str(tags.get("amenity", "")).strip().lower() == "place_of_worship":
+            return True
+    return False
+
+
 def _collect_keepout_shapes(
     roads: Sequence[Any] | None,
     buildings: Sequence[BuildingFootprint] | None,
@@ -1839,7 +1868,8 @@ def _collect_keepout_shapes(
             poly: Any = Polygon(ring)
             if not poly.is_valid:
                 poly = make_valid(poly)
-            geom = poly.buffer(2.0)
+            margin_m = CHURCH_TREE_KEEPOUT_M if _is_religious_building(bld) else 2.0
+            geom = poly.buffer(margin_m)
             if not geom.is_empty:
                 shapes.append(geom)
 

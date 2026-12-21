@@ -87,7 +87,7 @@ DEFAULT_WINDOW_EMISSIVE_NITS: float = 950.0
 #: Prevents multi-lamp AZS canopies (3-4 overlapping SpotLights) from clipping pure
 #: white under night auto-exposure while keeping sodium/LED street pools rich.
 DEFAULT_LIGHT_ROLE_TUNING: dict[str, dict[str, float]] = {
-    "azs": {"brightness_scale": 0.55, "max_brightness": 0.95, "radius_scale": 1.00},
+    "azs": {"brightness_scale": 0.48, "max_brightness": 0.78, "radius_scale": 1.00},
     "sodium": {"brightness_scale": 1.55, "max_brightness": 4.50, "radius_scale": 1.25},
     "led": {"brightness_scale": 1.55, "max_brightness": 4.50, "radius_scale": 1.25},
     "courtyard": {"brightness_scale": 1.60, "max_brightness": 4.00, "radius_scale": 1.25},
@@ -233,8 +233,8 @@ DEFAULT_ROLE_SCHEDULES: dict[str, NightGroupSchedule] = {
         late_min_alpha=1.0,
         dawn_off_offset_min_range=(10.0, 22.0),
         palette_rgb=(
-            (0.96, 0.98, 1.00),  # crisp canopy white
-            (1.00, 0.94, 0.82),  # warm kiosk accent
+            (1.00, 0.94, 0.84),  # warm-neutral canopy LED (avoids cool-white blowout)
+            (1.00, 0.90, 0.76),  # warm kiosk accent
         ),
     ),
 }
@@ -271,7 +271,7 @@ DEFAULT_LIGHT_CATEGORIES: tuple[LightCategorySpec, ...] = (
     LightCategorySpec(
         prefix="rusng_azs_light_",
         role="azs",
-        default_rgb=(0.96, 0.98, 1.00),
+        default_rgb=(1.00, 0.94, 0.84),
         cull_distance_m=360.0,
         priority=100,
         dusk_lead_min=30.0,
@@ -337,7 +337,7 @@ class NightLightingSpec:
 
     level_id: str
     season: str = DEFAULT_SEASON
-    max_active_lights: int = 72
+    max_active_lights: int = 96
     cull_interval_s: float = 0.25
     solar_interval_s: float = 0.50
     num_window_phase_buckets: int = 12
