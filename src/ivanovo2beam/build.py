@@ -1877,6 +1877,7 @@ def build_level(
 
             road_prop_placements = _collect_road_prop_placements(
                 tree,
+                roads=roads,
                 network_ir=network_ir,
                 signal_report=signal_report,
                 fuel_sites=fuel_sites,
@@ -2807,7 +2808,7 @@ def _classify_road_prop_tsstatic_role(obj: dict[str, Any]) -> str | None:
         return "railway_barrier"
     if "railway_signal" in tag:
         return "railway_signal"
-    if "railway_sign" in tag:
+    if "railway_sign" in tag or "sign_1_1" in tag or "sign_1_2" in tag or "sign_1_3_1" in tag:
         return "railway_sign"
     if "speed_bump" in tag or "speedbump" in tag:
         return "speed_bump"
@@ -2825,25 +2826,59 @@ def _classify_road_prop_tsstatic_role(obj: dict[str, Any]) -> str | None:
 def _collect_road_prop_placements(
     tree: Any,
     *,
+    roads: Sequence[Any] = (),
     network_ir: Any = None,
     signal_report: Any = None,
     fuel_sites: Sequence[Any] = (),
     osm_data: Any = None,
     projection: Any = None,
 ) -> dict[str, list[tuple[str, float, float, float | None]]]:
-    """Collect exact ``(key, x, y, yaw_rad)`` placement slots grouped by ``road_prop_role``."""
+    """Collect road-cleared ``(key, x, y, yaw_rad)`` placement slots grouped by ``road_prop_role``."""
+    from ivanovo2beam.assets.manifest import _CARRIAGEWAY_EXEMPT_ROLES, _nearest_road_info
+
     buckets: dict[str, list[tuple[str, float, float, float | None]]] = {}
     seen_role_xy: set[tuple[str, int, int]] = set()
+    has_dynamic_signals = bool(
+        signal_report is not None and (getattr(signal_report, "placed_signals", None) or ())
+    )
+    has_native_azs = bool(fuel_sites)
 
     def _add(role: str, key: str, x: float, y: float, yaw_rad: float | None = None) -> None:
         r = role.strip().lower()
+        if r == "traffic_light" and has_dynamic_signals:
+            return
+        if r == "fuel" and has_native_azs:
+            return
+        if roads and r not in _CARRIAGEWAY_EXEMPT_ROLES:
+            clear, _, _, _, _, _, _ = _nearest_road_info(float(x), float(y), roads)
+            if not clear:
+                return
         cell = (r, int(round(x * 2.0)), int(round(y * 2.0)))
         if cell in seen_role_xy:
             return
         seen_role_xy.add(cell)
         buckets.setdefault(r, []).append((key, float(x), float(y), yaw_rad))
 
-    # 1. Exact slots from already-emitted procedural road_props TSStatic objects.
+    def _add_bus_stop_shoulder(key: str, x: float, y: float, yaw_rad: float | None = None) -> None:
+        bx, by, byaw = float(x), float(y), yaw_rad
+        if roads:
+            clear, d_rd, cx, cy, tx, ty, hw = _nearest_road_info(bx, by, roads)
+            if not clear and math.isfinite(d_rd):
+                # Offset to outer right shoulder (+2.2 m clear of asphalt edge) facing road inward
+                nx, ny = ty, -tx
+                if d_rd > 0.25:
+                    side_dot = (bx - cx) * nx + (by - cy) * ny
+                    if side_dot < 0.0:
+                        nx, ny = -nx, -ny
+                offset = hw + 2.2
+                bx, by = cx + nx * offset, cy + ny * offset
+                byaw = math.atan2(-ny, -nx)
+                clear2, _, _, _, _, _, _ = _nearest_road_info(bx, by, roads)
+                if not clear2:
+                    return
+        _add("bus_stop", key, bx, by, byaw)
+
+    # 1. Exact road-cleared slots from already-emitted procedural road_props TSStatic objects.
     for idx, obj in enumerate(tree.objects.get(("level_objects", "road_props"), ())):
         if obj.get("class") != "TSStatic":
             continue
@@ -2856,73 +2891,35 @@ def _collect_road_prop_placements(
         key = str(obj.get("name") or f"{role}_obj_{idx}")
         _add(role, key, float(pos[0]), float(pos[1]), _extract_yaw_from_tsstatic(obj))
 
-    # 2. Semantic placements from signal_report (exact yaw & coordinates).
-    if signal_report is not None:
-        for idx, sig in enumerate(getattr(signal_report, "placed_signals", ()) or ()):
-            pos = getattr(sig, "position", None)
-            if pos is not None and len(pos) >= 2:
-                yaw_val = getattr(sig, "yaw_rad", None)
-                if yaw_val is None and hasattr(sig, "yaw_deg"):
-                    yaw_val = math.radians(float(sig.yaw_deg))
-                sig_id = str(getattr(sig, "signal_id", f"sig_{idx}"))
-                _add("traffic_light", sig_id, float(pos[0]), float(pos[1]), float(yaw_val) if yaw_val is not None else None)
-
-    # 3. Semantic placements from network_ir (bus stops, level crossings, crosswalks).
+    # 2. Bus stops from network_ir (offset cleanly to outer shoulder if near/on centerline).
     if network_ir is not None:
         for idx, bs in enumerate(getattr(network_ir, "bus_stops", ()) or ()):
             pt = getattr(bs, "position", None) or getattr(bs, "xy", None)
             if pt is not None and len(pt) >= 2:
                 yaw_val = getattr(bs, "yaw_rad", None)
-                _add("bus_stop", f"ir_bs_{idx}", float(pt[0]), float(pt[1]), float(yaw_val) if yaw_val is not None else None)
+                _add_bus_stop_shoulder(f"ir_bs_{idx}", float(pt[0]), float(pt[1]), float(yaw_val) if yaw_val is not None else None)
             elif hasattr(bs, "x") and hasattr(bs, "y"):
                 yaw_val = getattr(bs, "yaw_rad", None)
-                _add("bus_stop", f"ir_bs_{idx}", float(bs.x), float(bs.y), float(yaw_val) if yaw_val is not None else None)
-        for idx, lc in enumerate(getattr(network_ir, "level_crossings", ()) or ()):
-            pt = getattr(lc, "position", None) or getattr(lc, "xy", None)
-            if pt is not None and len(pt) >= 2:
-                _add("railway_barrier", f"ir_lc_{idx}", float(pt[0]), float(pt[1]), None)
-                _add("railway_sign", f"ir_lcs_{idx}", float(pt[0]), float(pt[1]), None)
-            elif hasattr(lc, "x") and hasattr(lc, "y"):
-                _add("railway_barrier", f"ir_lc_{idx}", float(lc.x), float(lc.y), None)
-                _add("railway_sign", f"ir_lcs_{idx}", float(lc.x), float(lc.y), None)
-        for idx, cw in enumerate(getattr(network_ir, "crosswalks", ()) or ()):
-            pt = getattr(cw, "position", None) or getattr(cw, "center", None)
-            if pt is not None and len(pt) >= 2:
-                _add("sign_pedestrian_crossing", f"ir_cw_{idx}", float(pt[0]), float(pt[1]), None)
+                _add_bus_stop_shoulder(f"ir_bs_{idx}", float(bs.x), float(bs.y), float(yaw_val) if yaw_val is not None else None)
 
-    # 4. Fuel station sites.
-    for idx, site in enumerate(fuel_sites or ()):
-        pt = getattr(site, "center", None) or getattr(site, "position", None)
-        if pt is not None and len(pt) >= 2:
-            yaw_val = getattr(site, "yaw_rad", None)
-            _add("fuel", f"fuel_{idx}", float(pt[0]), float(pt[1]), float(yaw_val) if yaw_val is not None else None)
-        elif hasattr(site, "x") and hasattr(site, "y"):
-            yaw_val = getattr(site, "yaw_rad", None)
-            _add("fuel", f"fuel_{idx}", float(site.x), float(site.y), float(yaw_val) if yaw_val is not None else None)
-
-    # 5. OSM tag fallbacks for kiosks, speed bumps, bus stops, signals, level crossings, etc.
+    # 3. Safe OSM node tags ONLY (never raw centerline nodes for crossings, barriers, or signals!).
     if osm_data is not None and projection is not None:
-        _osm_node_role_map = (
-            ("highway", "bus_stop", "bus_stop"),
-            ("amenity", "fuel", "fuel"),
-            ("shop", "kiosk", "kiosk"),
-            ("building", "kiosk", "kiosk"),
-            ("highway", "traffic_signals", "traffic_light"),
-            ("railway", "level_crossing", "railway_barrier"),
-            ("traffic_calming", "bump", "speed_bump"),
-            ("highway", "give_way", "sign_2_4"),
-            ("highway", "stop", "sign_2_5"),
-            ("amenity", "parking", "sign_parking"),
-            ("highway", "crossing", "sign_pedestrian_crossing"),
-        )
         for nid, tags in getattr(osm_data, "node_tags", {}).items():
             ll = osm_data.nodes.get(nid)
             if ll is None:
                 continue
-            for tk, tv, role in _osm_node_role_map:
-                if tags.get(tk) == tv:
-                    wx, wy = projection.geo_to_world(ll[0], ll[1])
-                    _add(role, f"osm_n_{nid}_{role}", wx, wy, None)
+            wx, wy = projection.geo_to_world(ll[0], ll[1])
+            if tags.get("highway") == "bus_stop":
+                _add_bus_stop_shoulder(f"osm_n_{nid}_bus_stop", wx, wy, None)
+            elif tags.get("shop") == "kiosk" or tags.get("building") == "kiosk":
+                _add("kiosk", f"osm_n_{nid}_kiosk", wx, wy, None)
+            elif tags.get("traffic_calming") == "bump":
+                bump_yaw: float | None = None
+                if roads:
+                    _, d_rd, _, _, tx, ty, _ = _nearest_road_info(wx, wy, roads)
+                    if math.isfinite(d_rd):
+                        bump_yaw = math.atan2(ty, tx) + 0.5 * math.pi
+                _add("speed_bump", f"osm_n_{nid}_speed_bump", wx, wy, bump_yaw)
 
     return buckets
 
