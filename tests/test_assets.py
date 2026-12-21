@@ -781,3 +781,178 @@ def test_export_external_assets_road_prop_role_wiring(tmp_path: Path) -> None:
     assert math.atan2(rm[1], rm[0]) == pytest.approx(target_yaw, abs=1e-4)
     assert "sign_2_1" in stats.replaced_road_prop_roles
     assert len(stats.replaced_road_prop_slots) == 1
+
+
+def test_collect_road_prop_placements_road_clearance_safety() -> None:
+    """Centerline OSM nodes are never emitted inside lanes; dynamic signals & AZS are skipped."""
+    from types import SimpleNamespace
+
+    from ivanovo2beam.build import _collect_road_prop_placements
+
+    class _FakeProj:
+        def geo_to_world(self, lon: float, lat: float) -> tuple[float, float]:
+            return (lon, lat)
+
+    # Straight east-west road along y = 100.0 with half_width_m = 4.0 (asphalt y in [96, 104])
+    road = SimpleNamespace(
+        points=np.array([[0.0, 100.0], [200.0, 100.0]], dtype=np.float64),
+        half_width_m=4.0,
+        width_m=8.0,
+    )
+    osm_data = SimpleNamespace(
+        nodes={
+            1: (50.0, 100.0),   # centerline crossing -> MUST be dropped
+            2: (60.0, 100.0),   # centerline level_crossing -> MUST be dropped
+            3: (70.0, 100.0),   # centerline give_way -> MUST be dropped
+            4: (80.0, 100.0),   # centerline bus_stop -> MUST be offset to outer shoulder
+            5: (90.0, 100.0),   # speed_bump -> allowed on road, perpendicular yaw (~pi/2)
+            6: (100.0, 108.0),  # clear kiosk -> MUST be kept
+            7: (110.0, 100.0),  # inside road kiosk -> MUST be dropped
+        },
+        node_tags={
+            1: {"highway": "crossing"},
+            2: {"railway": "level_crossing"},
+            3: {"highway": "give_way"},
+            4: {"highway": "bus_stop"},
+            5: {"traffic_calming": "bump"},
+            6: {"shop": "kiosk"},
+            7: {"shop": "kiosk"},
+        },
+    )
+    tree = SimpleNamespace(
+        objects={
+            ("level_objects", "road_props"): [
+                # Road-cleared sign_2_1 -> MUST be kept
+                {
+                    "class": "TSStatic",
+                    "name": "sig_ok",
+                    "shapeName": "/art/shapes/sign_2_1.dae",
+                    "position": [40.0, 106.0, 100.0],
+                    "rotationMatrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                },
+                # Traffic light TSStatic -> MUST be skipped when dynamic signal_report is present
+                {
+                    "class": "TSStatic",
+                    "name": "tl_dup",
+                    "shapeName": "/art/shapes/traffic_light.dae",
+                    "position": [45.0, 106.0, 100.0],
+                    "rotationMatrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                },
+                # Fuel prop -> MUST be skipped when native fuel_sites is present
+                {
+                    "class": "TSStatic",
+                    "name": "fuel_dup",
+                    "shapeName": "/art/shapes/fuel.dae",
+                    "position": [48.0, 112.0, 100.0],
+                },
+            ]
+        }
+    )
+    signal_report = SimpleNamespace(placed_signals=[SimpleNamespace(signal_id="dyn_0", position=[45.0, 106.0, 100.0])])
+    fuel_sites = [SimpleNamespace(center=(48.0, 112.0))]
+
+    buckets = _collect_road_prop_placements(
+        tree,
+        roads=[road],
+        signal_report=signal_report,
+        fuel_sites=fuel_sites,
+        osm_data=osm_data,
+        projection=_FakeProj(),
+    )
+    assert "sign_pedestrian_crossing" not in buckets
+    assert "railway_barrier" not in buckets
+    assert "sign_2_4" not in buckets
+    assert "traffic_light" not in buckets
+    assert "fuel" not in buckets
+    assert len(buckets.get("sign_2_1", ())) == 1
+    # Bus stop must be offset strictly outside carriageway (|y - 100| >= 4.5)
+    assert len(buckets.get("bus_stop", ())) == 1
+    _, bx, by, byaw = buckets["bus_stop"][0]
+    assert abs(by - 100.0) >= 4.5
+    assert byaw is not None
+    # Speed bump perpendicular to E-W road -> yaw ~ +pi/2
+    assert len(buckets.get("speed_bump", ())) == 1
+    assert abs(buckets["speed_bump"][0][3] - 0.5 * math.pi) < 1e-4
+    # Only off-road kiosk kept
+    assert [k[0] for k in buckets.get("kiosk", ())] == ["osm_n_6_kiosk"]
+
+
+def test_export_external_assets_drops_in_lane_road_props(tmp_path: Path) -> None:
+    """Final safety gate in ``export_external_assets`` rejects non-exempt props inside lanes."""
+    from types import SimpleNamespace
+
+    from ivanovo2beam.assets.manifest import (
+        AssetManifest,
+        CollisionConfig,
+        ExternalAssetEntry,
+        LODConfig,
+        MaterialsConfig,
+        PlacementSpec,
+        export_external_assets,
+    )
+
+    dae_src = tmp_path / "sign_ok.dae"
+    dae_src.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset>
+  <library_geometries>
+    <geometry id="g" name="g">
+      <mesh>
+        <source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array>
+          <technique_common><accessor source="#pa" count="3" stride="3">
+            <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+        <triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="s"><node id="n"><instance_geometry url="#g"/></node></visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#s"/></scene>
+</COLLADA>""",
+        encoding="utf-8",
+    )
+    entry = ExternalAssetEntry(
+        id="ccd_sign_2_4",
+        source=str(dae_src),
+        format="collada",
+        license="cc0",
+        category="prop",
+        placement=PlacementSpec(mode="osm_tag_rule", road_prop_role="sign_2_4", yaw_deg=0.0, dedupe_radius_m=2.0),
+        lod=LODConfig(enabled=False),
+        collision=CollisionConfig(mode="none"),
+        materials=MaterialsConfig(cook_bc7_dds=False),
+    )
+    manifest = AssetManifest(version=1, assets=(entry,))
+    build = SimpleNamespace(
+        origin_x=0.0,
+        origin_y=0.0,
+        size_m=500.0,
+        cell_size_m=1.0,
+        elevations=np.full((500, 500), 100.0, dtype=np.float32),
+    )
+    road = SimpleNamespace(
+        points=np.array([[0.0, 100.0], [200.0, 100.0]], dtype=np.float64),
+        half_width_m=4.0,
+        width_m=8.0,
+    )
+    objs, stats = export_external_assets(
+        manifest,
+        build,
+        level_id="safe_lvl",
+        level_dir=tmp_path / "safe_lvl",
+        roads=[road],
+        road_prop_placements={
+            "sign_2_4": [
+                ("in_lane", 50.0, 100.0, 0.0),
+                ("shoulder_ok", 50.0, 106.0, 0.2),
+            ]
+        },
+    )
+    assert stats.placements_emitted == 1
+    assert len(objs) == 1
+    assert objs[0]["position"][1] == pytest.approx(106.0, abs=1e-3)

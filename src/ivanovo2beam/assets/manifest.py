@@ -1000,15 +1000,66 @@ def _make_external_tsstatic(
 
 
 # Fallback OSM tag selectors used when ``road_prop_placements`` does not supply
-# explicit slots for a ``road_prop_role`` entry.
+# explicit slots for a ``road_prop_role`` entry. Centerline-only tags such as
+# ``railway=level_crossing`` and ``highway=traffic_signals`` are intentionally
+# excluded so static CCD meshes are never spawned inside drivable lanes.
 _ROAD_PROP_ROLE_OSM_FALLBACKS: dict[str, tuple[dict[str, str], ...]] = {
     "bus_stop": ({"highway": "bus_stop"},),
     "fuel": ({"amenity": "fuel"},),
     "kiosk": ({"shop": "kiosk"}, {"building": "kiosk"}),
-    "traffic_light": ({"highway": "traffic_signals"},),
-    "railway_barrier": ({"railway": "level_crossing"},),
     "speed_bump": ({"traffic_calming": "bump"},),
 }
+
+#: Road-prop roles intentionally positioned over/across the carriageway.
+_CARRIAGEWAY_EXEMPT_ROLES: frozenset[str] = frozenset({"speed_bump", "overhead_gantry"})
+
+
+def _nearest_road_info(
+    x: float,
+    y: float,
+    roads: Sequence[Any],
+) -> tuple[bool, float, float, float, float, float, float]:
+    """Check carriageway clearance against ALL ``roads`` around ``(x, y)``.
+
+    Returns ``(is_clear, best_dist_m, cx, cy, tx, ty, best_half_w)``.
+    ``is_clear`` is False if ``(x, y)`` falls within ``half_w + 0.5 m`` of any road.
+    """
+    best_dist = math.inf
+    best_cx = x
+    best_cy = y
+    best_tx = 1.0
+    best_ty = 0.0
+    best_hw = 3.5
+    is_clear = True
+    for road in roads:
+        pts = getattr(road, "points", None)
+        if pts is None or len(pts) < 2:
+            continue
+        hw_attr = getattr(road, "half_width_m", None)
+        if hw_attr is not None:
+            hw = float(hw_attr)
+        else:
+            w_attr = float(getattr(road, "width_m", 0.0) or 0.0)
+            hw = 0.5 * w_attr if w_attr > 0.0 else 3.5
+        for k in range(len(pts) - 1):
+            ax, ay = float(pts[k, 0]), float(pts[k, 1])
+            bx, by = float(pts[k + 1, 0]), float(pts[k + 1, 1])
+            dx, dy = bx - ax, by - ay
+            l2 = dx * dx + dy * dy
+            if l2 <= 1e-12:
+                continue
+            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / l2))
+            cx, cy = ax + t * dx, ay + t * dy
+            dist = math.hypot(x - cx, y - cy)
+            if dist < hw + 0.5:
+                is_clear = False
+            if dist < best_dist:
+                seg_len = math.sqrt(l2)
+                best_dist = dist
+                best_cx, best_cy = cx, cy
+                best_tx, best_ty = dx / seg_len, dy / seg_len
+                best_hw = hw
+    return is_clear, best_dist, best_cx, best_cy, best_tx, best_ty, best_hw
 
 
 def _normalize_road_prop_placements(
@@ -1321,8 +1372,20 @@ def export_external_assets(
                 role_slots = norm_prop_placements.get(r_role)
                 if role_slots:
                     for slot_key, wx, wy, yaw_opt in role_slots:
-                        if _in_terrain_bounds(build, wx, wy):
-                            matched_items.append((slot_key, wx, wy, yaw_opt, yaw_opt is not None))
+                        if not _in_terrain_bounds(build, wx, wy):
+                            continue
+                        if roads and r_role not in _CARRIAGEWAY_EXEMPT_ROLES:
+                            clear, _, _, _, _, _, _ = _nearest_road_info(wx, wy, roads)
+                            if not clear:
+                                continue
+                        yaw_use = yaw_opt
+                        yaw_explicit = yaw_opt is not None
+                        if r_role == "speed_bump" and yaw_use is None and roads:
+                            _, d_rd, _, _, tx, ty, _ = _nearest_road_info(wx, wy, roads)
+                            if math.isfinite(d_rd):
+                                yaw_use = math.atan2(ty, tx) + 0.5 * math.pi
+                                yaw_explicit = True
+                        matched_items.append((slot_key, wx, wy, yaw_use, yaw_explicit))
                 elif (
                     not selector
                     and r_role in _ROAD_PROP_ROLE_OSM_FALLBACKS
@@ -1335,8 +1398,20 @@ def export_external_assets(
                                 ll = osm_data.nodes.get(nid)
                                 if ll is not None:
                                     wx, wy = projection.geo_to_world(ll[0], ll[1])
-                                    if _in_terrain_bounds(build, wx, wy):
-                                        matched_items.append((f"n_{nid}", wx, wy, None, False))
+                                    if not _in_terrain_bounds(build, wx, wy):
+                                        continue
+                                    yaw_fb: float | None = None
+                                    yaw_fb_exp = False
+                                    if roads and r_role not in _CARRIAGEWAY_EXEMPT_ROLES:
+                                        clear, _, _, _, _, _, _ = _nearest_road_info(wx, wy, roads)
+                                        if not clear:
+                                            continue
+                                    elif r_role == "speed_bump" and roads:
+                                        _, d_rd, _, _, tx, ty, _ = _nearest_road_info(wx, wy, roads)
+                                        if math.isfinite(d_rd):
+                                            yaw_fb = math.atan2(ty, tx) + 0.5 * math.pi
+                                            yaw_fb_exp = True
+                                    matched_items.append((f"n_{nid}", wx, wy, yaw_fb, yaw_fb_exp))
                         for way in osm_data.ways:
                             if all(way.tags.get(k) == v for k, v in fb_sel.items()):
                                 coords = osm_data.way_coords(way)
@@ -1350,6 +1425,10 @@ def export_external_assets(
                                 wy = float(pts_w[:, 1].mean())
                                 if not _in_terrain_bounds(build, wx, wy):
                                     continue
+                                if roads and r_role not in _CARRIAGEWAY_EXEMPT_ROLES:
+                                    clear, _, _, _, _, _, _ = _nearest_road_info(wx, wy, roads)
+                                    if not clear:
+                                        continue
                                 obb_ang = None
                                 if pts_w.shape[0] >= 3:
                                     _, _, obb_ang = compute_obb_2d(pts_w)
