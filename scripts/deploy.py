@@ -152,6 +152,9 @@ def deploy(
     print(f"Successfully deployed level folder to {dst_dir}")
 
     deploy_lua_extensions(level_id, src_lua_dir, dst_lua_dir)
+    level_lua_dir = src_dir / "lua" / "ge" / "extensions"
+    if level_lua_dir != src_lua_dir:
+        deploy_lua_extensions(level_id, level_lua_dir, dst_lua_dir)
     deploy_license_plates(level_id, bdir, udir)
 
     if copy_zip and src_zip.exists():

@@ -6,7 +6,27 @@
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Waves 8–12 Complete — `83/83` Priority Ivanovo Oblast Real-GIS Sectors Packed (`1.17 GiB`!), `shuya_v2` `950-nit` Clamp & `37` Plates LIVE, SDR Live Trailer (`v0.9`) (`35915a2`)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **Wave 13 Complete — `stream_optb_v7` `8/8` Gates PASS, `rusng_oblast_corridors` `0` `map.lua:2619` Errors, GOST `1.3.1`/`1.3.2` 3D X-Blades, Tier 4 Live Measured & Minimap Diagnosed** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+
+---
+
+## Wave 13 — `stream_optb_v7` `8/8` Gates PASS, Multi-Sector Corridor Fixes, `1.3.1`/`1.3.2` 3D X-Blades & Tier 4 Live Benchmarks (`8236a47`)
+
+- **Code delivered & pushed (`129be94`, `cf76396` → `8236a47`, `79/79` targeted pytest green):**
+  - `streaming/lua_streamer.py` + `scripts/qa_stream_2sector_proto.py`: `applyOriginShift` now unconditionally invokes `be:reloadStaticCollision()` (even when `chunkCollisionMethod == "immediate"`) and re-syncs `updateNavgraphWindow(state.activeNavSectors)` after anchor shift; mid-drive AI path cleanly resumes past `wx`.
+  - `sectors/oblast.py` + `cli.py`: ported BeamNG 0.41 `inPos`/`outPos`/`inRadius`/`outRadius`/`inNode` link normalization into `_generate_multi_sector_lua_streamer`, added `--level-id` + auto-derived `effective_level_id` from `--emit-level-dir`, wired `rusngNight` (`950 nits`, `useInstanceRenderData`, `make_lit_tsstatic_fields`), and increased `derive_roadside_streetlamps` clearance (`half_w + 2.5 m` shoulder + all-road spatial-grid keepout `other_half_w + 1.8 m`).
+  - `roads/signage.py`: authentic GOST R 52290 `1.3.1` (`1.20×0.70 m`) and `1.3.2` (`1.20×0.85 m`) 3D diagonal X-blade geometry (with lower chevron on `1.3.2`, zero white rectangle bleed) on BOTH LOD0 and LOD1.
+  - `scripts/deploy.py`: fallback deploy from `build/levels/<level_id>/lua/ge/extensions/` for Oblast levels (fixes `rusngRusngOblastCorridorsNight` not loading in BeamNG).
+- **Live BeamNG `0.41.0.0.332972` Results (`.scratch/wave13_qa/`):**
+  - **`stream_optb_v7` (`stream_optb_v7.json`) — ALL `8/8` GATES PASS:** `crossed_seam_driving=true` (`110` samples, `3699.99 → 4068.70 m`, `ASPHALT`), **`min_z=113.92 m`** (no drop!), **`max_damage=0.0`**, `mapmgr_errors=0`, `loading_screen_triggers=0`, `rebase_settled=true` (mid-drive 2,000 m shift @ `57.55 km/h`, `velocityDelta=0.854`, `steadyWorstCommitMs=2.442 ms`), `hit_z_valid=true (0.0 m)`, `nav_seam_connected=true` (`81` nodes, `80` edges).
+  - **`rusng_oblast_corridors` (83 sectors, `check2_corridor_w13.json`):** **`map_2619_count=0`**, `errors={}`, `loadingScreenTriggers=0`, `managedChunks=40`, `72.62 km/h` drive, `bld_atlas_strips`/`bld_atlas_facade` `emissiveIntensityNits=950`, zero streetlamp poles on asphalt.
+  - **Circular HUD Minimap diagnosis (`check3_minimap_diag.json`, `ivanovo_city_slice`):** `map.getMap()` healthy (**`15,825` nodes**), `roadsResetOk=true`, `log_hits_count=0`; `ui_apps_minimap_minimap.onUpdate` is `nil` in 0.41 (driven by CEF app calling `setDrawTransform`/`drawOcclusion`, not a Lua `onUpdate` hook).
+  - **Tier 4 (`check4_tier4_golden.json`, `ivanovo_golden_sector` + `living_windows: "room_box"` + `interactive.enabled: true`):** build+deploy `166.9 s`, all 4 extensions loaded (`DrivingSchool`, `Fuel`, `Interactive`, `Night`), **`log_error_count=0`**, Day VRAM `4,243 / 10,240 MiB` (`RAM 4,975.1 MiB`), Night VRAM `4,205 / 10,240 MiB` (`RAM 4,883.3 MiB`). (FPS query returned `0` via MCP Lua; needs `onPreRender(dt)` hook.)
+- **Honest Open Items (Post Wave 13):**
+  1. Re-verify `rusng_oblast_corridors` **night** windows live after `scripts/deploy.py` fix (previously `rusngRusngOblastCorridorsNight` wasn't copied to UserDir `lua/ge/extensions/`), ensure `setTimeOfDay` hits true night & dismiss BeamNG 0.41 Welcome modal for clean corridor screenshots, and trigger initial `syncActiveWindow` so `navNodeCount > 0` on spawn.
+  2. Measure true avg/1% low FPS for Tier 4 via `onPreRender(dt)` hook (instead of MCP `getLastFrameTime()`).
+  3. Pack full **`3,055`-sector `full_oblast`** (`~18.67 GiB` stratified vs `57.26 GiB` free on `F:`).
+  4. `2560×1440` remains `NOT_TESTED` (physical `1920×1080` monitor cap).
 
 ---
 
