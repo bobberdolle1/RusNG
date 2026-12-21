@@ -416,7 +416,9 @@ def encode_bc7_dds_bytes(
     cur = np.ascontiguousarray(rgba, dtype=np.uint8)
     for idx, (_mw, _mh) in enumerate(dims):
         padded = np.ascontiguousarray(_pad_to_multiple_of_4(cur), dtype=np.uint8)
-        chunks.append(bytes(ispc_texcomp.compress_blocks_bc7(padded, settings)))
+        ph, pw, _ = padded.shape
+        surface = ispc_texcomp.RGBASurface(padded.tobytes(), int(pw), int(ph), int(pw) * 4)
+        chunks.append(bytes(ispc_texcomp.compress_blocks_bc7(surface, settings)))
         if idx + 1 < len(dims):
             cur = next_mip_rgba(cur, normal=normal)
     return b"".join(chunks), len(dims)
