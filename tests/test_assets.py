@@ -305,12 +305,19 @@ class TestTextureCookAndCache:
             def from_profile(name: str):
                 return {"profile": name}
 
-        def _compress(rgba: np.ndarray, _settings: object) -> bytes:
-            h, w, _ = rgba.shape
-            blocks = ((w + 3) // 4) * ((h + 3) // 4)
+        class _RGBASurface:
+            def __init__(self, data: bytes, width: int, height: int, stride: int) -> None:
+                self.data = data
+                self.width = width
+                self.height = height
+                self.stride = stride
+
+        def _compress(surface: _RGBASurface, _settings: object) -> bytes:
+            blocks = ((surface.width + 3) // 4) * ((surface.height + 3) // 4)
             return b"\xab" * (blocks * 16)
 
         fake_mod.BC7EncSettings = _Settings  # type: ignore[attr-defined]
+        fake_mod.RGBASurface = _RGBASurface  # type: ignore[attr-defined]
         fake_mod.compress_blocks_bc7 = _compress  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "ispc_texcomp", fake_mod)
 
