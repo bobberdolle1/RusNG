@@ -507,8 +507,14 @@ def test_qa_script_stream_optb_v4_fixes() -> None:
     # Safe GE map.request sync instead of immediate mapmgr.setMap before mailbox population.
     assert "map.request(v:getID(), -1)" in qa_src
     assert "mapmgr.setMap(" not in qa_src
-    # Align player vehicle along +X centerline tangent and drive forward through approach/seam/target nodes.
+    # Align player vehicle along +X centerline tangent and drive forward through p152 centerline waypoints.
     assert "_align_vehicle_to_ribbon_tangent(" in qa_src
     assert "approach_node = f\"p152_{seam_node_idx - 2:04d}\"" in qa_src
+    assert "ai.setSpeed(16)" in qa_src
+    assert "ai.setSpeedMode('limit')" in qa_src
+    assert "routeSpeed=16" in qa_src
+    assert "driveInLane='off'" in qa_src
+    assert "range(seam_node_idx - 3, seam_node_idx + 4)" in qa_src
+    assert "stop_wx = seam_x + 65.0" in qa_src
     assert "setGearboxMode('arcade')" in qa_src
     assert "input.event('parkingbrake', 0, 1)" in qa_src

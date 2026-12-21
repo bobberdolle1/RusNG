@@ -431,6 +431,21 @@ class TestLevelCrossingsAndBridges:
         for px, _py, _pz in pc.positions:
             assert abs(px - 60.0) >= 5.0, f"Crossing prop intrudes into driving lane at x={px:.2f}"
 
+        # GOST 1.3.1 St. Andrew's cross bounding box matches real ~1.20 m x 0.66 m proportions
+        cross_pts = [
+            p0.positions[vi]
+            for mat in (MATERIAL_RAIL_SIGN_WHITE, MATERIAL_RAIL_SIGN_RED)
+            for tri in p0.material_triangles.get(mat, ())
+            for vi, _, _ in tri
+            if road_z + 1.80 <= p0.positions[vi][2] <= road_z + 2.60 and p0.positions[vi][0] < 60.0
+        ]
+        assert cross_pts
+        cross_w = max(p[0] for p in cross_pts) - min(p[0] for p in cross_pts)
+        cross_h = max(p[2] for p in cross_pts) - min(p[2] for p in cross_pts)
+        assert cross_w == pytest.approx(1.20, abs=0.05)
+        assert cross_h == pytest.approx(0.66, abs=0.05)
+        assert 1.65 <= (cross_w / cross_h) <= 1.95
+
     def test_railway_bridge_generates_deck_girders_piers_and_clears_river(self) -> None:
         @dataclass
         class _FakeRiver:

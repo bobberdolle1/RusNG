@@ -1157,7 +1157,7 @@ end
 
 local function bindWindowMaterialsOnce()
   materialBackups = {}
-  local minNits = tonumber(config.min_window_emissive_nits) or 950.0
+  local targetNits = tonumber(config.min_window_emissive_nits) or 950.0
   for _, matName in ipairs(config.window_materials or {}) do
     local mat = scenetree and scenetree.findObject and scenetree.findObject(matName) or nil
     if mat and mat.getField then
@@ -1182,8 +1182,9 @@ local function bindWindowMaterialsOnce()
           mat:setField('instanceBaseColor', 0, '0')
           changed = true
         end
-        if minNits > 0.0 and ((tonumber(origNits) or 0.0) < minNits) then
-          mat:setField('emissiveIntensityNits', 0, string.format('%.2f', minNits))
+        local curNits = tonumber(origNits) or 0.0
+        if targetNits > 0.0 and math.abs(curNits - targetNits) > 1.0 then
+          mat:setField('emissiveIntensityNits', 0, string.format('%.2f', targetNits))
           changed = true
         end
         if changed then

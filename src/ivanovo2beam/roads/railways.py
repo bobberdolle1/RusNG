@@ -2466,23 +2466,27 @@ def build_level_crossing_props_geometry(
             col.add_oriented_box((ax, ay, gz + 1.75), face_u, face_v, up_w, 0.13, 0.13, 1.75, MATERIAL_RAIL_SIGN_RED, skip_bottom=True)
 
             # 2. GOST 1.3.1 / 1.3.2 St. Andrew's Cross (Андреевский крест) at z = 2.18 m
+            # Real GOST R 52290-2004 1.3.1 proportions: ~1.20 m wide x 0.66 m tall (+/-24 deg arms).
             cross_z = gz + 2.18
             cross_x = ax + 0.15 * face_u[0]
             cross_y = ay + 0.15 * face_u[1]
-            for ang_deg in (38.0, -38.0):
+            for arm_idx, ang_deg in enumerate((24.0, -24.0)):
                 rad = math.radians(ang_deg)
                 ca, sa = math.cos(rad), math.sin(rad)
                 arm_v = (face_v[0] * ca, face_v[1] * ca, sa)
                 arm_w = (-face_v[0] * sa, -face_v[1] * sa, ca)
-                # White central beam (enlarged for crisp driver-eye readability)
-                lod0.add_oriented_box((cross_x, cross_y, cross_z), face_u, arm_v, arm_w, 0.030, 0.50, 0.095, MATERIAL_RAIL_SIGN_WHITE)
-                lod1.add_oriented_box((cross_x, cross_y, cross_z), face_u, arm_v, arm_w, 0.030, 0.50, 0.095, MATERIAL_RAIL_SIGN_WHITE)
-                # Red outer tips
-                for tip in (-0.56, 0.56):
-                    tx_c = cross_x + tip * arm_v[0]
-                    ty_c = cross_y + tip * arm_v[1]
+                depth_off = arm_idx * 0.004
+                cx_a = cross_x + depth_off * face_u[0]
+                cy_a = cross_y + depth_off * face_u[1]
+                # White central beam (0.88 m span, 0.176 m blade height)
+                lod0.add_oriented_box((cx_a, cy_a, cross_z), face_u, arm_v, arm_w, 0.030, 0.44, 0.088, MATERIAL_RAIL_SIGN_WHITE)
+                lod1.add_oriented_box((cx_a, cy_a, cross_z), face_u, arm_v, arm_w, 0.030, 0.44, 0.088, MATERIAL_RAIL_SIGN_WHITE)
+                # Red outer tips (0.20 m each -> total 1.24 m blade -> ~1.20 m x 0.66 m cross)
+                for tip in (-0.52, 0.52):
+                    tx_c = cx_a + tip * arm_v[0]
+                    ty_c = cy_a + tip * arm_v[1]
                     tz_c = cross_z + tip * arm_v[2]
-                    lod0.add_oriented_box((tx_c, ty_c, tz_c), face_u, arm_v, arm_w, 0.034, 0.16, 0.098, MATERIAL_RAIL_SIGN_RED)
+                    lod0.add_oriented_box((tx_c, ty_c, tz_c), face_u, arm_v, arm_w, 0.034, 0.10, 0.092, MATERIAL_RAIL_SIGN_RED)
             # Multi-track GOST 1.3.2 lower V-chevron
             if cr.track_count >= 2:
                 chev_z = gz + 1.56

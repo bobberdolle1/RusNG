@@ -340,6 +340,8 @@ def _settle_vehicle_and_start_ai(
     approach_node: str,
     seam_node: str,
     target_node: str,
+    *,
+    waypoints: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Wait until vehicle rests on the road ribbon, sync navgraph safely, then engage ``ai.driveUsingPath``."""
     settle_deadline = time.perf_counter() + 2.5
@@ -372,10 +374,12 @@ def _settle_vehicle_and_start_ai(
     )
     time.sleep(0.45)
 
+    wp_list = list(waypoints) if waypoints else [approach_node, seam_node, target_node]
+    wp_lua = ",".join(f"'{wp}'" for wp in wp_list)
     drive_lua = (
         "local v = be:getPlayerVehicle(0); if not v then return jsonEncode({ok=false, err='no vehicle'}) end; "
         "v:queueLuaCommand(\"input.event('parkingbrake', 0, 1); input.event('brake', 0, 1); if controller and controller.mainController and controller.mainController.setGearboxMode then controller.mainController.setGearboxMode('arcade') end\"); "
-        f"local ok, err = pcall(function() v:queueLuaCommand(\"ai.driveUsingPath{{wpTargetList={{'{approach_node}','{seam_node}','{target_node}'}}, noOfLaps=1, routeSpeed=22, routeSpeedMode='limit', driveInLane='off'}}\") end); "
+        f"local ok, err = pcall(function() v:queueLuaCommand(\"ai.setSpeed(16); ai.setSpeedMode('limit'); ai.driveUsingPath{{wpTargetList={{{wp_lua}}}, noOfLaps=1, routeSpeed=16, routeSpeedMode='limit', driveInLane='off'}}\") end); "
         "return jsonEncode({ok=ok, err=err and tostring(err) or nil})"
     )
     res = _run_lua_json(mcp, drive_lua)
@@ -384,6 +388,7 @@ def _settle_vehicle_and_start_ai(
         res = _run_lua_json(mcp, drive_lua)
         res["retried"] = True
     res["settled_before_ai"] = settled
+    res["waypoints"] = wp_list
     return res
 
 
@@ -714,8 +719,15 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
     seam_node_idx = round(seam_x / 100.0)
     approach_node = f"p152_{seam_node_idx - 2:04d}"
     seam_node = f"p152_{seam_node_idx:04d}"
-    target_node = f"p152_{seam_node_idx + 6:04d}"
-    ai_start_result = _settle_vehicle_and_start_ai(mcp, approach_node, seam_node, target_node)
+    target_node = f"p152_{seam_node_idx + 3:04d}"
+    centerline_waypoints = [f"p152_{idx:04d}" for idx in range(seam_node_idx - 3, seam_node_idx + 4)]
+    ai_start_result = _settle_vehicle_and_start_ai(
+        mcp,
+        approach_node,
+        seam_node,
+        target_node,
+        waypoints=centerline_waypoints,
+    )
 
     drive_samples: list[dict[str, Any]] = []
     ground_models_seen: set[str] = set()
@@ -760,8 +772,8 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
             wx = float(sample.get("wx", 0.0))
             spd = float(sample.get("speed_kmh", 0.0))
 
-            # Trigger mid-drive Floating Origin shift while moving >= 60 km/h (no velocity zeroing).
-            if (not mid_drive_shift_done) and spd >= 60.0 and wx >= (seam_x - 80.0):
+            # Trigger mid-drive Floating Origin shift while moving >= 45 km/h (capped cruise ~58 km/h, no velocity zeroing).
+            if (not mid_drive_shift_done) and spd >= 45.0 and wx >= (seam_x - 80.0):
                 mid_drive_shift_speed_kmh = round(spd, 2)
                 q2_shift = _run_lua_json(
                     mcp,
@@ -773,10 +785,14 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
                     mcp, shots_dir, "04_post_shift.png", f"Mid-drive Floating Origin shift at {spd:.1f} km/h"
                 )
 
-            if len(drive_samples) >= 10 and wx >= seam_x + 50.0 and mid_drive_shift_done:
-                break
-            elif len(drive_samples) >= 10 and wx >= seam_x + 120.0:
-                break
+            stop_wx = seam_x + 65.0
+            if wx >= stop_wx:
+                _run_lua_json(
+                    mcp,
+                    "local v = be:getPlayerVehicle(0); if v then v:queueLuaCommand(\"ai.setMode('stop'); input.event('throttle', 0.0, 1); input.event('brake', 1.0, 1); input.event('parkingbrake', 1.0, 1)\") end; return jsonEncode({ok=true})",
+                )
+                if len(drive_samples) >= 10:
+                    break
         time.sleep(0.25)
 
     crossed_seam, crossed_seam_details = evaluate_crossed_seam_driving(
