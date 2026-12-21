@@ -232,8 +232,9 @@ class TestBeamNG041Atmosphere:
             weather_preset="russian_summer_partly_cloudy",
         )
         objs = {o["name"]: o for o in tree.objects[("level_objects", "sky_and_sun")]}
-        assert objs["clouds"]["coverage"] >= 0.45
-        assert objs["clouds"]["coverage"] <= 0.55
+        assert objs["clouds"]["coverage"] >= 0.78
+        assert objs["clouds"]["coverage"] <= 0.92
+        assert objs["clouds_high"]["coverage"] >= 0.60
         assert objs["theLevelInfo"]["fogDensity"] >= 0.00028
         assert objs["theLevelInfo"]["fogDensity"] < 0.0010  # aerial perspective, not pea-soup
 
@@ -584,7 +585,7 @@ class TestSeasonProfilesAndSnowAnywhere:
         preset = get_weather_preset("partly_cloudy")
         assert preset.rayleigh_scattering >= 0.0045
         assert preset.sky_brightness <= 40.0
-        assert preset.cloud_coverage == pytest.approx(0.48, abs=0.02)
+        assert preset.cloud_coverage == pytest.approx(0.84, abs=0.04)
         assert preset.colorize[0] < preset.colorize[1] < preset.colorize[2]
         assert preset.exposure < 1.0
 

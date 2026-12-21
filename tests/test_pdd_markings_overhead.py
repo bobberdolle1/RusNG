@@ -1288,6 +1288,15 @@ class TestRusNGRebootPddAndStreetlights:
         props_dir = tmp_path / "art" / "shapes" / "props"
         dae_files = list(props_dir.glob("rusng_curb_rail_chunk_*.dae"))
         assert dae_files and dae_files[0].stat().st_size > 500
+        # Verify Torque3D LOD node hierarchy, identity matrices, nulldetail4 & clean material symbols
+        dae_xml = dae_files[0].read_text(encoding="utf-8")
+        assert '<unit name="meter" meter="1"/>' in dae_xml
+        assert 'id="nulldetail4"' in dae_xml
+        assert '<matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>' in dae_xml
+        assert "_a40" in dae_xml
+        assert "-material" not in dae_xml
+        assert 'symbol="rusng_curb_white" target="#rusng_curb_white"' in dae_xml
+        assert 'bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"' in dae_xml
         mats = json.loads((props_dir / "main.materials.json").read_text(encoding="utf-8"))
         assert {"rusng_curb_white", "rusng_curb_black", "rusng_cast_iron_railing"}.issubset(mats.keys())
         cr_objs = [o for o in tree.objects[ROAD_PROPS_GROUP] if "rusng_curb_rail_chunk_" in str(o.get("name", ""))]

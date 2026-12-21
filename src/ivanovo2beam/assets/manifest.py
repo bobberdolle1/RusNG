@@ -1051,7 +1051,7 @@ def _nearest_road_info(
             t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / l2))
             cx, cy = ax + t * dx, ay + t * dy
             dist = math.hypot(x - cx, y - cy)
-            if dist < hw + 0.5:
+            if dist < hw + 0.6:
                 is_clear = False
             if dist < best_dist:
                 seg_len = math.sqrt(l2)
@@ -1477,6 +1477,10 @@ def export_external_assets(
             rule_placed = 0
 
             for item_key, wx, wy, obb_ang, yaw_is_explicit in matched_items:
+                if roads and r_role not in _CARRIAGEWAY_EXEMPT_ROLES:
+                    clear, _, _, _, _, _, _ = _nearest_road_info(wx, wy, roads)
+                    if not clear:
+                        continue
                 if not dedupe.allow(wx, wy, entry.id, entry.category, entry.placement.dedupe_radius_m):
                     stats.duplicates_suppressed += 1
                     continue

@@ -117,11 +117,11 @@ BALLAST_DEPTH_M = 0.42
 #: Level crossing deck dimensions (in metres)
 CROSSING_DECK_HALF_WIDTH_M = 1.65
 CROSSING_DECK_THICKNESS_M = 0.10
-CROSSING_DECK_RAISE_M = 0.035
+CROSSING_DECK_RAISE_M = 0.055
 CROSSING_RAIL_HEAD_PROTRUSION_M = 0.013
 CROSSING_FLANGEWAY_WIDTH_M = 0.065
 CROSSING_FLANGEWAY_DEPTH_M = 0.028
-CROSSING_APRON_WIDTH_M = 0.55
+CROSSING_APRON_WIDTH_M = 1.20
 
 #: Railway bridge dimensions (in metres)
 RAIL_BRIDGE_DECK_THICKNESS_M = 0.85
@@ -1541,7 +1541,7 @@ class RoadCrossingIndex:
             active.append(road)
             geoms.append(LineString(pts))
             bbox_rows.append((min_x, min_y, max_x, max_y))
-            pad = float(road.half_width_m + 1.0)
+            pad = float(road.half_width_m + 1.5)
             if pad > max_pad:
                 max_pad = pad
 
@@ -1633,7 +1633,7 @@ def is_crossing_road(
     px, py = point
     for road_i in idx.query_point(px, py):
         road = idx.roads[road_i]
-        pad = road.half_width_m + 1.0
+        pad = road.half_width_m + 1.5
         min_x, min_y, max_x, max_y = idx.bboxes[road_i]
         if px < min_x - pad or px > max_x + pad or py < min_y - pad or py > max_y + pad:
             continue
@@ -1651,7 +1651,7 @@ def is_crossing_road(
                 dist = math.hypot(px - (ax + t * dx), py - (ay + t * dy))
             if dist < min_dist:
                 min_dist = dist
-        if min_dist <= pad:
+        if min_dist <= pad + 1e-3:
             return True
     return False
 
@@ -1681,7 +1681,7 @@ def _segment_road_crossing_ts(
     ts: list[float] = []
     for road_i in idx.query_box(min_x, min_y, max_x, max_y):
         road = idx.roads[road_i]
-        pad = road.half_width_m + 1.0
+        pad = road.half_width_m + 1.5
         r_min_x, r_min_y, r_max_x, r_max_y = idx.bboxes[road_i]
         if r_max_x < min_x - pad or r_min_x > max_x + pad:
             continue
@@ -2789,14 +2789,18 @@ def build_railway_geometry_bundle(
         crossing_flags = [
             is_crossing_road((float(p[0]), float(p[1])), None, road_index=idx) for p in pts
         ]
-        # Guarantee crossing rail base never sinks beneath sampled road/ground surface
-        if ground_sampler is not None and any(crossing_flags):
-            base_z = np.array(base_z, dtype=np.float64, copy=True)
-            for i in range(n):
-                if crossing_flags[i]:
-                    gz_here = float(ground_sampler(float(pts[i, 0]), float(pts[i, 1])))
-                    if gz_here > float(base_z[i]):
-                        base_z[i] = gz_here
+
+    # Clamp non-bridge, non-tunnel track base cleanly above terrain so ballast,
+    # sleepers, and R65 steel rails are never buried underground, while keeping
+    # road crossing decks flush at gz + 0.055 m (rail heads gz + 0.068 m).
+    if not railway.bridge and not railway.tunnel and ground_sampler is not None:
+        base_z = np.array(base_z, dtype=np.float64, copy=True)
+        for i in range(n):
+            gz_here = float(ground_sampler(float(pts[i, 0]), float(pts[i, 1])))
+            if crossing_flags[i]:
+                base_z[i] = gz_here
+            elif float(base_z[i]) < gz_here + 0.06:
+                base_z[i] = gz_here + 0.06
 
     # Parallel double-track & switch ballast clamping
     l_top_hw, r_top_hw, l_bot_hw, r_bot_hw, near_switch = compute_parallel_ballast_widths(

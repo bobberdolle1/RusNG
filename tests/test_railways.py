@@ -129,3 +129,52 @@ def test_railways_materials_use_grey_crushed_granite_ballast(tmp_path: Path) -> 
     r, g, b, _ = ballast_stage["baseColorFactor"]
     # Neutral/cool grey granite (not warm brown dirt where r >> b)
     assert abs(r - g) < 0.08 and b >= r
+
+
+def test_non_bridge_track_clamped_above_terrain_and_crossing_flush() -> None:
+    road = _make_road(300, np.array([[0.0, -40.0], [0.0, 40.0]], dtype=np.float64), width_m=10.0)
+    rail = Railway(
+        osm_id=30001,
+        railway="rail",
+        points=np.array([[-40.0, 0.0], [40.0, 0.0]], dtype=np.float64),
+    )
+    gz = 113.43
+    # Sunken profile mimicking live QA bug (rail Z=112.73 vs terrain Z=113.43)
+    sunken_profile = np.full(rail.points.shape[0], 112.73, dtype=np.float64)
+    road_index = _get_road_crossing_index([road])
+
+    lod0, _, col = build_railway_geometry_bundle(
+        rail,
+        z_profile=sunken_profile,
+        ground_sampler=lambda _x, _y: gz,
+        roads=[road],
+        road_index=road_index,
+        include_sleepers=False,
+        include_catenary=False,
+    )
+
+    # Outside crossing (|x| >= 15 m), ballast top must be >= gz + 0.06
+    ballast_top_zs = [
+        lod0.positions[tri[k][0]][2]
+        for tri in lod0.all_material_groups().get(MATERIAL_RAIL_BALLAST, [])
+        for k in range(3)
+        if abs(lod0.positions[tri[k][0]][0]) >= 15.0
+    ]
+    assert ballast_top_zs
+    assert max(ballast_top_zs) >= gz + 0.06 - 1e-4
+
+    # Inside crossing, deck sits at gz + 0.055 and Colmesh has no vertical lip
+    deck_zs = [
+        lod0.positions[tri[k][0]][2]
+        for tri in lod0.all_material_groups().get(MATERIAL_RAIL_CROSSING_DECK, [])
+        for k in range(3)
+    ]
+    assert deck_zs
+    assert abs(max(deck_zs) - (gz + 0.055)) < 1e-3
+    col_deck_zs = [
+        col.positions[tri[k][0]][2]
+        for tri in col.all_material_groups().get(MATERIAL_RAIL_CROSSING_DECK, [])
+        for k in range(3)
+    ]
+    assert col_deck_zs
+    assert max(col_deck_zs) <= gz + 0.06 + 1e-3

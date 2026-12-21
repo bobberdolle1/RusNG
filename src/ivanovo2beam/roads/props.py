@@ -2734,8 +2734,8 @@ def build_avenue_curbs_and_railings(
     network_ir: RoadNetworkIR | None,
     *,
     carriageway_index: CarriagewayIndex | None = None,
-    approach_start_m: float = 10.0,
-    approach_end_m: float = 40.0,
+    approach_start_m: float = 6.0,
+    approach_end_m: float = 55.0,
     curb_offset_m: float = 0.25,
     railing_setback_m: float = 0.35,
     crosswalk_gap_m: float = 4.5,
@@ -2744,7 +2744,7 @@ def build_avenue_curbs_and_railings(
 
     Places kerb blocks (`0.5 m` alternating dark-charcoal / white) and open-frame
     cast-iron pedestrian railings (`2.0 m` sections, `0.85 m` tall) along both
-    sidewalks on approach stretches (`10..40 m`) to intersections/crossings,
+    sidewalks on approach stretches (`6..55 m`) to intersections/crossings,
     leaving crosswalk mouths and driveway/junction openings cleanly open and
     verifying every piece clears ALL road carriageways via
     :func:`_is_prop_clear_of_all_roads`.
@@ -2858,11 +2858,11 @@ def _build_curb_railing_chunk_xml(
         for m in mat_names
     )
     materials = "\n".join(
-        f'    <material id="{m}-material" name="{m}"><instance_effect url="#{m}-effect"/></material>'
+        f'    <material id="{m}" name="{m}"><instance_effect url="#{m}-effect"/></material>'
         for m in mat_names
     )
     tri_blocks = "\n".join(
-        f'        <triangles material="{m}-material" count="{len(mat_tris[m])}">\n'
+        f'        <triangles material="{m}" count="{len(mat_tris[m])}">\n'
         f'          <input semantic="VERTEX" source="#{mesh_id}-verts" offset="0"/>\n'
         f'          <input semantic="NORMAL" source="#{mesh_id}-nrm" offset="1"/>\n'
         f'          <input semantic="TEXCOORD" source="#{mesh_id}-uv" offset="2" set="0"/>\n'
@@ -2871,7 +2871,9 @@ def _build_curb_railing_chunk_xml(
         for m in mat_names
     )
     inst_mats = "\n".join(
-        f'                <instance_material symbol="{m}-material" target="#{m}-material"/>'
+        f'                <instance_material symbol="{m}" target="#{m}">'
+        f'<bind_vertex_input semantic="CHANNEL1" input_semantic="TEXCOORD" input_set="0"/>'
+        f'</instance_material>'
         for m in mat_names
     )
     return (
@@ -2880,6 +2882,7 @@ def _build_curb_railing_chunk_xml(
         '  <asset>\n'
         f'    <created>{_FIXED_TIMESTAMP}</created>\n'
         f'    <modified>{_FIXED_TIMESTAMP}</modified>\n'
+        '    <unit name="meter" meter="1"/>\n'
         '    <up_axis>Z_UP</up_axis>\n'
         '  </asset>\n'
         f'  <library_effects>\n{effects}\n  </library_effects>\n'
@@ -2913,12 +2916,18 @@ def _build_curb_railing_chunk_xml(
         '  <library_visual_scenes>\n'
         '    <visual_scene id="Scene" name="Scene">\n'
         '      <node id="base00" name="base00" type="NODE">\n'
+        '        <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>\n'
         '        <node id="start01" name="start01" type="NODE">\n'
-        f'          <node id="{mesh_id}" name="{mesh_id}" type="NODE">\n'
-        f'            <instance_geometry url="#{mesh_id}-geom">\n'
+        '          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>\n'
+        f'          <node id="{mesh_id}_a40" name="{mesh_id}_a40" type="NODE">\n'
+        '            <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>\n'
+        f'            <instance_geometry url="#{mesh_id}-geom" name="{mesh_id}_a40">\n'
         f'              <bind_material><technique_common>\n{inst_mats}\n              </technique_common></bind_material>\n'
         '            </instance_geometry>\n'
         '          </node>\n'
+        '        </node>\n'
+        '        <node id="nulldetail4" name="nulldetail4" type="NODE">\n'
+        '          <matrix sid="transform">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1</matrix>\n'
         '        </node>\n'
         '      </node>\n'
         '    </visual_scene>\n'

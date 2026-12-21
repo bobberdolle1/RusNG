@@ -956,3 +956,98 @@ def test_export_external_assets_drops_in_lane_road_props(tmp_path: Path) -> None
     assert stats.placements_emitted == 1
     assert len(objs) == 1
     assert objs[0]["position"][1] == pytest.approx(106.0, abs=1e-3)
+
+
+def test_export_external_assets_drops_osm_selector_inside_carriageway(tmp_path: Path) -> None:
+    """``osm_selector`` CCD placements inside a drivable carriageway must be dropped."""
+    from types import SimpleNamespace
+
+    from ivanovo2beam.assets.manifest import (
+        AssetManifest,
+        CollisionConfig,
+        ExternalAssetEntry,
+        LODConfig,
+        MaterialsConfig,
+        PlacementSpec,
+        export_external_assets,
+    )
+
+    class _IdentityProj:
+        def geo_to_world(self, lon: float, lat: float) -> tuple[float, float]:
+            return lon, lat
+
+    dae_src = tmp_path / "barrier.dae"
+    dae_src.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset>
+  <library_geometries>
+    <geometry id="g" name="g">
+      <mesh>
+        <source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array>
+          <technique_common><accessor source="#pa" count="3" stride="3">
+            <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+        <triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="s"><node id="n"><instance_geometry url="#g"/></node></visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#s"/></scene>
+</COLLADA>""",
+        encoding="utf-8",
+    )
+    entry = ExternalAssetEntry(
+        id="ccd_railway_barrier",
+        source=str(dae_src),
+        format="collada",
+        license="cc0",
+        category="prop",
+        placement=PlacementSpec(
+            mode="osm_tag_rule",
+            osm_selector={"railway": "level_crossing"},
+            osm_targets=("node",),
+            yaw_deg=0.0,
+            dedupe_radius_m=2.0,
+        ),
+        lod=LODConfig(enabled=False),
+        collision=CollisionConfig(mode="none"),
+        materials=MaterialsConfig(cook_bc7_dds=False),
+    )
+    manifest = AssetManifest(version=1, assets=(entry,))
+    build = SimpleNamespace(
+        origin_x=0.0,
+        origin_y=0.0,
+        size_m=500.0,
+        cell_size_m=1.0,
+        elevations=np.full((500, 500), 100.0, dtype=np.float32),
+    )
+    road = SimpleNamespace(
+        points=np.array([[0.0, 100.0], [200.0, 100.0]], dtype=np.float64),
+        half_width_m=4.0,
+        width_m=8.0,
+    )
+    osm_data = SimpleNamespace(
+        nodes={1022724814: (50.0, 100.0), 1022724815: (60.0, 108.0)},
+        node_tags={
+            1022724814: {"railway": "level_crossing"},
+            1022724815: {"railway": "level_crossing"},
+        },
+        ways=(),
+    )
+    objs, stats = export_external_assets(
+        manifest,
+        build,
+        level_id="safe_lvl2",
+        level_dir=tmp_path / "safe_lvl2",
+        projection=_IdentityProj(),
+        osm_data=osm_data,
+        roads=[road],
+    )
+    assert stats.placements_emitted == 1
+    assert len(objs) == 1
+    assert objs[0]["position"][1] == pytest.approx(108.0, abs=1e-3)
