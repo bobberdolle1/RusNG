@@ -29,8 +29,75 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BEAMNG_EXE = Path(r"F:\SteamLibrary\steamapps\common\BeamNG.drive\Bin64\BeamNG.drive.x64.exe")
-DEFAULT_USER_DIR = Path(r"F:\Games\BeamNG.drive\current")
+_PRIMARY_USER_DIR = Path(r"C:\Users\kiril\AppData\Local\BeamNG\BeamNG.drive\current")
+_FALLBACK_USER_DIRS: tuple[Path, ...] = (
+    Path.home() / "AppData" / "Local" / "BeamNG" / "BeamNG.drive" / "current",
+    Path(r"F:\Games\BeamNG.drive\current"),
+)
+
+
+def resolve_default_user_dir() -> Path:
+    """Return the BeamNG user directory, preferring AppData Local with fallbacks."""
+    if _PRIMARY_USER_DIR.is_dir():
+        return _PRIMARY_USER_DIR
+    for cand in _FALLBACK_USER_DIRS:
+        if cand.is_dir():
+            return cand
+    return _PRIMARY_USER_DIR
+
+
+DEFAULT_USER_DIR = resolve_default_user_dir()
 DEFAULT_MCP_URL = "http://127.0.0.1:29292/mcp"
+
+
+def wait_for_texture_cooker_idle(
+    log_path: Path,
+    *,
+    idle_s: float = 2.0,
+    timeout_s: float = 60.0,
+    poll_interval_s: float = 0.5,
+) -> dict[str, Any]:
+    """Wait until BeamNG's ``TextureCooker`` stops emitting log lines.
+
+    If ``log_path`` does not exist, returns immediately. Otherwise polls until
+    no new ``TextureCooker`` lines appear for ``idle_s`` seconds (bounded by
+    ``timeout_s``).
+    """
+    if not log_path.is_file():
+        return {"waited_s": 0.0, "saw_texture_cooker": False, "timed_out": False, "cooker_lines": 0}
+
+    t_start = time.perf_counter()
+    last_count = 0
+    last_change = t_start
+    saw_cooker = False
+    while (time.perf_counter() - t_start) < timeout_s:
+        try:
+            text = log_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            time.sleep(poll_interval_s)
+            continue
+        cooker_count = text.count("TextureCooker")
+        if cooker_count > 0:
+            saw_cooker = True
+        now = time.perf_counter()
+        if cooker_count != last_count:
+            last_count = cooker_count
+            last_change = now
+        elif (now - last_change) >= idle_s:
+            return {
+                "waited_s": round(now - t_start, 2),
+                "saw_texture_cooker": saw_cooker,
+                "timed_out": False,
+                "cooker_lines": cooker_count,
+            }
+        time.sleep(poll_interval_s)
+
+    return {
+        "waited_s": round(time.perf_counter() - t_start, 2),
+        "saw_texture_cooker": saw_cooker,
+        "timed_out": True,
+        "cooker_lines": last_count,
+    }
 
 _STAGE_RE = re.compile(
     r"^\s*(\d+\.\d+)\|D\|LoadingManager\|\s+Loaded\s+(\d+)x\s+([\w.:]+)\s+in\s+(\d+\.\d+)s"
@@ -627,6 +694,7 @@ def run_live_benchmark(
 
         # Give vehicle cameras/scripts 3s to finish registering
         time.sleep(3.0)
+        wait_for_texture_cooker_idle(log_path, idle_s=2.0, timeout_s=60.0)
 
         if mcp_ready:
             if render_scale is not None:

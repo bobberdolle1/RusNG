@@ -473,6 +473,8 @@ class ProjectConfig:
     buildings_lod_thresholds: tuple[int, int, int] = (600, 200, 14)
     buildings_nulldetail_px: int = 6
     buildings_generate_fences: bool = True
+    buildings_living_windows: str = "off"
+    bake_procedural_dds: bool = False
     vegetation_max_trees: int = 45000
     asset_manifest: Path | None = None
     weather_preset: str = "partly_cloudy"
@@ -610,7 +612,9 @@ class ProjectConfig:
         level = LevelSpec.from_config(level_cfg) if level_cfg else None
 
         cache_dir = Path(raw.get("cache", {}).get("dir", DEFAULT_CACHE_DIR))
-        build_dir = Path(raw.get("build", {}).get("dir", DEFAULT_BUILD_DIR))
+        build_cfg = raw.get("build") or {}
+        build_dir = Path(build_cfg.get("dir", DEFAULT_BUILD_DIR))
+        bake_procedural_dds = bool(build_cfg.get("bake_procedural_dds", False))
         buildings_cfg = raw.get("buildings") or {}
         vegetation_cfg = raw.get("vegetation") or {}
         raw_max_buildings = buildings_cfg.get("max_buildings")
@@ -642,6 +646,7 @@ class ProjectConfig:
                 f"{source}: buildings.nulldetail_px must be >= 0, got {nulldetail_px!r}"
             )
         generate_fences = bool(buildings_cfg.get("fences", True))
+        living_windows = str(buildings_cfg.get("living_windows", "off")).strip().lower() or "off"
 
         vegetation_max = int(vegetation_cfg.get("max_trees", 45000))
         if buildings_max is not None and buildings_max < 0:
@@ -743,6 +748,8 @@ class ProjectConfig:
             buildings_lod_thresholds=lod_thresholds,
             buildings_nulldetail_px=nulldetail_px,
             buildings_generate_fences=generate_fences,
+            buildings_living_windows=living_windows,
+            bake_procedural_dds=bake_procedural_dds,
             vegetation_max_trees=vegetation_max,
             asset_manifest=asset_manifest,
             weather_preset=weather_preset,
