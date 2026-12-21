@@ -494,6 +494,9 @@ class TestNightLightingController:
         ext_lua = render_night_lighting_lua(spec)
         assert ext_lua == render_night_lighting_lua(spec)
         assert "emissiveIntensityNits" in ext_lua
+        assert "local targetNits = tonumber(config.min_window_emissive_nits) or 950.0" in ext_lua
+        assert "math.abs(curNits - targetNits) > 1.0" in ext_lua
+        assert "mat:setField('emissiveIntensityNits', st, backup.origNits)" in ext_lua
         assert "mat:getField('emissiveMap', 0)" in ext_lua
         assert "rusngNightTint" in ext_lua
         assert "%.5f %.5f %.5f 1.000000" in ext_lua
