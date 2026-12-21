@@ -166,6 +166,27 @@ def _resolve_path(explicit: Path | None, default_rel: Path | None, cache_root: P
     return cache_root / default_rel
 
 
+def deploy_license_plates(level_dir: Path, user_dir: Path, level_id: str) -> list[Path]:
+    """Copy Russian 37-region license plate templates into BeamNG UserDir.
+
+    Copies both ``vehicles/common/licenseplates/rusng_37/`` and
+    ``vehicles/common/licenseplates/<level_id>/`` so streamed Oblast spawns
+    with Ivanovo 37-region plates instead of default ``XOJ-2354``.
+    """
+    src_root = level_dir / "vehicles" / "common" / "licenseplates"
+    dst_root = user_dir / "vehicles" / "common" / "licenseplates"
+    copied: list[Path] = []
+    for folder in dict.fromkeys(("rusng_37", level_id)):
+        src_dir = src_root / folder
+        if not src_dir.is_dir():
+            continue
+        dst_dir = dst_root / folder
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src_dir, dst_dir, dirs_exist_ok=True)
+        copied.append(dst_dir)
+    return copied
+
+
 def _deploy_level(level_dir: Path, user_dir: Path, level_id: str) -> Path:
     target = user_dir / "levels" / level_id
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -182,6 +203,8 @@ def _deploy_level(level_dir: Path, user_dir: Path, level_id: str) -> Path:
         ext_dst = user_dir / "lua" / "ge" / "extensions" / "rusngStreamProto.lua"
         ext_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ext_src, ext_dst)
+
+    deploy_license_plates(level_dir, user_dir, level_id)
     return target
 
 

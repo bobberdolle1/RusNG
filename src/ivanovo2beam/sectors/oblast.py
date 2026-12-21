@@ -489,6 +489,25 @@ def select_corridor_sectors(
     return sorted(selected)
 
 
+def select_corridors_sectors(
+    corridor_names: Sequence[str] | str,
+    grid: SectorGrid,
+    projection: RegionProjection,
+    presets: dict[str, CorridorPreset] | None = None,
+) -> list[SectorId]:
+    """Resolve one or more named corridor presets into a deduplicated sorted list of :class:`SectorId`."""
+    if isinstance(corridor_names, str):
+        names = [token.strip() for token in corridor_names.split(",") if token.strip()]
+    else:
+        names = [str(token).strip() for token in corridor_names if str(token).strip()]
+    if not names:
+        raise ValueError("no corridor preset names provided")
+    combined: set[SectorId] = set()
+    for name in names:
+        combined.update(select_corridor_sectors(name, grid, projection, presets))
+    return sorted(combined)
+
+
 def check_disk_budget(
     target_path: str | Path,
     sector_count: int,
@@ -890,6 +909,18 @@ STRATIFIED_OBLAST_SHARES: dict[str, float] = {
 #: Window night emissive intensity in nits (matches buildings/materials.py 950-nit standard).
 OBLAST_WINDOW_EMISSIVE_NITS: float = 950.0
 
+#: OSM highway classes eligible for procedural roadside streetlamp placement.
+STREETLAMP_HIGHWAY_CLASSES: frozenset[str] = frozenset(
+    {"primary", "secondary", "tertiary", "residential"}
+)
+
+_STREETLAMP_CLASS_PRIORITY: dict[str, int] = {
+    "primary": 0,
+    "secondary": 1,
+    "tertiary": 2,
+    "residential": 3,
+}
+
 
 class DemElevationSampler:
     """Deterministic world-coordinate elevation sampler backed by a local GeoTIFF DEM.
@@ -941,6 +972,324 @@ class DemElevationSampler:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+
+def _bbox_overlaps(a: BBox, b: BBox) -> bool:
+    return not (a.east < b.west or a.west > b.east or a.north < b.south or a.south > b.north)
+
+
+def _bbox_covers(outer: BBox, inner: BBox, tol: float = 1e-7) -> bool:
+    return (
+        outer.west <= inner.west + tol
+        and outer.east >= inner.east - tol
+        and outer.south <= inner.south + tol
+        and outer.north >= inner.north - tol
+    )
+
+
+def _bbox_area_deg2(b: BBox) -> float:
+    return max(0.0, (b.east - b.west) * (b.north - b.south))
+
+
+def _smoothstep01(t: NDArray[np.float64]) -> NDArray[np.float64]:
+    c = np.clip(t, 0.0, 1.0)
+    return c * c * (3.0 - 2.0 * c)
+
+
+class CompositeDemElevationSampler:
+    """Deterministic multi-DEM elevation sampler combining multiple local GeoTIFF rasters.
+
+    Rasters are sorted in strict deterministic priority order:
+    1. Finer pixel resolution (smaller ``resolution_deg``)
+    2. ``copernicus_glo30`` source over fallback providers
+    3. Larger coverage area (prefers broad regional mosaics over small crops)
+    4. Larger file size in bytes
+    5. Lexicographic filename
+
+    When ``blend_margin_deg == 0.0`` the highest-priority raster containing a
+    finite sample wins strictly. When ``blend_margin_deg > 0.0`` points inside
+    a raster's interior take it directly while thin overlap border strips
+    smoothly blend via cubic smoothstep weights based on edge distance.
+
+    Because :meth:`__call__` is a pure deterministic function of world
+    ``(wx, wy)``, adjacent sectors querying shared boundary coordinates always
+    receive bit-for-bit identical elevations (``max_dz == 0.0``).
+    """
+
+    def __init__(
+        self,
+        dem_paths: Sequence[str | Path],
+        projection: RegionProjection,
+        *,
+        fallback_z: float | None = None,
+        blend_margin_deg: float = 0.005,
+    ) -> None:
+        from ivanovo2beam.terrain.dem import DemReader
+
+        paths = [Path(p) for p in dem_paths]
+        if not paths:
+            raise FileNotFoundError("CompositeDemElevationSampler requires at least one DEM GeoTIFF")
+        if blend_margin_deg < 0.0:
+            raise ValueError(f"blend_margin_deg must be >= 0, got {blend_margin_deg!r}")
+
+        self.projection = projection
+        self.blend_margin_deg = float(blend_margin_deg)
+
+        entries: list[tuple[tuple[float, int, float, int, str], Any]] = []
+        for p in paths:
+            reader = DemReader(p)
+            res_key = round(float(reader.resolution_deg), 7)
+            src_rank = 0 if reader.source_key == "copernicus_glo30" else 1
+            area = _bbox_area_deg2(reader.bounds)
+            size_b = int(p.stat().st_size) if p.is_file() else 0
+            sort_key = (res_key, src_rank, -area, -size_b, p.name)
+            entries.append((sort_key, reader))
+
+        entries.sort(key=lambda item: item[0])
+        self._readers: list[Any] = [r for _, r in entries]
+        self.source_paths: tuple[Path, ...] = tuple(r.path for r in self._readers)
+        self.source_path: Path = self.source_paths[0]
+
+        mins = [float(r.metadata["elevation_min_m"]) for r in self._readers if "elevation_min_m" in r.metadata]
+        maxs = [float(r.metadata["elevation_max_m"]) for r in self._readers if "elevation_max_m" in r.metadata]
+        means = [float(r.metadata["elevation_mean_m"]) for r in self._readers if "elevation_mean_m" in r.metadata]
+        self.min_elevation_m: float = min(mins) if mins else 80.0
+        self.max_elevation_m: float = max(maxs) if maxs else 170.0
+        default_mean = (sum(means) / len(means)) if means else 120.0
+        self.fallback_z: float = float(fallback_z) if fallback_z is not None else default_mean
+
+        self.bounds: BBox = BBox(
+            west=min(r.bounds.west for r in self._readers),
+            south=min(r.bounds.south for r in self._readers),
+            east=max(r.bounds.east for r in self._readers),
+            north=max(r.bounds.north for r in self._readers),
+        )
+
+    @classmethod
+    def from_directory(
+        cls,
+        cache_dir: str | Path,
+        projection: RegionProjection,
+        *,
+        target_bbox: BBox | None = None,
+        fallback_z: float | None = None,
+        blend_margin_deg: float = 0.005,
+    ) -> CompositeDemElevationSampler:
+        """Build a composite sampler from all valid local ``.tif`` files in ``cache_dir``."""
+        from ivanovo2beam.terrain.dem import DemReader
+
+        root = Path(cache_dir)
+        if not root.is_dir():
+            raise FileNotFoundError(f"DEM cache directory not found: {root}")
+
+        matched: list[Path] = []
+        for tif in sorted(root.glob("*.tif")):
+            if tif.name.startswith("."):
+                continue
+            # Fast sidecar bbox prefilter when available.
+            sidecar = tif.with_suffix(".json")
+            if target_bbox is not None and sidecar.is_file():
+                try:
+                    meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                    mb = meta.get("bbox")
+                    if isinstance(mb, dict):
+                        sb = BBox(
+                            west=float(mb["west"]),
+                            south=float(mb["south"]),
+                            east=float(mb["east"]),
+                            north=float(mb["north"]),
+                        )
+                        if not _bbox_overlaps(sb, target_bbox):
+                            continue
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            try:
+                with DemReader(tif) as r:
+                    if target_bbox is not None and not _bbox_overlaps(r.bounds, target_bbox):
+                        continue
+            except Exception:
+                continue
+            matched.append(tif)
+
+        if not matched:
+            raise FileNotFoundError(
+                f"no cached DEM GeoTIFF in {root} overlaps bbox {target_bbox.as_tuple() if target_bbox else None}"
+            )
+        return cls(
+            matched,
+            projection,
+            fallback_z=fallback_z,
+            blend_margin_deg=blend_margin_deg,
+        )
+
+    def coverage_fraction(self, bbox: BBox, samples_per_side: int = 17) -> float:
+        """Estimate fraction of ``bbox`` covered by at least one loaded DEM raster."""
+        n = max(2, int(samples_per_side))
+        xs = np.linspace(bbox.west, bbox.east, n, dtype=np.float64)
+        ys = np.linspace(bbox.south, bbox.north, n, dtype=np.float64)
+        lon_g, lat_g = np.meshgrid(xs, ys)
+        covered = np.zeros(lon_g.shape, dtype=bool)
+        for r in self._readers:
+            b = r.bounds
+            covered |= (lon_g >= b.west) & (lon_g <= b.east) & (lat_g >= b.south) & (lat_g <= b.north)
+        return float(np.mean(covered))
+
+    def __call__(
+        self,
+        world_x: NDArray[np.float64] | float,
+        world_y: NDArray[np.float64] | float,
+    ) -> NDArray[np.float64]:
+        wx = np.asarray(world_x, dtype=np.float64)
+        wy = np.asarray(world_y, dtype=np.float64)
+        wx_b, wy_b = np.broadcast_arrays(wx, wy)
+        lons, lats = self.projection.world_to_geo_array(wx_b, wy_b)
+        flat_lon = lons.reshape(-1)
+        flat_lat = lats.reshape(-1)
+        n_pts = flat_lon.size
+        if n_pts == 0:
+            return np.empty(wx_b.shape, dtype=np.float64)
+
+        if self.blend_margin_deg <= 0.0:
+            out = np.full(n_pts, np.nan, dtype=np.float64)
+            for reader in self._readers:
+                need = np.isnan(out)
+                if not need.any():
+                    break
+                b = reader.bounds
+                cand = (
+                    need
+                    & (flat_lon >= b.west - 1e-9)
+                    & (flat_lon <= b.east + 1e-9)
+                    & (flat_lat >= b.south - 1e-9)
+                    & (flat_lat <= b.north + 1e-9)
+                )
+                if not cand.any():
+                    continue
+                vals = reader.sample_array(flat_lon[cand], flat_lat[cand])
+                finite = np.isfinite(vals)
+                if finite.any():
+                    idx = np.flatnonzero(cand)[finite]
+                    out[idx] = vals[finite]
+            out = np.where(np.isfinite(out), out, self.fallback_z)
+            return out.reshape(wx_b.shape)
+
+        # C1-continuous interior-priority "over" compositing:
+        # For each raster in priority order, alpha ramps smoothly from 0 at its
+        # outer edge to 1 at ``blend_margin_deg`` inside. Thus:
+        #   - Interior of higher-priority raster -> 100% verbatim sample (stops early)
+        #   - Overlap border strip -> smooth alpha*A + (1-alpha)*B with zero step
+        #   - Pure function of (lon, lat) -> exact max_dz == 0.0 across all seams
+        margin = self.blend_margin_deg
+        rem_w = np.ones(n_pts, dtype=np.float64)
+        acc = np.zeros(n_pts, dtype=np.float64)
+        w_acc = np.zeros(n_pts, dtype=np.float64)
+        first_edge_val = np.full(n_pts, np.nan, dtype=np.float64)
+
+        for reader in self._readers:
+            rem = rem_w > 1e-12
+            if not rem.any():
+                break
+            b = reader.bounds
+            cand = (
+                rem
+                & (flat_lon >= b.west - 1e-9)
+                & (flat_lon <= b.east + 1e-9)
+                & (flat_lat >= b.south - 1e-9)
+                & (flat_lat <= b.north + 1e-9)
+            )
+            if not cand.any():
+                continue
+            c_idx = np.flatnonzero(cand)
+            c_lon = flat_lon[c_idx]
+            c_lat = flat_lat[c_idx]
+            vals = reader.sample_array(c_lon, c_lat)
+            finite = np.isfinite(vals)
+            if not finite.any():
+                continue
+            f_idx = c_idx[finite]
+            f_lon = c_lon[finite]
+            f_lat = c_lat[finite]
+            f_val = vals[finite]
+
+            # Record first valid sample for extreme edge points where alpha == 0.
+            unset = np.isnan(first_edge_val[f_idx])
+            if unset.any():
+                first_edge_val[f_idx[unset]] = f_val[unset]
+
+            d_edge = np.minimum.reduce([f_lon - b.west, b.east - f_lon, f_lat - b.south, b.north - f_lat])
+            d_edge = np.maximum(d_edge, 0.0)
+            alpha = _smoothstep01(d_edge / margin)
+            contrib = rem_w[f_idx] * alpha
+            acc[f_idx] += contrib * f_val
+            w_acc[f_idx] += contrib
+            rem_w[f_idx] *= (1.0 - alpha)
+
+        out = np.where(w_acc > 1e-12, acc / np.maximum(w_acc, 1e-12), first_edge_val)
+        out = np.where(np.isfinite(out), out, self.fallback_z)
+        return out.reshape(wx_b.shape)
+
+    def close(self) -> None:
+        for r in self._readers:
+            r.close()
+
+    def __enter__(self) -> CompositeDemElevationSampler:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+
+def ensure_corridor_dem(
+    bbox: BBox,
+    cache_dir: str | Path,
+    *,
+    resolution_m: float = 30.0,
+    source: str = "copernicus_glo30",
+    force: bool = False,
+    allow_fallback: bool = True,
+    fetcher: Callable[..., Path] | None = None,
+) -> Path:
+    """Ensure a cached DEM GeoTIFF covering ``bbox`` exists, fetching Copernicus GLO-30 if needed.
+
+    In offline cache-hit cases (a valid cached ``.tif`` in ``cache_dir`` already
+    covers ``bbox`` and ``force=False``), returns immediately without calling
+    ``fetcher`` or performing any network I/O.
+    """
+    cdir = Path(cache_dir)
+    cdir.mkdir(parents=True, exist_ok=True)
+    if not force:
+        try:
+            existing = resolve_dem_path(cdir, target_bbox=bbox)
+            sidecar = existing.with_suffix(".json")
+            if sidecar.is_file():
+                meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                mb = meta.get("bbox")
+                if isinstance(mb, dict):
+                    eb = BBox(
+                        west=float(mb["west"]),
+                        south=float(mb["south"]),
+                        east=float(mb["east"]),
+                        north=float(mb["north"]),
+                    )
+                    if _bbox_covers(eb, bbox):
+                        return existing
+        except (FileNotFoundError, OSError, ValueError, KeyError, TypeError):
+            pass
+
+    if fetcher is None:
+        from ivanovo2beam.terrain.dem import fetch_dem as _default_fetch_dem
+
+        fetch_fn: Callable[..., Path] = _default_fetch_dem
+    else:
+        fetch_fn = fetcher
+    return fetch_fn(
+        bbox,
+        cdir,
+        source=source,
+        resolution_m=resolution_m,
+        force=force,
+        allow_fallback=allow_fallback,
+    )
 
 
 def resolve_dem_path(dem_path: str | Path, target_bbox: BBox | None = None) -> Path:
@@ -1008,17 +1357,27 @@ def make_dem_elevation_sampler(
     *,
     target_bbox: BBox | None = None,
     fallback_z: float | None = None,
-) -> DemElevationSampler:
-    """Create a deterministic world-space elevation sampler from a cached GeoTIFF DEM.
+    blend_margin_deg: float = 0.005,
+) -> DemElevationSampler | CompositeDemElevationSampler:
+    """Create a deterministic world-space elevation sampler from cached GeoTIFF DEM(s).
 
-    Args:
-        dem_path: Path to a GeoTIFF raster or a cache directory (e.g. ``.cache/dem``).
-        projection: Regional Transverse Mercator projection.
-        target_bbox: Optional WGS84 bounding box used when selecting from a DEM directory.
-        fallback_z: Optional fill elevation (m) for any point strictly outside raster bounds.
+    When ``dem_path`` is a single GeoTIFF file, returns :class:`DemElevationSampler`.
+    When ``dem_path`` is a directory (e.g. ``.cache/dem``), returns
+    :class:`CompositeDemElevationSampler` spanning ALL matching local cached
+    ``.tif`` files seamlessly with exact seam identity (``max_dz == 0.0``).
     """
-    resolved = resolve_dem_path(dem_path, target_bbox=target_bbox)
-    return DemElevationSampler(resolved, projection, fallback_z=fallback_z)
+    candidate = Path(dem_path)
+    if candidate.is_dir():
+        return CompositeDemElevationSampler.from_directory(
+            candidate,
+            projection,
+            target_bbox=target_bbox,
+            fallback_z=fallback_z,
+            blend_margin_deg=blend_margin_deg,
+        )
+    if not candidate.is_file():
+        raise FileNotFoundError(f"DEM file or directory not found: {candidate}")
+    return DemElevationSampler(candidate, projection, fallback_z=fallback_z)
 
 
 def load_osm_for_bounds(osm_source: str | Path, bbox: BBox) -> Any:
@@ -3280,6 +3639,167 @@ def _emit_box_prism(
     _add_oriented_quad(positions, normals, uvs, tris, (x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1))
 
 
+def derive_roadside_streetlamps(
+    roads: Sequence[dict[str, Any]],
+    buildings: Sequence[Any],
+    bounds: tuple[float, float, float, float],
+    existing_lamps: Sequence[dict[str, Any]] = (),
+    *,
+    spacing_m: float = 50.0,
+    building_proximity_m: float = 85.0,
+    min_lamp_sep_m: float = 18.0,
+    max_lamps: int = 240,
+    highway_classes: frozenset[str] = STREETLAMP_HIGHWAY_CLASSES,
+) -> list[dict[str, Any]]:
+    """Procedurally derive roadside streetlamps along urban/village roads near buildings.
+
+    Preserves any explicit OSM ``highway=street_lamp`` nodes inside ``bounds``, then
+    deterministically places staggered left/right lamp posts at ``~spacing_m``
+    intervals along ``primary``/``secondary``/``tertiary``/``residential`` roads
+    within ``building_proximity_m`` of a building footprint centroid.
+    """
+    x0, y0, x1, y1 = bounds
+    eff_spacing = max(12.0, float(spacing_m))
+    eff_prox = max(10.0, float(building_proximity_m))
+    eff_sep = max(1.0, float(min_lamp_sep_m))
+    eff_sep_sq = eff_sep * eff_sep
+    eff_prox_sq = eff_prox * eff_prox
+    margin = 3.0
+
+    # Spatial hash of building centroids for O(1) proximity queries.
+    b_cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for b in buildings:
+        cent = getattr(b, "centroid", None)
+        if cent is None:
+            if isinstance(b, dict) and isinstance(b.get("center_xy"), (list, tuple)):
+                cent = (float(b["center_xy"][0]), float(b["center_xy"][1]))
+            else:
+                continue
+        bx, by = float(cent[0]), float(cent[1])
+        cell = (int(math.floor(bx / eff_prox)), int(math.floor(by / eff_prox)))
+        b_cells.setdefault(cell, []).append((bx, by))
+
+    def _near_building(px: float, py: float) -> bool:
+        if not b_cells:
+            return False
+        cx = int(math.floor(px / eff_prox))
+        cy = int(math.floor(py / eff_prox))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                pts = b_cells.get((cx + dx, cy + dy))
+                if not pts:
+                    continue
+                for bx, by in pts:
+                    if (bx - px) ** 2 + (by - py) ** 2 <= eff_prox_sq:
+                        return True
+        return False
+
+    # Spatial hash of already-placed lamps for deduplication at intersections.
+    l_cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
+
+    def _too_close(px: float, py: float) -> bool:
+        cx = int(math.floor(px / eff_sep))
+        cy = int(math.floor(py / eff_sep))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                pts = l_cells.get((cx + dx, cy + dy))
+                if not pts:
+                    continue
+                for lx, ly in pts:
+                    if (lx - px) ** 2 + (ly - py) ** 2 < eff_sep_sq:
+                        return True
+        return False
+
+    def _register(px: float, py: float) -> None:
+        cell = (int(math.floor(px / eff_sep)), int(math.floor(py / eff_sep)))
+        l_cells.setdefault(cell, []).append((px, py))
+
+    out: list[dict[str, Any]] = []
+    for lp in existing_lamps:
+        if len(out) >= max_lamps:
+            break
+        pos = lp.get("pos_xy")
+        if not pos or len(pos) < 2:
+            continue
+        px, py = float(pos[0]), float(pos[1])
+        if not (x0 + 2.0 <= px <= x1 - 2.0 and y0 + 2.0 <= py <= y1 - 2.0):
+            continue
+        rec = dict(lp)
+        rec.setdefault("source", "osm")
+        out.append(rec)
+        _register(px, py)
+
+    if not b_cells or len(out) >= max_lamps:
+        return out
+
+    eligible = [r for r in roads if str(r.get("highway", "")) in highway_classes]
+    eligible.sort(
+        key=lambda r: (
+            _STREETLAMP_CLASS_PRIORITY.get(str(r.get("highway", "")), 9),
+            int(r.get("osm_id", 0)),
+            str(r.get("id", "")),
+        )
+    )
+
+    proc_idx = 0
+    for rd in eligible:
+        if len(out) >= max_lamps:
+            break
+        rpts = rd.get("points") or []
+        if len(rpts) < 2:
+            continue
+        hw_kind = str(rd.get("highway", "residential"))
+        half_w = max(_MIN_ROAD_HALF_WIDTH_M.get(hw_kind, 3.0), float(rd.get("width_m", 6.0)) * 0.5)
+        offset = half_w + 1.8
+
+        dist_accum = eff_spacing * 0.5
+        lamp_ordinal = 0
+        for (ax_r, ay_r), (bx_r, by_r) in zip(rpts[:-1], rpts[1:], strict=True):
+            ax, ay = float(ax_r), float(ay_r)
+            bx, by = float(bx_r), float(by_r)
+            seg_len = math.hypot(bx - ax, by - ay)
+            if seg_len < 1e-3:
+                continue
+            tx, ty = (bx - ax) / seg_len, (by - ay) / seg_len
+            nx, ny = -ty, tx
+            cursor = 0.0
+            while cursor + dist_accum <= seg_len:
+                if len(out) >= max_lamps:
+                    break
+                cursor += dist_accum
+                dist_accum = eff_spacing
+                cx = ax + tx * cursor
+                cy = ay + ty * cursor
+                side = 1.0 if (lamp_ordinal % 2 == 0) else -1.0
+                lamp_ordinal += 1
+                lx = cx + nx * offset * side
+                ly = cy + ny * offset * side
+                if not (x0 + margin <= lx <= x1 - margin and y0 + margin <= ly <= y1 - margin):
+                    continue
+                if not _near_building(cx, cy):
+                    continue
+                if _too_close(lx, ly):
+                    continue
+                arm_x = -nx * side
+                arm_y = -ny * side
+                out.append(
+                    {
+                        "id": f"proc_lamp_{proc_idx}",
+                        "pos_xy": [round(lx, 3), round(ly, 3)],
+                        "arm_xy": [round(arm_x, 4), round(arm_y, 4)],
+                        "highway": hw_kind,
+                        "source": "procedural",
+                    }
+                )
+                _register(lx, ly)
+                proc_idx += 1
+            if len(out) >= max_lamps:
+                break
+            dist_accum -= max(0.0, seg_len - cursor)
+
+    return out
+
+
 def _emit_sector_props_chunk(
     *,
     slot: str,
@@ -3291,7 +3811,7 @@ def _emit_sector_props_chunk(
     streetlamps: Sequence[dict[str, Any]],
     roads: Sequence[dict[str, Any]],
     elevation_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
-    max_lamps: int = 40,
+    max_lamps: int = 240,
 ) -> list[dict[str, Any]]:
     """Emit a single lightweight COLLADA chunk for AZS fuel canopies and roadside streetlamps."""
     x0, y0, x1, y1 = bounds
@@ -3301,9 +3821,16 @@ def _emit_sector_props_chunk(
             break
         px, py = float(lp["pos_xy"][0]), float(lp["pos_xy"][1])
         if x0 + 2.0 <= px <= x1 - 2.0 and y0 + 2.0 <= py <= y1 - 2.0:
-            lamp_pts.append((px, py, 1.0, 0.0))
+            arm = lp.get("arm_xy")
+            if isinstance(arm, (list, tuple)) and len(arm) >= 2:
+                ax, ay = float(arm[0]), float(arm[1])
+                al = math.hypot(ax, ay)
+                ax, ay = (ax / al, ay / al) if al > 1e-6 else (1.0, 0.0)
+            else:
+                ax, ay = 1.0, 0.0
+            lamp_pts.append((px, py, ax, ay))
 
-    # Synthesize sparse roadside lamp posts along major roads when OSM lamps are missing.
+    # Synthesize sparse roadside lamp posts along major roads only if caller passed almost no lamps.
     if len(lamp_pts) < 12:
         major = [r for r in roads if r.get("highway") in ("motorway", "trunk", "primary", "secondary")]
         for rd in major:
@@ -3313,7 +3840,7 @@ def _emit_sector_props_chunk(
             if len(rpts) < 2:
                 continue
             hw = max(4.2, float(rd.get("width_m", 7.0)) * 0.5)
-            arr = _resample_polyline_xy([(float(p[0]), float(p[1])) for p in rpts], 75.0, max_points=12)
+            arr = _resample_polyline_xy([(float(p[0]), float(p[1])) for p in rpts], 50.0, max_points=24)
             for idx in range(len(arr) - 1):
                 if len(lamp_pts) >= max_lamps:
                     break
@@ -3714,6 +4241,665 @@ def _pick_real_seam_spawn(
     return (sx, sy, sz, float(info["heading_rad"]))
 
 
+def _generate_multi_sector_lua_streamer(
+    *,
+    level_id: str,
+    sector_size_m: float,
+    grid_size: int,
+    base_z: float,
+    max_height: float,
+    rebase_threshold_m: float,
+    snap_grid_m: float,
+    origin_sector: str,
+    active_radius: int = 1,
+    max_commits_per_frame: int = 1,
+) -> str:
+    """Generate a multi-sector ``rusngStreamProto.lua`` extension with a 3x3 sliding window."""
+    cache_root = f"/levels/{level_id}/streamCache"
+    radius = max(1, int(active_radius))
+    max_commits = max(1, int(max_commits_per_frame))
+    return f"""-- Generated by RusNG Oblast multi-sector streaming builder (BeamNG.drive 0.41).
+-- Extension module: rusngStreamProto (activeRadius={radius}, 3x3 sliding window).
+local M = {{}}
+
+local state = {{
+  levelId = "{level_id}",
+  terrainName = "theTerrain",
+  cacheRoot = "{cache_root}",
+  streamMode = "multi_sector",
+  sectorSizeM = {sector_size_m:.4f},
+  gridSize = {grid_size},
+  baseZ = {base_z:.4f},
+  maxHeight = {max_height:.4f},
+  rebaseThresholdM = {rebase_threshold_m:.4f},
+  snapGridM = {snap_grid_m:.4f},
+  activeRadius = {radius},
+  maxCommitsPerFrame = {max_commits},
+  anchorX = 0.0,
+  anchorY = 0.0,
+  anchorZ = 0.0,
+  epoch = 0,
+  activeSector = "{origin_sector}",
+  autoStream = true,
+  sectorIndex = {{}},
+  loadedSectors = {{}},
+  chunkHandles = {{}},
+  commitQueue = {{}},
+  queuedSet = {{}},
+  chunksSpawned = 0,
+  chunksEvicted = 0,
+  loadingScreenTriggers = 0,
+  loadingGuardInstalled = false,
+  origLoadingFn = nil,
+  swapCount = 0,
+  rebaseCount = 0,
+  rebaseCooldownS = 0.0,
+  pendingRebaseCheck = nil,
+  worstCommitMs = 0.0,
+  steadyWorstCommitMs = 0.0,
+  warmupCommitMaxMs = 0.0,
+  lastCommitMs = 0.0,
+  commitCount = 0,
+  seenChunkIds = {{}},
+  navLoadedKey = nil,
+  lastReport = {{}},
+  errors = {{}},
+}}
+
+local function makeTimer()
+  if hptimer then
+    local hp = hptimer()
+    return {{ stopMs = function() return hp:stop() end }}
+  end
+  local start = os.clock()
+  return {{ stopMs = function() return (os.clock() - start) * 1000.0 end }}
+end
+
+local function recordError(tag, msg)
+  state.errors[#state.errors + 1] = tostring(tag) .. ": " .. tostring(msg)
+  if log then
+    log("E", "rusngStreamProto", tostring(tag) .. ": " .. tostring(msg))
+  end
+end
+
+local function safeReadJson(path)
+  if not jsonReadFile then return nil, "jsonReadFile unavailable" end
+  local ok, res = pcall(jsonReadFile, path)
+  if not ok or not res then return nil, "failed reading " .. tostring(path) end
+  return res, nil
+end
+
+local function getTerrainBlock()
+  if core_terrain and core_terrain.getTerrain then
+    local tb = core_terrain.getTerrain()
+    if tb then return tb end
+  end
+  if scenetree and scenetree.findObject then
+    return scenetree.findObject(state.terrainName)
+  end
+  return nil
+end
+
+local function getPlayerVeh()
+  if be and be.getPlayerVehicle then
+    return be:getPlayerVehicle(0)
+  end
+  return nil
+end
+
+local function getAllVehicles()
+  local out = {{}}
+  if not be or not be.getObjectCount then return out end
+  local count = be:getObjectCount()
+  for i = 0, count - 1 do
+    local veh = be:getObject(i)
+    if veh then out[#out + 1] = veh end
+  end
+  return out
+end
+
+local function installLoadingScreenGuard()
+  if state.loadingGuardInstalled then return true end
+  if not core_gamestate or not core_gamestate.requestEnterLoadingScreen then
+    return false
+  end
+  state.origLoadingFn = core_gamestate.requestEnterLoadingScreen
+  core_gamestate.requestEnterLoadingScreen = function(tagName, func)
+    state.loadingScreenTriggers = state.loadingScreenTriggers + 1
+    recordError("loadingScreen", "unexpected requestEnterLoadingScreen: " .. tostring(tagName))
+    return state.origLoadingFn(tagName, func)
+  end
+  state.loadingGuardInstalled = true
+  return true
+end
+
+local function sectorCoordsKey(ix, iy)
+  return tostring(ix) .. "," .. tostring(iy)
+end
+
+local function worldToSectorCoords(wx, wy)
+  local ix = math.floor(wx / state.sectorSizeM)
+  local iy = math.floor(wy / state.sectorSizeM)
+  return ix, iy
+end
+
+local function loadManifest()
+  local manifest, err = safeReadJson(state.cacheRoot .. "/sector_manifest.json")
+  if err or not manifest or type(manifest.sectors) ~= "table" then
+    recordError("manifest", err or "missing sectors table")
+    return false
+  end
+  state.sectorIndex = {{}}
+  for slot, info in pairs(manifest.sectors) do
+    if type(info) == "table" and info.ix ~= nil and info.iy ~= nil then
+      state.sectorIndex[sectorCoordsKey(tonumber(info.ix), tonumber(info.iy))] = slot
+    end
+  end
+  if manifest.active_radius ~= nil then
+    state.activeRadius = math.max(1, tonumber(manifest.active_radius) or state.activeRadius)
+  end
+  return true
+end
+
+local function countManagedChunks()
+  local n = 0
+  for _, _ in pairs(state.chunkHandles) do n = n + 1 end
+  return n
+end
+
+local function findOrCreateGroup(name)
+  if not scenetree then return nil end
+  local grp = scenetree.findObject and scenetree.findObject(name)
+  if grp then return grp end
+  if createObject then
+    local ok, obj = pcall(createObject, "SimGroup")
+    if ok and obj then
+      obj:registerObject(name)
+      local root = scenetree.findObject("level_objects") or scenetree.findObject("MissionGroup")
+      if root and root.addObject then root:addObject(obj) end
+      return obj
+    end
+  end
+  return nil
+end
+
+local function loadSectorCatalog(slot)
+  local meta, err = safeReadJson(state.cacheRoot .. "/" .. slot .. "/sector_meta.json")
+  if err or not meta then return nil end
+  local entries = {{}}
+  local function pushList(list, kind, colType, groupName)
+    if type(list) ~= "table" then return end
+    for _, item in ipairs(list) do
+      if type(item) == "table" and item.id and item.path and item.origin then
+        entries[#entries + 1] = {{
+          id = item.id,
+          slot = slot,
+          kind = kind,
+          path = item.path,
+          origin = item.origin,
+          colType = colType,
+          groupName = groupName,
+        }}
+      end
+    end
+  end
+  pushList(meta.road_ribbons, "road", "Collision Mesh", "stream_ground")
+  pushList(meta.ground_tiles, "ground", "Collision Mesh", "stream_ground")
+  pushList(meta.building_chunks, "building", "Collision Mesh", "stream_buildings")
+  pushList(meta.prop_chunks, "prop", "None", "stream_props")
+  return entries
+end
+
+local function spawnChunk(entry)
+  if state.chunkHandles[entry.id] then return false end
+  if not createObject then return false end
+  local ok, obj = pcall(createObject, "TSStatic")
+  if not ok or not obj then return false end
+  obj:setField("shapeName", 0, state.cacheRoot .. "/" .. entry.path)
+  obj:setField("collisionType", 0, entry.colType or "Collision Mesh")
+  obj:setField("decalType", 0, "None")
+  if entry.kind == "building" then
+    obj:setField("instanceColor", 0, "0 0 0 1")
+  end
+  local lx = tonumber(entry.origin[1]) - state.anchorX
+  local ly = tonumber(entry.origin[2]) - state.anchorY
+  local lz = tonumber(entry.origin[3]) - state.anchorZ
+  obj:setPosition(vec3(lx, ly, lz))
+  obj:registerObject("rusngChunk_" .. entry.id)
+  local grp = findOrCreateGroup(entry.groupName or "stream_ground")
+  if grp and grp.addObject then grp:addObject(obj) end
+  state.chunkHandles[entry.id] = {{ obj = obj, slot = entry.slot, kind = entry.kind }}
+  state.chunksSpawned = state.chunksSpawned + 1
+  return true
+end
+
+local function deleteChunk(cid)
+  local rec = state.chunkHandles[cid]
+  if not rec then return false end
+  if rec.obj and rec.obj.delete then
+    pcall(function() rec.obj:delete() end)
+  end
+  state.chunkHandles[cid] = nil
+  state.chunksEvicted = state.chunksEvicted + 1
+  return true
+end
+
+local function adoptInitialChunks()
+  if not scenetree or not scenetree.findClassObjects then return 0 end
+  local ok, names = pcall(scenetree.findClassObjects, "TSStatic")
+  if not ok or type(names) ~= "table" then return 0 end
+  local adopted = 0
+  for _, name in ipairs(names) do
+    local sName = tostring(name)
+    if string.sub(sName, 1, 11) == "rusngGround" or string.sub(sName, 1, 9) == "rusngRoad" or string.sub(sName, 1, 9) == "rusngBldg" or string.sub(sName, 1, 10) == "rusngProps" then
+      local obj = scenetree.findObject(sName)
+      if obj then
+        local slot = string.match(sName, "(sector_x[%-%d]+_y[%-%d]+)") or state.activeSector
+        state.chunkHandles[sName] = {{ obj = obj, slot = slot, kind = "adopted" }}
+        state.loadedSectors[slot] = true
+        adopted = adopted + 1
+      end
+    end
+  end
+  return adopted
+end
+
+local function enqueueCommit(op, payload, prio)
+  local key = op .. ":" .. tostring(type(payload) == "table" and payload.id or payload)
+  if state.queuedSet[key] then return false end
+  state.queuedSet[key] = true
+  state.commitQueue[#state.commitQueue + 1] = {{ op = op, payload = payload, prio = prio or 50.0, key = key }}
+  return true
+end
+
+local function processCommitQueue()
+  local processed = 0
+  if #state.commitQueue == 0 then return 0 end
+  table.sort(state.commitQueue, function(a, b) return a.prio < b.prio end)
+  while processed < state.maxCommitsPerFrame and #state.commitQueue > 0 do
+    local task = table.remove(state.commitQueue, 1)
+    state.queuedSet[task.key] = nil
+    local t0 = makeTimer()
+    local isWarmup = false
+    if task.op == "spawn" then
+      isWarmup = not state.seenChunkIds[task.payload.id]
+      state.seenChunkIds[task.payload.id] = true
+      spawnChunk(task.payload)
+    elseif task.op == "delete" then
+      deleteChunk(task.payload)
+    end
+    local ms = t0:stopMs()
+    state.lastCommitMs = ms
+    state.commitCount = state.commitCount + 1
+    if ms > state.worstCommitMs then state.worstCommitMs = ms end
+    if isWarmup then
+      if ms > state.warmupCommitMaxMs then state.warmupCommitMaxMs = ms end
+    else
+      if ms > state.steadyWorstCommitMs then state.steadyWorstCommitMs = ms end
+    end
+    processed = processed + 1
+  end
+  return processed
+end
+
+local function prefetchSectorChunks(slot)
+  local entries = loadSectorCatalog(slot)
+  if not entries then return 0 end
+  local spawned = 0
+  for _, entry in ipairs(entries) do
+    if spawnChunk(entry) then spawned = spawned + 1 end
+  end
+  if spawned > 0 and be and be.reloadStaticCollision then
+    pcall(function() be:reloadStaticCollision() end)
+  end
+  state.loadedSectors[slot] = true
+  return spawned
+end
+
+local function clearSectorChunks(slot)
+  local removed = 0
+  local toDel = {{}}
+  for cid, rec in pairs(state.chunkHandles) do
+    if rec.slot == slot then toDel[#toDel + 1] = cid end
+  end
+  for _, cid in ipairs(toDel) do
+    if deleteChunk(cid) then removed = removed + 1 end
+  end
+  state.loadedSectors[slot] = nil
+  return removed
+end
+
+local function enqueueSectorSwap(loadSlot, unloadSlot)
+  local qd, qs = 0, 0
+  if unloadSlot then
+    for cid, rec in pairs(state.chunkHandles) do
+      if rec.slot == unloadSlot then
+        if enqueueCommit("delete", cid, 100.0 + qd) then qd = qd + 1 end
+      end
+    end
+    state.loadedSectors[unloadSlot] = nil
+  end
+  if loadSlot then
+    local entries = loadSectorCatalog(loadSlot)
+    if entries then
+      for idx, entry in ipairs(entries) do
+        if not state.chunkHandles[entry.id] then
+          local prio = entry.kind == "road" and idx or (50.0 + idx)
+          if enqueueCommit("spawn", entry, prio) then qs = qs + 1 end
+        end
+      end
+      state.loadedSectors[loadSlot] = true
+    end
+  end
+  return {{ queuedSpawns = qs, queuedDeletes = qd, queueDepth = #state.commitQueue }}
+end
+
+local function drainCommitQueueOne()
+  local prev = state.maxCommitsPerFrame
+  state.maxCommitsPerFrame = 1
+  local processed = processCommitQueue()
+  state.maxCommitsPerFrame = prev
+  return {{
+    processed = processed,
+    remaining = #state.commitQueue,
+    commitMs = state.lastCommitMs,
+    worstCommitMs = state.worstCommitMs,
+    steadyWorstCommitMs = state.steadyWorstCommitMs,
+    warmupCommitMaxMs = state.warmupCommitMaxMs,
+  }}
+end
+
+local function isCommitQueueEmpty()
+  return #state.commitQueue == 0
+end
+
+local function resetPerfMetrics()
+  state.worstCommitMs = 0.0
+  state.steadyWorstCommitMs = 0.0
+  state.lastCommitMs = 0.0
+  state.commitCount = 0
+  return true
+end
+
+local function swapChunkSector(loadSlot, unloadSlot)
+  local t0 = makeTimer()
+  local removed = unloadSlot and clearSectorChunks(unloadSlot) or 0
+  local spawned = loadSlot and prefetchSectorChunks(loadSlot) or 0
+  state.swapCount = state.swapCount + 1
+  return {{ chunkSwapMs = t0:stopMs(), removed = removed, spawned = spawned, managedChunks = countManagedChunks() }}
+end
+
+local function updateNavgraphWindow(sectorKeys)
+  if not map or not map.reset then return {{ ok = false, error = "map.reset unavailable" }} end
+  local keys = sectorKeys or {{}}
+  local merged = {{}}
+  local nodeCount = 0
+  local edgeCount = 0
+  for _, sk in ipairs(keys) do
+    local nav = safeReadJson(state.cacheRoot .. "/" .. sk .. "/navgraph.json")
+    if nav and type(nav.nodes) == "table" then
+      for nid, nd in pairs(nav.nodes) do
+        local p = nd.pos
+        if type(p) == "table" and p[1] ~= nil and p[2] ~= nil and p[3] ~= nil then
+          local cur = merged[nid]
+          if not cur then
+            cur = {{
+              pos = vec3(p[1] - state.anchorX, p[2] - state.anchorY, p[3] - state.anchorZ),
+              radius = nd.radius or 4.5,
+              normal = vec3(0, 0, 1),
+              links = {{}},
+            }}
+            merged[nid] = cur
+            nodeCount = nodeCount + 1
+          end
+          if type(nd.links) == "table" then
+            for lid, ld in pairs(nd.links) do
+              cur.links[lid] = {{
+                drivability = ld.drivability or 1.0,
+                speedLimit = ld.speedLimit or 20.0,
+                oneWay = ld.oneWay == true,
+                inNode = ld.inNode or lid,
+                outNode = ld.outNode or nid,
+                type = ld.type or "public",
+              }}
+              edgeCount = edgeCount + 1
+            end
+          end
+        end
+      end
+    end
+  end
+  local t0 = makeTimer()
+  local ok, err = pcall(function() map.reset(merged) end)
+  local navMs = t0:stopMs()
+  if not ok then
+    recordError("mapReset", err)
+    return {{ ok = false, error = tostring(err), navgraphResetMs = navMs }}
+  end
+  state.navLoadedKey = table.concat(keys, "|")
+  state.lastReport["navgraph_reset_ms"] = navMs
+  state.lastReport.navNodeCount = nodeCount
+  state.lastReport.navEdgeCount = edgeCount
+  return {{ ok = true, navgraphResetMs = navMs, navNodeCount = nodeCount, navEdgeCount = edgeCount }}
+end
+
+local function syncActiveWindow(worldX, worldY)
+  local cx, cy = worldToSectorCoords(worldX, worldY)
+  local r = state.activeRadius
+  local desired = {{}}
+  local desiredList = {{}}
+  for dx = -r, r do
+    for dy = -r, r do
+      local slot = state.sectorIndex[sectorCoordsKey(cx + dx, cy + dy)]
+      if slot then
+        desired[slot] = true
+        desiredList[#desiredList + 1] = slot
+      end
+    end
+  end
+  table.sort(desiredList)
+  local changed = false
+  for slot, _ in pairs(desired) do
+    if not state.loadedSectors[slot] then
+      enqueueSectorSwap(slot, nil)
+      changed = true
+    end
+  end
+  local toEvict = {{}}
+  for slot, _ in pairs(state.loadedSectors) do
+    if not desired[slot] then toEvict[#toEvict + 1] = slot end
+  end
+  for _, slot in ipairs(toEvict) do
+    enqueueSectorSwap(nil, slot)
+    changed = true
+  end
+  local centerSlot = state.sectorIndex[sectorCoordsKey(cx, cy)]
+  if centerSlot and centerSlot ~= state.activeSector then
+    state.activeSector = centerSlot
+    state.swapCount = state.swapCount + 1
+  end
+  if changed and #desiredList > 0 then
+    local navKey = table.concat(desiredList, "|")
+    if navKey ~= state.navLoadedKey then
+      updateNavgraphWindow(desiredList)
+    end
+  end
+  return desiredList
+end
+
+local function isRebaseSettled()
+  return state.pendingRebaseCheck == nil
+end
+
+local function resolvePendingRebaseCheck()
+  local chk = state.pendingRebaseCheck
+  if not chk then return end
+  local veh = getPlayerVeh()
+  local vehDelta = nil
+  if veh and chk.preWorldPos then
+    local p2 = veh:getPosition()
+    local wx2 = p2.x + state.anchorX
+    local wy2 = p2.y + state.anchorY
+    local wz2 = p2.z + state.anchorZ
+    vehDelta = math.sqrt((wx2 - chk.preWorldPos[1]) ^ 2 + (wy2 - chk.preWorldPos[2]) ^ 2 + (wz2 - chk.preWorldPos[3]) ^ 2)
+  end
+  state.lastReport["veh_pre_post_delta"] = vehDelta
+  state.lastReport.rebaseSettled = true
+  state.pendingRebaseCheck = nil
+end
+
+local function applyOriginShift(dx, dy, dz)
+  local shiftX = tonumber(dx) or 0.0
+  local shiftY = tonumber(dy) or 0.0
+  local shiftZ = tonumber(dz) or 0.0
+  if state.snapGridM and state.snapGridM > 0.0 then
+    shiftX = math.floor(shiftX / state.snapGridM + 0.5) * state.snapGridM
+    shiftY = math.floor(shiftY / state.snapGridM + 0.5) * state.snapGridM
+  end
+  local veh = getPlayerVeh()
+  local preWorldPos = nil
+  if veh then
+    local p = veh:getPosition()
+    preWorldPos = {{ p.x + state.anchorX, p.y + state.anchorY, p.z + state.anchorZ }}
+  end
+  local tb = getTerrainBlock()
+  if tb and tb.setPosition then
+    pcall(function()
+      local tp = tb:getPosition()
+      tb:setPosition(vec3(tp.x - shiftX, tp.y - shiftY, tp.z - shiftZ))
+    end)
+  end
+  for _, rec in pairs(state.chunkHandles) do
+    local obj = rec.obj
+    if obj and obj.getPosition and obj.setPosition then
+      pcall(function()
+        local op = obj:getPosition()
+        obj:setPosition(vec3(op.x - shiftX, op.y - shiftY, op.z - shiftZ))
+      end)
+    end
+  end
+  for _, vObj in ipairs(getAllVehicles()) do
+    local vp = vObj:getPosition()
+    local nx, ny, nz = vp.x - shiftX, vp.y - shiftY, vp.z - shiftZ
+    if vObj.setClusterPosRelRot then
+      local ok = pcall(function() vObj:setClusterPosRelRot(-1, nx, ny, nz, 0, 0, 0, 1) end)
+      if not ok and vObj.setPositionNoPhysicsReset then
+        pcall(function() vObj:setPositionNoPhysicsReset(vec3(nx, ny, nz)) end)
+      end
+    elseif vObj.setPositionNoPhysicsReset then
+      pcall(function() vObj:setPositionNoPhysicsReset(vec3(nx, ny, nz)) end)
+    end
+  end
+  state.anchorX = state.anchorX + shiftX
+  state.anchorY = state.anchorY + shiftY
+  state.anchorZ = state.anchorZ + shiftZ
+  state.epoch = state.epoch + 1
+  state.rebaseCount = state.rebaseCount + 1
+  state.rebaseCooldownS = 1.0
+  if be and be.reloadStaticCollision then
+    pcall(function() be:reloadStaticCollision() end)
+  end
+  state.pendingRebaseCheck = {{ preWorldPos = preWorldPos, waitFrames = 6 }}
+  return {{ ok = true, pending = true, epoch = state.epoch, shift = {{ shiftX, shiftY, shiftZ }} }}
+end
+
+local function onUpdate(dtReal)
+  local dtSec = tonumber(dtReal) or 0.0
+  if state.rebaseCooldownS > 0.0 then
+    state.rebaseCooldownS = math.max(0.0, state.rebaseCooldownS - dtSec)
+  end
+  if state.pendingRebaseCheck then
+    state.pendingRebaseCheck.waitFrames = state.pendingRebaseCheck.waitFrames - 1
+    if state.pendingRebaseCheck.waitFrames <= 0 then
+      resolvePendingRebaseCheck()
+    end
+  end
+  if not state.autoStream then return end
+  local veh = getPlayerVeh()
+  if not veh then return end
+  local p = veh:getPosition()
+  local worldX = p.x + state.anchorX
+  local worldY = p.y + state.anchorY
+  syncActiveWindow(worldX, worldY)
+  processCommitQueue()
+  local localDist = math.sqrt(p.x * p.x + p.y * p.y)
+  if state.rebaseThresholdM > 0 and state.rebaseCooldownS <= 0.0 and localDist >= state.rebaseThresholdM then
+    applyOriginShift(p.x, p.y, 0.0)
+  end
+end
+
+local function setAutoStream(enabled)
+  state.autoStream = enabled == true
+  return state.autoStream
+end
+
+local function getMetrics()
+  state.lastReport.activeSector = state.activeSector
+  state.lastReport.activeRadius = state.activeRadius
+  state.lastReport.anchor = {{ state.anchorX, state.anchorY, state.anchorZ }}
+  state.lastReport.epoch = state.epoch
+  state.lastReport.swapCount = state.swapCount
+  state.lastReport.rebaseCount = state.rebaseCount
+  state.lastReport.loadingScreenTriggers = state.loadingScreenTriggers
+  state.lastReport.managedChunks = countManagedChunks()
+  state.lastReport.commitQueueDepth = #state.commitQueue
+  state.lastReport.worstCommitMs = state.worstCommitMs
+  state.lastReport.steadyWorstCommitMs = state.steadyWorstCommitMs
+  state.lastReport.warmupCommitMaxMs = state.warmupCommitMaxMs
+  state.lastReport.errors = state.errors
+  return state.lastReport
+end
+
+local function getMetricsJson()
+  if jsonEncode then return jsonEncode(getMetrics()) end
+  return "{{}}"
+end
+
+local function load()
+  installLoadingScreenGuard()
+  loadManifest()
+  adoptInitialChunks()
+  state.lastReport.activeRadius = state.activeRadius
+  state.lastReport.streamMode = state.streamMode
+  if log then
+    log("I", "rusngStreamProto", "Loaded multi-sector streamer (activeRadius=" .. tostring(state.activeRadius) .. ") for " .. state.levelId)
+  end
+end
+
+local function unload()
+  local all = {{}}
+  for cid, _ in pairs(state.chunkHandles) do all[#all + 1] = cid end
+  for _, cid in ipairs(all) do deleteChunk(cid) end
+  if state.loadingGuardInstalled and core_gamestate and state.origLoadingFn then
+    core_gamestate.requestEnterLoadingScreen = state.origLoadingFn
+    state.loadingGuardInstalled = false
+  end
+end
+
+M.load = load
+M.unload = unload
+M.onExtensionLoaded = M.load
+M.onExtensionUnloaded = M.unload
+M.onUpdate = onUpdate
+M.setAutoStream = setAutoStream
+M.applyOriginShift = applyOriginShift
+M.isRebaseSettled = isRebaseSettled
+M.updateNavgraphWindow = updateNavgraphWindow
+M.syncActiveWindow = syncActiveWindow
+M.enqueueSectorSwap = enqueueSectorSwap
+M.drainCommitQueueOne = drainCommitQueueOne
+M.isCommitQueueEmpty = isCommitQueueEmpty
+M.resetPerfMetrics = resetPerfMetrics
+M.swapChunkSector = swapChunkSector
+M.prefetchSectorChunks = prefetchSectorChunks
+M.clearSectorChunks = clearSectorChunks
+M.getMetrics = getMetrics
+M.getMetricsJson = getMetricsJson
+
+return M
+"""
+
+
 def build_oblast_level_directory(
     sectors_dir: str | Path,
     level_dir: str | Path,
@@ -3722,12 +4908,16 @@ def build_oblast_level_directory(
     sector_slots: Sequence[str] | None = None,
     level_id: str | None = None,
     building_atlas_dir: str | Path | None = None,
+    active_radius: int = 1,
 ) -> dict[str, Any]:
     """Assemble a complete playable BeamNG 0.41 level directory from built Oblast sectors.
 
-    Aliases the first two sectors as ``sector_0_0`` and ``sector_1_0`` inside
-    ``streamCache/`` so unmodified ``rusngStreamProto.lua`` adopts and streams them
-    directly without modifying ``streaming/*``.
+    For 1–2 sectors, preserves the legacy ``sector_0_0`` / ``sector_1_0`` aliasing
+    for unmodified 2-sector ``rusngStreamProto.lua``. For multi-sector corridors
+    (``> 2`` sectors, e.g. ``ivanovo_shuya`` or combined priority corridors),
+    keeps canonical ``sector_xXXXX_yYYYY`` slot folders, mounts the initial 3x3
+    window (``active_radius=1``) around the origin sector, and emits a sliding-
+    window ``rusngStreamProto.lua`` + ``streamCache/sector_manifest.json``.
     """
     src_root = Path(sectors_dir)
     out_dir = Path(level_dir)
@@ -3737,27 +4927,31 @@ def build_oblast_level_directory(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if sector_slots is None:
-        discovered = sorted(
+        slots = sorted(
             p.name for p in src_root.iterdir() if p.is_dir() and (p / "sector_meta.json").is_file()
         )
-        slots = discovered[:2]
     else:
-        slots = list(sector_slots)
+        slots = list(dict.fromkeys(sector_slots))
     if not slots:
         raise ValueError(f"no built sectors found in {src_root}")
+
+    is_multi_sector = len(slots) > 2
+    eff_radius = max(1, int(active_radius))
 
     stream_cache = out_dir / "streamCache"
     stream_cache.mkdir(parents=True, exist_ok=True)
 
     alias_map: dict[str, str] = {}
     alias_names = ("sector_0_0", "sector_1_0")
+    manifest_sectors: dict[str, dict[str, Any]] = {}
+    slot_coords: dict[str, tuple[int, int]] = {}
     for idx, src_slot in enumerate(slots):
-        dst_slot = alias_names[idx] if idx < len(alias_names) else src_slot
+        dst_slot = src_slot if is_multi_sector else (alias_names[idx] if idx < len(alias_names) else src_slot)
         alias_map[dst_slot] = src_slot
         src_sdir = src_root / src_slot
         dst_sdir = stream_cache / dst_slot
         shutil.copytree(src_sdir, dst_sdir, dirs_exist_ok=True)
-        # Rewrite relative paths inside sector_meta.json to match aliased slot folder.
+        # Rewrite relative paths inside sector_meta.json to match destination slot folder.
         meta_fp = dst_sdir / "sector_meta.json"
         meta = json.loads(meta_fp.read_text(encoding="utf-8"))
         meta["canonical_sector_id"] = src_slot
@@ -3768,8 +4962,50 @@ def build_oblast_level_directory(
                     entry["path"] = f"{dst_slot}/" + entry["path"][len(src_slot) + 1 :]
         meta_fp.write_text(json.dumps(meta, sort_keys=True, indent=2), encoding="utf-8")
 
+        try:
+            sid = SectorId.parse(src_slot)
+            ix, iy = sid.ix, sid.iy
+        except ValueError:
+            ix, iy = idx, 0
+        slot_coords[dst_slot] = (ix, iy)
+        manifest_sectors[dst_slot] = {
+            "slot": dst_slot,
+            "canonical": src_slot,
+            "ix": ix,
+            "iy": iy,
+            "bounds": list(meta.get("bounds", [])),
+            "ground_count": len(meta.get("ground_tiles", [])),
+            "road_count": len(meta.get("road_ribbons", [])),
+            "building_count": len(meta.get("building_chunks", [])),
+            "prop_count": len(meta.get("prop_chunks", [])),
+        }
+
     (stream_cache / "sector_alias_map.json").write_text(
         json.dumps(alias_map, indent=2, sort_keys=True), encoding="utf-8"
+    )
+
+    if is_multi_sector:
+        origin_slot = "sector_x0000_y0000" if "sector_x0000_y0000" in manifest_sectors else next(iter(alias_map))
+    else:
+        origin_slot = "sector_0_0"
+
+    sector_manifest_doc = {
+        "schema_version": OBLAST_SCHEMA_VERSION,
+        "level_id": lid,
+        "mode": "multi_sector" if is_multi_sector else "2sector",
+        "sector_size_m": cfg.sector_size_m,
+        "grid_size": cfg.grid_size,
+        "base_z": cfg.base_z,
+        "max_height": cfg.max_height,
+        "active_radius": eff_radius,
+        "rebase_threshold_m": cfg.rebase_threshold_m,
+        "snap_grid_m": cfg.snap_grid_m,
+        "origin_sector": origin_slot,
+        "sector_count": len(manifest_sectors),
+        "sectors": dict(sorted(manifest_sectors.items())),
+    }
+    (stream_cache / "sector_manifest.json").write_text(
+        json.dumps(sector_manifest_doc, indent=2, sort_keys=True), encoding="utf-8"
     )
 
     # Buried 256x256 flat anchor TerrainBlock (never swapped at runtime).
@@ -3824,7 +5060,7 @@ def build_oblast_level_directory(
             dirs_exist_ok=True,
         )
 
-    # SceneTree with buried anchor TerrainBlock, Sky, spawn, and initial sector_0_0 meshes.
+    # SceneTree with buried anchor TerrainBlock, Sky, spawn, and initial active window meshes.
     tree = SceneTree(level_id=lid)
     level_obj_grp = ("level_objects",)
     terrain_grp = ("level_objects", "terrain")
@@ -3858,41 +5094,57 @@ def build_oblast_level_directory(
         time_of_day=0.28,
     )
 
-    sec0_meta = json.loads((stream_cache / "sector_0_0" / "sector_meta.json").read_text(encoding="utf-8"))
-    for gt in sec0_meta.get("ground_tiles", []):
-        obj_name = f"rusngGround_sector_0_0_c{gt['col']}_r{gt['row']}"
-        tree.add_object(
-            ground_grp,
-            {
-                "class": "TSStatic",
-                "name": obj_name,
-                "persistentId": stable_uuid(lid, "TSStatic", obj_name),
-                "__parent": ground_grp[-1],
-                "position": list(gt["origin"]),
-                "shapeName": f"/levels/{lid}/streamCache/{gt['path']}",
-                "scale": [1.0, 1.0, 1.0],
-                "collisionType": "Collision Mesh",
-                "decalType": "None",
-            },
+    sec0_meta = json.loads((stream_cache / origin_slot / "sector_meta.json").read_text(encoding="utf-8"))
+    if is_multi_sector:
+        ox_i, oy_i = slot_coords[origin_slot]
+        active_slots = sorted(
+            sk
+            for sk, (sx_i, sy_i) in slot_coords.items()
+            if abs(sx_i - ox_i) <= eff_radius and abs(sy_i - oy_i) <= eff_radius
+            and (stream_cache / sk / "sector_meta.json").is_file()
         )
-    for rr in sec0_meta.get("road_ribbons", []):
-        obj_name = f"rusngRoad_sector_0_0_c{rr['col']}"
-        tree.add_object(
-            ground_grp,
-            {
-                "class": "TSStatic",
-                "name": obj_name,
-                "persistentId": stable_uuid(lid, "TSStatic", obj_name),
-                "__parent": ground_grp[-1],
-                "position": list(rr["origin"]),
-                "shapeName": f"/levels/{lid}/streamCache/{rr['path']}",
-                "scale": [1.0, 1.0, 1.0],
-                "collisionType": "Collision Mesh",
-                "decalType": "None",
-            },
-        )
-    # Mount initial building chunks & prop chunks statically for both sectors (2-sector level).
-    active_slots = [k for k in ("sector_0_0", "sector_1_0") if (stream_cache / k / "sector_meta.json").is_file()]
+        ground_mount_slots = active_slots
+        forest_slots = sorted(manifest_sectors.keys())
+    else:
+        active_slots = [k for k in ("sector_0_0", "sector_1_0") if (stream_cache / k / "sector_meta.json").is_file()]
+        ground_mount_slots = [origin_slot]
+        forest_slots = active_slots
+
+    for g_slot in ground_mount_slots:
+        gm = json.loads((stream_cache / g_slot / "sector_meta.json").read_text(encoding="utf-8"))
+        for gt in gm.get("ground_tiles", []):
+            obj_name = f"rusngGround_{g_slot}_c{gt['col']}_r{gt['row']}"
+            tree.add_object(
+                ground_grp,
+                {
+                    "class": "TSStatic",
+                    "name": obj_name,
+                    "persistentId": stable_uuid(lid, "TSStatic", obj_name),
+                    "__parent": ground_grp[-1],
+                    "position": list(gt["origin"]),
+                    "shapeName": f"/levels/{lid}/streamCache/{gt['path']}",
+                    "scale": [1.0, 1.0, 1.0],
+                    "collisionType": "Collision Mesh",
+                    "decalType": "None",
+                },
+            )
+        for rr in gm.get("road_ribbons", []):
+            obj_name = f"rusngRoad_{g_slot}_c{rr['col']}"
+            tree.add_object(
+                ground_grp,
+                {
+                    "class": "TSStatic",
+                    "name": obj_name,
+                    "persistentId": stable_uuid(lid, "TSStatic", obj_name),
+                    "__parent": ground_grp[-1],
+                    "position": list(rr["origin"]),
+                    "shapeName": f"/levels/{lid}/streamCache/{rr['path']}",
+                    "scale": [1.0, 1.0, 1.0],
+                    "collisionType": "Collision Mesh",
+                    "decalType": "None",
+                },
+            )
+
     for slot_key in active_slots:
         sm = json.loads((stream_cache / slot_key / "sector_meta.json").read_text(encoding="utf-8"))
         for bc in sm.get("building_chunks", []):
@@ -3935,17 +5187,18 @@ def build_oblast_level_directory(
         out_dir,
         lid,
         stream_cache,
-        active_slots,
+        forest_slots,
         tree,
         center_xy=(0.5 * (float(sec0_b[0]) + float(sec0_b[2])), 0.5 * (float(sec0_b[1]) + float(sec0_b[3]))),
         base_z=cfg.base_z,
     )
     plate_templates = _emit_level_license_plates(out_dir, lid)
 
-    if (stream_cache / "sector_1_0" / "sector_meta.json").is_file():
+    neighbor_slot = next((s for s in active_slots if s != origin_slot), None)
+    if neighbor_slot is not None and (stream_cache / neighbor_slot / "sector_meta.json").is_file():
         spawn_info = _pick_real_seam_spawn_info(
-            stream_cache / "sector_0_0",
-            stream_cache / "sector_1_0",
+            stream_cache / origin_slot,
+            stream_cache / neighbor_slot,
             sec0_meta,
             cfg.base_z,
         )
@@ -3984,17 +5237,22 @@ def build_oblast_level_directory(
     )
     write_level_files(out_dir, tree.render())
 
+    title = (
+        "RusNG Real-GIS Oblast Multi-Sector Stream"
+        if is_multi_sector
+        else "RusNG Real-GIS Oblast 2-Sector Stream"
+    )
     info = build_info_json(
         lid,
-        "RusNG Real-GIS Oblast 2-Sector Stream",
-        "Real Copernicus DEM + OpenStreetMap Option B/C chunked streaming across Ivanovo Oblast sector boundary.",
+        title,
+        "Real Copernicus DEM + OpenStreetMap Option B/C chunked streaming across Ivanovo Oblast sector boundaries.",
         extent_m=anchor_span_m,
         features="Real DEM ground sub-tiles, OSM ASPHALT road ribbons, OSM building chunks, seamless navgraph",
     )
     (out_dir / "info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
 
-    lua_src = generate_lua_streamer(
-        LuaStreamerConfig(
+    if is_multi_sector:
+        lua_src = _generate_multi_sector_lua_streamer(
             level_id=lid,
             sector_size_m=cfg.sector_size_m,
             grid_size=cfg.grid_size,
@@ -4002,20 +5260,35 @@ def build_oblast_level_directory(
             max_height=cfg.max_height,
             rebase_threshold_m=cfg.rebase_threshold_m,
             snap_grid_m=cfg.snap_grid_m,
-            stream_mode="chunked_mesh",
+            origin_sector=origin_slot,
+            active_radius=eff_radius,
         )
-    )
+    else:
+        lua_src = generate_lua_streamer(
+            LuaStreamerConfig(
+                level_id=lid,
+                sector_size_m=cfg.sector_size_m,
+                grid_size=cfg.grid_size,
+                base_z=cfg.base_z,
+                max_height=cfg.max_height,
+                rebase_threshold_m=cfg.rebase_threshold_m,
+                snap_grid_m=cfg.snap_grid_m,
+                stream_mode="chunked_mesh",
+            )
+        )
     ext_dir = out_dir / "lua" / "ge" / "extensions"
     ext_dir.mkdir(parents=True, exist_ok=True)
     ext_path = ext_dir / LUA_EXTENSION_FILENAME
     ext_path.write_text(lua_src, encoding="utf-8")
 
     main_level = out_dir / "mainLevel.lua"
+    auto_line = "    if rusngStreamProto and rusngStreamProto.setAutoStream then rusngStreamProto.setAutoStream(true) end\n" if is_multi_sector else ""
     main_level.write_text(
         f"-- Generated bootstrap for {lid}.\n"
         "local function onWorldReadyState(state)\n"
         "  if state == 2 then\n"
         "    extensions.load('rusngStreamProto')\n"
+        f"{auto_line}"
         "    pcall(function()\n"
         "      if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then\n"
         "        ui_apps_minimap_roads.reset()\n"
@@ -4032,6 +5305,11 @@ def build_oblast_level_directory(
         "level_dir": str(out_dir),
         "extension_path": str(ext_path),
         "alias_map": alias_map,
+        "sector_manifest_path": str(stream_cache / "sector_manifest.json"),
+        "mode": "multi_sector" if is_multi_sector else "2sector",
+        "active_radius": eff_radius,
+        "origin_sector": origin_slot,
+        "sector_count": len(manifest_sectors),
         "spawn": [round(spawn_x, 3), round(spawn_y, 3), round(spawn_z, 3)],
         "wall_material": wall_mat,
         "roof_material": roof_mat,
@@ -4180,6 +5458,7 @@ def build_oblast_sectors(
     osm_cache: str | Path | None = None,
     building_atlas_dir: str | Path | None = None,
     emit_level_dir: str | Path | None = None,
+    fetch_dem: bool = False,
     free_bytes_override: int | None = None,
     abort_on_disk_budget: bool = True,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -4244,7 +5523,8 @@ def build_oblast_sectors(
 
     use_real_gis = bool(real_gis or osm_data is not None)
     resolved_dem_path: str | None = None
-    owned_dem_sampler: DemElevationSampler | None = None
+    dem_sources_used: list[str] = []
+    owned_dem_sampler: DemElevationSampler | CompositeDemElevationSampler | None = None
     loaded_osm = osm_data
     osm_stats: dict[str, Any] | None = None
     wall_mat = "bld_fallback_wall"
@@ -4272,6 +5552,14 @@ def build_oblast_sectors(
 
         if elevation_sampler is None:
             dem_src = dem_path if dem_path is not None else config.dem_path
+            if fetch_dem:
+                dem_cache_dir = (
+                    Path(dem_src)
+                    if (dem_src is not None and Path(dem_src).is_dir())
+                    else (Path(dem_src).parent if dem_src is not None else Path(".cache/dem"))
+                )
+                ensure_corridor_dem(union_bbox, dem_cache_dir)
+                dem_src = dem_cache_dir
             if dem_src is not None:
                 owned_dem_sampler = make_dem_elevation_sampler(
                     dem_src,
@@ -4281,6 +5569,10 @@ def build_oblast_sectors(
                 )
                 elev_sampler: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]] = owned_dem_sampler
                 resolved_dem_path = str(owned_dem_sampler.source_path)
+                if isinstance(owned_dem_sampler, CompositeDemElevationSampler):
+                    dem_sources_used = [str(p) for p in owned_dem_sampler.source_paths]
+                else:
+                    dem_sources_used = [resolved_dem_path]
             elif real_gis:
                 raise FileNotFoundError(
                     "real_gis=True requires dem_path (pass --dem or configure real_gis.dem_path)"
@@ -4532,6 +5824,15 @@ def build_oblast_sectors(
                     encoding="utf-8",
                 )
 
+                sector_lamps = derive_roadside_streetlamps(
+                    feats["roads"],
+                    feats["buildings"],
+                    (x0, y0, x1, y1),
+                    feats["streetlamps"],
+                )
+                osm_lamp_count = sum(1 for lp in sector_lamps if lp.get("source") == "osm")
+                proc_lamp_count = len(sector_lamps) - osm_lamp_count
+
                 night_path = sdir / "night_meta.json"
                 night_path.write_text(
                     json.dumps(
@@ -4539,8 +5840,10 @@ def build_oblast_sectors(
                             "slot": slot,
                             "emissive_materials": [wall_mat] if atlas_copied else [],
                             "azs_canopy_lights": len(feats["azs"]),
-                            "streetlights": len(feats["streetlamps"]),
-                            "streetlamp_positions": feats["streetlamps"],
+                            "osm_streetlights": osm_lamp_count,
+                            "procedural_streetlights": proc_lamp_count,
+                            "streetlights": len(sector_lamps),
+                            "streetlamp_positions": sector_lamps,
                         },
                         sort_keys=True,
                     ),
@@ -4569,9 +5872,10 @@ def build_oblast_sectors(
                     bounds=(x0, y0, x1, y1),
                     base_z=config.base_z,
                     azs=feats["azs"],
-                    streetlamps=feats["streetlamps"],
+                    streetlamps=sector_lamps,
                     roads=feats["roads"],
                     elevation_sampler=elev_sampler,
+                    max_lamps=max(240, len(sector_lamps)),
                 )
 
                 if osm_stats is not None:
@@ -4579,7 +5883,11 @@ def build_oblast_sectors(
                     osm_stats["buildings"] += len(bldg_records)
                     osm_stats["railways"] += len(feats["railways"])
                     osm_stats["azs"] += len(feats["azs"])
-                    osm_stats["streetlamps"] += len(feats["streetlamps"])
+                    osm_stats["streetlamps"] += len(sector_lamps)
+                    osm_stats["osm_streetlamps"] = int(osm_stats.get("osm_streetlamps", 0)) + osm_lamp_count
+                    osm_stats["procedural_streetlamps"] = (
+                        int(osm_stats.get("procedural_streetlamps", 0)) + proc_lamp_count
+                    )
                     osm_stats["forest_trees"] = int(osm_stats.get("forest_trees", 0)) + len(forest_pivots)
 
                 has_roads_flag = len(feats["roads"]) > 0
@@ -4826,7 +6134,7 @@ def build_oblast_sectors(
             root,
             target_level_dir,
             config,
-            sector_slots=selected_keys[:2],
+            sector_slots=selected_keys,
             level_id=config.real_gis_level_id if use_real_gis else config.level_id,
             building_atlas_dir=building_atlas_dir,
         )
@@ -4842,6 +6150,7 @@ def build_oblast_sectors(
         "corridor": corridor,
         "real_gis": use_real_gis,
         "dem_path": resolved_dem_path,
+        "dem_sources": dem_sources_used,
         "osm_stats": osm_stats,
         "sector_size_m": config.sector_size_m,
         "grid_size": config.grid_size,
@@ -4909,7 +6218,9 @@ __all__ = [
     "OBLAST_SCHEMA_VERSION",
     "REAL_GIS_DRIVABLE_HIGHWAYS",
     "STRATIFIED_OBLAST_SHARES",
+    "STREETLAMP_HIGHWAY_CLASSES",
     "WAYPOINTS_LONLAT",
+    "CompositeDemElevationSampler",
     "CorridorPreset",
     "DemElevationSampler",
     "DiskBudgetReport",
@@ -4920,6 +6231,8 @@ __all__ = [
     "check_disk_budget",
     "compute_stratified_oblast_budget",
     "default_oblast_elevation_m",
+    "derive_roadside_streetlamps",
+    "ensure_corridor_dem",
     "extract_sector_osm_features",
     "load_oblast_config",
     "load_osm_for_bounds",
@@ -4928,5 +6241,6 @@ __all__ = [
     "parse_sector_list",
     "resolve_dem_path",
     "select_corridor_sectors",
+    "select_corridors_sectors",
     "verify_oblast_manifest",
 ]
