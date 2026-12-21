@@ -499,11 +499,31 @@ _EXTENDED_ROOF_SPECS: tuple[BuildingMaterialSpec, ...] = (
 #: Extended roof materials keyed by material name.
 EXTENDED_ROOF_MATERIALS: dict[str, BuildingMaterialSpec] = {m.key: m for m in _EXTENDED_ROOF_SPECS}
 
-#: Combined catalog of core 20 building materials plus Orthodox dome & extended roof materials.
+#: Extended architectural materials (keeps core ``BUILDING_MATERIALS`` at 20).
+_EXTENDED_ARCHITECTURAL_SPECS: tuple[BuildingMaterialSpec, ...] = (
+    BuildingMaterialSpec(
+        key="bld_church_plaster",
+        title="Smooth whitewashed Russian Orthodox lime-plaster masonry",
+        ground_type="CONCRETE",
+        texture_stem="t_bld_church_plaster",
+        tile_width_m=4.0,
+        tile_height_m=4.0,
+        normal_strength=0.28,
+        roughness_factor=1.0,
+    ),
+)
+
+#: Extended architectural materials keyed by material name.
+EXTENDED_ARCHITECTURAL_MATERIALS: dict[str, BuildingMaterialSpec] = {
+    m.key: m for m in _EXTENDED_ARCHITECTURAL_SPECS
+}
+
+#: Combined catalog of core 20 building materials plus Orthodox dome, extended roof & architectural materials.
 ALL_BUILDING_MATERIALS: dict[str, BuildingMaterialSpec] = {
     **BUILDING_MATERIALS,
     **DOME_MATERIALS,
     **EXTENDED_ROOF_MATERIALS,
+    **EXTENDED_ARCHITECTURAL_MATERIALS,
 }
 
 
@@ -1164,6 +1184,26 @@ def _synth_plaster_civic(size: int, seed_key: str) -> tuple[NDArray[np.uint8], N
     normal = _height_to_normal(height, strength=2.6)
     rough = 0.86 + trowel * 0.07 + splash_bot * 0.25
     return _clamp_facade_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.68, 0.98) * 255.0)
+
+
+def _synth_church_plaster(size: int, seed_key: str) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    """Synthesize smooth warm whitewashed Russian lime-plaster (zero windows, no vertical banding)."""
+    rng = _seeded_rng(seed_key)
+    coarse = _periodic_fbm(size, size, ((3, 3, 0.50), (6, 6, 0.32), (12, 12, 0.18)), rng)
+    trowel = _periodic_fbm(size, size, ((16, 16, 0.55), (36, 36, 0.45)), rng)
+    grain = _periodic_fbm(size, size, ((48, 48, 0.60), (96, 96, 0.40)), rng)
+
+    # Subtle isotropic limewash mottling and faint lime-mortar variation (no vertical streaks)
+    mottle = coarse * 5.5 + trowel * 3.5 + grain * 2.0
+    base_r = 216.0 + mottle
+    base_g = 212.0 + mottle * 0.96
+    base_b = 203.0 + mottle * 0.90
+    albedo = np.stack((base_r, base_g, base_b), axis=-1)
+
+    height = coarse * 0.12 + trowel * 0.10 + grain * 0.06
+    normal = _height_to_normal(height, strength=1.15)
+    rough = 0.84 + trowel * 0.03 + grain * 0.02
+    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.76, 0.94) * 255.0)
 
 
 def _synth_wood_clapboard(
@@ -3003,6 +3043,8 @@ def write_building_textures(
         surface_specs["bld_concrete_panel"] = (*_synth_concrete_panel(tex_size, "bld_concrete_panel"), None)
     if "bld_plaster_civic" in selected_set:
         surface_specs["bld_plaster_civic"] = (*_synth_plaster_civic(tex_size, "bld_plaster_civic"), None)
+    if "bld_church_plaster" in selected_set:
+        surface_specs["bld_church_plaster"] = (*_synth_church_plaster(tex_size, "bld_church_plaster"), None)
     if "bld_wood_wall" in selected_set:
         surface_specs["bld_wood_wall"] = (*_synth_wood_clapboard(tex_size, seed_key="bld_wood_wall", base_rgb=(112.0, 88.0, 66.0), paint_wear=0.10), None)
     if "bld_wood_sage" in selected_set:
@@ -3022,17 +3064,18 @@ def write_building_textures(
     if "bld_roof_metal" in selected_set:
         surface_specs["bld_roof_metal"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal", base_rgb=(114.0, 120.0, 124.0), metallic_val=0.58, rough_base=0.48)
     if "bld_roof_metal_green" in selected_set:
-        surface_specs["bld_roof_metal_green"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_green", base_rgb=(58.0, 88.0, 66.0), metallic_val=0.16, rough_base=0.66)
+        surface_specs["bld_roof_metal_green"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_green", base_rgb=(68.0, 92.0, 74.0), metallic_val=0.14, rough_base=0.68)
     if "bld_roof_metal_red" in selected_set:
-        surface_specs["bld_roof_metal_red"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_red", base_rgb=(98.0, 66.0, 60.0), metallic_val=0.18, rough_base=0.62)
+        surface_specs["bld_roof_metal_red"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_red", base_rgb=(106.0, 66.0, 62.0), metallic_val=0.16, rough_base=0.64)
     if "bld_roof_metal_blue" in selected_set:
-        surface_specs["bld_roof_metal_blue"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_blue", base_rgb=(54.0, 74.0, 102.0), metallic_val=0.22, rough_base=0.58)
+        surface_specs["bld_roof_metal_blue"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_blue", base_rgb=(72.0, 88.0, 104.0), metallic_val=0.18, rough_base=0.62)
     if "bld_roof_graphite" in selected_set:
         surface_specs["bld_roof_graphite"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_graphite", base_rgb=(58.0, 61.0, 66.0), metallic_val=0.26, rough_base=0.54)
     if "bld_roof_terracotta" in selected_set:
         slate_a, slate_nm, slate_r = _synth_roof_slate(tex_size, "bld_roof_terracotta")
+        # Muted weathered russet-brown (~(110, 76, 64)) rather than bright salmon-orange
         terra = np.clip(
-            slate_a.astype(np.float32) * np.array([1.32, 0.78, 0.60], dtype=np.float32),
+            slate_a.astype(np.float32) * np.array([1.22, 0.82, 0.68], dtype=np.float32),
             0.0,
             _MAX_FACADE_U8,
         ).astype(np.uint8)

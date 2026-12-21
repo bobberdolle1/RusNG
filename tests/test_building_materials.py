@@ -432,3 +432,47 @@ class TestMaterialsJsonAndTextureSynthesis:
         for rkey in extended_roofs:
             spec = ALL_BUILDING_MATERIALS[rkey]
             assert (shapes / f"{spec.texture_stem}_b.color.png").is_file()
+
+    def test_church_plaster_and_muted_russian_roof_palette(self, tmp_path: Path) -> None:
+        from ivanovo2beam.buildings.materials import (
+            ALL_BUILDING_MATERIALS,
+            EXTENDED_ARCHITECTURAL_MATERIALS,
+        )
+
+        # Dedicated smooth whitewashed plaster lives outside core 20 BUILDING_MATERIALS
+        assert len(BUILDING_MATERIALS) == 20
+        assert "bld_church_plaster" not in BUILDING_MATERIALS
+        assert "bld_church_plaster" in EXTENDED_ARCHITECTURAL_MATERIALS
+        assert "bld_church_plaster" in ALL_BUILDING_MATERIALS
+
+        roof_keys = (
+            "bld_roof_terracotta",
+            "bld_roof_metal_green",
+            "bld_roof_metal_blue",
+            "bld_roof_metal_red",
+        )
+        shapes = tmp_path / "church_roofs"
+        write_building_textures(shapes, tex_size=128, atlas_size=256, materials=("bld_church_plaster", *roof_keys))
+
+        # Verify church plaster is warm whitewash, low-contrast/smooth, and high-roughness matte
+        cp_spec = ALL_BUILDING_MATERIALS["bld_church_plaster"]
+        cp_alb = _decode_png(shapes / f"{cp_spec.texture_stem}_b.color.png").astype(np.float32)
+        cp_rgh = _decode_png(shapes / f"{cp_spec.relief_stem}_r.data.png").astype(np.float32) / 255.0
+        cp_mean = np.mean(cp_alb, axis=(0, 1))
+        assert 208.0 <= float(cp_mean[0]) <= 224.0
+        assert 204.0 <= float(cp_mean[1]) <= 220.0
+        assert 195.0 <= float(cp_mean[2]) <= 212.0
+        assert float(np.std(cp_alb)) < 8.0, "Church whitewash should be smooth with no window/stripe contrast"
+        assert 0.78 <= float(np.mean(cp_rgh)) <= 0.90
+
+        # Verify roof palette is muted weathered Russian tones (no neon/plastic saturation)
+        for rkey in roof_keys:
+            spec = ALL_BUILDING_MATERIALS[rkey]
+            alb = _decode_png(shapes / f"{spec.texture_stem}_b.color.png").astype(np.float32)
+            cmax = np.max(alb, axis=-1)
+            cmin = np.min(alb, axis=-1)
+            sat = np.where(cmax > 1.0, (cmax - cmin) / cmax, 0.0)
+            mean_sat = float(np.mean(sat))
+            assert mean_sat < 0.45, f"{rkey} too saturated: {mean_sat:.3f}"
+            mean_rgb = np.mean(alb, axis=(0, 1))
+            assert 45.0 <= float(np.mean(mean_rgb)) <= 120.0, f"{rkey} unexpected luminance: {mean_rgb}"
