@@ -343,10 +343,10 @@ class TestUrbanDressingExport:
         junc_intrusions = [p for p in pts_world if 115.0 <= p[0] <= 125.0 and -3.5 <= p[1] <= 3.5]
         assert not junc_intrusions, f"urban geometry intruded on junction: {junc_intrusions[:3]}"
 
-        # 3. Every vertex z tracks slope_z within [-1.25, +4.30] (downward -0.65 m slab skirt on 5% slope up to 4.14 m lamp post)
+        # 3. Every vertex z tracks slope_z within [-1.60, +4.30] (dynamic max(0.65, relief+0.35) slab skirt on 5% slope up to 4.14 m lamp post)
         for wx, wy, wz in pts_world:
             gz = slope_z(wx, wy)
-            assert gz - 1.25 <= wz <= gz + 4.30
+            assert gz - 1.60 <= wz <= gz + 4.30
 
     def test_delineator_posts_clear_carriageways_and_deterministic_output(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
@@ -858,15 +858,48 @@ class TestUrbanFabricStitchingAndAzs:
         assert _emit_courtyard_zone_geometry(b_long, long_zone, flat_z) is False
         assert sum(b[0].mesh.triangle_count for b in b_long.chunks.values()) == 0
 
-        # 3) Steep slope (relief > 1.8 m) -> rejected
-        steep_poly = ShpPolygon([(0, 0), (18, 0), (18, 12), (0, 12)])
-        steep_zone = CourtyardZone(
-            zone_id="z_steep", block_id="b1", kind="playground", source="osm", polygon=steep_poly,
+        # 3) Large sloped polygon (area > 420 m², relief > 1.8 m) -> still rejected (keeps riverbank clean)
+        large_steep_poly = ShpPolygon([(0, 0), (30, 0), (30, 20), (0, 20)])
+        large_steep_zone = CourtyardZone(
+            zone_id="z_large_steep", block_id="b1", kind="playground", source="osm", polygon=large_steep_poly,
+            center_xy=(15.0, 10.0), tangent_xy=(1.0, 0.0), ground_z=112.25,
+        )
+        b_large_steep = _ChunkBuilders(chunk_size_m=500.0)
+        assert _emit_courtyard_zone_geometry(b_large_steep, large_steep_zone, steep_z) is False
+        assert sum(b[0].mesh.triangle_count for b in b_large_steep.chunks.values()) == 0
+
+        # 3b) Compact playground on moderate courtyard slope (area=216 <= 420, max_dim=18 <= 30, relief=2.7 <= 3.5)
+        #     -> accepted with dynamically scaled grounding skirt >= relief + 0.35 m
+        sloped_poly = ShpPolygon([(0, 0), (18, 0), (18, 12), (0, 12)])
+        sloped_zone = CourtyardZone(
+            zone_id="z_sloped", block_id="b1", kind="playground", source="osm", polygon=sloped_poly,
             center_xy=(9.0, 6.0), tangent_xy=(1.0, 0.0), ground_z=111.35,
         )
-        b_steep = _ChunkBuilders(chunk_size_m=500.0)
-        assert _emit_courtyard_zone_geometry(b_steep, steep_zone, steep_z) is False
-        assert sum(b[0].mesh.triangle_count for b in b_steep.chunks.values()) == 0
+        b_sloped = _ChunkBuilders(chunk_size_m=500.0)
+        assert _emit_courtyard_zone_geometry(b_sloped, sloped_zone, steep_z) is True
+        sloped_lod0, _, _ = next(iter(b_sloped.chunks.values()))
+        assert "urb_courtyard_atlas" in set(sloped_lod0.mesh.triangle_materials)
+        sloped_curb_zs = [
+            sloped_lod0.mesh.positions[vi][2]
+            for tri, mat in zip(sloped_lod0.mesh.triangles, sloped_lod0.mesh.triangle_materials)
+            if mat == "urb_curb_concrete"
+            for vi, _ in tri
+        ]
+        assert sloped_curb_zs
+        # z_top = gz + 0.02 = 111.37, relief = 2.70, skirt = 3.05 => z_bot = 108.32 (well below min ground 110.0)
+        assert min(sloped_curb_zs) <= 110.0 - 0.30, (
+            f"Expected sloped skirt well below lowest corner (110.0), got {min(sloped_curb_zs)}"
+        )
+
+        # 3c) Extremely steep compact polygon (relief > 3.5 m) -> rejected
+        cliff_z = lambda x, _y: 110.0 + 0.30 * x
+        cliff_zone = CourtyardZone(
+            zone_id="z_cliff", block_id="b1", kind="playground", source="osm", polygon=sloped_poly,
+            center_xy=(9.0, 6.0), tangent_xy=(1.0, 0.0), ground_z=112.70,
+        )
+        b_cliff = _ChunkBuilders(chunk_size_m=500.0)
+        assert _emit_courtyard_zone_geometry(b_cliff, cliff_zone, cliff_z) is False
+        assert sum(b[0].mesh.triangle_count for b in b_cliff.chunks.values()) == 0
 
         # 4) Valid compact flat courtyard playground -> emitted with EPDM pad AND -0.65 m concrete skirt
         ok_poly = ShpPolygon([(10, 10), (24, 10), (24, 20), (10, 20)])

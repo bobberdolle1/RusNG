@@ -1192,8 +1192,11 @@ def build_sun_and_sky(
         "rayleighScattering": rayleigh_scattering,
         "skyBrightness": sky_brightness,
         "occlusionScale": 0.025,
-        "overDarkFactor": over_dark_factor,
-        "shadowDistance": shadow_distance,
+        # Omit shadowDistance / overDarkFactor / logWeight / texSize / shadowSoftness
+        # to match all 20 shipped BeamNG 0.41 levels (Torque3D PSSM defaults).
+        # Overriding shadowDistance=1600m + overDarkFactor=[2000,1000,500,100]
+        # stretches the near shadow frustum 4x and causes severe concentric
+        # shadow-acne Moire zebra ripples on sunlit vertical walls and domes.
         "shadowDarkenColor": [0, 0, 0, 0],
         "sunSize": sun_size,
         "moonAngularSize": 0.67,

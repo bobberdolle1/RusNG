@@ -180,7 +180,14 @@ class TestBeamNG041Atmosphere:
         assert sky["rayleighScattering"] > 0.0
         assert sky["mieScattering"] > 0.0
         assert sky["starLatitude"] == pytest.approx(math.radians(56.997), abs=1e-4)
-        assert len(sky["overDarkFactor"]) == 4
+        # Match all shipped BeamNG 0.41 levels: omit PSSM shadow overrides so
+        # Torque3D uses engine defaults instead of stretching shadowDistance=1600m
+        # (which caused concentric shadow-acne Moire stripes on vertical walls).
+        assert "shadowDistance" not in sky
+        assert "overDarkFactor" not in sky
+        assert "logWeight" not in sky
+        assert "shadowSoftness" not in sky
+        assert sky["shadowDarkenColor"] == [0, 0, 0, 0]
 
         # CloudLayer(s): ONLY valid BeamNG 0.41 keys, verified textures
         for cloud_name in ("clouds", "clouds_high"):
