@@ -1053,3 +1053,169 @@ class TestRusNGRebootPddAndStreetlights:
         spots = [o for o in tree.objects[ROAD_PROPS_GROUP] if o.get("class") == "SpotLight"]
         assert spots[0]["outerAngle"] == 132
         assert spots[0]["range"] == 32
+
+    def test_wire_hung_overhead_span_on_urban_avenue_crosswalk(self) -> None:
+        pts = np.array([[0.0, 0.0], [120.0, 0.0]], dtype=np.float64)
+        seg = _make_seg(
+            "lenina",
+            920,
+            pts,
+            highway="primary",
+            role=RoadRole.ARTERIAL.value,
+            lanes_fwd=2,
+            lanes_bwd=2,
+            width_m=14.0,
+            in_settlement=True,
+        )
+        cw = PedestrianCrossingIR(
+            "cw_lenina",
+            9201,
+            "lenina",
+            60.0,
+            (60.0, 0.0),
+            (1.0, 0.0),
+            4.0,
+            "traffic_signals",
+            True,
+            True,
+            "1.14.1",
+            ("5.19.1", "5.19.2"),
+            (),
+            _prov(),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg,),
+            junctions=(),
+            crosswalks=(cw,),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        plans = plan_overhead_gantries(ir)
+        ws = [p for p in plans if p.kind == "wire_span" and p.category == "crosswalk"]
+        assert len(ws) == 1
+        assert ws[0].min_sign_bottom_z_m >= OVERHEAD_MIN_CLEARANCE_M
+        assert len(ws[0].column_world_xy()) == 2
+        for cx, cy in ws[0].column_world_xy():
+            assert abs(cy) >= seg.half_width_m + 1.0
+
+    def test_russian_curbs_and_cast_iron_railings_clear_of_carriageway(self) -> None:
+        from ivanovo2beam.roads.props import build_avenue_curbs_and_railings
+
+        pts = np.array([[0.0, 0.0], [120.0, 0.0]], dtype=np.float64)
+        road = Road(
+            930,
+            "primary",
+            pts,
+            14.0,
+            4,
+            "asphalt",
+            False,
+            False,
+            False,
+            0,
+            "Шереметевский пр.",
+            60.0,
+            80,
+            True,
+            "Asphalt",
+            "road_asphalt_4lane",
+        )
+        cw = PedestrianCrossingIR(
+            "cw_gap",
+            9301,
+            "seg_930",
+            25.0,
+            (25.0, 0.0),
+            (1.0, 0.0),
+            4.0,
+            "uncontrolled",
+            True,
+            False,
+            "1.14.1",
+            ("5.19.1",),
+            (),
+            _prov(),
+        )
+        ir = RoadNetworkIR(
+            segments=(),
+            junctions=(),
+            crosswalks=(cw,),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        curbs, railings = build_avenue_curbs_and_railings([road], ir)
+        assert len(curbs) >= 20
+        assert len(railings) >= 8
+        # Alternating black & white curb blocks strictly outside half_width (7.0 m)
+        assert any(c.is_white for c in curbs) and any(not c.is_white for c in curbs)
+        for c in curbs:
+            assert abs(c.xy[1]) >= road.half_width_m + 0.15
+            assert math.hypot(c.xy[0] - 25.0, c.xy[1]) >= 4.5
+        # Low 0.85 m open-frame cast-iron railings set behind curb
+        for r in railings:
+            assert r.height_m == pytest.approx(0.85)
+            assert r.length_m == pytest.approx(2.0)
+            assert r.rail_style == "open_frame_graphite"
+            assert abs(r.xy[1]) >= road.half_width_m + 0.45
+
+    def test_topology_inferred_turn_arrows_and_junction_priority(self) -> None:
+        from ivanovo2beam.roads.junctions import (
+            infer_approach_turn_arrows,
+            infer_junction_priority_signs,
+        )
+
+        # 4-way unsignalized junction: primary (rank 80) E-W vs secondary (rank 70) N-S
+        app_w = JunctionApproachIR("w", 1, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 80, "main")
+        app_e = JunctionApproachIR("e", 2, False, 90.0, (1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 80, "main")
+        app_n = JunctionApproachIR("n", 3, False, 0.0, (0.0, 1.0), RoadRole.COLLECTOR.value, "secondary", 1, 1, 8.0, 70, "yield")
+        app_s = JunctionApproachIR("s", 4, False, 180.0, (0.0, -1.0), RoadRole.COLLECTOR.value, "secondary", 1, 1, 8.0, 70, "yield")
+        junc = JunctionIR(
+            "j_prio",
+            940,
+            (0.0, 0.0),
+            100.0,
+            JunctionKind.FOUR_WAY.value,
+            (app_w, app_e, app_n, app_s),
+            (),
+            (),
+            (),
+            (),
+            (),
+            (),
+            False,
+            (),
+        )
+        arrows_w = infer_approach_turn_arrows(junc, app_w, lanes_in=2)
+        assert arrows_w == [("through", "left"), ("through", "right")]
+        arrows_w3 = infer_approach_turn_arrows(junc, app_w, lanes_in=3)
+        assert arrows_w3 == [("left",), ("through",), ("through", "right")]
+
+        prio = infer_junction_priority_signs(junc)
+        assert prio["w"] == "2.1" and prio["e"] == "2.1"
+        assert prio["n"] == "2.4" and prio["s"] == "2.4"
+
+    def test_weathered_russian_asphalt_and_concrete_pbr_ranges(self) -> None:
+        from ivanovo2beam.beamng.materials import MATERIAL_LIBRARY
+        from ivanovo2beam.roads.materials import build_road_materials_json
+
+        road_mats = build_road_materials_json("pbr_test")
+        asph_stage = road_mats["road_asphalt_2lane"]["Stages"][0]
+        r, g, b, _ = asph_stage["baseColorFactor"]
+        assert 0.35 <= r <= 0.50 and 0.35 <= g <= 0.50 and 0.35 <= b <= 0.50
+        assert 0.76 <= asph_stage["roughnessFactor"] <= 0.88
+
+        conc_stage = road_mats["road1_concrete"]["Stages"][0]
+        cr, cg, cb, _ = conc_stage["baseColorFactor"]
+        assert 0.50 <= cr <= 0.66 and 0.50 <= cg <= 0.66 and 0.50 <= cb <= 0.66
+
+        assert MATERIAL_LIBRARY["Asphalt"].base_color[0] <= 75
+        assert MATERIAL_LIBRARY["Asphalt_worn"].base_color[0] <= 85
+        assert 100 <= MATERIAL_LIBRARY["Concrete"].base_color[0] <= 130

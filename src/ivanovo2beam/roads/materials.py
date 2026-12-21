@@ -50,9 +50,9 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "persistentId": stable_uuid(level_id, "Material", "road_asphalt_2lane"),
             "Stages": [
                 {
-                    # Solid opaque weathered Russian highway asphalt harmonized with junction/terrain albedo
+                    # Solid opaque weathered Russian charcoal/dark-slate asphalt for crisp GOST marking contrast
                     "ambientOcclusionMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt1_ao.data.dds",
-                    "baseColorFactor": [0.72, 0.72, 0.71, 1.0],
+                    "baseColorFactor": [0.42, 0.43, 0.45, 1.0],
                     "baseColorMap": "/assets/materials/decalroad/asphalt/road_rubber_sticky/t_road_asphalt1_b.color.dds",
                     "detailMap": "/assets/materials/tileable/road/road_asphalt_light/asphalt1_detail.data.dds",
                     "detailNormalMap": "/assets/materials/tileable/road/road_asphalt/t_asphalt_track_nm.normal.dds",
@@ -61,7 +61,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt1_nm.normal.dds",
                     "opacityMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt2_o.data.dds",
-                    "roughnessFactor": 0.84,
+                    "roughnessFactor": 0.82,
                     "roughnessMap": "/assets/materials/decalroad/asphalt/m_asphalt_02/t_asphalt1_r.data.dds",
                 },
                 {
@@ -90,10 +90,11 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/concrete/decalroad_concrete/t_highway_concrete_ao.data.dds",
-                    "baseColorFactor": [0.85, 0.85, 0.85, 1.0],
+                    "baseColorFactor": [0.58, 0.59, 0.61, 1.0],
                     "baseColorMap": "/assets/materials/decalroad/concrete/decalroad_concrete/t_highway_concrete_b.color.dds",
                     "normalMap": "/assets/materials/decalroad/concrete/decalroad_concrete/t_highway_concrete_nm.normal.dds",
                     "opacityMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt2_o.data.dds",
+                    "roughnessFactor": 0.84,
                     "roughnessMap": "/assets/materials/decalroad/concrete/decalroad_concrete/t_highway_concrete_r.data.dds",
                     "detailScale": [4, 4],
                 },

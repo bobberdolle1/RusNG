@@ -2620,3 +2620,143 @@ def carriageway_index_clear(x: float, y: float, owner_road: Road, idx: Carriagew
     """Return True when ``(x, y)`` clears all drivable road carriageways."""
     _ = owner_road
     return _is_prop_clear_of_all_roads(x, y, idx, margin_m=0.8)
+
+
+@dataclass(frozen=True, slots=True)
+class AvenueCurbSegment:
+    """One 0.5 m alternating black/white painted Russian avenue curb block."""
+
+    segment_id: str
+    xy: tuple[float, float]
+    yaw_rad: float
+    length_m: float = 0.50
+    width_m: float = 0.18
+    height_m: float = 0.15
+    is_white: bool = True
+    color_hex: str = "#ECECE8"
+    road_prop_role: str = "russian_curb_bw"
+
+
+@dataclass(frozen=True, slots=True)
+class CastIronRailingSegment:
+    """One 2.0 m open-frame dark-graphite Russian cast-iron pedestrian railing section."""
+
+    segment_id: str
+    xy: tuple[float, float]
+    yaw_rad: float
+    length_m: float = 2.00
+    height_m: float = 0.85
+    bar_count: int = 9
+    rail_style: str = "open_frame_graphite"
+    color_hex: str = "#26292E"
+    road_prop_role: str = "pedestrian_railing"
+
+
+def build_avenue_curbs_and_railings(
+    roads: Sequence[Road],
+    network_ir: RoadNetworkIR | None,
+    *,
+    carriageway_index: CarriagewayIndex | None = None,
+    approach_start_m: float = 10.0,
+    approach_end_m: float = 40.0,
+    curb_offset_m: float = 0.25,
+    railing_setback_m: float = 0.35,
+    crosswalk_gap_m: float = 4.5,
+) -> tuple[list[AvenueCurbSegment], list[CastIronRailingSegment]]:
+    """Build black-and-white curbs and 0.85 m open-frame cast-iron railings along avenues/arterials.
+
+    Places kerb blocks (`0.5 m` alternating dark-charcoal / white) and open-frame
+    cast-iron pedestrian railings (`2.0 m` sections, `0.85 m` tall) along both
+    sidewalks on approach stretches (`10..40 m`) to intersections/crossings,
+    leaving crosswalk mouths and driveway/junction openings cleanly open and
+    verifying every piece clears ALL road carriageways via
+    :func:`_is_prop_clear_of_all_roads`.
+    """
+    idx = carriageway_index if carriageway_index is not None else build_carriageway_index(roads)
+    curbs: list[AvenueCurbSegment] = []
+    railings: list[CastIronRailingSegment] = []
+
+    cw_points: list[tuple[float, float]] = []
+    if network_ir is not None:
+        for cw in network_ir.crosswalks:
+            cw_points.append((float(cw.xy[0]), float(cw.xy[1])))
+
+    def _near_crosswalk(px: float, py: float) -> bool:
+        for cwx, cwy in cw_points:
+            if math.hypot(px - cwx, py - cwy) < crosswalk_gap_m:
+                return True
+        return False
+
+    for road in roads:
+        if road.bridge or road.tunnel:
+            continue
+        archetype = classify_street_archetype(road)
+        if archetype not in {"avenue", "arterial"}:
+            continue
+        pts = road.points
+        if pts.shape[0] < 2:
+            continue
+        _, cum = _polyline_cum_len(pts)
+        total_len = float(cum[-1])
+        if total_len < approach_start_m + 6.0:
+            continue
+
+        # Collect 10..40 m approach windows at both ends of the road segment
+        windows: list[tuple[float, float]] = []
+        s0_a, s1_a = approach_start_m, min(approach_end_m, total_len - approach_start_m)
+        if s1_a - s0_a >= 2.0:
+            windows.append((s0_a, s1_a))
+        s0_b = max(approach_start_m, total_len - approach_end_m)
+        s1_b = total_len - approach_start_m
+        if s1_b - s0_b >= 2.0 and (not windows or s0_b > windows[0][1] + 2.0):
+            windows.append((s0_b, s1_b))
+
+        curb_lat = road.half_width_m + max(0.20, curb_offset_m)
+        rail_lat = curb_lat + max(0.25, railing_setback_m)
+
+        for w_idx, (ws, we) in enumerate(windows):
+            for side_sign in (-1.0, 1.0):
+                # 1. Alternating 0.5 m black-and-white painted curb blocks
+                step_c = 0.50
+                s = ws
+                c_seq = 0
+                while s <= we - step_c * 0.5:
+                    px, py, tx, ty = _sample_polyline_smoothed_at(pts, cum, s, window_m=4.0)
+                    out_x, out_y = side_sign * ty, -side_sign * tx
+                    cx = px + out_x * curb_lat
+                    cy = py + out_y * curb_lat
+                    if not _near_crosswalk(cx, cy) and _is_prop_clear_of_all_roads(cx, cy, idx, margin_m=0.15):
+                        is_white = (c_seq % 2) == 0
+                        curbs.append(
+                            AvenueCurbSegment(
+                                segment_id=f"curb_{road.osm_id}_{w_idx}_{int(side_sign > 0)}_{c_seq}",
+                                xy=(round(cx, 3), round(cy, 3)),
+                                yaw_rad=round(math.atan2(ty, tx), 5),
+                                is_white=is_white,
+                                color_hex="#ECECE8" if is_white else "#1E2024",
+                            )
+                        )
+                    c_seq += 1
+                    s += step_c
+
+                # 2. Low 0.85 m open-frame cast-iron pedestrian railings (2.0 m sections)
+                step_r = 2.00
+                sr = ws + 1.0
+                r_seq = 0
+                while sr <= we - 0.5:
+                    px, py, tx, ty = _sample_polyline_smoothed_at(pts, cum, sr, window_m=4.0)
+                    out_x, out_y = side_sign * ty, -side_sign * tx
+                    rx = px + out_x * rail_lat
+                    ry = py + out_y * rail_lat
+                    if not _near_crosswalk(rx, ry) and _is_prop_clear_of_all_roads(rx, ry, idx, margin_m=0.35):
+                        railings.append(
+                            CastIronRailingSegment(
+                                segment_id=f"rail_{road.osm_id}_{w_idx}_{int(side_sign > 0)}_{r_seq}",
+                                xy=(round(rx, 3), round(ry, 3)),
+                                yaw_rad=round(math.atan2(ty, tx), 5),
+                            )
+                        )
+                    r_seq += 1
+                    sr += step_r
+
+    return curbs, railings

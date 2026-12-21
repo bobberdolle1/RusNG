@@ -390,13 +390,13 @@ class TestAssetReferences:
     def test_asphalt_and_worn_asphalt_albedo_harmonized(self) -> None:
         asph = MATERIAL_LIBRARY["Asphalt"]
         worn = MATERIAL_LIBRARY["Asphalt_worn"]
-        assert asph.base_color == (102, 105, 108)
+        assert asph.base_color == (64, 67, 72)
         assert asph.detail_strength == (0.22, 0.16)
-        assert worn.base_color == (108, 110, 112)
+        assert worn.base_color == (74, 76, 80)
         assert worn.texture_set == "asphalt/asphalt"
         assert worn.texture_prefix == "t_asphalt"
         assert worn.detail_strength == (0.24, 0.18)
-        # Neither asphalt terrain layer should be dark black rubble contrast
-        assert min(asph.base_color) >= 100
-        assert min(worn.base_color) >= 100
+        # Weathered charcoal/dark-slate Russian asphalt (not bleached white or pure black)
+        assert 55 <= min(asph.base_color) <= 80
+        assert 60 <= min(worn.base_color) <= 90
 

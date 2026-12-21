@@ -2316,7 +2316,7 @@ class OverheadGantryPlan:
     """Planned 3D overhead Г-cantilever or П-portal gantry."""
 
     gantry_id: str
-    kind: str  # "g_cantilever" | "p_portal"
+    kind: str  # "g_cantilever" | "p_portal" | "wire_span"
     segment_id: str
     category: str  # "crosswalk" | "lane_direction" | "directional"
     anchor_xy: tuple[float, float]  # Road centerline beneath gantry
@@ -2352,7 +2352,7 @@ class OverheadGantryPlan:
         rx, ry = ty, -tx
         cx, cy = self.anchor_xy
         cols = [(cx + rx * self.right_column_local_x, cy + ry * self.right_column_local_x)]
-        if self.kind == "p_portal":
+        if self.kind in {"p_portal", "wire_span"}:
             cols.append((cx + rx * self.left_column_local_x, cy + ry * self.left_column_local_x))
         return cols
 
@@ -2402,7 +2402,14 @@ def _append_overhead_gantry_geometry(
     truss_h = 0.42 if plan.kind == "p_portal" else 0.28
     pole_top = bz + truss_h * 0.5 + 0.18
 
-    if plan.kind == "p_portal":
+    if plan.kind == "wire_span":
+        # Authentic Russian urban wire-hung overhead cable span (тросовая растяжка)
+        boom_x0 = l_col_x
+        boom_x1 = r_col_x
+        col_xs = (l_col_x, r_col_x)
+        truss_h = 0.24
+        pole_top = bz + 1.15
+    elif plan.kind == "p_portal":
         boom_x0 = l_col_x
         boom_x1 = r_col_x
         col_xs = (l_col_x, r_col_x)
@@ -2463,6 +2470,105 @@ def _append_overhead_gantry_geometry(
         )
 
         _append_box(c_p, c_n, c_u, c_t, cx_col, 0.0, 0.0, pole_top, col_r + 0.04, col_r + 0.04, steel_uv_rect)
+
+    # 2. Horizontal overhead boom: either catenary wire span OR galvanized lattice truss
+    if plan.kind == "wire_span":
+        max_h = max((m.height_m for m in plan.mounts), default=0.85)
+        cable_top_z = bz + max_h * 0.5 + 0.52
+        cable_bot_z = bz - max_h * 0.5 - 0.12
+        span_len = max(1.0, boom_x1 - boom_x0)
+        n_segs = 10
+        sag_m = min(0.16, 0.012 * span_len)
+        for wire_z_base, wire_r in ((cable_top_z, 0.018), (cable_bot_z, 0.012)):
+            for si in range(n_segs):
+                t0 = si / n_segs
+                t1 = (si + 1) / n_segs
+                x0 = boom_x0 + span_len * t0
+                x1 = boom_x0 + span_len * t1
+                z0 = wire_z_base - 4.0 * sag_m * t0 * (1.0 - t0)
+                z1 = wire_z_base - 4.0 * sag_m * t1 * (1.0 - t1)
+                _append_box(
+                    l0_p, l0_n, l0_u, steel_l0,
+                    0.5 * (x0 + x1), 0.0,
+                    min(z0, z1) - wire_r, max(z0, z1) + wire_r,
+                    0.5 * (x1 - x0) + 0.01, wire_r, steel_uv_rect,
+                )
+        # Drop-hanger rods connecting each sign plate to the upper catenary wire
+        for mount in plan.mounts:
+            mx = mount.lateral_x_m
+            tm = max(0.0, min(1.0, (mx - boom_x0) / span_len))
+            wz_at_m = cable_top_z - 4.0 * sag_m * tm * (1.0 - tm)
+            for rx_off in (-mount.width_m * 0.30, mount.width_m * 0.30):
+                _append_box(
+                    l0_p, l0_n, l0_u, steel_l0,
+                    mx + rx_off, 0.0,
+                    bz + mount.height_m * 0.45, wz_at_m,
+                    0.014, 0.014, steel_uv_rect,
+                )
+        # LOD1 thin horizontal wire bar
+        _append_box(
+            l1_p, l1_n, l1_u, steel_l1,
+            0.5 * (boom_x0 + boom_x1), 0.0,
+            cable_top_z - 0.06, cable_top_z + 0.04,
+            0.5 * span_len, 0.03, steel_uv_rect,
+        )
+        # Mounted signs hanging cleanly from the wire facing local -Y
+        front_y = -0.055
+        back_y = -0.025
+        for mount, (mat_name, f_uv, b_uv) in zip(plan.mounts, mounts_uv, strict=True):
+            hw = mount.width_m * 0.5
+            hh = mount.height_m * 0.5
+            mx = mount.lateral_x_m
+            u0, v0, u1, v1 = f_uv
+            bsu0, bsv0, bsu1, bsv1 = b_uv
+            m_l0 = l0_t_by_mat.setdefault(mat_name, [])
+            m_l1 = l1_t_by_mat.setdefault(mat_name, [])
+            q_front = [(mx - hw, front_y, bz - hh), (mx + hw, front_y, bz - hh), (mx + hw, front_y, bz + hh), (mx - hw, front_y, bz + hh)]
+            q_back = [(mx - hw, back_y, bz + hh), (mx + hw, back_y, bz + hh), (mx + hw, back_y, bz - hh), (mx - hw, back_y, bz - hh)]
+            _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
+            _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
+            _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
+            _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
+        cos_y = math.cos(yaw_rad)
+        sin_y = math.sin(yaw_rad)
+        ox_t, oy_t, oz_t = offset_xyz
+
+        def _merge_ws(
+            src_p: list[tuple[float, float, float]],
+            src_n: list[tuple[float, float, float]],
+            src_u: list[tuple[float, float]],
+            src_t_map: dict[str, list[tuple[int, int, int]]],
+            dst_p: list[tuple[float, float, float]],
+            dst_n: list[tuple[float, float, float]],
+            dst_u: list[tuple[float, float]],
+            dst_t_map: dict[str, list[tuple[int, int, int]]],
+        ) -> None:
+            base = len(dst_p)
+            if yaw_rad == 0.0 and ox_t == 0.0 and oy_t == 0.0 and oz_t == 0.0:
+                dst_p.extend(src_p)
+                dst_n.extend(src_n)
+            else:
+                for lx, ly, lz in src_p:
+                    dst_p.append((ox_t + cos_y * lx - sin_y * ly, oy_t + sin_y * lx + cos_y * ly, oz_t + lz))
+                for nx, ny, nz in src_n:
+                    dst_n.append((cos_y * nx - sin_y * ny, sin_y * nx + cos_y * ny, nz))
+            dst_u.extend(src_u)
+            for mname, tlist in src_t_map.items():
+                dt = dst_t_map.setdefault(mname, [])
+                for a, b, c in tlist:
+                    dt.append((base + a, base + b, base + c))
+
+        _merge_ws(l0_p, l0_n, l0_u, l0_t_by_mat, lod0_pos, lod0_nrm, lod0_uv, lod0_tris_by_mat)
+        _merge_ws(l1_p, l1_n, l1_u, l1_t_by_mat, lod1_pos, lod1_nrm, lod1_uv, lod1_tris_by_mat)
+        c_base = len(col_pos)
+        for lx, ly, lz in c_p:
+            col_pos.append((ox_t + cos_y * lx - sin_y * ly, oy_t + sin_y * lx + cos_y * ly, oz_t + lz))
+        for nx, ny, nz in c_n:
+            col_nrm.append((cos_y * nx - sin_y * ny, sin_y * nx + cos_y * ny, nz))
+        col_uv.extend(c_u)
+        for a, b, c in c_t:
+            col_tris.append((c_base + a, c_base + b, c_base + c))
+        return
 
     # 2. Horizontal galvanized 3D lattice/tubular truss beam (upper & lower paired chords + vertical posts + diagonals)
     beam_cx = 0.5 * (boom_x0 + boom_x1)
@@ -2720,11 +2826,14 @@ def plan_overhead_gantries(
         tx, ty = cw.heading_xy
         seq += 1
         # Mount overhead fluorescent yellow-green 5.19.1 over incoming lanes
+        # Urban primary/secondary avenues & arterials use authentic Russian wire-hung cable spans!
+        is_urban_wire = seg.in_settlement and seg.highway in {"primary", "secondary", "trunk"} and seg.total_lanes >= 2
+        g_kind = "wire_span" if is_urban_wire else "g_cantilever"
         mount_x = 0.0 if seg.oneway else max(0.5, seg.half_width_m * 0.45)
         plans.append(
             OverheadGantryPlan(
                 gantry_id=f"gantry_cw_{seq}",
-                kind="g_cantilever",
+                kind=g_kind,
                 segment_id=seg.segment_id,
                 category="crosswalk",
                 anchor_xy=(float(cw.xy[0]), float(cw.xy[1])),
