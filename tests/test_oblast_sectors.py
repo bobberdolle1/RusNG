@@ -595,3 +595,216 @@ def test_visual_upgrade_roof_materials_950_nits_ground_and_spawn(tmp_path: Path)
     assert "if spawned > 0 then" in lua
     assert "navSeamStart" in lua
     assert "sectorsById" in lua
+    assert "seamProbes" in lua
+    assert "normalizedLinks" in lua
+    assert "M.enqueueSectorSwap = enqueueSectorSwap" in lua
+    assert "M.drainCommitQueueOne = drainCommitQueueOne" in lua
+    assert "M.isCommitQueueEmpty = isCommitQueueEmpty" in lua
+    assert "M.resetPerfMetrics = resetPerfMetrics" in lua
+    assert "warmupCommitMaxMs" in lua
+    assert "steadyWorstCommitMs" in lua
+
+
+def test_full_parity_pitched_roofs_churches_forest_props_plates_nav_and_budget(tmp_path: Path) -> None:
+    """Verify full visual parity, BeamNG convertToSingleSided navgraph contract, and stratified disk budget."""
+    from ivanovo2beam.osm.types import OsmData, OsmWay
+    from ivanovo2beam.sectors.oblast import (
+        _build_osm_sector_navgraph,
+        compute_stratified_oblast_budget,
+        extract_sector_osm_features,
+    )
+    from ivanovo2beam.streaming.ground_tiles import parse_dae_mesh_world
+
+    # 1. Navgraph inNode == lid contract for both bidirectional and oneway=True edges.
+    nav = _build_osm_sector_navgraph(
+        [
+            {"points": [[100.0, 100.0], [200.0, 100.0]], "width_m": 8.0, "maxspeed_kph": 60.0, "oneway": False},
+            {"points": [[200.0, 100.0], [200.0, 200.0]], "width_m": 6.0, "maxspeed_kph": 40.0, "oneway": True},
+        ],
+        0.0,
+        0.0,
+        4096.0,
+        4096.0,
+        elev_sampler=lambda x, y: np.full_like(x, 120.0, dtype=np.float64),
+        base_z=80.0,
+        max_height=160.0,
+    )
+    for nid, nd in nav.items():
+        for lid, ld in nd["links"].items():
+            assert ld["inNode"] == lid, f"BeamNG convertToSingleSided drops link {nid}.links[{lid}] when inNode={ld['inNode']}"
+            assert ld["outNode"] == nid
+
+    # Verify oneway edge (200,100 -> 200,200) is stored under destination node with inNode=source.
+    from ivanovo2beam.sectors.oblast import _nav_node_id_for_xy
+
+    n_src = _nav_node_id_for_xy(200.0, 100.0)
+    n_dst = _nav_node_id_for_xy(200.0, 200.0)
+    assert n_src in nav[n_dst]["links"]
+    assert nav[n_dst]["links"][n_src]["oneWay"] is True
+    assert n_dst not in nav[n_src]["links"]
+
+    # 2. Full real-GIS feature emit: pitched house, 9-storey apartments w/ balconies, Orthodox church,
+    #    mosque (must NOT get Orthodox domes!), OSM forest + tree, AZS fuel station, and streetlamp.
+    atlas_dir = tmp_path / "atlas_full"
+    atlas_dir.mkdir()
+    for fname in (
+        "t_bld_atlas_strips_b.color.dds",
+        "t_bld_atlas_facade_b.color.dds",
+        "t_bld_roof_tar_b.color.dds",
+        "t_bld_roof_slate_b.color.dds",
+        "t_bld_roof_metal_b.color.dds",
+        "t_bld_plinth_stone_b.color.dds",
+    ):
+        (atlas_dir / fname).write_bytes(b"DDS ")
+
+    cfg = _fast_cfg(
+        tmp_path,
+        building_atlas_dir=atlas_dir,
+        real_gis_level_id="rusng_oblast_full_lvl",
+        emit_level_dir=tmp_path / "levels" / "rusng_oblast_full_lvl",
+    )
+    grid, proj = make_oblast_grid(cfg)
+    osm = OsmData(source="full_parity_test")
+    pts = {
+        1: (2200.0, 2048.0),
+        2: (4096.0, 2048.0),
+        3: (5800.0, 2048.0),
+        # 9-storey apartment (balconies + flat cornice/parapet)
+        10: (2500.0, 2100.0), 11: (2550.0, 2100.0), 12: (2550.0, 2116.0), 13: (2500.0, 2116.0),
+        # Private house (pitched gable/hip roof)
+        20: (2650.0, 2100.0), 21: (2662.0, 2100.0), 22: (2662.0, 2109.0), 23: (2650.0, 2109.0),
+        # Russian Orthodox cathedral (must get dome/drum/cross!)
+        30: (2800.0, 2100.0), 31: (2818.0, 2100.0), 32: (2818.0, 2118.0), 33: (2800.0, 2118.0),
+        # Mosque (must NOT get Orthodox domes!)
+        40: (2950.0, 2100.0), 41: (2968.0, 2100.0), 42: (2968.0, 2118.0), 43: (2950.0, 2118.0),
+        # OSM forest polygon (landuse=forest)
+        50: (3200.0, 2300.0), 51: (3350.0, 2300.0), 52: (3350.0, 2450.0), 53: (3200.0, 2450.0),
+        # Explicit natural=tree + AZS + streetlamp
+        60: (3100.0, 2090.0),
+        61: (3050.0, 2075.0),
+        62: (3020.0, 2058.0),
+    }
+    for nid, (wx, wy) in pts.items():
+        osm.nodes[nid] = proj.world_to_geo(wx, wy)
+    osm.node_tags[60] = {"natural": "tree", "leaf_type": "broadleaved"}
+    osm.node_tags[61] = {"amenity": "fuel", "name": "AZS Test"}
+    osm.node_tags[62] = {"highway": "street_lamp"}
+    osm.ways = [
+        OsmWay(id=100, nodes=(1, 2, 3), tags={"highway": "primary", "lanes": "2"}),
+        OsmWay(id=200, nodes=(10, 11, 12, 13, 10), tags={"building": "apartments", "building:levels": "9"}),
+        OsmWay(id=201, nodes=(20, 21, 22, 23, 20), tags={"building": "house"}),
+        OsmWay(
+            id=202,
+            nodes=(30, 31, 32, 33, 30),
+            tags={
+                "amenity": "place_of_worship",
+                "building": "church",
+                "religion": "christian",
+                "denomination": "russian_orthodox",
+                "height": "14",
+            },
+        ),
+        OsmWay(
+            id=203,
+            nodes=(40, 41, 42, 43, 40),
+            tags={
+                "amenity": "place_of_worship",
+                "building": "mosque",
+                "religion": "muslim",
+                "height": "12",
+            },
+        ),
+        OsmWay(id=300, nodes=(50, 51, 52, 53, 50), tags={"landuse": "forest", "leaf_type": "mixed"}),
+    ]
+
+    b0 = grid.bounds_of(SectorId(0, 0))
+    feats0 = extract_sector_osm_features(osm, proj, b0.as_tuple(), max_buildings=50)
+    assert len(feats0["forests"]) == 1
+    assert len(feats0["trees"]) == 1
+
+    report = build_oblast_sectors(
+        [SectorId(0, 0), SectorId(1, 0)],
+        cfg,
+        osm_data=osm,
+        building_atlas_dir=atlas_dir,
+        free_bytes_override=50 * 1024**3,
+    )
+    assert report.failed_sectors == (), f"errors={report.errors}"
+    lvl = report.level_dir
+    assert lvl is not None
+
+    sec0_meta = json.loads((lvl / "streamCache" / "sector_0_0" / "sector_meta.json").read_text(encoding="utf-8"))
+    bldg_mats = {m for bc in sec0_meta["building_chunks"] for m in bc["materials"]}
+    # Orthodox church dome material present!
+    assert any(m.startswith("bld_dome_") for m in bldg_mats)
+    # Check mosque alone produces NO dome materials.
+    from ivanovo2beam.sectors.oblast import _emit_sector_building_chunks
+
+    mosque_only = [b for b in feats0["buildings"] if b.osm_id == 203]
+    mosque_chunks, _ = _emit_sector_building_chunks(
+        slot="mosque_chk",
+        sector_dir=tmp_path / "mosque_out",
+        cache_root=tmp_path,
+        bounds=b0.as_tuple(),
+        base_z=cfg.base_z,
+        buildings=mosque_only,
+        elevation_sampler=lambda x, y: np.full_like(x, 120.0, dtype=np.float64),
+        wall_material="bld_atlas_strips",
+        roof_material="bld_roof_tar",
+    )
+    mosque_mats = {m for c in mosque_chunks for m in c["materials"]}
+    assert not any(m.startswith("bld_dome_") for m in mosque_mats)
+
+    # Check pitched house peak Z rises > 1.0 m above its eave wall top!
+    house_only = [b for b in feats0["buildings"] if b.osm_id == 201]
+    house_chunks, _ = _emit_sector_building_chunks(
+        slot="house_chk",
+        sector_dir=tmp_path / "house_out",
+        cache_root=tmp_path,
+        bounds=b0.as_tuple(),
+        base_z=cfg.base_z,
+        buildings=house_only,
+        elevation_sampler=lambda x, y: np.full_like(x, 120.0, dtype=np.float64),
+        wall_material="bld_atlas_strips",
+        roof_material="bld_roof_tar",
+    )
+    h_pts, _, _ = parse_dae_mesh_world(tmp_path / house_chunks[0]["path"], house_chunks[0]["origin"])
+    house_wall_top = 120.0 - 0.5 + float(house_only[0].height_m)
+    assert float(np.max(h_pts[:, 2])) > house_wall_top + 1.0
+
+    # Check forest pivots + BeamNG .forest4.json + managedItemData.json emitted.
+    pivots0 = json.loads((lvl / "streamCache" / "sector_0_0" / "forest_pivots.json").read_text(encoding="utf-8"))
+    assert len(pivots0["pivots"]) >= 2
+    assert list((lvl / "forest").glob("*.forest4.json"))
+    assert (lvl / "art" / "forest" / "managedItemData.json").is_file()
+    assert (lvl / "art" / "forest" / "main.materials.json").is_file()
+
+    # Check AZS canopy + streetlamps props chunk emitted.
+    assert len(sec0_meta.get("prop_chunks", [])) == 1
+    pmats = set(sec0_meta["prop_chunks"][0]["materials"])
+    assert {"bld_azs_canopy", "bld_azs_accent", "bld_lamp_pole", "bld_lamp_glow"} <= pmats
+
+    # Check region-37 license plate templates emitted in both rusng_37/ and <level_id>/.
+    p_rus = lvl / "vehicles" / "common" / "licenseplates" / "rusng_37" / "licensePlate-default.sktemplate.json"
+    p_lvl = lvl / "vehicles" / "common" / "licenseplates" / "rusng_oblast_full_lvl" / "licensePlate-default.sktemplate.json"
+    assert p_rus.is_file() and p_lvl.is_file()
+    assert json.loads(p_rus.read_text(encoding="utf-8"))["name"].startswith("Russia 37")
+
+    # 3. Stratified Oblast disk budget math (3% urban + 12% suburban + 85% rural vs raw linear).
+    mib = 1024 * 1024
+    budget = compute_stratified_oblast_budget(
+        [
+            {"slot": "sector_x0000_y0000", "total_bytes": int(60 * mib)},
+            {"slot": "sector_x0001_y0000", "total_bytes": int(10 * mib)},
+            {"slot": "sector_x0003_y0000", "total_bytes": int(2 * mib)},
+        ],
+        full_oblast_sector_count=3055,
+        free_gib=60.0,
+        min_free_gib=10.0,
+    )
+    assert budget["complete_tiers"] is True
+    # Weighted avg = 0.03*60 + 0.12*10 + 0.85*2 = 1.8 + 1.2 + 1.7 = 4.7 MiB/sector
+    assert budget["stratified_avg_sector_mib"] == pytest.approx(4.7, abs=0.01)
+    assert budget["stratified_projected_gib"] == pytest.approx(4.7 * 3055 / 1024.0, abs=0.05)
+    assert budget["raw_linear_projected_gib"] > budget["stratified_projected_gib"] * 4.0
+    assert budget["fits_drive_stratified"] is True

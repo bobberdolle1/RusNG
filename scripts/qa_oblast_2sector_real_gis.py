@@ -36,7 +36,9 @@ for _p in (SCRIPTS_DIR, SRC_DIR):
         sys.path.insert(0, str(_p))
 
 from ivanovo2beam.sectors.oblast import (  # noqa: E402
+    SectorId,
     build_oblast_sectors,
+    compute_stratified_oblast_budget,
     load_oblast_config,
     make_oblast_grid,
     select_corridor_sectors,
@@ -69,8 +71,9 @@ def _measure_sector_breakdown(sectors_dir: Path, slot: str) -> dict[str, Any]:
     ground = _dir_size_bytes(sdir / "ground_tiles")
     roads = _dir_size_bytes(sdir / "road_ribbons")
     bldgs = _dir_size_bytes(sdir / "buildings")
+    props = _dir_size_bytes(sdir / "props")
     ter = (sdir / "terrain.ter").stat().st_size if (sdir / "terrain.ter").is_file() else 0
-    meta_bytes = max(0, total - ground - roads - bldgs - ter)
+    meta_bytes = max(0, total - ground - roads - bldgs - props - ter)
     return {
         "slot": slot,
         "total_bytes": total,
@@ -79,6 +82,7 @@ def _measure_sector_breakdown(sectors_dir: Path, slot: str) -> dict[str, Any]:
         "ground_tiles_mib": round(ground / (1024**2), 3),
         "road_ribbons_mib": round(roads / (1024**2), 3),
         "building_chunks_mib": round(bldgs / (1024**2), 3),
+        "props_chunks_mib": round(props / (1024**2), 3),
         "metadata_json_mib": round(meta_bytes / (1024**2), 3),
     }
 
@@ -339,17 +343,32 @@ def run_live_beamng_qa(
     time.sleep(0.5)
     screenshots["03_real_aerial_seam"] = _snap_screenshot(mcp, shots_dir, "03_real_aerial_seam.png")
 
-    # Repeated chunk swap soak
+    # Cold warm-up pass (honestly reported separately from steady-state <=1 chunk/frame commits).
+    warm_res = _run_lua_json(mcp, 'return jsonEncode(rusngStreamProto.swapChunkSector("sector_1_0", "sector_0_0"))')
+    cold_warmup_ms = float(warm_res["chunkSwapMs"]) if warm_res.get("chunkSwapMs") is not None else None
+    time.sleep(0.15)
+    _run_lua_json(mcp, "rusngStreamProto.resetPerfMetrics(); return jsonEncode({ok=true})")
+
+    # Steady-state frame-budgeted chunk swap soak (<= 1 .dae chunk/frame via commit queue).
     ram_start = _sample_process_ram_mib()
     vram_start = _sample_vram_mib()
     swap_times_ms: list[float] = []
+    commit_peaks_ms: list[float] = []
     for cyc in range(max(1, soak_cycles)):
         load_s = "sector_0_0" if (cyc % 2 == 0) else "sector_1_0"
         unload_s = "sector_1_0" if (cyc % 2 == 0) else "sector_0_0"
-        r = _run_lua_json(mcp, f'return jsonEncode(rusngStreamProto.swapChunkSector("{load_s}", "{unload_s}"))')
-        if r.get("chunkSwapMs") is not None:
-            swap_times_ms.append(float(r["chunkSwapMs"]))
-        time.sleep(0.15)
+        _run_lua_json(mcp, f'return jsonEncode(rusngStreamProto.enqueueSectorSwap("{load_s}", "{unload_s}"))')
+        t_cyc = time.perf_counter()
+        cyc_peak = 0.0
+        for _ in range(120):
+            dr = _run_lua_json(mcp, "return jsonEncode(rusngStreamProto.drainCommitQueueOne())")
+            if dr.get("commitMs") is not None:
+                cyc_peak = max(cyc_peak, float(dr["commitMs"]))
+            if int(dr.get("remaining", 0)) <= 0:
+                break
+        swap_times_ms.append(round((time.perf_counter() - t_cyc) * 1000.0, 2))
+        commit_peaks_ms.append(round(cyc_peak, 2))
+        time.sleep(0.10)
     ram_end = _sample_process_ram_mib()
     vram_end = _sample_vram_mib()
     screenshots["05_real_soak_after"] = _snap_screenshot(mcp, shots_dir, "05_real_soak_after.png")
@@ -357,7 +376,12 @@ def run_live_beamng_qa(
     final_metrics = _run_lua_json(mcp, "return rusngStreamProto.getMetricsJson()")
     veh_delta = final_metrics.get("veh_pre_post_delta")
     loading_triggers = int(final_metrics.get("loadingScreenTriggers", 0))
-    max_swap_ms = max(swap_times_ms) if swap_times_ms else None
+    steady_worst_ms = (
+        float(final_metrics["steadyWorstCommitMs"])
+        if final_metrics.get("steadyWorstCommitMs") is not None and float(final_metrics["steadyWorstCommitMs"]) > 0.0
+        else (max(commit_peaks_ms) if commit_peaks_ms else None)
+    )
+    max_swap_ms = steady_worst_ms
     ram_growth = round(ram_end - ram_start, 2) if (ram_start is not None and ram_end is not None) else None
     vram_growth = round(vram_end - vram_start, 2) if (vram_start is not None and vram_end is not None) else None
 
@@ -380,8 +404,11 @@ def run_live_beamng_qa(
         "max_damage": round(max_damage, 4),
         "max_step_dz_m": round(max_step_dz, 4),
         "loading_screen_triggers": loading_triggers,
+        "cold_warmup_swap_ms": round(cold_warmup_ms, 2) if cold_warmup_ms is not None else None,
+        "steady_commit_peaks_ms": commit_peaks_ms,
         "swap_times_ms": [round(t, 2) for t in swap_times_ms],
         "max_chunk_swap_ms": round(max_swap_ms, 2) if max_swap_ms is not None else None,
+        "warmup_commit_max_ms": final_metrics.get("warmupCommitMaxMs"),
         "veh_pre_post_delta_m": veh_delta,
         "ram_start_mib": ram_start,
         "ram_end_mib": ram_end,
@@ -412,6 +439,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout-s", type=float, default=180.0)
     parser.add_argument("--soak-cycles", type=int, default=6)
     parser.add_argument("--build-only", action="store_true", help="skip live BeamNG launch & driving QA")
+    parser.add_argument(
+        "--budget-sample",
+        action="store_true",
+        help="sample 1 urban (x0000_y0000), 1 suburban (x0001_y0000), and 1 rural (x0003_y0000) sector for stratified Oblast disk projection",
+    )
     args = parser.parse_args(argv)
 
     cache_root = _find_default_cache_root()
@@ -430,8 +462,47 @@ def main(argv: list[str] | None = None) -> int:
     atlas_dir = _resolve_path(args.atlas_dir, cfg.building_atlas_dir, cache_root)
 
     grid, proj = make_oblast_grid(cfg)
-    selected = select_corridor_sectors("ivanovo_shuya_2sector", grid, proj, presets)
     full_oblast_sectors = select_corridor_sectors("full_oblast", grid, proj, presets)
+
+    if args.budget_sample:
+        sample_sectors = [SectorId(0, 0), SectorId(1, 0), SectorId(3, 0)]
+        t0 = time.perf_counter()
+        sample_report = build_oblast_sectors(
+            sample_sectors,
+            cfg,
+            corridor="stratified_budget_sample",
+            real_gis=True,
+            dem_path=dem_path,
+            osm_cache=osm_path,
+            building_atlas_dir=atlas_dir,
+            emit_level_dir=None,
+        )
+        sample_s = round(time.perf_counter() - t0, 2)
+        sample_sizes = [_measure_sector_breakdown(args.output_dir, str(sid)) for sid in sample_sectors]
+        f_free_gib = _drive_free_gib(Path("F:\\")) if sys.platform == "win32" else None
+        stratified = compute_stratified_oblast_budget(
+            sample_sizes,
+            len(full_oblast_sectors),
+            free_gib=f_free_gib,
+            min_free_gib=10.0,
+        )
+        payload: dict[str, Any] = {
+            "timestamp_utc": datetime.now(UTC).isoformat(),
+            "mode": "budget_sample",
+            "build_time_s": sample_s,
+            "sector_sizes": sample_sizes,
+            "stratified_budget": stratified,
+            "full_oblast_sector_count": len(full_oblast_sectors),
+            "f_drive_free_gib": f_free_gib,
+            "failed_sectors": list(sample_report.failed_sectors),
+            "errors": list(sample_report.errors),
+        }
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        print(json.dumps(payload, indent=2))
+        return 1 if sample_report.failed_sectors else 0
+
+    selected = select_corridor_sectors("ivanovo_shuya_2sector", grid, proj, presets)
 
     t0 = time.perf_counter()
     build_report = build_oblast_sectors(
@@ -457,6 +528,12 @@ def main(argv: list[str] | None = None) -> int:
     projected_full_gib = round((avg_sector_bytes * len(full_oblast_sectors)) / (1024**3), 2)
     f_free_gib = _drive_free_gib(Path("F:\\")) if sys.platform == "win32" else None
     fits_f_drive = (projected_full_gib + 10.0 <= f_free_gib) if f_free_gib is not None else None
+    stratified_budget = compute_stratified_oblast_budget(
+        sector_sizes,
+        len(full_oblast_sectors),
+        free_gib=f_free_gib,
+        min_free_gib=10.0,
+    )
 
     result: dict[str, Any] = {
         "timestamp_utc": datetime.now(UTC).isoformat(),
@@ -469,6 +546,7 @@ def main(argv: list[str] | None = None) -> int:
         "avg_sector_mib": avg_sector_mib,
         "full_oblast_sector_count": len(full_oblast_sectors),
         "projected_full_oblast_gib": projected_full_gib,
+        "stratified_budget": stratified_budget,
         "f_drive_free_gib": f_free_gib,
         "fits_f_drive_with_10gib_margin": fits_f_drive,
         "level_dir_size_mib": round(_dir_size_bytes(args.level_dir) / (1024**2), 2),
