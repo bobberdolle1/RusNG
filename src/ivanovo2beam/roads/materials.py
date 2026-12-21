@@ -52,15 +52,16 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
                 {
                     # Solid opaque weathered Russian highway asphalt harmonized with junction/terrain albedo
                     "ambientOcclusionMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt1_ao.data.dds",
-                    "baseColorFactor": [0.78, 0.78, 0.77, 1.0],
+                    "baseColorFactor": [0.72, 0.72, 0.71, 1.0],
                     "baseColorMap": "/assets/materials/decalroad/asphalt/road_rubber_sticky/t_road_asphalt1_b.color.dds",
                     "detailMap": "/assets/materials/tileable/road/road_asphalt_light/asphalt1_detail.data.dds",
                     "detailNormalMap": "/assets/materials/tileable/road/road_asphalt/t_asphalt_track_nm.normal.dds",
+                    "detailNormalMapStrength": 1.15,
                     "detailScale": [5, 5],
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt1_nm.normal.dds",
                     "opacityMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt2_o.data.dds",
-                    "roughnessFactor": 0.88,
+                    "roughnessFactor": 0.84,
                     "roughnessMap": "/assets/materials/decalroad/asphalt/m_asphalt_02/t_asphalt1_r.data.dds",
                 },
                 {
@@ -253,14 +254,14 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
                     # Matte thermoplastic off-white road paint (#EAE8E0); Stage 1 AsphaltRoad_variation_01_d removed
                     # to eliminate bluish sky-reflection glare on oblique driver views.
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
-                    "baseColorFactor": [0.918, 0.910, 0.878, 0.94],
+                    "baseColorFactor": [0.885, 0.882, 0.845, 0.92],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white/t_line_white_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
-                    "opacityFactor": 0.90,
+                    "opacityFactor": 0.86,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white/t_line_white_o.data.dds",
-                    "roughnessFactor": 0.88,
-                    "specular": [0.03, 0.03, 0.03, 1.0],
+                    "roughnessFactor": 0.93,
+                    "specular": [0.02, 0.02, 0.02, 1.0],
                 },
                 {},
                 {},
@@ -286,14 +287,14 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
                 {
                     # Dashed matte thermoplastic off-white paint (#EAE8E0); no Stage 1 sky-tinted variation DDS.
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_ao.data.dds",
-                    "baseColorFactor": [0.918, 0.910, 0.878, 0.94],
+                    "baseColorFactor": [0.885, 0.882, 0.845, 0.92],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_nm.normal.dds",
-                    "opacityFactor": 0.90,
+                    "opacityFactor": 0.86,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white_discontinue/t_line_white_discontinue_o.data.dds",
-                    "roughnessFactor": 0.88,
-                    "specular": [0.03, 0.03, 0.03, 1.0],
+                    "roughnessFactor": 0.93,
+                    "specular": [0.02, 0.02, 0.02, 1.0],
                 },
                 {},
                 {},
@@ -318,14 +319,14 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
-                    "baseColorFactor": [0.92, 0.74, 0.22, 0.94],
+                    "baseColorFactor": [0.80, 0.64, 0.28, 0.90],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_white/t_line_white_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
-                    "opacityFactor": 0.90,
+                    "opacityFactor": 0.86,
                     "opacityMap": "/assets/materials/decalroad/lines/line_white/t_line_white_o.data.dds",
-                    "roughnessFactor": 0.88,
-                    "specular": [0.03, 0.03, 0.03, 1.0],
+                    "roughnessFactor": 0.93,
+                    "specular": [0.02, 0.02, 0.02, 1.0],
                 },
                 {},
                 {},
@@ -350,14 +351,14 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_ao.data.dds",
-                    "baseColorFactor": [0.92, 0.74, 0.22, 0.94],
+                    "baseColorFactor": [0.80, 0.64, 0.28, 0.90],
                     "baseColorMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_nm.normal.dds",
-                    "opacityFactor": 0.90,
+                    "opacityFactor": 0.86,
                     "opacityMap": "/assets/materials/decalroad/lines/line_yellow_double/t_line_yellow_double_o.data.dds",
-                    "roughnessFactor": 0.88,
-                    "specular": [0.03, 0.03, 0.03, 1.0],
+                    "roughnessFactor": 0.93,
+                    "specular": [0.02, 0.02, 0.02, 1.0],
                 },
                 {},
                 {},
@@ -383,13 +384,13 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_ao.data.dds",
-                    "baseColorFactor": [0.68, 0.68, 0.67, 0.62],
+                    "baseColorFactor": [0.58, 0.58, 0.57, 0.74],
                     "baseColorMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_nm.normal.dds",
-                    "opacityFactor": 0.60,
+                    "opacityFactor": 0.72,
                     "opacityMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_o.data.dds",
-                    "roughnessFactor": 0.82,
+                    "roughnessFactor": 0.74,
                     "roughnessMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_r.data.dds",
                 },
                 {},
@@ -415,13 +416,13 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_ao.data.dds",
-                    "baseColorFactor": [0.58, 0.58, 0.57, 0.68],
+                    "baseColorFactor": [0.46, 0.46, 0.45, 0.80],
                     "baseColorMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_nm.normal.dds",
-                    "opacityFactor": 0.65,
+                    "opacityFactor": 0.78,
                     "opacityMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_o.data.dds",
-                    "roughnessFactor": 0.90,
+                    "roughnessFactor": 0.88,
                     "roughnessMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_r.data.dds",
                 },
                 {},
@@ -447,13 +448,13 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_ao.data.dds",
-                    "baseColorFactor": [0.64, 0.64, 0.63, 0.76],
+                    "baseColorFactor": [0.50, 0.50, 0.49, 0.84],
                     "baseColorMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_nm.normal.dds",
-                    "opacityFactor": 0.72,
+                    "opacityFactor": 0.80,
                     "opacityMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_o.data.dds",
-                    "roughnessFactor": 0.86,
+                    "roughnessFactor": 0.72,
                     "roughnessMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_r.data.dds",
                 },
                 {},
@@ -558,8 +559,8 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
     return materials
 
 
-_GOST_WHITE_RGB = (234, 232, 224)  # #EAE8E0 realistic matte thermoplastic off-white
-_GOST_YELLOW_RGB = (232, 174, 28)
+_GOST_WHITE_RGB = (212, 209, 200)  # Realistic weathered matte thermoplastic off-white
+_GOST_YELLOW_RGB = (206, 158, 54)  # Desaturated weathered Russian ochre-yellow road paint
 _GOST_ASPHALT_GAP_RGB = (58, 60, 64)  # Dark asphalt RGB in unpainted transparent regions prevents mipmap white-bleed
 
 _GOST_MARKING_SPECS: tuple[tuple[str, str, str], ...] = (
@@ -598,14 +599,14 @@ def _build_gost_marking_material(
         "Stages": [
             {
                 "ambientOcclusionMap": "/assets/materials/decalroad/lines/chalk_marking/t_line_white_ao.data.dds",
-                "baseColorFactor": [0.92, 0.91, 0.88, 0.96],
+                "baseColorFactor": [0.885, 0.882, 0.858, 0.90],
                 "baseColorMap": f"{tex_root}/{tex_stem}_b.png",
                 "metallicFactor": 0.0,
                 "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
-                "opacityFactor": 0.92,
+                "opacityFactor": 0.86,
                 "opacityMap": f"{tex_root}/{tex_stem}_o.png",
-                "roughnessFactor": 0.88,
-                "specular": [0.03, 0.03, 0.03, 1.0],
+                "roughnessFactor": 0.94,
+                "specular": [0.02, 0.02, 0.02, 1.0],
             },
             {},
             {},
@@ -629,29 +630,45 @@ def _apply_paint_wear(
     alpha_mask: np.ndarray,
     seed_key: str,
 ) -> tuple[Image.Image, Image.Image]:
-    """Apply subtle deterministic asphalt wear & micro-speckle to paint masks."""
+    """Apply realistic deterministic asphalt grain, tire-scuff wear & chipping to paint masks."""
     rng = np.random.default_rng(zlib.crc32(seed_key.encode("utf-8")) & 0xFFFFFFFF)
     h, w = alpha_mask.shape
     mask_f = alpha_mask.astype(np.float32) / 255.0
 
-    # Low-frequency + fine-grain deterministic wear modulation inside painted regions
-    fine = rng.normal(0.0, 0.06, size=(h, w)).astype(np.float32)
+    # Apply stronger asphalt grain & tire-scuff wear on wide painted markings (zebras, arrows, stoplines)
+    # while keeping narrow longitudinal lines crisply readable (continuous min alpha > 150).
+    is_wide_marking = any(k in seed_key for k in ("zebra", "stopline", "hatch", "1_18_", "bus_a"))
+    fine_std = 0.09 if is_wide_marking else 0.055
+    coarse_lo = -0.14 if is_wide_marking else -0.08
+    base_alpha = 0.87 if is_wide_marking else 0.92
+    fine = rng.normal(0.0, fine_std, size=(h, w)).astype(np.float32)
     coarse_h, coarse_w = max(4, h // 8), max(4, w // 8)
-    coarse = rng.uniform(-0.08, 0.06, size=(coarse_h, coarse_w)).astype(np.float32)
+    coarse = rng.uniform(coarse_lo, 0.06, size=(coarse_h, coarse_w)).astype(np.float32)
     coarse_up = np.asarray(
-        Image.fromarray(((coarse + 0.1) * 1000.0).clip(0, 255).astype(np.uint8), mode="L").resize(
+        Image.fromarray(((coarse + 0.16) * 800.0).clip(0, 255).astype(np.uint8), mode="L").resize(
             (w, h), Image.Resampling.BILINEAR
         ),
         dtype=np.float32,
-    ) / 1000.0 - 0.1
+    ) / 800.0 - 0.16
 
-    alpha_mod = np.clip(mask_f * (0.92 + fine + coarse_up), 0.0, 1.0)
+    scuff = np.zeros((h, w), dtype=np.float32)
+    if is_wide_marking:
+        xs = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+        # Two subtle tire track bands across tile + light rubber streaks
+        track_env = (
+            np.exp(-((xs - 0.30) / 0.12) ** 2) + np.exp(-((xs - 0.72) / 0.12) ** 2)
+        )
+        scuff = -0.10 * track_env
+
+    alpha_mod = np.clip(mask_f * (base_alpha + fine + coarse_up + scuff), 0.0, 1.0)
     # Zero out tiny stray values outside paint
     alpha_mod[mask_f < 0.05] = 0.0
     alpha_u8 = np.rint(alpha_mod * 255.0).astype(np.uint8)
 
-    val_jitter = rng.integers(-6, 6, size=(h, w, 1), dtype=np.int16)
-    rgb_worn = np.clip(color_rgb.astype(np.int16) + val_jitter, 0, 255).astype(np.uint8)
+    # Darken scuffed/aggregate-pitted paint subtly toward weathered asphalt dust
+    val_jitter = rng.integers(-10, 8, size=(h, w, 1), dtype=np.int16)
+    scuff_darken = (scuff * 165.0).astype(np.int16)[..., None]
+    rgb_worn = np.clip(color_rgb.astype(np.int16) + val_jitter + scuff_darken, 0, 255).astype(np.uint8)
     # Fill unpainted transparent gap pixels with neutral dark asphalt RGB so GPU mipmapping
     # at oblique driver angles never bleeds white across 1.3 double-solid center gaps or dashes.
     unpainted = mask_f < 0.05

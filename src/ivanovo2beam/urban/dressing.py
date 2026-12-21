@@ -186,6 +186,16 @@ _URBAN_SPECS: tuple[UrbanMaterialSpec, ...] = (
         normal_strength=0.38,
         roughness_factor=1.0,
     ),
+    UrbanMaterialSpec(
+        key="urb_courtyard_atlas",
+        title="Shared Russian courtyard atlas (EPDM rubber pads, playground steel, sand, flowers, hedges, lamps)",
+        ground_type="CONCRETE",
+        texture_stem="t_urb_courtyard_atlas",
+        tile_width_m=2.0,
+        tile_height_m=2.0,
+        normal_strength=0.52,
+        roughness_factor=1.0,
+    ),
 )
 
 #: Urban dressing material catalog keyed by BeamNG material name.
@@ -285,13 +295,16 @@ def _synth_curb_concrete(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8
     coarse = _periodic_fbm(size, size, ((3, 3, 0.55), (8, 8, 0.30), (16, 16, 0.15)), rng)
     grit = _periodic_fbm(size, size, ((28, 28, 0.55), (64, 64, 0.45)), rng)
     xx = np.linspace(0.0, 2.0, size, endpoint=False, dtype=np.float32)[None, :]
+    yy = np.linspace(0.0, 1.0, size, endpoint=False, dtype=np.float32)[:, None]
     fx = xx - np.floor(xx)
-    joint = np.clip(np.minimum(fx, 1.0 - fx) / 0.025, 0.0, 1.0)
-    val = (156.0 + coarse * 10.0 + grit * 8.0) * (0.68 + 0.32 * joint)
-    albedo = np.stack((val + 2.0, val + 1.0, val - 2.0), axis=-1)
-    height = joint * 0.72 + grit * 0.18 + coarse * 0.08
-    normal = _height_to_normal(height, strength=2.2)
-    rough = 0.86 + grit * 0.05
+    joint = np.clip(np.minimum(fx, 1.0 - fx) / 0.032, 0.0, 1.0)
+    # Subtle lower curb splash-back dirt & top weathering stain
+    dirt_band = np.clip(1.0 - yy / 0.28, 0.0, 1.0) * 0.22 + np.clip((yy - 0.80) / 0.20, 0.0, 1.0) * 0.16
+    val = (150.0 + coarse * 15.0 + grit * 12.0) * (0.56 + 0.44 * joint) * (1.0 - dirt_band)
+    albedo = np.stack((val + 3.0, val + 1.0, val - 4.0), axis=-1)
+    height = joint * 0.78 + grit * 0.22 + coarse * 0.10
+    normal = _height_to_normal(height, strength=3.0)
+    rough = 0.84 + grit * 0.08 + dirt_band * 0.18
     return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.65, 0.98) * 255.0)
 
 
@@ -303,23 +316,25 @@ def _synth_sidewalk_paving(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uin
     py = np.floor(yy).astype(np.int32)
     px = np.floor(xx).astype(np.int32)
     fy = yy - py
-    fx = xx - px
     stagger = 0.5 * (py % 2)
     fx_s = (xx + stagger) - np.floor(xx + stagger)
     seam = np.minimum(np.minimum(fy, 1.0 - fy), np.minimum(fx_s, 1.0 - fx_s))
-    bevel = np.clip(seam / 0.06, 0.0, 1.0)
+    bevel = np.clip(seam / 0.075, 0.0, 1.0)
 
-    tile_var = rng.uniform(-7.0, 7.0, size=(grid_n, grid_n)).astype(np.float32)[py % grid_n, px % grid_n]
+    # Richer per-tile concrete tone & warm/cool tint variation + crisp dark mortar joints
+    tile_var = rng.uniform(-13.0, 12.0, size=(grid_n, grid_n)).astype(np.float32)[py % grid_n, px % grid_n]
+    tile_warm = rng.uniform(-4.0, 5.0, size=(grid_n, grid_n)).astype(np.float32)[py % grid_n, px % grid_n]
     coarse = _periodic_fbm(size, size, ((3, 3, 0.55), (9, 9, 0.45)), rng)
     grit = _periodic_fbm(size, size, ((32, 32, 0.5), (72, 72, 0.5)), rng)
+    edge_grime = np.clip(1.0 - seam / 0.16, 0.0, 1.0) * 14.0
 
-    tile_col = 148.0 + tile_var + coarse * 9.0 + grit * 6.5
-    joint_col = 108.0 + grit * 6.0
+    tile_col = 142.0 + tile_var + coarse * 12.0 + grit * 9.0 - edge_grime
+    joint_col = 78.0 + grit * 8.0
     val = tile_col * bevel + joint_col * (1.0 - bevel)
-    albedo = np.stack((val + 3.0, val + 1.5, val - 3.0), axis=-1)
-    height = bevel * 0.78 + grit * 0.14
-    normal = _height_to_normal(height, strength=2.3)
-    rough = np.where(bevel > 0.5, 0.84 + grit * 0.05, 0.94)
+    albedo = np.stack((val + 3.0 + tile_warm, val + 1.0 + tile_warm * 0.4, val - 4.0 - tile_warm * 0.5), axis=-1)
+    height = bevel * 0.84 + grit * 0.16 + coarse * 0.06
+    normal = _height_to_normal(height, strength=3.1)
+    rough = np.where(bevel > 0.45, 0.82 + grit * 0.07 + edge_grime * 0.005, 0.96)
     return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.65, 0.98) * 255.0)
 
 
@@ -348,12 +363,18 @@ def _synth_courtyard_asphalt(size: int) -> tuple[NDArray[np.uint8], NDArray[np.u
     rng = _seeded_rng("urb_courtyard_asphalt")
     coarse = _periodic_fbm(size, size, ((3, 3, 0.55), (9, 9, 0.30), (20, 20, 0.15)), rng)
     agg = _periodic_fbm(size, size, ((40, 40, 0.55), (96, 96, 0.45)), rng)
-    val = 88.0 + coarse * 10.0 + agg * 8.0
-    albedo = np.stack((val + 1.0, val + 1.0, val), axis=-1)
-    height = coarse * 0.18 + agg * 0.22
-    normal = _height_to_normal(height, strength=2.0)
-    rough = 0.86 + agg * 0.06 - coarse * 0.04
-    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.62, 0.98) * 255.0)
+    # Subtle sealed tar-crack ridge lines across aged courtyard asphalt
+    yy = np.linspace(0.0, 2.0 * math.pi, size, endpoint=False, dtype=np.float32)[:, None]
+    xx = np.linspace(0.0, 2.0 * math.pi, size, endpoint=False, dtype=np.float32)[None, :]
+    crack_field = np.abs(np.sin(xx + 0.55 * np.sin(yy * 2.0) + coarse * 1.1))
+    crack = np.clip(1.0 - crack_field / 0.045, 0.0, 1.0)
+    patch = np.clip((coarse - 0.15) * 2.2, 0.0, 1.0)
+    val = 84.0 + coarse * 14.0 + agg * 11.0 - patch * 10.0 - crack * 24.0
+    albedo = np.stack((val + 1.5, val + 1.0, val), axis=-1)
+    height = coarse * 0.22 + agg * 0.26 - crack * 0.18
+    normal = _height_to_normal(height, strength=2.6)
+    rough = 0.85 + agg * 0.07 - coarse * 0.06 - crack * 0.22
+    return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.52, 0.98) * 255.0)
 
 
 def _synth_delineator_c1(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
@@ -726,6 +747,125 @@ def _synth_ped_guardrail(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8
     return alb, normal, _clamp_u8(np.clip(rough, 0.10, 0.96) * 255.0)
 
 
+def _build_courtyard_atlas_regions() -> dict[str, tuple[float, float, float, float]]:
+    """OpenGL bottom-origin V UV rects ``(u0, v0, u1, v1)`` inside ``urb_courtyard_atlas`` (4x4 grid)."""
+    pad = 4.0 / 512.0
+    keys_grid = (
+        ("pad_terracotta", "pad_green", "pad_blue", "sandbox_sand"),
+        ("play_red", "play_yellow", "play_blue", "play_green"),
+        ("soil_flowers_a", "soil_flowers_b", "hedge_foliage", "timber_warm"),
+        ("lamp_pole", "lamp_globe", "rubber_border", "bin_lid_green"),
+    )
+    regs: dict[str, tuple[float, float, float, float]] = {}
+    for row_idx, row_keys in enumerate(keys_grid):
+        v1 = 1.0 - row_idx * 0.25 - pad
+        v0 = 1.0 - (row_idx + 1) * 0.25 + pad
+        for col_idx, key in enumerate(row_keys):
+            regs[key] = (col_idx * 0.25 + pad, v0, (col_idx + 1) * 0.25 - pad, v1)
+    return regs
+
+
+_COURTYARD_ATLAS_REGIONS: dict[str, tuple[float, float, float, float]] = _build_courtyard_atlas_regions()
+
+
+def _courtyard_atlas_uv(region_key: str) -> tuple[float, float, float, float]:
+    """Return OpenGL UV rect ``(u0, v0, u1, v1)`` inside ``urb_courtyard_atlas``."""
+    return _COURTYARD_ATLAS_REGIONS[region_key]
+
+
+def _synth_courtyard_atlas(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    """Synthesize vibrant yet authentic Russian courtyard materials (EPDM pads, playground steel, sand, flowers, hedges, lamps)."""
+    atlas_sz = max(256, min(512, int(size) * 2))
+    cell = atlas_sz // 4
+    gutter = max(1, (4 * atlas_sz) // 512)
+    ih = max(8, cell - 2 * gutter)
+    iw = max(8, cell - 2 * gutter)
+    rng = _seeded_rng("urb_courtyard_atlas")
+
+    alb = np.full((atlas_sz, atlas_sz, 3), 120, dtype=np.uint8)
+    height = np.full((atlas_sz, atlas_sz), 0.55, dtype=np.float32)
+    rough = np.full((atlas_sz, atlas_sz), 0.72, dtype=np.float32)
+
+    def _put(col: int, row: int, c_alb: NDArray[Any], c_h: NDArray[Any], c_r: NDArray[Any]) -> None:
+        _paste_clamped(alb, _clamp_u8(c_alb), col * cell, row * cell, cell, cell, gutter)
+        _paste_clamped(height, c_h.astype(np.float32), col * cell, row * cell, cell, cell, gutter)
+        _paste_clamped(rough, c_r.astype(np.float32), col * cell, row * cell, cell, cell, gutter)
+
+    grit = _periodic_fbm(ih, iw, ((10, 10, 0.5), (28, 28, 0.5)), rng)
+    speck = rng.normal(0.0, 1.0, size=(ih, iw)).astype(np.float32)
+    grain = _periodic_fbm(ih, iw, ((4, 24, 0.6), (8, 56, 0.4)), rng)
+
+    # Row 0: EPDM rubberized playground/sports surfacing & golden sandbox sand
+    epdm_specs = (
+        (0, (158.0, 82.0, 62.0), (192.0, 128.0, 96.0)),   # Terracotta EPDM pad
+        (1, (64.0, 118.0, 74.0), (96.0, 152.0, 98.0)),    # Sage/park green EPDM pad
+        (2, (58.0, 96.0, 138.0), (88.0, 132.0, 174.0)),   # Muted sky-blue sports pad
+    )
+    for col_e, base_c, fleck_c in epdm_specs:
+        c_alb = np.zeros((ih, iw, 3), dtype=np.float32)
+        is_fleck = speck > 1.15
+        for ch in range(3):
+            c_alb[..., ch] = base_c[ch] + grit * 9.0 + speck * 4.0
+        c_alb[is_fleck] = fleck_c
+        _put(col_e, 0, c_alb, 0.52 + grit * 0.14 + speck * 0.04, np.clip(0.86 + grit * 0.06, 0.72, 0.96))
+
+    # Sandbox sand (warm golden-beige granulated sand)
+    sand_alb = np.stack((194.0 + grit * 14.0 + speck * 9.0, 168.0 + grit * 12.0 + speck * 8.0, 120.0 + grit * 9.0 + speck * 6.0), axis=-1)
+    _put(3, 0, sand_alb, 0.48 + grit * 0.22 + speck * 0.05, np.full((ih, iw), 0.96, dtype=np.float32))
+
+    # Row 1: Painted playground tubular steel (red, yellow, blue, green)
+    steel_specs = (
+        (0, (186.0, 52.0, 44.0)),
+        (1, (214.0, 166.0, 44.0)),
+        (2, (46.0, 102.0, 168.0)),
+        (3, (56.0, 138.0, 68.0)),
+    )
+    for col_s, sc in steel_specs:
+        s_alb = np.stack((sc[0] + grit * 6.0, sc[1] + grit * 6.0, sc[2] + grit * 6.0), axis=-1)
+        _put(col_s, 1, s_alb, 0.62 + grit * 0.05, np.clip(0.36 + grit * 0.06, 0.22, 0.55))
+
+    # Row 2: Flowerbeds (dark soil + colorful blooms), trimmed hedge foliage, warm timber
+    for col_f, blossom_cols in (
+        (0, ((218.0, 138.0, 44.0), (212.0, 68.0, 74.0), (232.0, 212.0, 96.0))),
+        (1, ((148.0, 92.0, 178.0), (228.0, 196.0, 82.0), (230.0, 224.0, 218.0))),
+    ):
+        f_alb = np.stack((58.0 + grit * 14.0, 72.0 + grit * 16.0, 42.0 + grit * 10.0), axis=-1)
+        # Soil base + leafy green patches
+        leaf_m = (grit + 0.2) > 0.08
+        f_alb[leaf_m] = (58.0, 98.0, 46.0)
+        # Scatter crisp blossom dots across the flowerbed
+        for _ in range(42):
+            bx_f = int(rng.integers(2, max(3, iw - 3)))
+            by_f = int(rng.integers(2, max(3, ih - 3)))
+            br_f = int(rng.integers(2, max(3, iw // 18)))
+            bc = blossom_cols[int(rng.integers(0, len(blossom_cols)))]
+            yy_d, xx_d = np.ogrid[:ih, :iw]
+            mask_d = (xx_d - bx_f) ** 2 + (yy_d - by_f) ** 2 <= br_f * br_f
+            f_alb[mask_d] = bc
+        _put(col_f, 2, f_alb, 0.48 + grit * 0.26, np.full((ih, iw), 0.90, dtype=np.float32))
+
+    # Trimmed courtyard hedge foliage (deep varied boxwood green)
+    hd_leaf = _periodic_fbm(ih, iw, ((14, 14, 0.55), (36, 36, 0.45)), rng)
+    hd_alb = np.stack(
+        (46.0 + hd_leaf * 22.0 + grit * 10.0, 86.0 + hd_leaf * 32.0 + grit * 14.0, 40.0 + hd_leaf * 16.0 + grit * 8.0),
+        axis=-1,
+    )
+    _put(2, 2, hd_alb, 0.50 + hd_leaf * 0.34, np.full((ih, iw), 0.92, dtype=np.float32))
+
+    # Warm treated timber (sandbox frame / playground decking)
+    tm_alb = np.stack((142.0 + grain * 22.0, 98.0 + grain * 16.0, 58.0 + grain * 11.0), axis=-1)
+    _put(3, 2, tm_alb, 0.52 + grain * 0.18, np.clip(0.76 + grain * 0.08, 0.58, 0.92))
+
+    # Row 3: Lamp pole dark green-charcoal steel, frosted warm lamp globe, dark rubber border, bin lid green
+    _put(0, 3, np.stack((44.0 + grit * 6.0, 54.0 + grit * 7.0, 48.0 + grit * 6.0), axis=-1), 0.58 + grit * 0.05, np.full((ih, iw), 0.42, dtype=np.float32))
+    _put(1, 3, np.stack((242.0 + grit * 4.0, 228.0 + grit * 4.0, 188.0 + grit * 4.0), axis=-1), np.full((ih, iw), 0.72, dtype=np.float32), np.full((ih, iw), 0.18, dtype=np.float32))
+    _put(2, 3, np.stack((68.0 + grit * 8.0, 70.0 + grit * 8.0, 72.0 + grit * 8.0), axis=-1), 0.56 + grit * 0.10, np.full((ih, iw), 0.88, dtype=np.float32))
+    _put(3, 3, np.stack((46.0 + grit * 6.0, 108.0 + grit * 8.0, 62.0 + grit * 6.0), axis=-1), 0.60 + grit * 0.06, np.full((ih, iw), 0.48, dtype=np.float32))
+
+    normal = _height_to_normal(height, strength=1.8, wrap_x=False, wrap_y=False)
+    return alb, normal, _clamp_u8(np.clip(rough, 0.12, 0.98) * 255.0)
+
+
 def write_urban_textures(shapes_dir: Path, *, tex_size: int = 256) -> list[Path]:
     """Generate deterministic PBR textures for all urban dressing materials."""
     shapes_dir = Path(shapes_dir)
@@ -737,6 +877,7 @@ def write_urban_textures(shapes_dir: Path, *, tex_size: int = 256) -> list[Path]
         "urb_courtyard_asphalt": _synth_courtyard_asphalt,
         "urb_delineator_c1": _synth_delineator_c1,
         "urb_ped_guardrail": _synth_ped_guardrail,
+        "urb_courtyard_atlas": _synth_courtyard_atlas,
     }
     written: list[Path] = []
     for key, spec in URBAN_MATERIALS.items():
@@ -2297,9 +2438,37 @@ def _emit_waste_enclosure(
     _append_oriented_box(lod0, cx=lx + 0.80 * nx, cy=ly + 0.80 * ny, z0=gz + 0.05, z1=gz + 1.42, hl=1.42, hw=0.03, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=wm_uv)
     for s_off in (-1.40, 1.40):
         _append_oriented_box(lod0, cx=lx + s_off * tx, cy=ly + s_off * ty, z0=gz + 0.05, z1=gz + 1.42, hl=0.03, hw=0.82, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=wm_uv)
-    # 2 compact dark municipal waste containers inside enclosure
+    # 2 compact dark municipal waste containers with green lids inside enclosure
+    lid_uv = _courtyard_atlas_uv("bin_lid_green")
     for b_off in (-0.58, 0.58):
-        _append_oriented_box(lod0, cx=lx + b_off * tx + 0.15 * nx, cy=ly + b_off * ty + 0.15 * ny, z0=gz + 0.07, z1=gz + 1.08, hl=0.40, hw=0.36, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=st_uv)
+        _append_oriented_box(lod0, cx=lx + b_off * tx + 0.15 * nx, cy=ly + b_off * ty + 0.15 * ny, z0=gz + 0.07, z1=gz + 1.00, hl=0.40, hw=0.36, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=st_uv)
+        _append_oriented_box(lod0, cx=lx + b_off * tx + 0.15 * nx, cy=ly + b_off * ty + 0.15 * ny, z0=gz + 1.00, z1=gz + 1.12, hl=0.42, hw=0.38, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=lid_uv)
+
+
+def _emit_courtyard_lamp_post(
+    builders: _ChunkBuilders,
+    *,
+    x: float,
+    y: float,
+    ground_z: Callable[[float, float], float],
+) -> None:
+    """Emit a physical 3D Russian courtyard lamp post (dark green steel pole + frosted lantern globe)."""
+    ckey = builders.key_for(x, y)
+    ox, oy = builders.offset_for(ckey)
+    lod0, lod1, col = builders.get(ckey)
+    gz = ground_z(x, y)
+    lx, ly = x - ox, y - oy
+    pole_uv = _courtyard_atlas_uv("lamp_pole")
+    globe_uv = _courtyard_atlas_uv("lamp_globe")
+
+    # Stepped concrete plinth + tapered steel shaft + frosted luminaire cap
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz - 0.18, z1=gz + 0.24, hl=0.14, hw=0.14, tx=1.0, ty=0.0, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0))
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 0.24, z1=gz + 3.65, hl=0.055, hw=0.055, tx=1.0, ty=0.0, material="urb_courtyard_atlas", uv_rect=pole_uv)
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 3.65, z1=gz + 4.02, hl=0.18, hw=0.18, tx=1.0, ty=0.0, material="urb_courtyard_atlas", uv_rect=globe_uv, include_bottom=True)
+    _append_oriented_box(lod0, cx=lx, cy=ly, z0=gz + 4.02, z1=gz + 4.14, hl=0.25, hw=0.25, tx=1.0, ty=0.0, material="urb_courtyard_atlas", uv_rect=pole_uv)
+    # Lightweight LOD1 (reuse urb_curb_concrete to stay <= 10 batches/chunk) & Colmesh
+    _append_oriented_box(lod1, cx=lx, cy=ly, z0=gz - 0.15, z1=gz + 3.95, hl=0.08, hw=0.08, tx=1.0, ty=0.0, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0))
+    _append_oriented_box(col, cx=lx, cy=ly, z0=gz - 0.15, z1=gz + 3.95, hl=0.08, hw=0.08, tx=1.0, ty=0.0, material="colmesh")
 
 
 def _emit_citylight_frame(
@@ -3098,7 +3267,7 @@ def _emit_courtyard_zone_geometry(
     *,
     stats: UrbanDressingStats | None = None,
 ) -> bool:
-    """Emit 3D geometry for a planned courtyard zone (playground, pitch, parking, dumpster, flowerbed)."""
+    """Emit rich 3D geometry for Russian courtyard zones (playgrounds, pitches, parking, dumpsters, flowerbeds, hedges, seating)."""
     poly = zone.polygon
     if poly is None or poly.is_empty or poly.area < 2.0:
         return False
@@ -3107,47 +3276,142 @@ def _emit_courtyard_zone_geometry(
     nx, ny = -ty, tx
     ckey = builders.key_for(cx, cy)
     ox, oy = builders.offset_for(ckey)
-    lod0, _lod1, col = builders.get(ckey)
+    lod0, lod1, col = builders.get(ckey)
     lx, ly = cx - ox, cy - oy
     gz = zone.ground_z
 
     if zone.kind == "playground":
+        # Colorful EPDM rubberized safety surfacing pad (terracotta / green / blue deterministic by zone_id)
+        pad_key = ("pad_terracotta", "pad_green", "pad_blue")[abs(hash(zone.zone_id)) % 3]
+        pad_uv = _courtyard_atlas_uv(pad_key)
+        red_uv = _courtyard_atlas_uv("play_red")
+        yel_uv = _courtyard_atlas_uv("play_yellow")
+        blu_uv = _courtyard_atlas_uv("play_blue")
+        grn_uv = _courtyard_atlas_uv("play_green")
+        sand_uv = _courtyard_atlas_uv("sandbox_sand")
+        wood_uv = _courtyard_atlas_uv("timber_warm")
+
+        # Solid EPDM top pad + low rubber curb border
+        minx_p, miny_p, maxx_p, maxy_p = poly.bounds
         _emit_polygon_apron(
-            builders, poly, "urb_sidewalk_paving", ground_z,
-            lift_m=0.055, skirt_m=0.22, tile_size_m=2.5, include_lod1=True, stats=stats,
+            builders, poly, "urb_curb_concrete", ground_z,
+            lift_m=0.045, skirt_m=0.22, tile_size_m=2.5, include_lod1=True, stats=stats,
         )
-        # Perimeter low curb & low colored fence posts
-        _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.08, height_m=0.14, include_lod1=False)
-        fence_uv = _urban_atlas_uv("azs_band_1")
-        for corner in list(poly.exterior.coords)[:-1]:
+        # Inset colorful EPDM top slab so the pad unmistakably reads as a Russian kids playground from 40 m away
+        try:
+            mrr = poly.minimum_rotated_rectangle
+            mcoords = list(mrr.exterior.coords)[:-1]
+            if len(mcoords) == 4:
+                e0 = math.hypot(mcoords[1][0] - mcoords[0][0], mcoords[1][1] - mcoords[0][1])
+                e1 = math.hypot(mcoords[2][0] - mcoords[1][0], mcoords[2][1] - mcoords[1][1])
+                hl_p = max(1.8, 0.5 * max(e0, e1) - 0.16)
+                hw_p = max(1.5, 0.5 * min(e0, e1) - 0.16)
+            else:
+                hl_p = max(1.8, 0.5 * (maxx_p - minx_p) - 0.16)
+                hw_p = max(1.5, 0.5 * (maxy_p - miny_p) - 0.16)
+        except Exception:
+            hl_p, hw_p = 4.6, 3.3
+        _append_oriented_box(
+            lod0, cx=lx, cy=ly, z0=gz + 0.02, z1=gz + 0.085, hl=hl_p, hw=hw_p, tx=tx, ty=ty,
+            material="urb_courtyard_atlas", uv_rect=pad_uv,
+        )
+        _append_oriented_box(
+            lod1, cx=lx, cy=ly, z0=gz + 0.02, z1=gz + 0.085, hl=hl_p, hw=hw_p, tx=tx, ty=ty,
+            material="urb_sidewalk_paving", uv_rect=(0.0, 0.0, 2.0, 2.0),
+        )
+
+        # Low colorful painted perimeter fence (corner posts + horizontal top & mid rails)
+        _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.09, height_m=0.14, include_lod1=False)
+        corners = list(poly.exterior.coords)[:-1]
+        for ci_f, corner in enumerate(corners):
             fx, fy = float(corner[0]), float(corner[1])
             fgz = ground_z(fx, fy)
+            p_uv = (red_uv, yel_uv, blu_uv, grn_uv)[ci_f % 4]
             _append_oriented_box(
-                lod0, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.95,
-                hl=0.06, hw=0.06, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=fence_uv,
+                lod0, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.92,
+                hl=0.055, hw=0.055, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=p_uv,
             )
             _append_oriented_box(
-                col, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.95,
-                hl=0.06, hw=0.06, tx=tx, ty=ty, material="colmesh",
+                col, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.92,
+                hl=0.055, hw=0.055, tx=tx, ty=ty, material="colmesh",
             )
-        # Swing frame (2 legs + crossbar)
-        sw_x, sw_y = lx - 2.2 * tx, ly - 2.2 * ty
-        _append_oriented_box(lod0, cx=sw_x, cy=sw_y, z0=gz + 2.15, z1=gz + 2.27, hl=1.35, hw=0.06, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=fence_uv)
-        for s_off in (-1.25, 1.25):
-            _append_oriented_box(lod0, cx=sw_x + s_off * tx, cy=sw_y + s_off * ty, z0=gz, z1=gz + 2.22, hl=0.06, hw=0.06, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("steel"))
-        # Sandbox frame
-        sb_x, sb_y = lx + 2.0 * tx - 1.2 * nx, ly + 2.0 * ty - 1.2 * ny
-        _append_oriented_box(lod0, cx=sb_x, cy=sb_y, z0=gz, z1=gz + 0.28, hl=1.1, hw=1.1, tx=tx, ty=ty, material="urb_curb_concrete")
-        _append_oriented_box(col, cx=sb_x, cy=sb_y, z0=gz, z1=gz + 0.28, hl=1.1, hw=1.1, tx=tx, ty=ty, material="colmesh")
-        # Climbing frame / slide deck
-        cl_x, cl_y = lx + 1.8 * tx + 1.6 * nx, ly + 1.8 * ty + 1.6 * ny
-        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz, z1=gz + 1.35, hl=0.75, hw=0.75, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("azs_band_0"))
-        _append_oriented_box(col, cx=cl_x, cy=cl_y, z0=gz, z1=gz + 1.35, hl=0.75, hw=0.75, tx=tx, ty=ty, material="colmesh")
-        # Bench on perimeter
-        _emit_urban_bench(builders, x=cx - nx * 3.0, y=cy - ny * 3.0, tx=tx, ty=ty, ground_z=ground_z)
+            # Connect adjacent corners with low horizontal painted fence rails (leave entry gap on edge 0)
+            if ci_f != 0 and len(corners) >= 3:
+                nxt_c = corners[(ci_f + 1) % len(corners)]
+                ex_c, ey_c = float(nxt_c[0]), float(nxt_c[1])
+                d_edge = math.hypot(ex_c - fx, ey_c - fy)
+                if d_edge >= 1.0:
+                    etx_f, ety_f = (ex_c - fx) / d_edge, (ey_c - fy) / d_edge
+                    mx_f, my_f = 0.5 * (fx + ex_c) - ox, 0.5 * (fy + ey_c) - oy
+                    mgz = 0.5 * (fgz + ground_z(ex_c, ey_c))
+                    for rz in (0.40, 0.78):
+                        _append_oriented_box(
+                            lod0, cx=mx_f, cy=my_f, z0=mgz + rz, z1=mgz + rz + 0.055,
+                            hl=d_edge * 0.49, hw=0.032, tx=etx_f, ty=ety_f,
+                            material="urb_courtyard_atlas", uv_rect=p_uv,
+                        )
+
+        # 1) Full A-frame double swing set (angled steel legs, crossbar, hanging chains & 2 painted seats)
+        sw_x, sw_y = lx - min(2.4, hl_p * 0.52) * tx, ly - min(2.4, hl_p * 0.52) * ty
+        _append_oriented_box(lod0, cx=sw_x, cy=sw_y, z0=gz + 2.28, z1=gz + 2.40, hl=1.60, hw=0.065, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=red_uv)
+        for s_off in (-1.48, 1.48):
+            for leg_n in (-0.52, 0.52):
+                lx_leg = sw_x + s_off * tx + leg_n * nx * 0.65
+                ly_leg = sw_y + s_off * ty + leg_n * ny * 0.65
+                _append_oriented_box(lod0, cx=lx_leg, cy=ly_leg, z0=gz + 0.08, z1=gz + 2.34, hl=0.05, hw=0.05, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=blu_uv)
+        # 2 suspended swing seats + chain rods
+        for seat_off in (-0.65, 0.65):
+            sx_s, sy_s = sw_x + seat_off * tx, sw_y + seat_off * ty
+            _append_oriented_box(lod0, cx=sx_s, cy=sy_s, z0=gz + 0.58, z1=gz + 0.65, hl=0.24, hw=0.14, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=yel_uv, include_bottom=True)
+            for ch_off in (-0.18, 0.18):
+                _append_oriented_box(lod0, cx=sx_s + ch_off * tx, cy=sy_s + ch_off * ty, z0=gz + 0.64, z1=gz + 2.30, hl=0.014, hw=0.014, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("steel"))
+        _append_oriented_box(col, cx=sw_x, cy=sw_y, z0=gz + 0.08, z1=gz + 2.40, hl=1.55, hw=0.55, tx=tx, ty=ty, material="colmesh")
+
+        # 2) Timber-framed sandbox filled with warm speckled golden sand
+        sb_x = lx + min(2.0, hl_p * 0.45) * tx - min(1.3, hw_p * 0.42) * nx
+        sb_y = ly + min(2.0, hl_p * 0.45) * ty - min(1.3, hw_p * 0.42) * ny
+        _append_oriented_box(lod0, cx=sb_x, cy=sb_y, z0=gz + 0.08, z1=gz + 0.34, hl=1.18, hw=1.18, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=wood_uv)
+        _append_oriented_box(lod0, cx=sb_x, cy=sb_y, z0=gz + 0.24, z1=gz + 0.36, hl=1.02, hw=1.02, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=sand_uv)
+        _append_oriented_box(col, cx=sb_x, cy=sb_y, z0=gz + 0.08, z1=gz + 0.34, hl=1.18, hw=1.18, tx=tx, ty=ty, material="colmesh")
+
+        # 3) Multi-part Russian kids climbing tower + roof canopy + sloped yellow slide chute + ladder
+        cl_x = lx + min(1.9, hl_p * 0.42) * tx + min(1.5, hw_p * 0.46) * nx
+        cl_y = ly + min(1.9, hl_p * 0.42) * ty + min(1.5, hw_p * 0.46) * ny
+        # 4 corner posts
+        for px_o in (-0.72, 0.72):
+            for py_o in (-0.72, 0.72):
+                _append_oriented_box(
+                    lod0, cx=cl_x + px_o * tx + py_o * nx, cy=cl_y + px_o * ty + py_o * ny,
+                    z0=gz + 0.08, z1=gz + 2.85, hl=0.06, hw=0.06, tx=tx, ty=ty,
+                    material="urb_courtyard_atlas", uv_rect=grn_uv,
+                )
+        # Elevated timber platform deck + side safety panels
+        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz + 1.28, z1=gz + 1.42, hl=0.78, hw=0.78, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=wood_uv, include_bottom=True)
+        _append_oriented_box(lod0, cx=cl_x + 0.74 * nx, cy=cl_y + 0.74 * ny, z0=gz + 1.42, z1=gz + 2.10, hl=0.76, hw=0.04, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=blu_uv)
+        # Bright pitched roof cap (2 stepped red layers for unmistakable Russian playground silhouette!)
+        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz + 2.82, z1=gz + 3.06, hl=0.96, hw=0.96, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=red_uv, include_bottom=True)
+        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz + 3.06, z1=gz + 3.30, hl=0.58, hw=0.58, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=red_uv)
+        # Stepped bright yellow slide chute descending toward -tx
+        for step_k in range(5):
+            frac_s = step_k / 4.0
+            sl_x = cl_x - (0.95 + frac_s * 1.45) * tx
+            sl_y = cl_y - (0.95 + frac_s * 1.45) * ty
+            sl_z = gz + 1.28 * (1.0 - frac_s * 0.82)
+            _append_oriented_box(lod0, cx=sl_x, cy=sl_y, z0=sl_z - 0.14, z1=sl_z + 0.08, hl=0.28, hw=0.34, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=yel_uv, include_bottom=True)
+        # Opposite access ladder rungs toward +tx
+        for rz_l in (0.40, 0.72, 1.04):
+            _append_oriented_box(lod0, cx=cl_x + 0.92 * tx, cy=cl_y + 0.92 * ty, z0=gz + rz_l, z1=gz + rz_l + 0.05, hl=0.04, hw=0.32, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=red_uv)
+        _append_oriented_box(lod1, cx=cl_x, cy=cl_y, z0=gz + 0.08, z1=gz + 3.20, hl=0.88, hw=0.88, tx=tx, ty=ty, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0))
+        _append_oriented_box(col, cx=cl_x, cy=cl_y, z0=gz + 0.08, z1=gz + 2.85, hl=0.78, hw=0.78, tx=tx, ty=ty, material="colmesh")
+
+        # 4) Two benches + trash bin flanking the playground entry
+        _emit_urban_bench(builders, x=cx - nx * min(3.1, hw_p + 0.4), y=cy - ny * min(3.1, hw_p + 0.4), tx=tx, ty=ty, ground_z=ground_z)
+        _emit_urban_bench(builders, x=cx + 2.6 * tx - nx * min(3.1, hw_p + 0.4), y=cy + 2.6 * ty - ny * min(3.1, hw_p + 0.4), tx=tx, ty=ty, ground_z=ground_z)
+        _emit_trash_bin(builders, x=cx - 1.7 * tx - nx * min(3.1, hw_p + 0.4), y=cy - 1.7 * ty - ny * min(3.1, hw_p + 0.4), tx=tx, ty=ty, ground_z=ground_z)
         if stats is not None:
             stats.playgrounds += 1
-            stats.benches += 1
+            stats.benches += 2
+            stats.trash_bins += 1
         return True
 
     if zone.kind == "pitch":
@@ -3155,16 +3419,28 @@ def _emit_courtyard_zone_geometry(
             builders, poly, "urb_courtyard_asphalt", ground_z,
             lift_m=0.05, skirt_m=0.24, tile_size_m=4.0, include_lod1=True, stats=stats,
         )
+        # Green/blue rubberized court inlay inside curb
+        _append_oriented_box(
+            lod0, cx=lx, cy=ly, z0=gz + 0.02, z1=gz + 0.072, hl=8.4, hw=5.0, tx=tx, ty=ty,
+            material="urb_courtyard_atlas", uv_rect=_courtyard_atlas_uv("pad_green"),
+        )
         _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.08, height_m=0.12, include_lod1=False)
-        # Center court marking stripe
+        # Center court & perimeter white marking stripes
         _emit_ground_stripe(
             builders,
-            x0=cx - 4.2 * nx, y0=cy - 4.2 * ny,
-            x1=cx + 4.2 * nx, y1=cy + 4.2 * ny,
-            width_m=0.12, ground_z=ground_z, lift_m=0.068,
+            x0=cx - 4.6 * nx, y0=cy - 4.6 * ny,
+            x1=cx + 4.6 * nx, y1=cy + 4.6 * ny,
+            width_m=0.12, ground_z=ground_z, lift_m=0.082,
         )
-        # Tall mesh cage corner posts
-        for corner in list(poly.exterior.coords)[:-1]:
+        # Mini-football goal frames at both ends of pitch
+        for end_s in (-7.6, 7.6):
+            gx_p, gy_p = lx + end_s * tx, ly + end_s * ty
+            _append_oriented_box(lod0, cx=gx_p, cy=gy_p, z0=gz + 1.85, z1=gz + 1.94, hl=0.05, hw=1.55, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("white_stripe"))
+            for gp in (-1.50, 1.50):
+                _append_oriented_box(lod0, cx=gx_p + gp * nx, cy=gy_p + gp * ny, z0=gz + 0.06, z1=gz + 1.90, hl=0.05, hw=0.05, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("white_stripe"))
+        # Tall mesh cage corner posts + top rails
+        corners_p = list(poly.exterior.coords)[:-1]
+        for ci_p, corner in enumerate(corners_p):
             fx, fy = float(corner[0]), float(corner[1])
             fgz = ground_z(fx, fy)
             _append_oriented_box(
@@ -3175,6 +3451,15 @@ def _emit_courtyard_zone_geometry(
                 col, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 2.8,
                 hl=0.07, hw=0.07, tx=tx, ty=ty, material="colmesh",
             )
+            nxt_p = corners_p[(ci_p + 1) % len(corners_p)]
+            d_p = math.hypot(float(nxt_p[0]) - fx, float(nxt_p[1]) - fy)
+            if d_p >= 1.5:
+                ptx, pty = (float(nxt_p[0]) - fx) / d_p, (float(nxt_p[1]) - fy) / d_p
+                _append_oriented_box(
+                    lod0, cx=0.5 * (fx + float(nxt_p[0])) - ox, cy=0.5 * (fy + float(nxt_p[1])) - oy,
+                    z0=fgz + 2.72, z1=fgz + 2.82, hl=d_p * 0.5, hw=0.045, tx=ptx, ty=pty,
+                    material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("steel"),
+                )
         if stats is not None:
             stats.sports_pitches += 1
         return True
@@ -3209,14 +3494,61 @@ def _emit_courtyard_zone_geometry(
         return True
 
     if zone.kind == "flowerbed":
+        fl_key = "soil_flowers_a" if (abs(hash(zone.zone_id)) % 2 == 0) else "soil_flowers_b"
+        fl_uv = _courtyard_atlas_uv(fl_key)
+        hd_uv = _courtyard_atlas_uv("hedge_foliage")
+        # Concrete raised planter rim + lush floral planting surface + sculpted shrub mounds inside
         _append_oriented_box(
-            lod0, cx=lx, cy=ly, z0=gz - 0.12, z1=gz + 0.34,
+            lod0, cx=lx, cy=ly, z0=gz - 0.12, z1=gz + 0.30,
             hl=2.2, hw=1.0, tx=tx, ty=ty, material="urb_curb_concrete",
         )
         _append_oriented_box(
-            col, cx=lx, cy=ly, z0=gz - 0.12, z1=gz + 0.34,
+            lod0, cx=lx, cy=ly, z0=gz + 0.24, z1=gz + 0.36,
+            hl=2.02, hw=0.84, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=fl_uv,
+        )
+        for m_off in (-1.2, 0.0, 1.2):
+            _append_oriented_box(
+                lod0, cx=lx + m_off * tx, cy=ly + m_off * ty, z0=gz + 0.34, z1=gz + 0.62,
+                hl=0.46, hw=0.44, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=(hd_uv if m_off == 0.0 else fl_uv),
+            )
+        _append_oriented_box(
+            col, cx=lx, cy=ly, z0=gz - 0.12, z1=gz + 0.32,
             hl=2.2, hw=1.0, tx=tx, ty=ty, material="colmesh",
         )
+        return True
+
+    if zone.kind == "hedge":
+        hd_uv = _courtyard_atlas_uv("hedge_foliage")
+        _append_oriented_box(
+            lod0, cx=lx, cy=ly, z0=gz - 0.08, z1=gz + 0.12,
+            hl=3.0, hw=0.48, tx=tx, ty=ty, material="urb_curb_concrete",
+        )
+        _append_oriented_box(
+            lod0, cx=lx, cy=ly, z0=gz + 0.10, z1=gz + 1.05,
+            hl=2.95, hw=0.44, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=hd_uv,
+        )
+        _append_oriented_box(
+            lod1, cx=lx, cy=ly, z0=gz - 0.06, z1=gz + 1.02,
+            hl=2.95, hw=0.44, tx=tx, ty=ty, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0),
+        )
+        _append_oriented_box(
+            col, cx=lx, cy=ly, z0=gz - 0.06, z1=gz + 1.02,
+            hl=2.95, hw=0.44, tx=tx, ty=ty, material="colmesh",
+        )
+        return True
+
+    if zone.kind == "seating":
+        _emit_polygon_apron(
+            builders, poly, "urb_sidewalk_paving", ground_z,
+            lift_m=0.05, skirt_m=0.22, tile_size_m=2.0, include_lod1=False, stats=stats,
+        )
+        _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.07, height_m=0.10, include_lod1=False)
+        _emit_urban_bench(builders, x=cx - 1.1 * tx - 0.45 * nx, y=cy - 1.1 * ty - 0.45 * ny, tx=tx, ty=ty, ground_z=ground_z)
+        _emit_urban_bench(builders, x=cx + 1.1 * tx - 0.45 * nx, y=cy + 1.1 * ty - 0.45 * ny, tx=tx, ty=ty, ground_z=ground_z)
+        _emit_trash_bin(builders, x=cx, y=cy + 0.72 * ny, tx=tx, ty=ty, ground_z=ground_z)
+        if stats is not None:
+            stats.benches += 2
+            stats.trash_bins += 1
         return True
 
     return False
@@ -4445,8 +4777,56 @@ def export_urban_dressing(
             light_parent=parent,
         )
         stats.courtyard_blocks += len(cy_plan.blocks)
+        emitted_lamp_pts: list[tuple[float, float]] = []
+
+        def _maybe_emit_lamp_and_walkway(zone_obj: CourtyardZone) -> None:
+            for lpx, lpy, _lpz in zone_obj.lamp_positions:
+                if any((lpx - ox_l) ** 2 + (lpy - oy_l) ** 2 < 25.0 for ox_l, oy_l in emitted_lamp_pts):
+                    continue
+                if _furniture_clear(lpx, lpy, min_sep_m=1.2):
+                    _emit_courtyard_lamp_post(builders, x=lpx, y=lpy, ground_z=ground_z)
+                    _register_furniture_pt(lpx, lpy)
+                    emitted_lamp_pts.append((lpx, lpy))
+            # Connect interactive courtyard zones to nearest sidewalk/road edge via 1.5 m paved walkway
+            if zone_obj.kind in {"playground", "pitch", "seating", "parking", "dumpster"} and zone_obj.polygon is not None:
+                tgt_xy: tuple[float, float] | None = None
+                if edge_kd_tree is not None and edge_pt_arr is not None:
+                    d_w, idx_w = edge_kd_tree.query([zone_obj.center_xy[0], zone_obj.center_xy[1]])
+                    if 2.2 <= float(d_w) <= 32.0:
+                        tgt_xy = (float(edge_pt_arr[int(idx_w), 0]), float(edge_pt_arr[int(idx_w), 1]))
+                elif zone_obj.linked_road_pt is not None:
+                    d_w = math.hypot(zone_obj.linked_road_pt[0] - zone_obj.center_xy[0], zone_obj.linked_road_pt[1] - zone_obj.center_xy[1])
+                    if 2.2 <= d_w <= 32.0:
+                        tgt_xy = zone_obj.linked_road_pt
+                if tgt_xy is not None:
+                    p_near_z, _ = nearest_points(zone_obj.polygon.exterior, Point(tgt_xy[0], tgt_xy[1]))
+                    w_len_z = math.hypot(tgt_xy[0] - float(p_near_z.x), tgt_xy[1] - float(p_near_z.y))
+                    if 1.0 <= w_len_z <= 28.0:
+                        w_geom: Any = LineString([(float(p_near_z.x), float(p_near_z.y)), tgt_xy]).buffer(
+                            0.75, cap_style="flat", join_style="mitre"
+                        )
+                        w_geom = _clip_apron_against(
+                            w_geom,
+                            building_tree=building_tree,
+                            building_geoms=building_geoms,
+                            blocker_tree=apron_blk_tree,
+                            blockers=apron_blockers,
+                            building_margin_m=0.05,
+                            blocker_margin_m=0.05,
+                        )
+                        for part_w in getattr(w_geom, "geoms", [w_geom]):
+                            if isinstance(part_w, Polygon) and part_w.area >= 1.8:
+                                if _emit_polygon_apron(
+                                    builders, part_w, "urb_sidewalk_paving", ground_z,
+                                    lift_m=0.048, skirt_m=0.22, tile_size_m=2.5,
+                                    include_lod1=False, stats=stats,
+                                ):
+                                    stats.entry_walkways += 1
+                                    break
+
         for z_osm in cy_plan.osm_zones:
             _emit_courtyard_zone_geometry(builders, z_osm, ground_z, stats=stats)
+            _maybe_emit_lamp_and_walkway(z_osm)
             if z_osm.kind in {"parking", "playground", "pitch"} and z_osm.polygon is not None:
                 _record_hardscape(
                     stats,
@@ -4456,7 +4836,8 @@ def export_urban_dressing(
         for blk in cy_plan.blocks:
             for z_blk in blk.zones:
                 _emit_courtyard_zone_geometry(builders, z_blk, ground_z, stats=stats)
-                if z_blk.kind in {"parking", "playground", "pitch", "dumpster"} and z_blk.polygon is not None:
+                _maybe_emit_lamp_and_walkway(z_blk)
+                if z_blk.kind in {"parking", "playground", "pitch", "dumpster", "seating"} and z_blk.polygon is not None:
                     buf_m = 0.5 if z_blk.kind in {"parking", "playground", "pitch"} else 0.25
                     _record_hardscape(
                         stats,

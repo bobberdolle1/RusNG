@@ -110,9 +110,9 @@ SLEEPER_PROTRUSION_M = 0.045
 SLEEPER_SPACING_M = 0.60
 
 #: Ballast prism cross-section dimensions (in metres)
-BALLAST_TOP_HALF_WIDTH_M = 1.7
-BALLAST_BOTTOM_HALF_WIDTH_M = 2.4
-BALLAST_DEPTH_M = 0.35
+BALLAST_TOP_HALF_WIDTH_M = 1.85
+BALLAST_BOTTOM_HALF_WIDTH_M = 2.65
+BALLAST_DEPTH_M = 0.42
 
 #: Level crossing deck dimensions (in metres)
 CROSSING_DECK_HALF_WIDTH_M = 1.65
@@ -2441,88 +2441,94 @@ def build_level_crossing_props_geometry(
             face_v = (-approach_sign * right_x, -approach_sign * right_y, 0.0)
             up_w = (0.0, 0.0, 1.0)
 
-            # 1. Crossing Signal Mast (alternating red-white striped post, 3.3 m tall)
-            stripe_h = 0.45
+            # 1. Concrete footing + Crossing Signal Mast (alternating red-white striped post, 3.5 m tall)
+            lod0.add_oriented_box((ax, ay, gz + 0.08), face_u, face_v, up_w, 0.22, 0.22, 0.14, MATERIAL_RAIL_CONCRETE, skip_bottom=True)
+            stripe_h = 0.48
             for s_idx in range(7):
                 mat = MATERIAL_RAIL_SIGN_RED if s_idx % 2 == 0 else MATERIAL_RAIL_SIGN_WHITE
-                zc = gz + (s_idx + 0.5) * stripe_h
-                lod0.add_oriented_box((ax, ay, zc), face_u, face_v, up_w, 0.09, 0.09, 0.5 * stripe_h, mat)
-            lod1.add_oriented_box((ax, ay, gz + 1.6), face_u, face_v, up_w, 0.11, 0.11, 1.6, MATERIAL_RAIL_SIGN_RED, skip_bottom=True)
-            col.add_oriented_box((ax, ay, gz + 1.6), face_u, face_v, up_w, 0.12, 0.12, 1.6, MATERIAL_RAIL_SIGN_RED, skip_bottom=True)
+                zc = gz + 0.14 + (s_idx + 0.5) * stripe_h
+                lod0.add_oriented_box((ax, ay, zc), face_u, face_v, up_w, 0.10, 0.10, 0.5 * stripe_h, mat)
+            lod1.add_oriented_box((ax, ay, gz + 1.75), face_u, face_v, up_w, 0.12, 0.12, 1.75, MATERIAL_RAIL_SIGN_RED, skip_bottom=True)
+            col.add_oriented_box((ax, ay, gz + 1.75), face_u, face_v, up_w, 0.13, 0.13, 1.75, MATERIAL_RAIL_SIGN_RED, skip_bottom=True)
 
-            # 2. GOST 1.3.1 / 1.3.2 St. Andrew's Cross (Андреевский крест) at z = 2.05 m
-            cross_z = gz + 2.05
-            cross_x = ax + 0.13 * face_u[0]
-            cross_y = ay + 0.13 * face_u[1]
+            # 2. GOST 1.3.1 / 1.3.2 St. Andrew's Cross (Андреевский крест) at z = 2.18 m
+            cross_z = gz + 2.18
+            cross_x = ax + 0.15 * face_u[0]
+            cross_y = ay + 0.15 * face_u[1]
             for ang_deg in (38.0, -38.0):
                 rad = math.radians(ang_deg)
                 ca, sa = math.cos(rad), math.sin(rad)
                 arm_v = (face_v[0] * ca, face_v[1] * ca, sa)
                 arm_w = (-face_v[0] * sa, -face_v[1] * sa, ca)
-                # White central beam
-                lod0.add_oriented_box((cross_x, cross_y, cross_z), face_u, arm_v, arm_w, 0.025, 0.42, 0.075, MATERIAL_RAIL_SIGN_WHITE)
+                # White central beam (enlarged for crisp driver-eye readability)
+                lod0.add_oriented_box((cross_x, cross_y, cross_z), face_u, arm_v, arm_w, 0.030, 0.50, 0.095, MATERIAL_RAIL_SIGN_WHITE)
+                lod1.add_oriented_box((cross_x, cross_y, cross_z), face_u, arm_v, arm_w, 0.030, 0.50, 0.095, MATERIAL_RAIL_SIGN_WHITE)
                 # Red outer tips
-                for tip in (-0.48, 0.48):
+                for tip in (-0.56, 0.56):
                     tx_c = cross_x + tip * arm_v[0]
                     ty_c = cross_y + tip * arm_v[1]
                     tz_c = cross_z + tip * arm_v[2]
-                    lod0.add_oriented_box((tx_c, ty_c, tz_c), face_u, arm_v, arm_w, 0.028, 0.13, 0.078, MATERIAL_RAIL_SIGN_RED)
+                    lod0.add_oriented_box((tx_c, ty_c, tz_c), face_u, arm_v, arm_w, 0.034, 0.16, 0.098, MATERIAL_RAIL_SIGN_RED)
             # Multi-track GOST 1.3.2 lower V-chevron
             if cr.track_count >= 2:
-                chev_z = gz + 1.50
-                for ang_deg, shift in ((32.0, -0.22), (-32.0, 0.22)):
+                chev_z = gz + 1.56
+                for ang_deg, shift in ((32.0, -0.26), (-32.0, 0.26)):
                     rad = math.radians(ang_deg)
                     ca, sa = math.cos(rad), math.sin(rad)
                     arm_v = (face_v[0] * ca, face_v[1] * ca, sa)
                     arm_w = (-face_v[0] * sa, -face_v[1] * sa, ca)
                     lod0.add_oriented_box(
                         (cross_x + shift * face_v[0], cross_y + shift * face_v[1], chev_z),
-                        face_u, arm_v, arm_w, 0.025, 0.28, 0.065, MATERIAL_RAIL_SIGN_RED,
+                        face_u, arm_v, arm_w, 0.030, 0.34, 0.082, MATERIAL_RAIL_SIGN_RED,
                     )
 
-            # 3. Crossing Signal Head (dark backboard + twin red + upper lunar-white lenses)
+            # 3. Crossing Signal Head (dark backboard + twin red + upper lunar-white lenses + sun visors)
             if cr.has_lights:
-                head_z = gz + 2.85
-                hx = ax + 0.15 * face_u[0]
-                hy = ay + 0.15 * face_u[1]
+                head_z = gz + 3.05
+                hx = ax + 0.17 * face_u[0]
+                hy = ay + 0.17 * face_u[1]
                 for tgt in (lod0, lod1):
-                    tgt.add_oriented_box((hx, hy, head_z), face_u, face_v, up_w, 0.08, 0.42, 0.24, MATERIAL_RAIL_SIGNAL_DARK)
-                # Twin horizontal red lenses + upper lunar-white lens
-                for lv_off, lz_off in ((-0.22, -0.05), (0.22, -0.05), (0.0, 0.14)):
-                    lx = hx + 0.09 * face_u[0] + lv_off * face_v[0]
-                    ly = hy + 0.09 * face_u[1] + lv_off * face_v[1]
+                    tgt.add_oriented_box((hx, hy, head_z), face_u, face_v, up_w, 0.09, 0.48, 0.28, MATERIAL_RAIL_SIGNAL_DARK)
+                # Twin horizontal red lenses + upper lunar-white lens with top hoods
+                for lv_off, lz_off in ((-0.24, -0.05), (0.24, -0.05), (0.0, 0.16)):
+                    lx = hx + 0.10 * face_u[0] + lv_off * face_v[0]
+                    ly = hy + 0.10 * face_u[1] + lv_off * face_v[1]
                     lz = head_z + lz_off
-                    lod0.add_oriented_box((lx, ly, lz), face_u, face_v, up_w, 0.04, 0.09, 0.09, MATERIAL_RAIL_SIGNAL_LAMP)
+                    lod0.add_oriented_box((lx, ly, lz), face_u, face_v, up_w, 0.045, 0.105, 0.105, MATERIAL_RAIL_SIGNAL_LAMP)
+                    lod0.add_oriented_box(
+                        (lx + 0.06 * face_u[0], ly + 0.06 * face_u[1], lz + 0.11),
+                        face_u, face_v, up_w, 0.09, 0.11, 0.02, MATERIAL_RAIL_SIGNAL_DARK,
+                    )
 
-            # 4. Automatic Shlagbaum Barrier (pedestal + raised open 82 deg striped arm!)
+            # 4. Automatic Shlagbaum Barrier (concrete plinth + pedestal + raised open 82 deg striped arm!)
             if cr.has_barrier:
                 bx = ax + 0.95 * face_u[0]
                 by = ay + 0.95 * face_u[1]
                 bz = float(ground_sampler(bx, by)) if ground_sampler is not None else gz
                 if road_index is None or road_index.min_clearance_to_carriageway(bx, by) >= 0.7:
-                    # Pedestal housing box
+                    # Concrete plinth + pedestal housing box
+                    lod0.add_oriented_box((bx, by, bz + 0.08), face_u, face_v, up_w, 0.34, 0.34, 0.12, MATERIAL_RAIL_CONCRETE, skip_bottom=True)
                     for tgt in (lod0, lod1, col):
-                        tgt.add_oriented_box((bx, by, bz + 0.55), face_u, face_v, up_w, 0.24, 0.24, 0.55, MATERIAL_RAIL_SIGNAL_DARK, skip_bottom=True)
+                        tgt.add_oriented_box((bx, by, bz + 0.62), face_u, face_v, up_w, 0.26, 0.26, 0.56, MATERIAL_RAIL_SIGNAL_DARK, skip_bottom=True)
                     # Raised red-white striped barrier arm at 82 deg (open/ready, clear of traffic!)
                     arm_ang = math.radians(82.0)
                     ca, sa = math.cos(arm_ang), math.sin(arm_ang)
-                    # Tilts slightly inward (-face_v) while standing ~vertical (+Z)
                     arm_axis = (-face_v[0] * ca, -face_v[1] * ca, sa)
                     arm_perp = (face_v[0] * sa, face_v[1] * sa, ca)
-                    arm_len = min(4.2, float(cr.road_half_width_m) + 0.3)
-                    n_segs = 6
+                    arm_len = min(4.5, float(cr.road_half_width_m) + 0.4)
+                    n_segs = 8
                     seg_l = arm_len / n_segs
-                    pivot_x, pivot_y, pivot_z = bx, by, bz + 1.05
+                    pivot_x, pivot_y, pivot_z = bx, by, bz + 1.12
                     for k in range(n_segs):
                         d_mid = (k + 0.5) * seg_l
                         sx = pivot_x + d_mid * arm_axis[0]
                         sy = pivot_y + d_mid * arm_axis[1]
                         sz = pivot_z + d_mid * arm_axis[2]
                         mat = MATERIAL_RAIL_SIGN_RED if k % 2 == 0 else MATERIAL_RAIL_SIGN_WHITE
-                        lod0.add_oriented_box((sx, sy, sz), face_u, arm_perp, arm_axis, 0.045, 0.055, 0.5 * seg_l, mat)
+                        lod0.add_oriented_box((sx, sy, sz), face_u, arm_perp, arm_axis, 0.055, 0.068, 0.5 * seg_l, mat)
                     lod1.add_oriented_box(
                         (pivot_x + 0.5 * arm_len * arm_axis[0], pivot_y + 0.5 * arm_len * arm_axis[1], pivot_z + 0.5 * arm_len * arm_axis[2]),
-                        face_u, arm_perp, arm_axis, 0.05, 0.06, 0.5 * arm_len, MATERIAL_RAIL_SIGN_RED,
+                        face_u, arm_perp, arm_axis, 0.06, 0.072, 0.5 * arm_len, MATERIAL_RAIL_SIGN_RED,
                     )
 
             # 5. Protective red-white guard bollards flanking the crossing mast
@@ -3232,8 +3238,8 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/decalroad/dirt/dirt_road_gravels/t_dirt_road_gravels_b.color.dds",
                 "normalMap": "/assets/materials/decalroad/dirt/dirt_road_gravels/t_dirt_road_gravels_nm.normal.dds",
                 "roughnessMap": "/assets/materials/decalroad/dirt/dirt_road_gravels/t_dirt_road_gravels_r.data.dds",
-                "baseColorFactor": [0.72, 0.70, 0.68, 1.0],
-                "roughnessFactor": 0.92,
+                "baseColorFactor": [0.64, 0.62, 0.59, 1.0],
+                "roughnessFactor": 0.94,
             },
             ground_type="GRAVEL",
         ),
@@ -3243,8 +3249,9 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_d.dds",
                 "normalMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_n.dds",
                 "roughnessMap": "/assets/materials/tileable/metal/aircraft_corrugated_metal/aircraft_corrugated_metal_r.dds",
-                "metallicFactor": 0.95,
-                "roughnessFactor": 0.22,
+                "baseColorFactor": [0.92, 0.93, 0.96, 1.0],
+                "metallicFactor": 0.98,
+                "roughnessFactor": 0.16,
             },
             ground_type="METAL",
         ),
@@ -3256,8 +3263,9 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "metallicMap": "/assets/materials/tileable/metal/ind_metal_rust/t_ind_metal_rust_m.data.dds",
                 "normalMap": "/assets/materials/tileable/metal/ind_metal_rust/t_ind_metal_rust_nm.normal.dds",
                 "roughnessMap": "/assets/materials/tileable/metal/ind_metal_rust/t_ind_metal_rust_r.data.dds",
-                "metallicFactor": 0.72,
-                "roughnessFactor": 0.68,
+                "baseColorFactor": [0.58, 0.34, 0.22, 1.0],
+                "metallicFactor": 0.62,
+                "roughnessFactor": 0.76,
             },
             ground_type="METAL",
         ),
@@ -3268,7 +3276,7 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_b.color.dds",
                 "normalMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_nm.normal.dds",
                 "roughnessMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_r.data.dds",
-                "baseColorFactor": [0.76, 0.75, 0.72, 1.0],
+                "baseColorFactor": [0.84, 0.82, 0.78, 1.0],
                 "roughnessFactor": 0.88,
             },
             ground_type="CONCRETE",
@@ -3280,8 +3288,8 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/tileable/wood/oldwood/t_old_wood_b.color.dds",
                 "normalMap": "/assets/materials/tileable/wood/oldwood/t_old_wood_nm.normal.dds",
                 "roughnessMap": "/assets/materials/tileable/wood/oldwood/t_old_wood_r.data.dds",
-                "baseColorFactor": [0.40, 0.31, 0.25, 1.0],
-                "roughnessFactor": 0.85,
+                "baseColorFactor": [0.28, 0.20, 0.14, 1.0],
+                "roughnessFactor": 0.88,
             },
             ground_type="WOOD",
         ),
@@ -3302,8 +3310,8 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "baseColorMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_b.color.dds",
                 "normalMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_nm.normal.dds",
                 "roughnessMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_r.data.dds",
-                "baseColorFactor": [0.34, 0.35, 0.37, 1.0],
-                "roughnessFactor": 0.80,
+                "baseColorFactor": [0.42, 0.43, 0.45, 1.0],
+                "roughnessFactor": 0.78,
             },
             ground_type="ASPHALT",
         ),
@@ -3314,9 +3322,9 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "metallicMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_m.data.dds",
                 "normalMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_nm.normal.dds",
                 "roughnessMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_r.data.dds",
-                "baseColorFactor": [0.85, 0.11, 0.10, 1.0],
-                "metallicFactor": 0.18,
-                "roughnessFactor": 0.35,
+                "baseColorFactor": [0.88, 0.09, 0.08, 1.0],
+                "metallicFactor": 0.16,
+                "roughnessFactor": 0.32,
             },
             ground_type="METAL",
         ),
@@ -3327,9 +3335,9 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
                 "metallicMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_m.data.dds",
                 "normalMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_nm.normal.dds",
                 "roughnessMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_r.data.dds",
-                "baseColorFactor": [0.94, 0.94, 0.91, 1.0],
-                "metallicFactor": 0.12,
-                "roughnessFactor": 0.35,
+                "baseColorFactor": [0.95, 0.95, 0.92, 1.0],
+                "metallicFactor": 0.10,
+                "roughnessFactor": 0.34,
             },
             ground_type="METAL",
         ),
