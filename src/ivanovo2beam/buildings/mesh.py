@@ -2186,6 +2186,40 @@ def _emit_proud_window_box(
     return (os0, os1, oz0, oz1)
 
 
+def _det_mix32(a: int, b: int = 0, c: int = 0) -> int:
+    """Pure deterministic 32-bit integer mixer (independent of PYTHONHASHSEED)."""
+    h = (
+        (int(a) & 0xFFFFFFFF) * 2654435761
+        + (int(b) & 0xFFFFFFFF) * 2246822519
+        + (int(c) & 0xFFFFFFFF) * 3266489917
+        + 0x9E3779B9
+    ) & 0xFFFFFFFF
+    h ^= h >> 16
+    h = (h * 0x7FEB352D) & 0xFFFFFFFF
+    h ^= h >> 15
+    h = (h * 0x846CA68B) & 0xFFFFFFFF
+    h ^= h >> 16
+    return h
+
+
+def _strip_floor_u_phases(building_seed: int, edge_idx: int, num_floors: int) -> list[float]:
+    """Return deterministic per-floor horizontal U-phase offsets in ``{0.0, 0.25, 0.50, 0.75}``.
+
+    Guarantees adjacent floors never share the same 4-bay phase so lit windows
+    do not align into repeating identical vertical columns.
+    """
+    phases: list[float] = []
+    prev_bay = -1
+    for f_idx in range(max(0, num_floors)):
+        h = _det_mix32(building_seed, edge_idx, f_idx)
+        bay = h & 3
+        if bay == prev_bay:
+            bay = (bay + 1 + ((h >> 2) % 3)) & 3
+        prev_bay = bay
+        phases.append(bay * 0.25)
+    return phases
+
+
 def _emit_lod1_strip_walls(
     builder: MeshBuilder,
     ring: NDArray[np.float64],
@@ -2195,6 +2229,7 @@ def _emit_lod1_strip_walls(
     strip_region: str,
     *,
     tile_width_m: float = 12.0,
+    building_seed: int = 0,
 ) -> None:
     """Emit simplified LOD1 per-storey quads mapped cleanly onto ``bld_atlas_strips``."""
     n = ring.shape[0] - 1
@@ -2208,13 +2243,15 @@ def _emit_lod1_strip_walls(
         u0 = s_accum / tile_width_m
         u1 = (s_accum + elen) / tile_width_m
         s_accum += elen
-        uv00 = map_atlas_uv_safe(strip_region, u0, 0.0)
-        uv10 = map_atlas_uv_safe(strip_region, u1, 0.0)
-        uv11 = map_atlas_uv_safe(strip_region, u1, 1.0)
-        uv01 = map_atlas_uv_safe(strip_region, u0, 1.0)
+        u_phases = _strip_floor_u_phases(building_seed, i, levels)
         for s_idx in range(levels):
             zb = base_z + s_idx * storey_h
             zt = base_z + (s_idx + 1) * storey_h
+            u_shift = u_phases[s_idx]
+            uv00 = map_atlas_uv_safe(strip_region, u0 + u_shift, 0.0)
+            uv10 = map_atlas_uv_safe(strip_region, u1 + u_shift, 0.0)
+            uv11 = map_atlas_uv_safe(strip_region, u1 + u_shift, 1.0)
+            uv01 = map_atlas_uv_safe(strip_region, u0 + u_shift, 1.0)
             builder.add_quad(
                 (x0, y0, zb),
                 (x1, y1, zb),
@@ -2317,6 +2354,12 @@ def build_procedural_building_mesh(
 
         aligned_ground_z = _sample_aligned
 
+    building_seed = _det_mix32(
+        int(round(centre_x * 10.0)),
+        int(round(centre_y * 10.0)),
+        (ring.shape[0] << 12) ^ int(round(height_m * 10.0)),
+    )
+
     builder = MeshBuilder()
     _build_procedural_body(
         builder,
@@ -2330,6 +2373,7 @@ def build_procedural_building_mesh(
         blocked_edges=blocked,
         entrance_edges=entrance_edges,
         ground_z_fn=aligned_ground_z,
+        building_seed=building_seed,
     )
     mesh = builder.build()
 
@@ -2363,6 +2407,7 @@ def _build_procedural_body(
     blocked_edges: set[int],
     entrance_edges: set[int],
     ground_z_fn: Callable[[float, float], float] | None = None,
+    building_seed: int = 0,
 ) -> None:
     """Build LOD0/LOD1/LOD2 Russian architectural geometry in the ridge-aligned frame."""
     # Collapse material diversity on LOD1 and LOD2 so chunks stay <= 20 draw batches
@@ -2465,7 +2510,15 @@ def _build_procedural_body(
         else:
             levels_l1 = min(4, max(1, grammar.levels))
             sh_l1 = (wall_top_z - z_skirt) / levels_l1
-            _emit_lod1_strip_walls(builder, ring, z_skirt, levels_l1, sh_l1, grammar.strip_region)
+            _emit_lod1_strip_walls(
+                builder,
+                ring,
+                z_skirt,
+                levels_l1,
+                sh_l1,
+                grammar.strip_region,
+                building_seed=building_seed,
+            )
     else:
         # LOD0: Expressive yet lean Russian architecture (~8-12x fewer tris than cut-out jambs)
         n_ext = ring.shape[0] - 1
@@ -2502,6 +2555,7 @@ def _build_procedural_body(
                 u0 = s_edge_accum / 12.0
                 u1 = (s_edge_accum + elen) / 12.0
                 gf_strip = getattr(grammar, "ground_strip_region", None) or "strip_commercial_shop"
+                u_phases = _strip_floor_u_phases(building_seed, i, levels_0)
                 # On steep downhill facades where local ground drops > 1.25 m below z_plinth, emit a
                 # walk-out цоколь (lower-storey strip) above a clean 0.55 m concrete plinth instead of a blank cliff.
                 if ground_z_fn is not None and is_ground_volume:
@@ -2519,10 +2573,11 @@ def _build_procedural_body(
                                 else grammar.strip_region
                             )
                             wo_v0 = max(0.0, 1.0 - (z_plinth - z_wo_bot) / max(2.2, sh_0))
-                            wo_uv00 = map_atlas_uv_safe(wo_reg, u0, wo_v0)
-                            wo_uv10 = map_atlas_uv_safe(wo_reg, u1, wo_v0)
-                            wo_uv11 = map_atlas_uv_safe(wo_reg, u1, 1.0)
-                            wo_uv01 = map_atlas_uv_safe(wo_reg, u0, 1.0)
+                            wo_shift = (_det_mix32(building_seed, i, 999) & 3) * 0.25
+                            wo_uv00 = map_atlas_uv_safe(wo_reg, u0 + wo_shift, wo_v0)
+                            wo_uv10 = map_atlas_uv_safe(wo_reg, u1 + wo_shift, wo_v0)
+                            wo_uv11 = map_atlas_uv_safe(wo_reg, u1 + wo_shift, 1.0)
+                            wo_uv01 = map_atlas_uv_safe(wo_reg, u0 + wo_shift, 1.0)
                             off_wo = 0.008
                             builder.add_quad(
                                 (x0 + nx * off_wo, y0 + ny * off_wo, z_wo_bot),
@@ -2540,10 +2595,11 @@ def _build_procedural_body(
                         if (s_idx == 0 and (grammar.ground_window_region or grammar.typology == "commercial_retail"))
                         else grammar.strip_region
                     )
-                    uv00 = map_atlas_uv_safe(s_reg, u0, 0.0)
-                    uv10 = map_atlas_uv_safe(s_reg, u1, 0.0)
-                    uv11 = map_atlas_uv_safe(s_reg, u1, 1.0)
-                    uv01 = map_atlas_uv_safe(s_reg, u0, 1.0)
+                    u_shift = u_phases[s_idx]
+                    uv00 = map_atlas_uv_safe(s_reg, u0 + u_shift, 0.0)
+                    uv10 = map_atlas_uv_safe(s_reg, u1 + u_shift, 0.0)
+                    uv11 = map_atlas_uv_safe(s_reg, u1 + u_shift, 1.0)
+                    uv01 = map_atlas_uv_safe(s_reg, u0 + u_shift, 1.0)
                     builder.add_quad(
                         (x0, y0, zb), (x1, y1, zb), (x1, y1, zt), (x0, y0, zt),
                         uvs=(uv00, uv10, uv11, uv01),

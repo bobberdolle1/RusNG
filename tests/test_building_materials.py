@@ -405,6 +405,6 @@ class TestMaterialsJsonAndTextureSynthesis:
             assert s0["instanceEmissive"] is True
             assert "instanceBaseColor" not in s0
             assert s0["emissiveFactor"] == [1.0, 0.9, 0.72]
-            assert s0["emissiveIntensityNits"] == pytest.approx(2400.0)
+            assert s0["emissiveIntensityNits"] == pytest.approx(950.0)
             assert (tmp_path / s0["emissiveMap"].removeprefix(prefix)).is_file()
             assert s1 == {}

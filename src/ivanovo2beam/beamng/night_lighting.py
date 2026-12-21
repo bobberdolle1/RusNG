@@ -75,13 +75,13 @@ DEFAULT_WINDOW_MATERIALS: tuple[str, ...] = (
     "bld_interior_atlas",
 )
 
-#: Default HDR physical emissive intensity (nits) for ``Stages[1]`` lit windows.
+#: Default HDR physical emissive intensity (nits) for lit building windows.
 #: Verified against BeamNG 0.41 ``defaultMat.hlsl`` where ``outLayer.emissive`` is
 #: attenuated by ``emissiveFactor * emissiveMap * instanceColor.rgb * instanceColor.a * opacityMap``
 #: and ``compressEmissiveExposure(lastFrameExposure)``. 180 nits disappears under
-#: night auto-exposure; 1200 nits produces warm, legible residential windows without
-#: blowing out like 4000-5000 nit floodlights/traffic signals.
-DEFAULT_WINDOW_EMISSIVE_NITS: float = 2400.0
+#: night auto-exposure while 2400 nits clips apartment panes solid white; 950 nits
+#: keeps warm amber/gold/cream tints rich and legible without white-out bloom.
+DEFAULT_WINDOW_EMISSIVE_NITS: float = 950.0
 
 #: Per-role dynamic light brightness scales, max brightness caps, and radius scales.
 #: Prevents multi-lamp AZS canopies (3-4 overlapping SpotLights) from clipping pure
@@ -716,6 +716,7 @@ local solarState = {}
 local solarTimer = 0.0
 local cullTimer = 0.0
 local lastTodTime = nil
+local lastLoadError = nil
 local minimapRoadsReset = false
 local minimapRoadsReResetDone = false
 local minimapRoadsTimer = 0.0
@@ -1107,7 +1108,7 @@ end
 
 local function bindWindowMaterialsOnce()
   materialBackups = {}
-  local minNits = tonumber(config.min_window_emissive_nits) or 2400.0
+  local minNits = tonumber(config.min_window_emissive_nits) or 950.0
   for _, matName in ipairs(config.window_materials or {}) do
     local mat = scenetree and scenetree.findObject and scenetree.findObject(matName) or nil
     if mat and mat.getField then
@@ -1465,111 +1466,144 @@ end
 
 function M.load()
   if config then M.onExtensionUnloaded() end
-  if not jsonReadFile then return end
-  config = jsonReadFile(CONFIG_PATH)
-  if not config or config.schema_version ~= 1 then
-    config = nil
+  lastLoadError = nil
+  if not jsonReadFile then
+    lastLoadError = 'jsonReadFile unavailable'
     return
   end
+  local loadedCfg = jsonReadFile(CONFIG_PATH)
+  if not loadedCfg then
+    local altPath = string.gsub(CONFIG_PATH, '^/', '')
+    if altPath ~= CONFIG_PATH then
+      loadedCfg = jsonReadFile(altPath)
+    end
+  end
+  if not loadedCfg or loadedCfg.schema_version ~= 1 then
+    config = nil
+    lastLoadError = 'missing or invalid night_lighting.json'
+    return
+  end
+  config = loadedCfg
 
   windows, lights, globes, materialBackups = {}, {}, {}, {}
   skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
   solarCache, solarState, solarTimer, cullTimer, lastTodTime = nil, {}, 0.0, 0.0, nil
   minimapRoadsReset, minimapRoadsReResetDone, minimapRoadsTimer = false, false, 0.0
 
+  local function recordErr(phase, err)
+    local msg = tostring(phase) .. ': ' .. tostring(err)
+    lastLoadError = lastLoadError and (lastLoadError .. '; ' .. msg) or msg
+    if log then log('W', 'rusngNight', msg) end
+  end
+
   local seenWindowIds = {}
   local seenGlobeIds = {}
   local seenLightIds = {}
 
   -- 1. Register explicit window/globe/light entries from night_lighting.json
-  for _, row in ipairs(config.explicit_window_objects or {}) do
-    local obj = scenetree.findObject(row.name)
-    if obj and not seenWindowIds[obj:getID()] then
-      seenWindowIds[obj:getID()] = true
-      registerWindowObject(obj, row.role or 'residential', row.group, row.all_night == true)
-    end
-  end
-
-  for _, row in ipairs(config.explicit_globes or {}) do
-    local obj = scenetree.findObject(row.name)
-    if obj and not seenGlobeIds[obj:getID()] then
-      seenGlobeIds[obj:getID()] = true
-      registerGlobeObject(obj, row.rgb)
-    end
-  end
-
-  for _, row in ipairs(config.explicit_lights or {}) do
-    local obj = scenetree.findObject(row.name)
-    if obj and not seenLightIds[obj:getID()] then
-      seenLightIds[obj:getID()] = true
-      local cat = matchLightCategory(row.name) or config.light_categories[#config.light_categories]
-      if cat then registerLightObject(obj, cat) end
-    end
-  end
-
-  -- 2. Auto-discover prefix & dynamic-field scene objects once on level load
-  if scenetree and scenetree.findClassObjects then
-    for _, objName in ipairs(scenetree.findClassObjects('TSStatic') or {}) do
-      local obj = scenetree.findObject(objName)
-      if obj then
-        local id = obj:getID()
-        if not seenWindowIds[id] then
-          local dynRole = readDynOrField(obj, 'rusngNightRole')
-          local role = matchWindowRole(objName, dynRole)
-          if role then
-            seenWindowIds[id] = true
-            registerWindowObject(obj, role, nil, false)
-          end
-        end
-        if not seenGlobeIds[id] and matchGlobePrefix(objName) then
-          seenGlobeIds[id] = true
-          registerGlobeObject(obj, nil)
-        end
+  local okScan, errScan = pcall(function()
+    if not scenetree then return end
+    for _, row in ipairs(config.explicit_window_objects or {}) do
+      local obj = scenetree.findObject(row.name)
+      if obj and not seenWindowIds[obj:getID()] then
+        seenWindowIds[obj:getID()] = true
+        registerWindowObject(obj, row.role or 'residential', row.group, row.all_night == true)
       end
     end
 
-    for _, cls in ipairs({'SpotLight', 'PointLight'}) do
-      for _, objName in ipairs(scenetree.findClassObjects(cls) or {}) do
+    for _, row in ipairs(config.explicit_globes or {}) do
+      local obj = scenetree.findObject(row.name)
+      if obj and not seenGlobeIds[obj:getID()] then
+        seenGlobeIds[obj:getID()] = true
+        registerGlobeObject(obj, row.rgb)
+      end
+    end
+
+    for _, row in ipairs(config.explicit_lights or {}) do
+      local obj = scenetree.findObject(row.name)
+      if obj and not seenLightIds[obj:getID()] then
+        seenLightIds[obj:getID()] = true
+        local cat = matchLightCategory(row.name) or config.light_categories[#config.light_categories]
+        if cat then registerLightObject(obj, cat) end
+      end
+    end
+
+    -- 2. Auto-discover prefix & dynamic-field scene objects once on level load
+    if scenetree.findClassObjects then
+      for _, objName in ipairs(scenetree.findClassObjects('TSStatic') or {}) do
         local obj = scenetree.findObject(objName)
-        if obj and not seenLightIds[obj:getID()] then
-          local cat = matchLightCategory(objName)
-          if cat then
-            seenLightIds[obj:getID()] = true
-            registerLightObject(obj, cat)
+        if obj then
+          local id = obj:getID()
+          if not seenWindowIds[id] then
+            local dynRole = readDynOrField(obj, 'rusngNightRole')
+            local role = matchWindowRole(objName, dynRole)
+            if role then
+              seenWindowIds[id] = true
+              registerWindowObject(obj, role, nil, false)
+            end
+          end
+          if not seenGlobeIds[id] and matchGlobePrefix(objName) then
+            seenGlobeIds[id] = true
+            registerGlobeObject(obj, nil)
+          end
+        end
+      end
+
+      for _, cls in ipairs({'SpotLight', 'PointLight'}) do
+        for _, objName in ipairs(scenetree.findClassObjects(cls) or {}) do
+          local obj = scenetree.findObject(objName)
+          if obj and not seenLightIds[obj:getID()] then
+            local cat = matchLightCategory(objName)
+            if cat then
+              seenLightIds[obj:getID()] = true
+              registerLightObject(obj, cat)
+            end
           end
         end
       end
     end
-  end
+  end)
+  if not okScan then recordErr('scan', errScan) end
 
-  bindWindowMaterialsOnce()
-  ensureReadableNightChrome(true)
-  resetMinimapRoadsOnce(0.0)
+  local okMat, errMat = pcall(bindWindowMaterialsOnce)
+  if not okMat then recordErr('bindMat', errMat) end
+
+  local okSky, errSky = pcall(ensureReadableNightChrome, true)
+  if not okSky then recordErr('nightChrome', errSky) end
+
+  local okMap, errMap = pcall(resetMinimapRoadsOnce, 0.0)
+  if not okMap then recordErr('minimapRoads', errMap) end
 
   -- Apply level-default Russian region-37 license plate to any already-spawned vehicles.
-  if scenetree and scenetree.findClassObjects then
-    for _, vehName in ipairs(scenetree.findClassObjects('BeamNGVehicle') or {}) do
-      local veh = scenetree.findObject(vehName)
-      if veh and veh.getID then
-        applyDefaultLicensePlate(veh:getID())
+  local okPlates, errPlates = pcall(function()
+    if scenetree and scenetree.findClassObjects then
+      for _, vehName in ipairs(scenetree.findClassObjects('BeamNGVehicle') or {}) do
+        local veh = scenetree.findObject(vehName)
+        if veh and veh.getID then
+          applyDefaultLicensePlate(veh:getID())
+        end
       end
     end
-  end
+  end)
+  if not okPlates then recordErr('plates', errPlates) end
 
-  local tod = getTimeOfDayState()
-  if tod and tod.time ~= nil then
-    local solar = refreshSolarCache(tod)
-    local localMin = minutesFromTodTime(tod.time)
-    lastTodTime = tod.time
-    logInfo(string.format('loaded level=%s windows=%d lights=%d globes=%d tod=%.4f localMin=%.1f sunset=%.1f sunrise=%.1f astro=%s',
-      tostring(LEVEL_ID), #windows, #lights, #globes, tod.time, localMin,
-      solar.sunsetMin or -1, solar.sunriseMin or -1, tostring(solar.astronomical)))
-    applyWindowsAndGlobes(localMin, solar)
-    updateCulledLights(localMin, solar)
-  else
-    logInfo(string.format('loaded level=%s windows=%d lights=%d globes=%d (no tod yet)',
-      tostring(LEVEL_ID), #windows, #lights, #globes))
-  end
+  local okTod, errTod = pcall(function()
+    local tod = getTimeOfDayState()
+    if tod and tod.time ~= nil then
+      local solar = refreshSolarCache(tod)
+      local localMin = minutesFromTodTime(tod.time)
+      lastTodTime = tod.time
+      logInfo(string.format('loaded level=%s windows=%d lights=%d globes=%d tod=%.4f localMin=%.1f sunset=%.1f sunrise=%.1f astro=%s',
+        tostring(LEVEL_ID), #windows, #lights, #globes, tod.time, localMin,
+        solar.sunsetMin or -1, solar.sunriseMin or -1, tostring(solar.astronomical)))
+      applyWindowsAndGlobes(localMin, solar)
+      updateCulledLights(localMin, solar)
+    else
+      logInfo(string.format('loaded level=%s windows=%d lights=%d globes=%d (no tod yet)',
+        tostring(LEVEL_ID), #windows, #lights, #globes))
+    end
+  end)
+  if not okTod then recordErr('initialApply', errTod) end
 end
 
 function M.onUpdate(dtReal, dtSim, dtRaw)
@@ -1643,6 +1677,7 @@ function M.snapshot()
     nightChromeApplied = nightChromeApplied,
     boundMaterials = boundMats,
     sampleWindow = sampleWindow,
+    lastLoadError = lastLoadError,
   }
 end
 
@@ -1727,6 +1762,11 @@ function M.onVehicleSpawned(vehId)
 end
 
 M.onExtensionLoaded = M.load
+function M.onClientStartMission(levelPath)
+  if not config then
+    M.load()
+  end
+end
 M.onClientEndMission = M.onExtensionUnloaded
 
 return M

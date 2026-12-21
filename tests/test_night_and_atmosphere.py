@@ -411,7 +411,7 @@ class TestNightLightingController:
         assert stage0["emissive"] is True
         assert stage0["instanceEmissive"] is True
         assert "instanceBaseColor" not in stage0
-        assert stage0["emissiveIntensityNits"] == pytest.approx(2400.0)
+        assert stage0["emissiveIntensityNits"] == pytest.approx(950.0)
         assert stage0["emissiveFactor"] == [1.0, 0.9, 0.72]
 
         stage1 = make_window_emissive_stage(
@@ -423,7 +423,7 @@ class TestNightLightingController:
         assert stage1["instanceEmissive"] is True
         assert stage1["opacityFactor"] == pytest.approx(1.0)
         assert stage1["emissiveIntensityNits"] == pytest.approx(DEFAULT_WINDOW_EMISSIVE_NITS)
-        assert stage1["emissiveIntensityNits"] >= 2400.0
+        assert stage1["emissiveIntensityNits"] == pytest.approx(950.0)
         assert "bld_interior_atlas" in DEFAULT_WINDOW_MATERIALS
 
         fields = make_lit_tsstatic_fields("residential", group_index=3, tint_rgb=(1.0, 0.74, 0.42))
@@ -471,12 +471,12 @@ class TestNightLightingController:
 
         spec = NightLightingSpec(level_id="ivanovo_golden_sector")
         assert spec.max_active_lights == 72
-        assert spec.min_window_emissive_nits >= 1000.0
+        assert spec.min_window_emissive_nits == pytest.approx(950.0)
         assert spec.default_license_plate == "rusng_37"
         cfg = build_night_lighting_config(spec)
         assert cfg["max_active_lights"] == 72
         assert cfg["min_window_emissive_nits"] == pytest.approx(DEFAULT_WINDOW_EMISSIVE_NITS)
-        assert DEFAULT_WINDOW_EMISSIVE_NITS >= 2400.0
+        assert DEFAULT_WINDOW_EMISSIVE_NITS == pytest.approx(950.0)
         assert cfg["light_brightness_scale"] > 1.0
         assert cfg["light_radius_scale"] > 1.0
         assert cfg["light_role_tuning"]["azs"]["brightness_scale"] < 1.0
@@ -501,6 +501,8 @@ class TestNightLightingController:
         assert "onVehicleSpawned" in ext_lua
         assert "setPlateText" in ext_lua
         assert "origRadius" in ext_lua
+        assert "function M.onClientStartMission" in ext_lua
+        assert "lastLoadError" in ext_lua
         assert render_main_level_lua(spec) == render_main_level_lua(spec)
 
 
