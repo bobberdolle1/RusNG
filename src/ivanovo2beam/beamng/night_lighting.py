@@ -720,6 +720,8 @@ local lastLoadError = nil
 local minimapRoadsReset = false
 local minimapRoadsReResetDone = false
 local minimapRoadsTimer = 0.0
+local minimapRoadsCheckTimer = 0.0
+local minimapRoadsWarned = false
 
 local solarKeys = {'latitude', 'longitude', 'year', 'month', 'day', 'utcOffset', 'dstRule'}
 
@@ -1027,30 +1029,77 @@ end
 -- BeamNG 0.41's circular HUD minimap caches empty kdNodes on frame 1 before
 -- map.getMap().nodes is populated. Reset ui_apps_minimap_roads once nodes are
 -- ready, plus a 1-second delayed re-reset once to catch late road registration.
+-- Checks both the global and extensions.* tables because the Vue Navigation
+-- app loads ui_apps_minimap_minimap (and its roads dependency) lazily.
+local function getMinimapRoads()
+  if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
+    return ui_apps_minimap_roads
+  end
+  if extensions and extensions.ui_apps_minimap_roads and extensions.ui_apps_minimap_roads.reset then
+    return extensions.ui_apps_minimap_roads
+  end
+  return nil
+end
+
+local function countMapNodes()
+  local m = map and map.getMap and map.getMap() or nil
+  local nodes = m and m.nodes or nil
+  if not nodes then return 0 end
+  local n = 0
+  for _ in pairs(nodes) do
+    n = n + 1
+  end
+  return n
+end
+
 local function resetMinimapRoadsOnce(dt)
   if minimapRoadsReset and minimapRoadsReResetDone then return end
+  local step = tonumber(dt) or 0.0
   if not minimapRoadsReset then
-    if not (map and map.getMap and next((map.getMap() or {}).nodes or {}) ~= nil) then
+    minimapRoadsCheckTimer = minimapRoadsCheckTimer + step
+    if step > 0.0 and minimapRoadsCheckTimer < 0.5 then return end
+    minimapRoadsCheckTimer = 0.0
+    local m = map and map.getMap and map.getMap() or nil
+    if not (m and m.nodes and next(m.nodes) ~= nil) then
       return
     end
-    local ok = pcall(function()
+    local roads = getMinimapRoads()
+    if not roads then
+      if not minimapRoadsWarned then
+        minimapRoadsWarned = true
+        logInfo(string.format('rusngNight: waiting for ui_apps_minimap_roads (nodes=%d)', countMapNodes()))
+      end
+      return
+    end
+    local ok, err = pcall(function()
       if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
         ui_apps_minimap_roads.reset()
+      else
+        roads.reset()
       end
     end)
-    if ok and ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
+    if ok then
       minimapRoadsReset = true
       minimapRoadsTimer = 0.0
-      logInfo('rusngNight: minimap roads reset')
+      logInfo(string.format('rusngNight: minimap roads reset (nodes=%d)', countMapNodes()))
+    elseif not minimapRoadsWarned then
+      minimapRoadsWarned = true
+      logInfo('rusngNight: minimap roads reset error: ' .. tostring(err))
     end
   elseif not minimapRoadsReResetDone then
-    minimapRoadsTimer = minimapRoadsTimer + (tonumber(dt) or 0.0)
+    minimapRoadsTimer = minimapRoadsTimer + step
     if minimapRoadsTimer >= 1.0 then
-      pcall(function()
-        if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
-          ui_apps_minimap_roads.reset()
+      local roads = getMinimapRoads()
+      if roads then
+        local ok, err = pcall(function()
+          roads.reset()
+        end)
+        if ok then
+          logInfo('rusngNight: minimap roads re-reset')
+        else
+          logInfo('rusngNight: minimap roads re-reset error: ' .. tostring(err))
         end
-      end)
+      end
       minimapRoadsReResetDone = true
     end
   end
@@ -1489,6 +1538,7 @@ function M.load()
   skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
   solarCache, solarState, solarTimer, cullTimer, lastTodTime = nil, {}, 0.0, 0.0, nil
   minimapRoadsReset, minimapRoadsReResetDone, minimapRoadsTimer = false, false, 0.0
+  minimapRoadsCheckTimer, minimapRoadsWarned = 0.0, false
 
   local function recordErr(phase, err)
     local msg = tostring(phase) .. ': ' .. tostring(err)
@@ -1675,6 +1725,8 @@ function M.snapshot()
     globeCount = #globes,
     roleBreakdown = roleCounts,
     nightChromeApplied = nightChromeApplied,
+    minimapRoadsReset = minimapRoadsReset,
+    minimapRoadsReResetDone = minimapRoadsReResetDone,
     boundMaterials = boundMats,
     sampleWindow = sampleWindow,
     lastLoadError = lastLoadError,
@@ -1753,6 +1805,7 @@ function M.onExtensionUnloaded()
   skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
   solarCache, solarState, lastTodTime = nil, {}, nil
   minimapRoadsReset, minimapRoadsReResetDone, minimapRoadsTimer = false, false, 0.0
+  minimapRoadsCheckTimer, minimapRoadsWarned = 0.0, false
 end
 
 M.getState = M.snapshot
