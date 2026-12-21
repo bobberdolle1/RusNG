@@ -3655,33 +3655,189 @@ _HARDSCAPE_BUILDING_TAGS = frozenset({
 })
 
 
-def _collect_hardscape_building_polygons(building_footprints: Sequence[Any]) -> list[Any]:
-    """Extract polygons from multi-story or commercial/industrial/civic buildings."""
+_RELIGIOUS_BUILDING_TAGS = frozenset({
+    "church",
+    "cathedral",
+    "chapel",
+    "monastery",
+    "mosque",
+    "synagogue",
+    "place_of_worship",
+})
+
+_AZS_BUILDING_TAGS = frozenset({
+    "fuel",
+    "service",
+    "gas",
+})
+
+
+def _extract_building_polygon(item: Any) -> Polygon | None:
+    """Best-effort Shapely Polygon from a BuildingFootprint or raw ring."""
+    shape = getattr(item, "polygon", None)
+    if shape is None:
+        shape = getattr(item, "ring", None)
+    if shape is None:
+        shape = item
+    poly = _to_shapely_polygon(shape)
+    if poly is None or poly.is_empty:
+        return None
+    return poly
+
+
+def _is_religious_building_item(item: Any) -> bool:
+    """Return True if ``item`` represents a church, cathedral, chapel, or place of worship."""
+    for attr in ("archetype", "building_tag", "klass"):
+        val = str(getattr(item, attr, "") or "").strip().lower()
+        if val in _RELIGIOUS_BUILDING_TAGS:
+            return True
+    tags = getattr(item, "tags", None) or {}
+    if isinstance(tags, dict):
+        if str(tags.get("building", "")).strip().lower() in _RELIGIOUS_BUILDING_TAGS:
+            return True
+        if str(tags.get("amenity", "")).strip().lower() == "place_of_worship":
+            return True
+    return False
+
+
+def _is_azs_building_item(item: Any) -> bool:
+    """Return True if ``item`` represents an AZS fuel station canopy/kiosk."""
+    for attr in ("archetype", "building_tag", "klass"):
+        val = str(getattr(item, attr, "") or "").strip().lower()
+        if val in _AZS_BUILDING_TAGS:
+            return True
+    tags = getattr(item, "tags", None) or {}
+    if isinstance(tags, dict):
+        if str(tags.get("amenity", "")).strip().lower() == "fuel":
+            return True
+        if str(tags.get("shop", "")).strip().lower() == "gas":
+            return True
+    return False
+
+
+def _collect_hardscape_building_polygons(
+    building_footprints: Sequence[Any],
+    *,
+    apron_buffer_m: float = 2.2,
+    min_building_area_m2: float = 16.0,
+) -> list[Any]:
+    """Extract buffered hardscape apron polygons for urban/suburban buildings.
+
+    Covers ALL building footprints (including untagged ``building=yes`` houses
+    and ``levels=1`` buildings previously skipped by ``levels >= 3``), excluding
+    only tiny sheds/outbuildings smaller than ``min_building_area_m2``.
+    """
     out: list[Any] = []
     for item in building_footprints:
         # BuildingFootprint is a NamedTuple; check object attributes BEFORE isinstance(..., tuple)
         if not hasattr(item, "polygon") and not hasattr(item, "ring"):
             if isinstance(item, (Polygon, np.ndarray, list, tuple)):
-                out.append(item)
+                poly = _to_shapely_polygon(item)
+                if poly is not None and not poly.is_empty and float(poly.area) >= min_building_area_m2:
+                    out.append(poly.buffer(apron_buffer_m) if apron_buffer_m > 0.0 else poly)
                 continue
-        levels = int(getattr(item, "levels", 1) or 1)
-        arch = str(getattr(item, "archetype", "") or "").strip().lower()
+        if _is_religious_building_item(item) or _is_azs_building_item(item):
+            continue
         btag = str(getattr(item, "building_tag", "") or getattr(item, "klass", "") or "").strip().lower()
         tags = getattr(item, "tags", None) or {}
-        tag_b = str(tags.get("building", "")).strip().lower()
-        tag_a = str(tags.get("amenity", "")).strip().lower()
-        if (
-            levels >= 3
-            or arch in {"apartment", "commercial", "industrial"}
-            or btag in _HARDSCAPE_BUILDING_TAGS
-            or tag_b in _HARDSCAPE_BUILDING_TAGS
-            or tag_a in _HARDSCAPE_BUILDING_TAGS
-        ):
-            shape = getattr(item, "polygon", None)
-            if shape is None:
-                shape = getattr(item, "ring", None)
-            if shape is not None:
-                out.append(shape)
+        tag_b = str(tags.get("building", "")).strip().lower() if isinstance(tags, dict) else ""
+        if btag == "shed" or tag_b == "shed":
+            poly = _extract_building_polygon(item)
+            if poly is None or float(poly.area) < min_building_area_m2:
+                continue
+        poly = _extract_building_polygon(item)
+        if poly is None or float(poly.area) < min_building_area_m2:
+            continue
+        buffered = poly.buffer(apron_buffer_m) if apron_buffer_m > 0.0 else poly
+        if not buffered.is_empty:
+            out.append(buffered)
+    return out
+
+
+def _collect_church_plaza_polygons(
+    building_footprints: Sequence[Any],
+    *,
+    plaza_buffer_m: float = 15.0,
+) -> list[Any]:
+    """Return ``+plaza_buffer_m`` tiled plaza polygons around religious buildings."""
+    out: list[Any] = []
+    for item in building_footprints:
+        if not _is_religious_building_item(item):
+            continue
+        poly = _extract_building_polygon(item)
+        if poly is not None:
+            buffered = poly.buffer(plaza_buffer_m) if plaza_buffer_m > 0.0 else poly
+            if not buffered.is_empty:
+                out.append(buffered)
+    return out
+
+
+def _collect_azs_apron_polygons(
+    building_footprints: Sequence[Any],
+    *,
+    apron_buffer_m: float = 12.0,
+) -> list[Any]:
+    """Return continuous ``+apron_buffer_m`` asphalt access aprons around AZS sites."""
+    out: list[Any] = []
+    for item in building_footprints:
+        if not _is_azs_building_item(item):
+            continue
+        poly = _extract_building_polygon(item)
+        if poly is not None:
+            buffered = poly.buffer(apron_buffer_m) if apron_buffer_m > 0.0 else poly
+            if not buffered.is_empty:
+                out.append(buffered)
+    return out
+
+
+def _collect_building_road_connectors(
+    building_footprints: Sequence[Any],
+    road_corridors: Sequence[Any],
+    *,
+    max_dist_m: float = 14.0,
+    half_width_m: float = 1.6,
+) -> list[Any]:
+    """Connect building frontages to the nearest road/sidewalk corridor within ``max_dist_m``."""
+    if not building_footprints or not road_corridors:
+        return []
+    from shapely.geometry import LineString as _LineString
+    from shapely.ops import nearest_points as _nearest_points
+
+    road_lines: list[Any] = []
+    for rd in road_corridors:
+        pts = getattr(rd, "points", None)
+        if pts is None or len(pts) < 2:
+            continue
+        line = _LineString([(float(p[0]), float(p[1])) for p in pts])
+        if not line.is_empty and line.length > 0.5:
+            road_lines.append(line)
+    if not road_lines:
+        return []
+
+    out: list[Any] = []
+    for item in building_footprints:
+        poly = _extract_building_polygon(item)
+        if poly is None or float(poly.area) < 16.0:
+            continue
+        best_line: Any = None
+        best_dist = max_dist_m + 1e-6
+        px0, py0, px1, py1 = poly.bounds
+        for line in road_lines:
+            lx0, ly0, lx1, ly1 = line.bounds
+            if lx1 < px0 - max_dist_m or lx0 > px1 + max_dist_m or ly1 < py0 - max_dist_m or ly0 > py1 + max_dist_m:
+                continue
+            d = float(poly.distance(line))
+            if d < best_dist:
+                best_dist = d
+                best_line = line
+        if best_line is None or best_dist <= 0.25 or best_dist > max_dist_m:
+            continue
+        p_b, p_r = _nearest_points(poly, best_line)
+        strip = _LineString([(float(p_b.x), float(p_b.y)), (float(p_r.x), float(p_r.y))]).buffer(
+            half_width_m, cap_style="flat"
+        )
+        if not strip.is_empty:
+            out.append(strip)
     return out
 
 
@@ -3786,8 +3942,9 @@ def _equalize_rail_road_crossings(corridors: list[RoadCorridor]) -> dict[str, in
             dz_gap = abs(z_rail - z_road)
             if dz_gap <= 0.12:
                 continue
-            # Bias strongly toward road elevation so embankments never yank roads skyward
-            z_cross = 0.70 * z_road + 0.30 * z_rail
+            # Bias strongly toward road elevation so rails never sink beneath the road
+            # and embankments never yank roads skyward.
+            z_cross = 0.85 * z_road + 0.15 * z_rail
             _cosine_taper_corridor_at_s(rd, s_road, z_cross, max_grade=0.05, min_len_m=45.0, max_len_m=160.0)
             _cosine_taper_corridor_at_s(rw, s_rail, z_cross, max_grade=0.025, min_len_m=60.0, max_len_m=180.0)
             crossings += 1
@@ -3925,7 +4082,21 @@ def build_terrain(
     if building_footprints:
         extra_hs = _collect_hardscape_building_polygons(building_footprints)
         if extra_hs:
-            effective_landcover["Concrete"] = list(effective_landcover.get("Concrete", ())) + extra_hs
+            hs_key = "UrbanHardscape" if "UrbanHardscape" in material_index else "Concrete"
+            effective_landcover[hs_key] = list(effective_landcover.get(hs_key, ())) + extra_hs
+        church_plazas = _collect_church_plaza_polygons(building_footprints, plaza_buffer_m=15.0)
+        if church_plazas:
+            plaza_key = "UrbanPlaza" if "UrbanPlaza" in material_index else "Concrete"
+            effective_landcover[plaza_key] = list(effective_landcover.get(plaza_key, ())) + church_plazas
+        azs_aprons = _collect_azs_apron_polygons(building_footprints, apron_buffer_m=12.0)
+        if azs_aprons:
+            azs_key = "Asphalt_worn" if "Asphalt_worn" in material_index else "Asphalt"
+            effective_landcover[azs_key] = list(effective_landcover.get(azs_key, ())) + azs_aprons
+        if corridors:
+            connectors = _collect_building_road_connectors(building_footprints, corridors, max_dist_m=14.0)
+            if connectors:
+                hs_key = "UrbanHardscape" if "UrbanHardscape" in material_index else "Concrete"
+                effective_landcover[hs_key] = list(effective_landcover.get(hs_key, ())) + connectors
 
     if effective_landcover or paint_landcover_fn is not None:
         report(0.39, "painting landcover polygons")

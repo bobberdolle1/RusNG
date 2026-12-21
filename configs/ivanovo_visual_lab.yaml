@@ -1,0 +1,116 @@
+# ivanovo2beam — Ivanovo Visual Lab 1:1 (3 km fast visual-iteration sandbox).
+#
+# A 3.07 x 3.07 km (2048 @ 1.5 m) urban/river/rail visual iteration slice
+# centered directly on world (250.0, 600.0) so terrain spans:
+#   X in [-1285.25, +1785.25], Y in [-935.25, +2135.25]
+# covering ALL primary visual audit landmarks simultaneously in ~2 min build:
+#
+#   * Prospekt Lenina spawn (-10.09, 18.14) & Ploshchad Revolyutsii
+#   * Sheremetevsky Prospekt & Courtyard (58, 659)
+#   * Sokovsky Bridge / Uvod River crossing (1041.3, 696.6)
+#   * Preobrazhensky Cathedral (1648, -387)
+#   * AZS 123206985 (-447, 1213)
+#   * Rail Crossing 1022724814 (-1131, 1619)
+#
+# Preserves the Ivanovo Oblast 1:1 Transverse Mercator origin [40.97393, 56.99987]
+# so every coordinate matches configs/ivanovo_city_slice.yaml and
+# configs/ivanovo_shuya_v2.yaml 1:1.
+
+region:
+  id: ivanovo_oblast
+  title: Ivanovo Oblast
+  bbox:
+    west: 39.00
+    south: 56.10
+    east: 43.20
+    north: 57.80
+  projection:
+    central_meridian: 41.10
+    latitude_of_origin: 57.00
+    origin: [40.97393, 56.99987]
+
+terrain:
+  source: copernicus_glo30
+  resolution_m: 30
+
+sectors:
+  size_m: 1000
+
+roads:
+  simplify_tolerance_m: 0.5
+  junction_snap_m: 0.5
+  corridor_half_width_m: 12.0
+  max_grade: 0.08
+  verge_policy: bounded_verge
+
+level:
+  id: ivanovo_visual_lab
+  title: "RusNG: Ivanovo Visual Lab 1:1 (3 km)"
+  # Exact world_to_geo(250.0, 600.0): X in [-1285.25, +1785.25], Y in [-935.25, +2135.25].
+  center: [40.978027, 57.005263]
+  # Exact world_to_geo(-10.09, 18.14): Prospekt Lenina / Ploshchad Revolyutsii downtown spawn.
+  spawn: [40.973763, 57.000033]
+  terrain:
+    grid_size: 2048
+    square_size_m: 1.5
+  ground_margin_m: 8.0
+  time_of_day: 0.24
+  axis_tilt: 23.44
+  weather_preset: partly_cloudy
+  season: summer
+
+buildings:
+  enabled: true
+  max_buildings: 8000
+  priority_mode: corridor_aware
+  corridor_radius_m: 100.0
+  chunk_size_m: 500.0
+  lod_thresholds: [600, 200, 14]
+  nulldetail_px: 6
+  fences: true
+
+vegetation:
+  enabled: true
+  max_trees: 50000
+
+water:
+  enabled: true
+
+railways:
+  enabled: true
+
+bridges:
+  enabled: true
+
+satellite:
+  enabled: false
+
+wayfinding:
+  enabled: true
+
+bigmap:
+  enabled: true
+
+companion:
+  enabled: false
+
+audio:
+  enabled: true
+
+living_world:
+  enabled: true
+
+gameplay:
+  enabled: true
+  fines_enabled: false
+  driving_school_enabled: false
+
+interactive:
+  enabled: false
+
+cache:
+  dir: .cache
+
+build:
+  dir: build
+  bake_procedural_dds: true

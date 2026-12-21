@@ -232,7 +232,8 @@ class TestBeamNG041Atmosphere:
             weather_preset="russian_summer_partly_cloudy",
         )
         objs = {o["name"]: o for o in tree.objects[("level_objects", "sky_and_sun")]}
-        assert objs["clouds"]["coverage"] >= 0.85
+        assert objs["clouds"]["coverage"] >= 0.45
+        assert objs["clouds"]["coverage"] <= 0.55
         assert objs["theLevelInfo"]["fogDensity"] >= 0.00028
         assert objs["theLevelInfo"]["fogDensity"] < 0.0010  # aerial perspective, not pea-soup
 
@@ -474,11 +475,13 @@ class TestNightLightingController:
             sanitize_level_id("!!!")
 
         spec = NightLightingSpec(level_id="ivanovo_golden_sector")
-        assert spec.max_active_lights == 72
+        assert spec.max_active_lights == 96
         assert spec.min_window_emissive_nits == pytest.approx(950.0)
         assert spec.default_license_plate == "rusng_37"
         cfg = build_night_lighting_config(spec)
-        assert cfg["max_active_lights"] == 72
+        assert cfg["max_active_lights"] == 96
+        assert cfg["light_role_tuning"]["azs"]["max_brightness"] <= 0.80
+        assert cfg["light_role_tuning"]["azs"]["brightness_scale"] <= 0.50
         assert cfg["min_window_emissive_nits"] == pytest.approx(DEFAULT_WINDOW_EMISSIVE_NITS)
         assert DEFAULT_WINDOW_EMISSIVE_NITS == pytest.approx(950.0)
         assert cfg["light_brightness_scale"] > 1.0
@@ -576,3 +579,18 @@ class TestSeasonProfilesAndSnowAnywhere:
 
         cfg = SimpleNamespace(level=SimpleNamespace(season="spring"))
         assert resolve_season_from_config(cfg).name == "spring"
+
+    def test_partly_cloudy_sky_calibrated_for_russian_summer_blue(self) -> None:
+        preset = get_weather_preset("partly_cloudy")
+        assert preset.rayleigh_scattering >= 0.0045
+        assert preset.sky_brightness <= 40.0
+        assert preset.cloud_coverage == pytest.approx(0.48, abs=0.02)
+        assert preset.colorize[0] < preset.colorize[1] < preset.colorize[2]
+        assert preset.exposure < 1.0
+
+    def test_azs_night_lights_warm_neutral_no_blowout(self) -> None:
+        from ivanovo2beam.beamng.night_lighting import DEFAULT_LIGHT_CATEGORIES, DEFAULT_LIGHT_ROLE_TUNING
+        azs_cat = next(c for c in DEFAULT_LIGHT_CATEGORIES if c.role == "azs")
+        # Warm-neutral: red >= green >= blue (no harsh cool-white/cyan tint)
+        assert azs_cat.default_rgb[0] >= azs_cat.default_rgb[1] >= azs_cat.default_rgb[2]
+        assert DEFAULT_LIGHT_ROLE_TUNING["azs"]["max_brightness"] <= 0.80
