@@ -2883,11 +2883,11 @@ def write_building_textures(
     if "bld_roof_slate" in selected_set:
         surface_specs["bld_roof_slate"] = (*_synth_roof_slate(tex_size, "bld_roof_slate"), None)
     if "bld_roof_metal" in selected_set:
-        surface_specs["bld_roof_metal"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal", base_rgb=(104.0, 110.0, 116.0), metallic_val=0.84, rough_base=0.36)
+        surface_specs["bld_roof_metal"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal", base_rgb=(114.0, 120.0, 124.0), metallic_val=0.58, rough_base=0.48)
     if "bld_roof_metal_green" in selected_set:
-        surface_specs["bld_roof_metal_green"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_green", base_rgb=(50.0, 70.0, 54.0), metallic_val=0.35, rough_base=0.44)
+        surface_specs["bld_roof_metal_green"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_green", base_rgb=(58.0, 88.0, 66.0), metallic_val=0.16, rough_base=0.66)
     if "bld_roof_metal_red" in selected_set:
-        surface_specs["bld_roof_metal_red"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_red", base_rgb=(96.0, 64.0, 58.0), metallic_val=0.35, rough_base=0.44)
+        surface_specs["bld_roof_metal_red"] = _synth_roof_profnastil(tex_size, seed_key="bld_roof_metal_red", base_rgb=(98.0, 66.0, 60.0), metallic_val=0.18, rough_base=0.62)
     if "bld_roof_tar" in selected_set:
         surface_specs["bld_roof_tar"] = (*_synth_roof_tar(tex_size, "bld_roof_tar"), None)
     if "bld_dome_gold" in selected_set:
