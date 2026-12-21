@@ -313,6 +313,7 @@ def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
         make_oblast_grid,
         parse_sector_list,
         select_corridor_sectors,
+        select_corridors_sectors,
     )
 
     cfg_path = Path(args.sectors_config)
@@ -323,6 +324,7 @@ def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
         cfg = dataclasses.replace(cfg, output_dir=Path(args.output_dir))
 
     use_real_gis = bool(getattr(args, "real_gis", False)) and not bool(getattr(args, "synthetic", False))
+    fetch_dem = bool(getattr(args, "fetch_dem", False))
     dem_arg = getattr(args, "dem", None)
     osm_arg = getattr(args, "osm_cache", None)
     emit_level_arg = getattr(args, "emit_level_dir", None)
@@ -352,12 +354,22 @@ def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
     )
 
     grid, proj = make_oblast_grid(cfg)
+    corridors_arg = getattr(args, "corridors", None)
     if args.sectors:
         selected = parse_sector_list(args.sectors)
         corridor_label = None
+    elif corridors_arg:
+        names = [token.strip() for token in str(corridors_arg).split(",") if token.strip()]
+        selected = select_corridors_sectors(names, grid, proj, presets)
+        corridor_label = ",".join(names)
     else:
         corridor_label = args.corridor or "ivanovo_shuya_2sector"
         selected = select_corridor_sectors(corridor_label, grid, proj, presets)
+
+    # For multi-sector corridors, default to the DEM cache directory so
+    # CompositeDemElevationSampler blends all matching local cached .tif files.
+    if dem_arg is None and len(selected) > 2 and dem_path is not None and dem_path.is_file():
+        dem_path = dem_path.parent
 
     try:
         report = build_oblast_sectors(
@@ -372,6 +384,7 @@ def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
             osm_cache=osm_cache if use_real_gis else None,
             building_atlas_dir=atlas_dir if use_real_gis else None,
             emit_level_dir=emit_level_dir,
+            fetch_dem=fetch_dem if use_real_gis else False,
         )
     except (RuntimeError, ValueError, FileNotFoundError) as exc:
         raise ConfigError(str(exc)) from exc
@@ -514,6 +527,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="named corridor preset (ivanovo_shuya_2sector, ivanovo_shuya, ivanovo_plyos, ivanovo_kineshma_yuryevets, ivanovo_teikovo, full_oblast)",
     )
     oblast.add_argument(
+        "--corridors",
+        default=None,
+        help="comma-separated corridor presets to union and deduplicate (e.g. ivanovo_shuya,ivanovo_teikovo,ivanovo_plyos,ivanovo_kineshma_yuryevets)",
+    )
+    oblast.add_argument(
         "--sectors",
         default=None,
         help="comma-separated explicit SectorId list (e.g. sector_x0000_y0000,sector_x0001_y0000)",
@@ -524,6 +542,7 @@ def build_parser() -> argparse.ArgumentParser:
     oblast.add_argument("--output-dir", default=None, help="override output directory for built sectors")
     oblast.add_argument("--real-gis", action="store_true", help="use real Copernicus DEM + cached OSM data")
     oblast.add_argument("--synthetic", action="store_true", help="force fast synthetic fallback (overrides --real-gis)")
+    oblast.add_argument("--fetch-dem", action="store_true", help="explicitly fetch missing Copernicus GLO-30 DEM tiles into DEM cache (disabled by default)")
     oblast.add_argument("--dem", default=None, help="path to cached DEM GeoTIFF or DEM cache directory")
     oblast.add_argument("--osm-cache", default=None, help="path to cached .osm.pbf, .osm XML, or .cache/osm directory")
     oblast.add_argument("--emit-level-dir", default=None, help="optional playable BeamNG level output directory")

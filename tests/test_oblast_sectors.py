@@ -808,3 +808,342 @@ def test_full_parity_pitched_roofs_churches_forest_props_plates_nav_and_budget(t
     assert budget["stratified_projected_gib"] == pytest.approx(4.7 * 3055 / 1024.0, abs=0.05)
     assert budget["raw_linear_projected_gib"] > budget["stratified_projected_gib"] * 4.0
     assert budget["fits_drive_stratified"] is True
+
+
+def _write_mock_geotiff(
+    path: Path,
+    west: float,
+    south: float,
+    east: float,
+    north: float,
+    elev_fn: object,
+    *,
+    width: int = 40,
+    height: int = 40,
+    sidecar_source: str | None = None,
+) -> None:
+    from ivanovo2beam.terrain._geotiff import FallbackAffine, FallbackGeoCRS, open_geotiff
+
+    xs = np.linspace(west, east, width, dtype=np.float64)
+    ys = np.linspace(north, south, height, dtype=np.float64)
+    lon_g, lat_g = np.meshgrid(xs, ys)
+    elev = np.asarray(elev_fn(lon_g, lat_g), dtype=np.float32)  # type: ignore[operator]
+    step_x = (east - west) / width
+    step_y = (north - south) / height
+    transform = FallbackAffine.translation(west, north) @ FallbackAffine.scale(step_x, -step_y)
+    with open_geotiff(
+        path,
+        "w",
+        driver="GTiff",
+        height=height,
+        width=width,
+        count=1,
+        dtype="float32",
+        crs=FallbackGeoCRS.from_epsg(4326),
+        transform=transform,
+    ) as ds:
+        ds.write(elev, 1)
+    if sidecar_source is not None:
+        sidecar = {
+            "source": sidecar_source,
+            "bbox": {"west": west, "south": south, "east": east, "north": north},
+            "elevation_min_m": float(np.min(elev)),
+            "elevation_max_m": float(np.max(elev)),
+            "elevation_mean_m": float(np.mean(elev)),
+            "bytes": int(path.stat().st_size),
+            "sha256": "mock",
+        }
+        path.with_suffix(".json").write_text(json.dumps(sidecar), encoding="utf-8")
+
+
+def test_composite_dem_elevation_sampler_priority_blend_and_seam_identity(tmp_path: Path) -> None:
+    """CompositeDemElevationSampler seamlessly combines multiple DEMs with max_dz == 0.0."""
+    from ivanovo2beam.gis.projection import BBox
+    from ivanovo2beam.sectors.oblast import CompositeDemElevationSampler, make_dem_elevation_sampler
+
+    cfg = _fast_cfg(tmp_path)
+    grid, proj = make_oblast_grid(cfg)
+    dem_dir = tmp_path / "dem_cache"
+    dem_dir.mkdir()
+
+    # Broad raster (higher priority: copernicus_glo30 + larger area) covering west/center.
+    tif_a = dem_dir / "a_broad.tif"
+    _write_mock_geotiff(
+        tif_a,
+        40.95,
+        56.98,
+        41.10,
+        57.06,
+        lambda lon, lat: np.full_like(lon, 130.0),
+        sidecar_source="copernicus_glo30",
+    )
+    # Smaller overlapping eastern raster WITHOUT a sidecar (fallback priority, 110 m).
+    tif_b = dem_dir / "b_east.tif"
+    _write_mock_geotiff(
+        tif_b,
+        41.06,
+        56.98,
+        41.22,
+        57.06,
+        lambda lon, lat: np.full_like(lon, 110.0),
+        sidecar_source=None,
+    )
+
+    union_bbox = BBox(west=40.96, south=56.99, east=41.20, north=57.05)
+
+    # 1. make_dem_elevation_sampler on directory returns CompositeDemElevationSampler using both files.
+    with make_dem_elevation_sampler(dem_dir, proj, target_bbox=union_bbox, blend_margin_deg=0.0) as comp_strict:
+        assert isinstance(comp_strict, CompositeDemElevationSampler)
+        assert len(comp_strict.source_paths) == 2
+        assert comp_strict.source_path == tif_a  # broad copernicus_glo30 takes priority
+        assert comp_strict.coverage_fraction(union_bbox) == pytest.approx(1.0)
+
+        # In overlap interior (lon=41.08), strict priority returns A (130.0).
+        wx_ov, wy_ov = proj.geo_to_world(41.08, 57.02)
+        assert float(comp_strict(wx_ov, wy_ov)) == pytest.approx(130.0, abs=1e-4)
+        # Strictly in B-only region (lon=41.18), returns B (110.0).
+        wx_b, wy_b = proj.geo_to_world(41.18, 57.02)
+        assert float(comp_strict(wx_b, wy_b)) == pytest.approx(110.0, abs=1e-4)
+
+        # Exact seam identity across sector_x0000_y0000 | sector_x0001_y0000 boundary.
+        b0 = grid.bounds_of(SectorId(0, 0))
+        b1 = grid.bounds_of(SectorId(1, 0))
+        seam_y = np.linspace(b0.y0, b0.y1, 41, dtype=np.float64)
+        z_east = comp_strict(np.full_like(seam_y, b0.x1), seam_y)
+        z_west = comp_strict(np.full_like(seam_y, b1.x0), seam_y)
+        assert float(np.max(np.abs(z_east - z_west))) == 0.0
+
+    # 2. With blend_margin_deg > 0, thin overlap border blends smoothly between 110 and 130 m.
+    with CompositeDemElevationSampler([tif_a, tif_b], proj, blend_margin_deg=0.01) as comp_blend:
+        wx_mid, wy_mid = proj.geo_to_world(41.095, 57.02)
+        val_mid = float(comp_blend(wx_mid, wy_mid))
+        assert 110.5 < val_mid < 129.5
+        # Deep interior of A stays verbatim 130.0.
+        wx_in, wy_in = proj.geo_to_world(41.00, 57.02)
+        assert float(comp_blend(wx_in, wy_in)) == pytest.approx(130.0, abs=1e-4)
+
+
+def test_ensure_corridor_dem_cache_hit_and_miss_offline(tmp_path: Path) -> None:
+    """ensure_corridor_dem avoids fetcher on cache hit and invokes injected fetcher on miss."""
+    from ivanovo2beam.gis.projection import BBox
+    from ivanovo2beam.sectors.oblast import ensure_corridor_dem
+
+    dem_dir = tmp_path / "dem_cache"
+    dem_dir.mkdir()
+    cached_tif = dem_dir / "existing.tif"
+    _write_mock_geotiff(
+        cached_tif,
+        40.80,
+        56.70,
+        41.50,
+        57.10,
+        lambda lon, lat: np.full_like(lon, 125.0),
+        sidecar_source="copernicus_glo30",
+    )
+
+    calls: list[dict[str, object]] = []
+
+    def _fake_fetcher(bbox: BBox, cache_dir: Path, **kwargs: object) -> Path:
+        calls.append({"bbox": bbox, "cache_dir": cache_dir, **kwargs})
+        out = cache_dir / "fetched_mock.tif"
+        out.write_bytes(b"MOCK")
+        return out
+
+    # Hit: completely covered -> zero fetcher calls!
+    hit_path = ensure_corridor_dem(
+        BBox(west=40.95, south=56.85, east=41.35, north=57.05),
+        dem_dir,
+        fetcher=_fake_fetcher,
+    )
+    assert hit_path == cached_tif
+    assert calls == []
+
+    # Miss: extends east of cache -> invokes fetcher once with copernicus_glo30!
+    miss_path = ensure_corridor_dem(
+        BBox(west=40.95, south=56.85, east=42.20, north=57.45),
+        dem_dir,
+        fetcher=_fake_fetcher,
+    )
+    assert miss_path == dem_dir / "fetched_mock.tif"
+    assert len(calls) == 1
+    assert calls[0]["source"] == "copernicus_glo30"
+
+
+def test_derive_roadside_streetlamps_spacing_and_building_proximity() -> None:
+    """Procedural streetlamps follow ~50 m spacing along urban roads near buildings only."""
+    from types import SimpleNamespace
+
+    from ivanovo2beam.sectors.oblast import derive_roadside_streetlamps
+
+    bounds = (0.0, 0.0, 4096.0, 4096.0)
+    roads = [
+        # 500 m primary road passing near buildings around x=100..400
+        {
+            "id": "r_primary",
+            "osm_id": 1,
+            "highway": "primary",
+            "width_m": 9.0,
+            "points": [[100.0, 500.0], [600.0, 500.0]],
+        },
+        # 400 m residential road far from buildings -> must NOT spawn lamps!
+        {
+            "id": "r_rural",
+            "osm_id": 2,
+            "highway": "residential",
+            "width_m": 5.5,
+            "points": [[100.0, 2500.0], [500.0, 2500.0]],
+        },
+        # Service alley right next to buildings -> excluded highway class!
+        {
+            "id": "r_service",
+            "osm_id": 3,
+            "highway": "service",
+            "width_m": 4.0,
+            "points": [[100.0, 530.0], [400.0, 530.0]],
+        },
+    ]
+    buildings = [SimpleNamespace(centroid=(x, 520.0)) for x in range(120, 460, 40)]
+    existing_osm = [{"id": "osm_lamp_1", "pos_xy": [125.0, 506.3], "source": "osm"}]
+
+    lamps = derive_roadside_streetlamps(roads, buildings, bounds, existing_osm, spacing_m=50.0)
+    assert len(lamps) >= 6
+    assert any(lp["source"] == "osm" for lp in lamps)
+    proc = [lp for lp in lamps if lp["source"] == "procedural"]
+    assert len(proc) >= 5
+    # Every procedural lamp is along y~500 (near buildings), never y~2500 or y~530.
+    assert all(485.0 <= lp["pos_xy"][1] <= 515.0 for lp in proc)
+    # Alternating left/right sides with valid inward unit arm_xy vectors.
+    y_sides = {lp["pos_xy"][1] > 500.0 for lp in proc}
+    assert y_sides == {True, False}
+    for lp in proc:
+        ax, ay = lp["arm_xy"]
+        assert (ax * ax + ay * ay) == pytest.approx(1.0, abs=1e-3)
+
+
+def test_multi_corridor_selection_dedup_and_cli_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    """select_corridors_sectors unions and deduplicates priority corridors; CLI accepts --corridors & --fetch-dem."""
+    from ivanovo2beam.sectors.oblast import select_corridors_sectors
+
+    cfg, presets = load_oblast_config(OBLAST_YAML)
+    grid, proj = make_oblast_grid(cfg)
+    corridor_names = [
+        "ivanovo_shuya",
+        "ivanovo_teikovo",
+        "ivanovo_plyos",
+        "ivanovo_kineshma_yuryevets",
+    ]
+    individual_sum = sum(len(select_corridor_sectors(n, grid, proj, presets)) for n in corridor_names)
+    combined = select_corridors_sectors(corridor_names, grid, proj, presets)
+    assert len(combined) == len(set(combined))
+    assert combined == sorted(combined)
+    assert len(combined) < individual_sum  # overlap at Ivanovo origin deduplicated
+    assert len(combined) >= 80
+    assert combined == select_corridors_sectors(",".join(corridor_names), grid, proj, presets)
+
+    rc = cli_main(
+        [
+            "--json",
+            "build-oblast-sectors",
+            "--corridors",
+            ",".join(corridor_names),
+            "--fetch-dem",
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["dry_run"] is True
+    assert payload["selected_count"] == len(combined)
+    assert payload["corridor"] == ",".join(corridor_names)
+
+
+def test_multi_sector_corridor_level_directory_and_lua_streamer(tmp_path: Path) -> None:
+    """Multi-sector build (>2 sectors) writes sector_manifest.json, alias map, and activeRadius=1 Lua streamer."""
+    cfg = _fast_cfg(
+        tmp_path,
+        real_gis_level_id="rusng_oblast_corridors_test",
+        emit_level_dir=tmp_path / "levels" / "rusng_oblast_corridors_test",
+    )
+    sectors = [SectorId(0, 0), SectorId(1, 0), SectorId(2, 0), SectorId(3, 0)]
+    report = build_oblast_sectors(
+        sectors,
+        cfg,
+        corridor="multi_test_4",
+        emit_level_dir=cfg.emit_level_dir,
+        free_bytes_override=50 * 1024**3,
+    )
+    assert report.failed_sectors == ()
+    assert len(report.built_sectors) == 4
+    assert report.level_dir is not None
+
+    lvl = report.level_dir
+    sc = lvl / "streamCache"
+    manifest = json.loads((sc / "sector_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["mode"] == "multi_sector"
+    assert manifest["active_radius"] == 1
+    assert manifest["sector_count"] == 4
+    assert manifest["origin_sector"] == "sector_x0000_y0000"
+    for sid in sectors:
+        assert str(sid) in manifest["sectors"]
+        assert (sc / str(sid) / "sector_meta.json").is_file()
+
+    alias_map = json.loads((sc / "sector_alias_map.json").read_text(encoding="utf-8"))
+    assert set(alias_map) == {str(s) for s in sectors}
+
+    lua_text = (lvl / "lua" / "ge" / "extensions" / "rusngStreamProto.lua").read_text(encoding="utf-8")
+    assert "activeRadius = 1" in lua_text
+    assert "autoStream = true" in lua_text
+    assert "syncActiveWindow" in lua_text
+    assert "applyOriginShift" in lua_text
+    assert "setClusterPosRelRot" in lua_text
+
+    # Initial 3x3 window around (0,0) mounts sectors (0,0) and (1,0), NOT (2,0) or (3,0).
+    items_text = (
+        lvl / "main" / "MissionGroup" / "level_objects" / "stream_ground" / "items.level.json"
+    ).read_text(encoding="utf-8")
+    assert "rusngGround_sector_x0000_y0000_" in items_text
+    assert "rusngGround_sector_x0001_y0000_" in items_text
+    assert "rusngGround_sector_x0002_y0000_" not in items_text
+    assert "rusngGround_sector_x0003_y0000_" not in items_text
+
+
+def test_deploy_license_plates_copies_rusng37_and_level_folder(tmp_path: Path) -> None:
+    """deploy_license_plates copies both rusng_37/ and <level_id>/ templates into BeamNG UserDir."""
+    import sys
+
+    scripts_dir = REPO_ROOT / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    from qa_oblast_2sector_real_gis import _deploy_level, deploy_license_plates
+
+    level_id = "rusng_oblast_plate_test"
+    level_dir = tmp_path / "built" / level_id
+    user_dir = tmp_path / "userdir"
+
+    for folder in ("rusng_37", level_id):
+        src = level_dir / "vehicles" / "common" / "licenseplates" / folder
+        src.mkdir(parents=True)
+        (src / "licensePlate-default.sktemplate.json").write_text(
+            json.dumps({"name": f"Russia 37 ({folder})"}), encoding="utf-8"
+        )
+    (level_dir / "lua" / "ge" / "extensions").mkdir(parents=True)
+    (level_dir / "lua" / "ge" / "extensions" / "rusngStreamProto.lua").write_text("return {}", encoding="utf-8")
+    (level_dir / "info.json").write_text("{}", encoding="utf-8")
+
+    copied = deploy_license_plates(level_dir, user_dir, level_id)
+    assert len(copied) == 2
+    for folder in ("rusng_37", level_id):
+        dst_fp = user_dir / "vehicles" / "common" / "licenseplates" / folder / "licensePlate-default.sktemplate.json"
+        assert dst_fp.is_file()
+
+    # Also verify _deploy_level invokes deploy_license_plates cleanly.
+    user_dir_2 = tmp_path / "userdir2"
+    _deploy_level(level_dir, user_dir_2, level_id)
+    assert (user_dir_2 / "levels" / level_id / "info.json").is_file()
+    assert (user_dir_2 / "lua" / "ge" / "extensions" / "rusngStreamProto.lua").is_file()
+    assert (
+        user_dir_2 / "vehicles" / "common" / "licenseplates" / "rusng_37" / "licensePlate-default.sktemplate.json"
+    ).is_file()
+    assert (
+        user_dir_2 / "vehicles" / "common" / "licenseplates" / level_id / "licensePlate-default.sktemplate.json"
+    ).is_file()
