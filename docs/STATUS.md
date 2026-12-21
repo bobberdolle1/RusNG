@@ -1,12 +1,35 @@
 # RusNG Project Status — Regional Profile #1: Ivanovo Oblast (`ivanovo_shuya_v2` & `ivanovo_golden_sector`)
 
 **Project:** **RusNG — Russian World Generator** (`ivanovo2beam` compatibility package; rollback checkpoint `pre-rusng-458e4e7`)  
-**Date:** 2026-12-20  
+**Date:** 2026-12-21  
 **Baseline:** `ivanovo_golden_sector` (`configs/golden_sector.yaml` — Kokhma SE / Р152 `24К-260` Uvod River Crossing, `4096×4096 @ 1.0 m`)  
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Wave 7 Option B/C Streaming & Live BeamNG 0.41 Verification Complete (`8bf1e52`, `1,316/1,316` offline pytest, `shuya_v2` `121→0` `road_col` errors, Option B/C sub-25 ms streaming verified)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **Waves 8–10 Core Polish, Live Night Windows (`950 nits`), BC7/BC5 DDS, Russian `37` Plates, Real-GIS 2-Sector Option B/C Streaming & Live Video Trailer Complete (`80cfd3a`, `1,330+` offline pytest)** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+
+---
+
+## Waves 8–10 — Visual Overhaul, BC7/BC5 DDS, Sparse `950-nit` Night Windows, Russian Plates, `shuya_v2` Rebuild & Real-GIS 2-Sector Streaming (`80cfd3a`)
+
+- **Wave 8 Pass 1–3 + Polish (`73e06b5`, `a4ab9fc`):**
+  - **Pre-baked DX10 BC7/BC5 DDS (`beamng/textures.py`, `build.bake_procedural_dds: true` in `ivanovo_city_slice.yaml` & `ivanovo_shuya_v2.yaml`):** `95` DDS files baked; **`IMPORTING TEXTURE` / `NO TEXTURE` checkerboards 100% eliminated** on both `ivanovo_city_slice` and `ivanovo_shuya_v2`. Also fixed `ispc_texcomp.RGBASurface` wrapper in `assets/texture_cook.py` and `tests/test_assets.py`.
+  - **Night Emissive Windows FIXED (BeamNG 0.41 `Stages[0]` `instanceEmissive: true`):** Migrated `bld_atlas_facade` & `bld_atlas_strips` from unused `Stages[1]` (no `activeLayers: 2`) to single-layer `Stages[0]` (`emissiveIntensityNits: 950.0`, `instanceEmissive: true`, NO `instanceBaseColor`, `Stages[1]: {}`). Daytime `instanceColor = [0, 0, 0, 1]` (**ZERO daytime glow**); lowered residential `lit_prob` (`0.88–0.92 → 0.38–0.46`), added curtain/blind/TV-glow variation + deterministic per-floor U-phase offsets (`_strip_floor_u_phases`), defeating `core_celestial` blackout (`ensureReadableNightChrome()`) and capping AZS canopy pool (`0.907`).
+  - **Architecture V2, Churches, Streetscape & Plates:** Fixed 4:1 arrow-slit window bug in `bld_atlas_strips`, deepened muted concrete/brick PBR palettes, matte green zinc church apse domes + vaulted `zakomary` roof core (`p2_04_day_church.png`), `urb_courtyard_atlas` playgrounds (`blk_24` live verified!), taller anti-bleed `GroundCover`, weathered crosswalk paint, 3D Warren-truss overhead G-/P-gantries (`roads/signage.py`), raised beveled R65 rail crossing decks (`roads/railways.py`), `ui_apps_minimap_roads.reset()` hook (`beamng/night_lighting.py`), and `scripts/deploy.py` `deploy_license_plates()` (**Russian region-37 plates LIVE: `T917OA 37`, `M397BE 37`, `P956XB 37`**).
+  - **CCD Overlay (`--overlay configs/local_ccd.yaml`):** Fixed `SuppressionPlan` unpack, `AssetExportStats` in-place provenance, `BuildingFootprint` `NamedTuple` guard in `_collect_hardscape_building_polygons`, `filter_suppressed_buildings` 2-tuple unpack, and `mod_root` plate mirror → **`10/10 validate, 0 warnings, +165 CCD objects`**.
+- **Live BeamNG `0.41.0.0.332972` Results (`80cfd3a`):**
+  - **`ivanovo_city_slice` CCD Eye-Test v4 (`a4ab9fc`, `.scratch/wave9_qa/eye_test_v4/summary.json`):** Build `462.9 s` (`194.2 MB`), **`10/10 validate, 0 warnings`**, `world_ready_s = 78.74 s`, **`T917OA 37`** plate, **`rusngNight` `loaded=true` `nits=950` `659/712` windows**, solo **`157.15 / 130.75 FPS`** (`+3,489 MiB` VRAM delta), night **`208.87 / 170.42 FPS`** (`+3,495 MiB` delta), rail crossing drive `damage=0`, **`0` `IMPORTING TEXTURE`/audio/missing/Lua errors**.
+  - **`ivanovo_shuya_v2` Full DDS Rebuild (`.scratch/wave9_qa/shuya_v2_live.json`):** Build `4,873.4 s` (`957.2 MB` zip, `90,549` objects, `3,496` meshes, `81,246` `DecalRoad`, `31,931` buildings, `82` bridges, `414` railways), **`10/10 validate, 0 warnings`**, load `76.29 s`, **`0` `IMPORTING TEXTURE`/`NO TEXTURE`/`road_col`/audio/missing/Lua errors** (pre-`f766009` build had `2400 nits` windows & `YZC-9636` before `deploy_license_plates()` copy — plates now deployed!).
+  - **Real-GIS 2-Sector Seamless Streaming v2 (`80cfd3a`, `.scratch/wave10_qa/real_gis_2sector_v2.json`):** `src/ivanovo2beam/sectors/oblast.py` + `configs/ivanovo_oblast_sectors.yaml` + CLI `build-oblast-sectors --real-gis`. Build `27.84 s`, `max_seam_dz_m = 0.0`, `manifest_ok = true`, separate matte dark roofs (`bld_roof_tar`/`slate`/`metal`, zero window textures on roofs!), clean Central Russian grass & weathered asphalt markings, centered spawn: **`zero_loading_screens = PASS (0)`**, **`zero_damage = PASS (0.0)`** (down from `2,444.0`!), **`floating_origin_delta = PASS (0.00246 m)`** (down from `0.175 m`!), **`no_large_elev_step = PASS (0.1119 m)`**, **`0` `nil_p`/Lua/`mapmgr`/missing errors** (`sector_x0000_y0000 = 61.9 MiB`, `sector_x0001_y0000 = 8.2 MiB`, `F:` `59.79 GiB` free). Open: 1 cold swap spike `463.01 ms`, `navSeamConnected = false`, plus full-detail buildings/trees/courtyards & binary `.cdae` compression before Oblast-wide packing.
+  - **Live Video Trailer (`v0.9-live-video-trailer`):** Genuine live D3D12 motion capture uploaded to GitHub Releases (`RusNG_Progress_Trailer_W9_web.mp4` `23.64 MiB` + `RusNG_Progress_Trailer_W9.mp4` `208.49 MiB`, `media/` untracked). **Honest visual caveat:** `ffmpeg gdigrab` over Windows HDR clipped bright midday highlights (`check_05s`/`28s`/`40s`/`62s`); night driving (`check_52s.jpg`) and chase street (`check_16s.jpg`) look crisp.
+
+### Honest Remaining Open Items (Post `80cfd3a`)
+1. **Circular HUD minimap circle** still blank dark-grey on `ivanovo_city_slice` v4 (`minimap_reset_logs=[]` — verify `ui_apps_minimap_roads.reset()` timing / `map.json` live).
+2. **`osm_683784066` railway crossing camera/deck check:** `damage=0` verified, raised R65 silver rails not yet visually confirmed from close eye-level angle.
+3. **Trailer HDR daytime re-capture:** Re-record the 4 clipped daytime clips in SDR (or golden-hour `tod`) so daytime skies/walls match `v4_01_day_ccd_minimap.png`.
+4. **Real-GIS Oblast `sectors/oblast.py` next upgrades:** Reuse full `buildings/mesh.py` + forest/vegetation + courtyards, eliminate `463 ms` cold swap spike, fix `navSeamConnected=true`, and measure rural sector size / binary `.cdae` compression against `F:` (`59.8 GiB` free).
+5. **`ivanovo_shuya_v2` optional refresh:** Rebuild/re-emit `night_lighting.json` (`950 nits` sparse) + verify `rusngIvanovoShuyaV2Night` `loaded=true` & `37` plate live.
+6. **`2560×1440`** remains **`NOT_TESTED`** (physical `1920×1080` monitor cap).
 
 ---
 
