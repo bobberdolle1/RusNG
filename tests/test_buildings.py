@@ -1636,6 +1636,63 @@ class TestArchitectureV2ChurchesAndChimneys:
         assert "bld_plaster_civic" in mats, "Expected red-and-white aviation bands on tall chimney"
         assert max(p[2] for p in mesh.positions) >= 35.0
 
+    def test_orthodox_church_sparse_windows_max_3_per_wall(self) -> None:
+        """Orthodox church nave edges must emit sparse windows (<=3 per wall, >=4.8m spacing), never barcode rows."""
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        # Large 24m x 18m cathedral nave (previously emitted up to 10 crowded windows per wall)
+        ring = rectangle(24.0, 18.0, x=-12.0, y=-9.0)
+        fp = BuildingFootprint(
+            osm_id=99003,
+            ring=ring,
+            klass="church",
+            name="Преображенский собор",
+            height_m=22.0,
+            height_source="tag",
+            levels=2.0,
+            area_m2=432.0,
+            tags={
+                "building": "church",
+                "religion": "christian",
+                "denomination": "russian_orthodox",
+            },
+        )
+        grammar = classify_building_grammar(fp)
+        assert grammar.is_orthodox_church is True
+        mesh = build_procedural_building_mesh(
+            ring,
+            grammar=grammar,
+            height_m=22.0,
+            lod=0,
+        )
+        # Count front-facing window quads emitted on the south wall (y ~ -9.04, normal ny < -0.9, excluding cornice)
+        win_centers_x: list[tuple[float, float]] = []
+        for tri, mat in zip(mesh.triangles, mesh.triangle_materials):
+            if mat != "bld_atlas_facade":
+                continue
+            pts = [mesh.positions[vi] for vi, _ in tri]
+            n = mesh.normals[tri[0][1]]
+            xs = [p[0] for p in pts]
+            zs = [p[2] for p in pts]
+            cy = sum(p[1] for p in pts) / 3.0
+            cz = sum(zs) / 3.0
+            w_span = max(xs) - min(xs)
+            if abs(cy - (-9.04)) < 0.02 and n[1] < -0.9 and w_span <= 0.90 and cz < 9.5:
+                cx = round(sum(xs) / 3.0, 1)
+                win_centers_x.append((cx, round(cz, 1)))
+        # Deduplicate triangles belonging to the same window opening (cluster within 1.5m x 1.5m)
+        unique_openings: list[tuple[float, float]] = []
+        for cx, cz in win_centers_x:
+            if not any(abs(cx - ux) < 1.5 and abs(cz - uz) < 1.5 for ux, uz in unique_openings):
+                unique_openings.append((cx, cz))
+        # Filter to distinct X bay positions on the 24m wall
+        unique_xs = sorted({round(x, 0) for x, _ in unique_openings})
+        assert 1 <= len(unique_xs) <= 3, f"Expected <=3 sparse window bays on 24m church wall, got {unique_xs}"
+        if len(unique_xs) >= 2:
+            for a, b in zip(unique_xs, unique_xs[1:]):
+                assert (b - a) >= 4.8, f"Church window bays too close: {a} vs {b}"
+
 
 
 

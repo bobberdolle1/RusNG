@@ -2716,7 +2716,7 @@ def _build_procedural_body(
         levels_0 = (
             1
             if is_bell_tower
-            else (max(1, min(3, round(church_nave_h / 4.2))) if is_ortho_church else max(1, grammar.levels))
+            else (max(1, min(2, round(church_nave_h / 4.2))) if is_ortho_church else max(1, grammar.levels))
         )
         sh_0 = upper_h / levels_0
         s_edge_accum = 0.0
@@ -2828,12 +2828,17 @@ def _build_procedural_body(
                 s_edge_accum += elen
                 continue
 
-            if elen < 2.2 or upper_h < 1.9:
+            if elen < (5.0 if is_ortho_church else 2.2) or upper_h < 1.9:
                 s_edge_accum += elen
                 continue
 
-            max_bays = 4 if is_house else (6 if grammar.typology == "industrial_mill" else 10)
-            n_bays = max(1, min(max_bays, int(elen / grammar.bay_width_m)))
+            if is_ortho_church:
+                max_bays = 3
+                eff_bay_w = max(4.8, float(grammar.bay_width_m))
+            else:
+                max_bays = 4 if is_house else (6 if grammar.typology == "industrial_mill" else 10)
+                eff_bay_w = float(grammar.bay_width_m)
+            n_bays = max(1, min(max_bays, int(elen / eff_bay_w)))
             bw = elen / n_bays
             ent_bays: set[int] = set()
             if is_ent_edge:
@@ -2897,7 +2902,7 @@ def _build_procedural_body(
                             open_w=min(1.15, bw - 0.35), open_h=min(zt - zb - 0.25, grammar.window_height_m * 1.2),
                             sill_offset_z=0.30, opening_region=grammar.stairwell_region, has_nalichniki=False,
                         )
-                    elif not use_strip_walls and bw >= grammar.window_width_m + 0.30 and (zt - zb) >= grammar.window_height_m + 0.30:
+                    elif not use_strip_walls and bw >= (min(0.85, grammar.window_width_m) if is_ortho_church else grammar.window_width_m) + 0.30 and (zt - zb) >= grammar.window_height_m + 0.30:
                         win_reg = (
                             grammar.ground_window_region
                             if (s_idx == 0 and grammar.ground_window_region)
@@ -2906,7 +2911,7 @@ def _build_procedural_body(
                         _emit_proud_window_box(
                             builder, origin, (tx, ty), (nx, ny),
                             s0=bs0, s1=bs1, z0=zb, z1=zt,
-                            open_w=grammar.window_width_m, open_h=grammar.window_height_m,
+                            open_w=(min(0.85, grammar.window_width_m) if is_ortho_church else grammar.window_width_m), open_h=grammar.window_height_m,
                             sill_offset_z=(0.45 if (s_idx == 0 and grammar.ground_window_region) else grammar.window_sill_m),
                             opening_region=win_reg,
                             has_nalichniki=(grammar.has_nalichniki and not edge_blocked),

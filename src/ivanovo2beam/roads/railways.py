@@ -3145,7 +3145,7 @@ def export_railway_dae(
     def _add_visual_lod(lod_tag: str, detail_px: int, lod_mesh: RailwayMesh) -> None:
         if lod_mesh.triangle_count == 0:
             return
-        node_name = f"detail_{lod_tag}_{int(detail_px)}"
+        node_name = f"{shape_name}_a{int(detail_px)}"
         geom_id = f"{shape_name}-{lod_tag}-mesh"
         g_xml, mats = _mesh_to_geometry_xml(geom_id, node_name, lod_mesh, include_uvs=True)
         geoms_xml.append(g_xml)
@@ -3923,7 +3923,7 @@ def export_railways(
                 "scale": [1.0, 1.0, 1.0],
                 "collisionType": "Collision Mesh",
                 "decalType": "None",
-                "meshCulling": True,
+                "meshCulling": False,
             }
         )
 

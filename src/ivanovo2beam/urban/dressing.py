@@ -3260,6 +3260,102 @@ def _emit_azs_station(
     return True
 
 
+def _is_valid_epdm_pad_polygon(
+    poly: Polygon,
+    ground_z: Callable[[float, float], float],
+    *,
+    max_area_m2: float = 1800.0,
+    max_dim_m: float = 60.0,
+    max_aspect_ratio: float = 3.5,
+    max_relief_m: float = 1.8,
+) -> bool:
+    """Return True only when a polygon is a compact, reasonably flat courtyard pad (not a riverbank strip)."""
+    if poly is None or poly.is_empty:
+        return False
+    area_m2 = float(poly.area)
+    if area_m2 <= 0.0 or area_m2 > max_area_m2:
+        return False
+    minx, miny, maxx, maxy = poly.bounds
+    try:
+        mrr = poly.minimum_rotated_rectangle
+        mcoords = list(mrr.exterior.coords)[:-1]
+        if len(mcoords) == 4:
+            e0 = math.hypot(mcoords[1][0] - mcoords[0][0], mcoords[1][1] - mcoords[0][1])
+            e1 = math.hypot(mcoords[2][0] - mcoords[1][0], mcoords[2][1] - mcoords[1][1])
+            max_dim = max(e0, e1)
+            min_dim = min(e0, e1)
+        else:
+            max_dim = max(maxx - minx, maxy - miny)
+            min_dim = min(maxx - minx, maxy - miny)
+    except Exception:
+        max_dim = max(maxx - minx, maxy - miny)
+        min_dim = min(maxx - minx, maxy - miny)
+    if max_dim > max_dim_m:
+        return False
+    if min_dim <= 1e-3 or (max_dim / min_dim) > max_aspect_ratio:
+        return False
+    coords = list(poly.exterior.coords)[:-1]
+    if len(coords) > 24:
+        step = max(1, len(coords) // 24)
+        sample_pts = coords[::step]
+    else:
+        sample_pts = coords
+    zs = [float(ground_z(float(px), float(py))) for px, py in sample_pts]
+    rep = poly.representative_point()
+    zs.append(float(ground_z(float(rep.x), float(rep.y))))
+    if zs and (max(zs) - min(zs)) > max_relief_m:
+        return False
+    return True
+
+
+def _emit_slab_perimeter_skirt(
+    target: MeshBuilder,
+    *,
+    cx: float,
+    cy: float,
+    z_top: float,
+    skirt_depth_m: float = 0.65,
+    hl: float,
+    hw: float,
+    tx: float,
+    ty: float,
+    material: str = "urb_curb_concrete",
+    thickness_m: float = 0.14,
+) -> None:
+    """Emit a downward concrete perimeter skirt around all 4 edges of an oriented courtyard slab."""
+    nx, ny = -ty, tx
+    z_bot = z_top - max(0.2, float(skirt_depth_m))
+    half_t = 0.5 * max(0.06, float(thickness_m))
+    for s_n in (-1.0, 1.0):
+        _append_oriented_box(
+            target,
+            cx=cx + s_n * (hw - half_t) * nx,
+            cy=cy + s_n * (hw - half_t) * ny,
+            z0=z_bot,
+            z1=z_top,
+            hl=hl,
+            hw=half_t,
+            tx=tx,
+            ty=ty,
+            material=material,
+            uv_rect=(0.0, 0.0, max(1.0, hl / 1.5), 1.0),
+        )
+    for s_t in (-1.0, 1.0):
+        _append_oriented_box(
+            target,
+            cx=cx + s_t * (hl - half_t) * tx,
+            cy=cy + s_t * (hl - half_t) * ty,
+            z0=z_bot,
+            z1=z_top,
+            hl=half_t,
+            hw=hw,
+            tx=tx,
+            ty=ty,
+            material=material,
+            uv_rect=(0.0, 0.0, max(1.0, hw / 1.5), 1.0),
+        )
+
+
 def _emit_courtyard_zone_geometry(
     builders: _ChunkBuilders,
     zone: CourtyardZone,
@@ -3281,6 +3377,9 @@ def _emit_courtyard_zone_geometry(
     gz = zone.ground_z
 
     if zone.kind == "playground":
+        # Guard against oversized, elongated, or steep riverbank polygons getting giant EPDM pads.
+        if not _is_valid_epdm_pad_polygon(poly, ground_z):
+            return False
         # Colorful EPDM rubberized safety surfacing pad (terracotta / green / blue deterministic by zone_id)
         pad_key = ("pad_terracotta", "pad_green", "pad_blue")[abs(hash(zone.zone_id)) % 3]
         pad_uv = _courtyard_atlas_uv(pad_key)
@@ -3291,11 +3390,11 @@ def _emit_courtyard_zone_geometry(
         sand_uv = _courtyard_atlas_uv("sandbox_sand")
         wood_uv = _courtyard_atlas_uv("timber_warm")
 
-        # Solid EPDM top pad + low rubber curb border
+        # Solid EPDM top pad + low rubber curb border with grounded concrete skirt
         minx_p, miny_p, maxx_p, maxy_p = poly.bounds
         _emit_polygon_apron(
             builders, poly, "urb_curb_concrete", ground_z,
-            lift_m=0.045, skirt_m=0.22, tile_size_m=2.5, include_lod1=True, stats=stats,
+            lift_m=0.045, skirt_m=0.65, tile_size_m=2.5, include_lod1=True, stats=stats,
         )
         # Inset colorful EPDM top slab so the pad unmistakably reads as a Russian kids playground from 40 m away
         try:
@@ -3311,6 +3410,10 @@ def _emit_courtyard_zone_geometry(
                 hw_p = max(1.5, 0.5 * (maxy_p - miny_p) - 0.16)
         except Exception:
             hl_p, hw_p = 4.6, 3.3
+        _emit_slab_perimeter_skirt(
+            lod0, cx=lx, cy=ly, z_top=gz + 0.02, skirt_depth_m=0.65,
+            hl=hl_p, hw=hw_p, tx=tx, ty=ty, material="urb_curb_concrete",
+        )
         _append_oriented_box(
             lod0, cx=lx, cy=ly, z0=gz + 0.02, z1=gz + 0.085, hl=hl_p, hw=hw_p, tx=tx, ty=ty,
             material="urb_courtyard_atlas", uv_rect=pad_uv,
@@ -3415,9 +3518,16 @@ def _emit_courtyard_zone_geometry(
         return True
 
     if zone.kind == "pitch":
+        if not _is_valid_epdm_pad_polygon(poly, ground_z):
+            return False
         _emit_polygon_apron(
             builders, poly, "urb_courtyard_asphalt", ground_z,
-            lift_m=0.05, skirt_m=0.24, tile_size_m=4.0, include_lod1=True, stats=stats,
+            lift_m=0.05, skirt_m=0.65, tile_size_m=4.0, include_lod1=True, stats=stats,
+        )
+        # Grounded concrete perimeter skirt beneath EPDM court slab
+        _emit_slab_perimeter_skirt(
+            lod0, cx=lx, cy=ly, z_top=gz + 0.02, skirt_depth_m=0.65,
+            hl=8.4, hw=5.0, tx=tx, ty=ty, material="urb_curb_concrete",
         )
         # Green/blue rubberized court inlay inside curb
         _append_oriented_box(

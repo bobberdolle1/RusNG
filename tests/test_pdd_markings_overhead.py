@@ -789,6 +789,39 @@ class TestTrolleybusOverheadCatenary:
                 vals = [float(v) for v in (fa.text or "").split()]
                 assert vals and all(math.isfinite(v) for v in vals)
 
+    def test_trolleybus_bridge_corridor_wires_stay_above_abutment_deck(self) -> None:
+        """Bridge contact wires must interpolate abutment heights instead of diving into the riverbed."""
+        from ivanovo2beam.roads.trolleybus import TrolleybusCorridor
+
+        cor = TrolleybusCorridor(
+            corridor_id="bridge_test",
+            osm_way_id=99001,
+            start_node_id=1,
+            end_node_id=2,
+            points_xy=np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64),
+            width_m=10.5,
+            oneway=False,
+            lanes_forward=2,
+            lanes_backward=2,
+            bridge=True,
+        )
+
+        # Dry banks at x<=5 and x>=95 are 112 m; riverbed across the middle dips 10 m to 102 m.
+        def _riverbed_z(xy: np.ndarray) -> np.ndarray:
+            xs = xy[:, 0]
+            return np.where((xs <= 5.0) | (xs >= 95.0), 112.0, 102.0)
+
+        poles, spans, _ = build_trolleybus_network_geometry(
+            [cor],
+            z_sampler=_riverbed_z,
+        )
+        assert poles == []
+        contact_spans = [s for s in spans if s.kind == "contact"]
+        assert contact_spans
+        for sp in contact_spans:
+            assert sp.p0[2] >= 112.0 + 5.0, f"Bridge contact wire dipped: {sp.p0}"
+            assert sp.p1[2] >= 112.0 + 5.0, f"Bridge contact wire dipped: {sp.p1}"
+
 
 class TestExpandedUrbanStreetlightsAndNightContract:
     def test_urban_tertiary_lit_residential_crosswalk_and_budget_cap(self, tmp_path: Path) -> None:

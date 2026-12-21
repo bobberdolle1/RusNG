@@ -178,3 +178,39 @@ def test_non_bridge_track_clamped_above_terrain_and_crossing_flush() -> None:
     ]
     assert col_deck_zs
     assert max(col_deck_zs) <= gz + 0.06 + 1e-3
+
+
+def test_rail_chunk_dae_nodes_do_not_start_with_detail_and_no_mesh_culling(tmp_path: Path) -> None:
+    """Torque3D ignores any Collada node starting with 'detail'; verify _a200/_a40 names & meshCulling=False."""
+    import xml.etree.ElementTree as ET
+    from ivanovo2beam.roads.railways import export_railways
+
+    rw = Railway(
+        osm_id=88001,
+        railway="rail",
+        points=np.array([[0.0, 0.0], [180.0, 0.0]], dtype=np.float64),
+    )
+    objs, stats = export_railways(
+        [rw],
+        "rail_vis_lvl",
+        tmp_path,
+        ground_sampler=lambda _x, _y: 115.0,
+        batch_chunks=True,
+    )
+    assert stats["chunks"] >= 1
+    assert objs
+    for obj in objs:
+        assert obj.get("meshCulling") is not True
+        dae_path = tmp_path / obj["shapeName"].removeprefix("/levels/rail_vis_lvl/")
+        root = ET.parse(dae_path).getroot()
+        ns = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
+        node_names = [n.attrib.get("name", "") for n in root.findall(".//c:visual_scene//c:node", ns)]
+        chunk_name = obj["name"]
+        assert not any(n.lower().startswith("detail") for n in node_names), f"Found detail* node in {node_names}"
+        assert f"{chunk_name}_a200" in node_names
+        assert f"{chunk_name}_a40" in node_names
+        inst_names = [ig.attrib.get("name", "") for ig in root.findall(".//c:visual_scene//c:instance_geometry", ns)]
+        assert not any(n.lower().startswith("detail") for n in inst_names)
+        assert f"{chunk_name}_a200" in inst_names
+        assert f"{chunk_name}_a40" in inst_names
+

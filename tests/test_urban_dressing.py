@@ -343,10 +343,10 @@ class TestUrbanDressingExport:
         junc_intrusions = [p for p in pts_world if 115.0 <= p[0] <= 125.0 and -3.5 <= p[1] <= 3.5]
         assert not junc_intrusions, f"urban geometry intruded on junction: {junc_intrusions[:3]}"
 
-        # 3. Every vertex z tracks slope_z within [-0.35, +4.30] (skirt up to 4.14 m courtyard lamp post / 3.30 m playground roof)
+        # 3. Every vertex z tracks slope_z within [-1.25, +4.30] (downward -0.65 m slab skirt on 5% slope up to 4.14 m lamp post)
         for wx, wy, wz in pts_world:
             gz = slope_z(wx, wy)
-            assert gz - 0.35 <= wz <= gz + 4.30
+            assert gz - 1.25 <= wz <= gz + 4.30
 
     def test_delineator_posts_clear_carriageways_and_deterministic_output(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
@@ -828,6 +828,64 @@ class TestUrbanFabricStitchingAndAzs:
         assert checked_tris >= 40
         # Skirt AND top edges must all be densified (diagonal of 10.0 m cell is ~14.14 m — NEVER 48 m!)
         assert max_horiz_edge <= 14.5, f"Found un-densified apron/skirt edge of {max_horiz_edge:.2f} m"
+
+    def test_epdm_pad_guard_and_courtyard_slab_grounding_skirt(self) -> None:
+        """Oversized/elongated/steep riverbank polygons must NOT get EPDM pads; valid slabs get -0.65 m skirts."""
+        from shapely.geometry import Polygon as ShpPolygon
+        from ivanovo2beam.urban.courtyards import CourtyardZone
+        from ivanovo2beam.urban.dressing import _ChunkBuilders, _emit_courtyard_zone_geometry
+
+        flat_z = lambda _x, _y: 110.0
+        steep_z = lambda x, _y: 110.0 + 0.15 * x
+
+        # 1) Oversized riverbank polygon (area > 1800, max_dim > 60) -> rejected
+        big_poly = ShpPolygon([(0, 0), (120, 0), (120, 25), (0, 25)])
+        big_zone = CourtyardZone(
+            zone_id="z_big", block_id="b1", kind="playground", source="osm", polygon=big_poly,
+            center_xy=(60.0, 12.5), tangent_xy=(1.0, 0.0), ground_z=110.0,
+        )
+        b_big = _ChunkBuilders(chunk_size_m=500.0)
+        assert _emit_courtyard_zone_geometry(b_big, big_zone, flat_z) is False
+        assert sum(b[0].mesh.triangle_count for b in b_big.chunks.values()) == 0
+
+        # 2) Elongated strip (aspect ratio > 3.5) -> rejected
+        long_poly = ShpPolygon([(0, 0), (40, 0), (40, 8), (0, 8)])
+        long_zone = CourtyardZone(
+            zone_id="z_long", block_id="b1", kind="pitch", source="osm", polygon=long_poly,
+            center_xy=(20.0, 4.0), tangent_xy=(1.0, 0.0), ground_z=110.0,
+        )
+        b_long = _ChunkBuilders(chunk_size_m=500.0)
+        assert _emit_courtyard_zone_geometry(b_long, long_zone, flat_z) is False
+        assert sum(b[0].mesh.triangle_count for b in b_long.chunks.values()) == 0
+
+        # 3) Steep slope (relief > 1.8 m) -> rejected
+        steep_poly = ShpPolygon([(0, 0), (18, 0), (18, 12), (0, 12)])
+        steep_zone = CourtyardZone(
+            zone_id="z_steep", block_id="b1", kind="playground", source="osm", polygon=steep_poly,
+            center_xy=(9.0, 6.0), tangent_xy=(1.0, 0.0), ground_z=111.35,
+        )
+        b_steep = _ChunkBuilders(chunk_size_m=500.0)
+        assert _emit_courtyard_zone_geometry(b_steep, steep_zone, steep_z) is False
+        assert sum(b[0].mesh.triangle_count for b in b_steep.chunks.values()) == 0
+
+        # 4) Valid compact flat courtyard playground -> emitted with EPDM pad AND -0.65 m concrete skirt
+        ok_poly = ShpPolygon([(10, 10), (24, 10), (24, 20), (10, 20)])
+        ok_zone = CourtyardZone(
+            zone_id="z_ok", block_id="b1", kind="playground", source="osm", polygon=ok_poly,
+            center_xy=(17.0, 15.0), tangent_xy=(1.0, 0.0), ground_z=110.0,
+        )
+        b_ok = _ChunkBuilders(chunk_size_m=500.0)
+        assert _emit_courtyard_zone_geometry(b_ok, ok_zone, flat_z) is True
+        lod0, _, _ = next(iter(b_ok.chunks.values()))
+        assert "urb_courtyard_atlas" in set(lod0.mesh.triangle_materials)
+        curb_zs = [
+            lod0.mesh.positions[vi][2]
+            for tri, mat in zip(lod0.mesh.triangles, lod0.mesh.triangle_materials)
+            if mat == "urb_curb_concrete"
+            for vi, _ in tri
+        ]
+        assert curb_zs
+        assert min(curb_zs) <= 110.0 - 0.60, f"Expected downward grounding skirt <= 109.40, got {min(curb_zs)}"
 
 
 

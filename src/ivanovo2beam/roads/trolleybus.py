@@ -574,10 +574,30 @@ def build_trolleybus_network_geometry(
             [] for _ in pair_offsets
         ]
 
+        # For bridge corridors, sample dry abutment ground heights at/beyond both ends
+        # so overhead wires glide above the bridge deck instead of plunging into the riverbed.
+        bridge_z_start = 0.0
+        bridge_z_end = 0.0
+        if cor.bridge:
+            sx0, sy0, stx0, sty0 = _sample_polyline(pts, cum, 0.0)
+            sx1, sy1, stx1, sty1 = _sample_polyline(pts, cum, total_len)
+            z_s0 = _sample_z_safe(sx0, sy0, build=build, z_sampler=z_sampler)
+            z_s1 = _sample_z_safe(sx0 - 2.0 * stx0, sy0 - 2.0 * sty0, build=build, z_sampler=z_sampler, fallback=z_s0)
+            z_e0 = _sample_z_safe(sx1, sy1, build=build, z_sampler=z_sampler)
+            z_e1 = _sample_z_safe(sx1 + 2.0 * stx1, sy1 + 2.0 * sty1, build=build, z_sampler=z_sampler, fallback=z_e0)
+            bridge_z_start = max(z_s0, z_s1)
+            bridge_z_end = max(z_e0, z_e1)
+
         for st_idx, s_m in enumerate(stations):
             cx, cy, tx, ty = _sample_polyline(pts, cum, s_m)
             lnx, lny = -ty, tx
-            road_z = _sample_z_safe(cx, cy, build=build, z_sampler=z_sampler)
+            terrain_z = _sample_z_safe(cx, cy, build=build, z_sampler=z_sampler)
+            if cor.bridge:
+                t_frac = s_m / total_len if total_len > 1e-6 else 0.0
+                bridge_deck_z = bridge_z_start + t_frac * (bridge_z_end - bridge_z_start)
+                road_z = max(terrain_z, bridge_deck_z + 0.55)
+            else:
+                road_z = terrain_z
             wire_z = road_z + eff_height
 
             station_wire_centers: list[tuple[float, float, float]] = []
