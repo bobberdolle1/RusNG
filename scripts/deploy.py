@@ -67,12 +67,16 @@ def deploy_lua_extensions(
     level_id: str,
     src_lua_dir: str | Path = SRC_LUA_DIR,
     dst_lua_dir: str | Path | None = None,
+    *,
+    include_streamer: bool = False,
 ) -> list[Path]:
     """Copy level-scoped ``rusng<PascalLevel><Suffix>.lua`` into BeamNG's Lua extensions folder."""
     src_dir = Path(src_lua_dir)
     if not src_dir.is_dir():
         return []
     expected = set(_level_lua_extension_names(level_id))
+    if include_streamer:
+        expected.add("rusngStreamProto.lua")
     matches = sorted(p for p in src_dir.iterdir() if p.is_file() and p.name in expected)
     if not matches:
         return []
@@ -154,7 +158,7 @@ def deploy(
     deploy_lua_extensions(level_id, src_lua_dir, dst_lua_dir)
     level_lua_dir = src_dir / "lua" / "ge" / "extensions"
     if level_lua_dir != src_lua_dir:
-        deploy_lua_extensions(level_id, level_lua_dir, dst_lua_dir)
+        deploy_lua_extensions(level_id, level_lua_dir, dst_lua_dir, include_streamer=True)
     deploy_license_plates(level_id, bdir, udir)
 
     if copy_zip and src_zip.exists():

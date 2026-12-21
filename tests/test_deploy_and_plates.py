@@ -149,3 +149,26 @@ def test_deploy_copies_level_all_lua_extensions_and_plates(tmp_path: Path) -> No
     dst_plates = user_dir / "vehicles" / "common" / "licenseplates"
     assert (dst_plates / "rusng_37" / "licensePlate-default.sktemplate.json").is_file()
     assert (dst_plates / level_id / "licensePlate-default.sktemplate.json").is_file()
+
+
+def test_deploy_copies_level_local_night_and_streamer(tmp_path: Path) -> None:
+    level_id = "rusng_oblast_corridors"
+    build_dir = tmp_path / "build"
+    user_dir = tmp_path / "user"
+
+    lvl_ext_dir = build_dir / "levels" / level_id / "lua" / "ge" / "extensions"
+    lvl_ext_dir.mkdir(parents=True)
+    (lvl_ext_dir / "rusngRusngOblastCorridorsNight.lua").write_text("-- night", encoding="utf-8")
+    (lvl_ext_dir / "rusngStreamProto.lua").write_text("-- multi-sector streamer", encoding="utf-8")
+    (lvl_ext_dir / "unrelated.lua").write_text("-- skip", encoding="utf-8")
+
+    # Simulate stale 2-sector rusngStreamProto.lua in user dir
+    dst_lua = user_dir / "lua" / "ge" / "extensions"
+    dst_lua.mkdir(parents=True)
+    (dst_lua / "rusngStreamProto.lua").write_text("-- stale 2-sector", encoding="utf-8")
+
+    assert deploy_mod.deploy(level_id, user_dir=user_dir, build_dir=build_dir) is True
+
+    assert (dst_lua / "rusngRusngOblastCorridorsNight.lua").read_text(encoding="utf-8") == "-- night"
+    assert (dst_lua / "rusngStreamProto.lua").read_text(encoding="utf-8") == "-- multi-sector streamer"
+    assert not (dst_lua / "unrelated.lua").exists()
