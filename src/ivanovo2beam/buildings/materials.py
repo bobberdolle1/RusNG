@@ -2951,7 +2951,9 @@ def build_building_materials_json(
     extra_materials: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Generate BeamNG Material v1.5 datablocks for all building, dome & atlas materials."""
-    from ivanovo2beam.beamng.night_lighting import make_window_emissive_stage
+    from ivanovo2beam.beamng import night_lighting as _nl
+
+    _apply_s0 = getattr(_nl, "apply_window_emissive_to_stage0", None)
 
     materials_dict: dict[str, Any] = {}
     root = f"/levels/{level_id}/art/shapes/buildings"
@@ -2975,14 +2977,23 @@ def build_building_materials_json(
         stage1: dict[str, Any] = {}
         if key in {"bld_atlas_facade", "bld_atlas_strips"}:
             em_map = f"{root}/{spec.texture_stem}_e.color.png"
-            eo_map = f"{root}/{spec.texture_stem}_eo.data.png"
-            stage1 = make_window_emissive_stage(
-                emissive_map=em_map,
-                opacity_map=eo_map,
-                base_color_map=em_map,
-                emissive_factor=(1.0, 0.90, 0.72),
-                emissive_intensity_nits=1200.0,
-            )
+            # Official BeamNG 0.41 single-layer Stages[0] instanceEmissive pattern:
+            # NO instanceBaseColor so daytime baseColor stays 100% untouched while
+            # TSStatic.instanceColor RGB scales only emissiveMap (day=[0,0,0,1]).
+            if _apply_s0 is not None:
+                _apply_s0(
+                    stage,
+                    emissive_map=em_map,
+                    emissive_factor=(1.0, 0.90, 0.72),
+                    emissive_intensity_nits=2400.0,
+                )
+            else:
+                stage["emissive"] = True
+                stage["emissiveMap"] = em_map
+                stage["emissiveFactor"] = [1.0, 0.9, 0.72]
+                stage["emissiveIntensityNits"] = 2400.0
+                stage["instanceEmissive"] = True
+            stage.pop("instanceBaseColor", None)
 
         entry: dict[str, Any] = {
             "name": key,

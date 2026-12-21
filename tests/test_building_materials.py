@@ -392,3 +392,19 @@ class TestMaterialsJsonAndTextureSynthesis:
             sign_means.append(tuple(float(np.mean(patch[..., ch])) for ch in range(3)))
         # Ensure palettes differ meaningfully between shops (e.g. green Apteka vs red Produkty vs blue Avtozapchasti)
         assert abs(sign_means[0][0] - sign_means[1][0]) > 25.0 or abs(sign_means[1][1] - sign_means[2][1]) > 25.0
+
+    def test_atlas_stage0_single_layer_emissive_contract(self, tmp_path: Path) -> None:
+        shapes_dir = tmp_path / "art" / "shapes" / "buildings"
+        mat_path = shapes_dir / "main.materials.json"
+        write_building_materials(mat_path, "test_em", tex_size=64, atlas_size=256)
+        doc = json.loads(mat_path.read_text(encoding="utf-8"))
+        prefix = "/levels/test_em/"
+        for key in ("bld_atlas_facade", "bld_atlas_strips"):
+            s0, s1 = doc[key]["Stages"][0], doc[key]["Stages"][1]
+            assert s0["emissive"] is True
+            assert s0["instanceEmissive"] is True
+            assert "instanceBaseColor" not in s0
+            assert s0["emissiveFactor"] == [1.0, 0.9, 0.72]
+            assert s0["emissiveIntensityNits"] == pytest.approx(2400.0)
+            assert (tmp_path / s0["emissiveMap"].removeprefix(prefix)).is_file()
+            assert s1 == {}

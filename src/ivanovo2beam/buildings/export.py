@@ -1215,6 +1215,14 @@ def _export_buildings_chunked(
                 tint = pal[int(u_t * len(pal)) % len(pal)]
                 group_seed = ((abs(ix * 31 + iy * 17) % 97) * 6) + b_idx
                 obj_entry.update(make_lit_tsstatic_fields(role, group_index=group_seed, tint_rgb=tint))
+                # BeamNG 0.41 single-layer Stages[0] instanceEmissive: day MUST be [0,0,0,1]
+                # so windows stay dark in daylight; store warm/cool tint in rusngNightTint.
+                obj_entry["instanceColor"] = [0.0, 0.0, 0.0, 1.0]
+                obj_entry["rusngNightTint"] = f"{tint[0]:.4f} {tint[1]:.4f} {tint[2]:.4f}"
+            elif seen_mats & {"bld_atlas_facade", "bld_atlas_strips"}:
+                # Non-lit chunks carrying facade/strip atlases (e.g. garages) must NOT
+                # default to [1,1,1,1] and glow full-bright during daytime!
+                obj_entry["instanceColor"] = [0.0, 0.0, 0.0, 1.0]
             objects.append(obj_entry)
 
     return objects

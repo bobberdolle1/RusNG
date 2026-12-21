@@ -291,17 +291,17 @@ class TestNightLightingContract13:
             assert (shapes_dir / f"{spec.texture_stem}_b.color.png").is_file()
             assert (shapes_dir / f"{spec.texture_stem}_m.data.png").is_file()
 
-        # Stages[1] emissive window overlay contract #13 (Stages[0] remains untouched daytime PBR)
+        # BeamNG 0.41 single-layer Stages[0] instanceEmissive contract (no Stages[1] layer)
         for mat_key in ("bld_atlas_facade", "bld_atlas_strips"):
             mat = doc[mat_key]
             s0, s1 = mat["Stages"][0], mat["Stages"][1]
-            assert "emissive" not in s0
-            assert s1["emissive"] is True
-            assert s1["instanceOpacity"] is True
-            assert s1["instanceEmissive"] is True
-            assert s1["opacityFactor"] == 1.0
-            em_name = Path(s1["emissiveMap"]).name
-            eo_name = Path(s1["opacityMap"]).name
+            assert s0["emissive"] is True
+            assert s0["instanceEmissive"] is True
+            assert "instanceBaseColor" not in s0
+            assert s0["emissiveIntensityNits"] == pytest.approx(2400.0)
+            assert s1 == {}
+            em_name = Path(s0["emissiveMap"]).name
+            eo_name = em_name.replace("_e.color.png", "_eo.data.png")
             em_arr = _decode_png(shapes_dir / em_name)
             eo_arr = _decode_png(shapes_dir / eo_name)
             # Some windows glow, walls/roofs/doors remain strictly black (0)
@@ -358,16 +358,23 @@ class TestNightLightingContract13:
         for obj in objs:
             assert obj["useInstanceRenderData"] is True
             if obj["name"].startswith("rusng_"):
-                assert obj["instanceColor"][3] == 0.0  # alpha=0.0 daytime
+                assert obj["instanceColor"] == [0.0, 0.0, 0.0, 1.0]  # zero daytime glow
                 assert "rusngNightRole" in obj
                 assert "rusngNightGroup" in obj
+                tint_parts = obj["rusngNightTint"].split()
+                assert len(tint_parts) == 3
+                assert all(0.0 < float(c) <= 1.0 for c in tint_parts)
             else:
                 assert "rusngNightRole" not in obj
+                if "instanceColor" in obj:
+                    assert obj["instanceColor"] == [0.0, 0.0, 0.0, 1.0]
 
-        # Ensure generated main.materials.json exists and includes Stages[1]
+        # Ensure generated main.materials.json exists and uses single-layer Stages[0] instanceEmissive
         mat_doc = json.loads((tmp_path / "art" / "shapes" / "buildings" / "main.materials.json").read_text(encoding="utf-8"))
-        assert mat_doc["bld_atlas_facade"]["Stages"][1]["instanceOpacity"] is True
-        assert mat_doc["bld_atlas_strips"]["Stages"][1]["instanceOpacity"] is True
+        for mat_key in ("bld_atlas_facade", "bld_atlas_strips"):
+            assert mat_doc[mat_key]["Stages"][0]["instanceEmissive"] is True
+            assert "instanceBaseColor" not in mat_doc[mat_key]["Stages"][0]
+            assert mat_doc[mat_key]["Stages"][1] == {}
 
     def test_export_large_map_one_phase_bucket_per_chunk_role(self, tmp_path: Path) -> None:
         blds: list[BuildingFootprint] = []
@@ -407,14 +414,17 @@ class TestNightLightingContract13:
         assert len(nonlit_names) == 1
         assert len(objs) == 5
 
-    def test_strips_emissive_window_coverage_and_1200_nits(self, tmp_path: Path) -> None:
+    def test_strips_emissive_window_coverage_and_2400_nits(self, tmp_path: Path) -> None:
         shapes_dir = tmp_path / "art" / "shapes" / "buildings"
         write_building_textures(shapes_dir, tex_size=128, atlas_size=512)
         doc = build_building_materials_json("test_w8")
 
         for mat_key in ("bld_atlas_facade", "bld_atlas_strips"):
-            s1 = doc[mat_key]["Stages"][1]
-            assert s1["emissiveIntensityNits"] == pytest.approx(1200.0)
+            s0 = doc[mat_key]["Stages"][0]
+            assert s0["emissiveIntensityNits"] == pytest.approx(2400.0)
+            assert s0["instanceEmissive"] is True
+            assert "instanceBaseColor" not in s0
+            assert doc[mat_key]["Stages"][1] == {}
 
         strips_em = _decode_png(shapes_dir / "t_bld_atlas_strips_e.color.png").astype(np.float32)
         strips_eo = _decode_png(shapes_dir / "t_bld_atlas_strips_eo.data.png").astype(np.float32)
