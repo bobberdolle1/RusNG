@@ -1,12 +1,33 @@
-# RusNG Project Status — Regional Profile #1: Ivanovo Oblast (`ivanovo_shuya_v2` & `ivanovo_golden_sector`)
+# RusNG Project Status — Visual & PDD Reboot (`ivanovo_visual_lab`) + Ivanovo Oblast Profiles
 
 **Project:** **RusNG — Russian World Generator** (`ivanovo2beam` compatibility package; rollback checkpoint `pre-rusng-458e4e7`)  
-**Date:** 2026-12-21  
+**Date:** 2026-12-22  
+**Visual Iteration Lab (Active):** `ivanovo_visual_lab` (`configs/ivanovo_visual_lab.yaml` — Downtown Ivanovo `2048×2048 @ 1.5 m = 3.07 × 3.07 km`, ~5.5 min build)  
 **Baseline:** `ivanovo_golden_sector` (`configs/golden_sector.yaml` — Kokhma SE / Р152 `24К-260` Uvod River Crossing, `4096×4096 @ 1.0 m`)  
-**Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
+**Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m`)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
-**Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Wave 14 Complete — `rusng_oblast_corridors` Midnight Windows (`950 nits`), `29,897`-Node Navgraph & `navSeamConnected=true` LIVE, Tier 4 Measured (`0` Errors), `full_oblast` `3,055`-Sector Pack Launched** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **Visual & PDD Reboot (`ivanovo_visual_lab` v3) Live-Verified in BeamNG `0.41.0.0.332972` — `0` Real Level Errors, Issue #7 Railways FIXED & Visible (`26.2 km`, `40.92 km/h` `damage=0`), `6/6` Moving Traffic, B/W Curbs + Cast-Iron Railings + Cumulus Clouds + Local CCD Hybrid (`215` props) & Public CCD-Free Both `9/9 validate`** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap; Oblast streaming paused pending user sign-off on Visual Lab screenshots)
+
+---
+
+## Visual & PDD Reboot — `ivanovo_visual_lab` v3 Live QA (`cf34497`)
+
+- **Why:** After honest live-screenshot review against 16 open-licensed real Ivanovo Wikimedia Commons reference photos, Oblast streaming (`full_oblast` prototype deleted, `7.655 GiB` freed) was paused to establish a high-bar visual & PDD benchmark slice (`configs/ivanovo_visual_lab.yaml`).
+- **Delivered & pushed (`53b929d`, `6fd91a2`, `3ae9e5e`, `455dd8a`, `5364827`, `e594015`, `a3e95f5`, `f175be5`, `6cb92e9`, `cf34497`):**
+  - **Issue #7 Railways Root-Cause Fixed (`roads/railways.py`):** Renamed Collada LOD nodes from `detail_lod0_200`/`detail_lod1_40` (which Torque3D strips as empty detail markers!) to `{chunk}_a200`/`_a40`, disabled `meshCulling`, lifted ballast `+0.06 m` above terrain, and leveled crossings (`+0.055 m` rubber deck / `+0.068 m` R65 rail heads with `1.2 m` beveled `Colmesh-1` ramps). All `26.2 km` of 1520 mm tracks, granite ballast, sleepers, crossing decks, striped masts, barriers & red lamps now render visibly in BeamNG `0.41` and drive over smoothly at **`40.92 km/h` (`damage = 0.0`)**.
+  - **Russian Avenue PDD & Visual Authenticity (`roads/props.py`, `roads/markings.py`, `roads/signage.py`, `roads/junctions.py`, `roads/materials.py`, `beamng/materials.py`, `roads/trolleybus.py`):** Spatial `< 6 m` crosswalk deduplication; alternating `0.5 m` B/W painted curbs & `0.85 m` open-frame cast-iron pedestrian railings (Torque3D-valid `_a40` chunks); wire-hung overhead `5.19.1` spans; topology-inferred `1.18` turn arrows & `2.1`/`2.4` priority signs; `36 m`/`45 m` avenue/collector `SpotLight`s independent of empty OSM `lit` tag; darkened weathered charcoal asphalt & toned concrete PBR; bridge abutment interpolation for trolleybus wires over Sokovsky Bridge.
+  - **CCD Hybrid Wiring & Carriageway Safety (`assets/manifest.py`, `build.py`):** Wired `road_prop_role` placements (`215` CCD props placed in local hybrid build: glass bus stops, brick/metal garages, kiosks, speed bumps), enforced strict carriageway clearance across ALL `osm_tag_rule` candidates (both `road_prop_role` and `osm_selector`), and kept public builds 100% CCD-free (`9/9 validate, 0 warnings`).
+  - **Environment, Architecture & Grounding (`terrain/builder.py`, `beamng/level.py`, `urban/dressing.py`, `urban/courtyards.py`, `urban/fuel_facilities.py`, `vegetation/forest.py`, `vegetation/groundcover.py`, `buildings/materials.py`, `buildings/mesh.py`):** `+2.2 m` hardscape aprons for all buildings `>= 16 m²`, `+15 m` church plazas + `15 m` tree keepout, `+12 m` AZS aprons + warm-neutral night canopy lights; BeamNG 0.41 `CloudLayer` cumulus calibration (`coverage=0.84`, `exposure=1.24`); EPDM riverbank oversize/slope guard + `-0.65 m` courtyard slab grounding skirts; desaturated weathered roof palette; dedicated windowless `bld_church_plaster` + bell tower + wrought-iron fence + sparse cathedral windows.
+- **Live BeamNG `0.41.0.0.332972` Results (`.scratch/visual_lab_qa_v3/qa_report.json`):**
+  - `beamng.log` (`1,371` lines): **`0` real level errors** (`invalid_detail_levels=0`, `IMPORTING TEXTURE=0`, `NO TEXTURE=0`, `missing=0`, `lua_error=0`; only 1 Steam offline `|E|`).
+  - **Day:** `29.94 FPS` avg (`p99=29.55`, `cpu=6.14 ms`, `gpu=7.22 ms`, `RAM=4,724 MB`, active ~30 FPS limiter).
+  - **Traffic-6:** `29.91 FPS` avg (`p99=29.45`, `cpu=7.78 ms`, `gpu=8.71 ms`, `RAM=5,708 MB`); **`6/6` AI vehicles actively moving** (`61.4–75.8 km/h`).
+  - **Midnight (`time=0.50`):** `30.06 FPS` avg (`p99=29.43`, `cpu=4.69 ms`, `gpu=6.54 ms`, `RAM=5,032 MB`).
+  - **Rail Crossing `1022724814` Drive-Over:** **`40.92 km/h`**, **`damage = 0.0`**.
+- **Honest Remaining Minor Polish Items (before scaling to `ivanovo_city_slice` & `ivanovo_shuya_v2`):**
+  1. Investigate subtle shadow-map Moiré banding on `bld_church_plaster` octagon walls (`05_lab_church.png`).
+  2. Relax `_is_valid_epdm_pad_polygon()` relief limit (`1.8 m -> 3.2 m`) specifically for compact courtyard playgrounds (`<= 350 m²`) so sloped residential yards keep their grounded playground pads while oversized riverbank polygons stay excluded.
+  3. Capture uncapped FPS benchmark (without 30 FPS limiter).
 
 ---
 
