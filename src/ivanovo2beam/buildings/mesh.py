@@ -45,6 +45,7 @@ _FALLBACK_TILE_SIZES: dict[str, tuple[float, float]] = {
     "bld_brick_residential": (2.4, 2.0),
     "bld_concrete_panel": (3.2, 2.8),
     "bld_plaster_civic": (4.0, 3.0),
+    "bld_church_plaster": (4.0, 4.0),
     "bld_wood_wall": (3.2, 2.4),
     "bld_wood_sage": (3.2, 2.4),
     "bld_wood_ochre": (3.2, 2.4),
@@ -173,12 +174,16 @@ def map_atlas_uv_safe(region_key: str, u: float, v: float) -> tuple[float, float
 
 def material_tile_size(material_key: str) -> tuple[float, float]:
     """Return ``(tile_width_m, tile_height_m)`` for a free-tiling wall/roof material."""
-    if _bld_materials is not None and hasattr(_bld_materials, "BUILDING_MATERIALS"):
-        spec = _bld_materials.BUILDING_MATERIALS.get(material_key)
-        if spec is not None:
-            tw = float(getattr(spec, "tile_width_m", 3.2) if not isinstance(spec, dict) else spec.get("tile_width_m", 3.2))
-            th = float(getattr(spec, "tile_height_m", 2.4) if not isinstance(spec, dict) else spec.get("tile_height_m", 2.4))
-            return (tw, th)
+    if _bld_materials is not None:
+        catalog = getattr(_bld_materials, "ALL_BUILDING_MATERIALS", None) or getattr(
+            _bld_materials, "BUILDING_MATERIALS", None
+        )
+        if catalog is not None:
+            spec = catalog.get(material_key)
+            if spec is not None:
+                tw = float(getattr(spec, "tile_width_m", 3.2) if not isinstance(spec, dict) else spec.get("tile_width_m", 3.2))
+                th = float(getattr(spec, "tile_height_m", 2.4) if not isinstance(spec, dict) else spec.get("tile_height_m", 2.4))
+                return (tw, th)
     return _FALLBACK_TILE_SIZES.get(material_key, (3.2, 2.4))
 
 #: Fixed timestamp written into every generated DAE, so output is reproducible.
@@ -1550,10 +1555,18 @@ def _emit_lathe_profile(
     segments: int = 12,
     material: str = "bld_dome_gold",
     uv_scale_u: float = 1.0,
+    world_uv: bool | None = None,
 ) -> None:
-    """Emit a closed revolved surface of revolution with outward CCW normals."""
+    """Emit a closed revolved surface of revolution with outward CCW normals.
+
+    For non-dome architectural surfaces (bell tower tiers, drums, apses, chimneys),
+    UVs scale isotropically in metres using real circumference (``circumference_m / tile_w``)
+    and cumulative profile height/arc length (``ds / tile_h``) to avoid vertical banding.
+    """
     if segments < 3 or len(profile_rz) < 2:
         return
+    use_world_uv = (not material.startswith("bld_dome_")) if world_uv is None else world_uv
+    tile_w, tile_h = (4.0, 4.0) if material == "bld_church_plaster" else material_tile_size(material)
     rings: list[list[tuple[float, float, float]]] = []
     for r, z_off in profile_rz:
         rr = max(0.0, float(r))
@@ -1569,15 +1582,30 @@ def _emit_lathe_profile(
         rings.append(pts)
 
     n_rings = len(rings)
+    cum_s: list[float] = [0.0]
+    if use_world_uv:
+        for ri in range(n_rings - 1):
+            dr = float(profile_rz[ri + 1][0]) - float(profile_rz[ri][0])
+            dz = float(profile_rz[ri + 1][1]) - float(profile_rz[ri][1])
+            cum_s.append(cum_s[-1] + math.hypot(dr, dz))
+
     for ri in range(n_rings - 1):
-        v0 = ri / (n_rings - 1)
-        v1 = (ri + 1) / (n_rings - 1)
+        if use_world_uv:
+            v0 = cum_s[ri] / tile_h
+            v1 = cum_s[ri + 1] / tile_h
+            r_mid = 0.5 * (max(0.0, float(profile_rz[ri][0])) + max(0.0, float(profile_rz[ri + 1][0])))
+            circumference_m = 2.0 * math.pi * r_mid
+            band_u_scale = max(0.25, circumference_m / tile_w)
+        else:
+            v0 = ri / (n_rings - 1)
+            v1 = (ri + 1) / (n_rings - 1)
+            band_u_scale = uv_scale_u
         r0 = rings[ri]
         r1 = rings[ri + 1]
         for k in range(segments):
             kn = (k + 1) % segments
-            u0 = (k / segments) * uv_scale_u
-            u1 = ((k + 1) / segments) * uv_scale_u
+            u0 = (k / segments) * band_u_scale
+            u1 = ((k + 1) / segments) * band_u_scale
             builder.add_quad(
                 r0[k], r0[kn], r1[kn], r1[k],
                 uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
@@ -2190,7 +2218,7 @@ def _emit_church_perimeter_fence(
     polygon: Polygon,
     *,
     z_base: float,
-    pillar_mat: str = "bld_plaster_civic",
+    pillar_mat: str = "bld_church_plaster",
     offset_m: float = 4.5,
 ) -> None:
     """Emit a white brick-and-wrought-iron perimeter church fence around a cathedral footprint."""
@@ -2600,6 +2628,9 @@ def _build_procedural_body(
     roof_shape = grammar.roof_shape
     roof_h = grammar.roof_height_m
     is_ortho_church = grammar.typology == "church" and getattr(grammar, "is_orthodox_church", False)
+    if is_ortho_church:
+        wall_mat = "bld_church_plaster"
+        tile_w, tile_h = material_tile_size(wall_mat)
     church_ctype = getattr(grammar, "church_typology", "single_dome") if is_ortho_church else "none"
     is_bell_tower = is_ortho_church and church_ctype == "bell_tower"
     church_nave_h = _orthodox_church_nave_height(height_m, church_ctype) if is_ortho_church else height_m

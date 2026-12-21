@@ -1559,6 +1559,8 @@ class TestArchitectureV2ChurchesAndChimneys:
             lod=0,
         )
         mats = set(mesh.triangle_materials)
+        assert "bld_church_plaster" in mats, "Expected Orthodox cathedral to use smooth bld_church_plaster"
+        assert "bld_plaster_civic" not in mats, "Orthodox cathedral should not use windowed bld_plaster_civic"
         assert "bld_dome_gold" in mats or "bld_dome_green" in mats or "bld_dome_blue" in mats
         assert "bld_atlas_fence" in mats, "Expected white-brick perimeter church fence on cathedral"
         # Cathedral with attached bell tower should rise well above the nave wall height
@@ -1568,10 +1570,43 @@ class TestArchitectureV2ChurchesAndChimneys:
         plaster_uvs = [
             mesh.uvs[ui][1]
             for ti, m in enumerate(mesh.triangle_materials)
-            if m == "bld_plaster_civic"
+            if m == "bld_church_plaster"
             for ui in mesh.triangle_uvs[ti]
         ]
         assert plaster_uvs and max(plaster_uvs) < 12.0, f"Unexpected vertical UV stretch on church walls: {max(plaster_uvs):.2f}"
+
+    def test_bell_tower_uses_church_plaster_and_smooth_world_uvs(self) -> None:
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import MeshBuilder, _emit_lathe_profile, build_procedural_building_mesh
+
+        ring = rectangle(10.0, 10.0, x=-5.0, y=-5.0)
+        fp = BuildingFootprint(
+            osm_id=99003,
+            ring=ring,
+            klass="church",
+            name="Test Bell Tower",
+            height_m=48.0,
+            height_source="tag",
+            levels=4.0,
+            area_m2=100.0,
+            tags={"building": "church", "religion": "christian", "denomination": "orthodox"},
+        )
+        from dataclasses import replace
+
+        grammar = classify_building_grammar(fp)
+        grammar = replace(grammar, church_typology="bell_tower")
+        mesh = build_procedural_building_mesh(ring, grammar=grammar, height_m=48.0, lod=0)
+        mats = set(mesh.triangle_materials)
+        assert "bld_church_plaster" in mats
+        assert "bld_plaster_civic" not in mats
+
+        # Direct _emit_lathe_profile UV check: octagonal r=4m, h=8m -> u_max ~ 2*pi*4/4, v_max ~ 8/4
+        b = MeshBuilder()
+        _emit_lathe_profile(b, 0.0, 0.0, 0.0, [(4.0, 0.0), (4.0, 8.0)], segments=8, material="bld_church_plaster")
+        us = [b.mesh.uvs[ui][0] for tri_uv in b.mesh.triangle_uvs for ui in tri_uv]
+        vs = [b.mesh.uvs[ui][1] for tri_uv in b.mesh.triangle_uvs for ui in tri_uv]
+        assert max(us) == pytest.approx(2.0 * math.pi * 4.0 / 4.0, rel=1e-3)
+        assert max(vs) == pytest.approx(8.0 / 4.0, rel=1e-3)
 
     def test_narrow_tall_industrial_footprint_emits_banded_chimney(self) -> None:
         from ivanovo2beam.buildings.grammar import classify_building_grammar
