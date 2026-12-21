@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+_DEFAULT_BEAMNG_USER_DIR = Path(r"C:\Users\kiril\AppData\Local\BeamNG\BeamNG.drive\current")
 SRC_LUA_DIR = Path("build/lua/ge/extensions")
 _LUA_EXTENSION_SUFFIXES = (
     "Night",
@@ -25,7 +26,9 @@ def resolve_beamng_user_dir(user_dir: str | Path | None = None) -> Path:
     """Resolve the active BeamNG.drive 0.41 user folder.
 
     Precedence: explicit ``user_dir`` argument > ``BEAMNG_USER_DIR`` env var >
-    ``%LOCALAPPDATA%\\BeamNG\\BeamNG.drive\\current`` (Windows default for 0.41).
+    existing ``%LOCALAPPDATA%\\BeamNG\\BeamNG.drive\\current`` >
+    existing ``C:\\Users\\kiril\\AppData\\Local\\BeamNG\\BeamNG.drive\\current`` >
+    default ``%LOCALAPPDATA%`` (or home) path.
     """
     if user_dir:
         return Path(user_dir)
@@ -33,6 +36,12 @@ def resolve_beamng_user_dir(user_dir: str | Path | None = None) -> Path:
     if env_dir:
         return Path(env_dir)
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        candidate = Path(local_app_data) / "BeamNG" / "BeamNG.drive" / "current"
+        if candidate.is_dir():
+            return candidate
+    if _DEFAULT_BEAMNG_USER_DIR.is_dir():
+        return _DEFAULT_BEAMNG_USER_DIR
     if local_app_data:
         return Path(local_app_data) / "BeamNG" / "BeamNG.drive" / "current"
     return Path.home() / "AppData" / "Local" / "BeamNG" / "BeamNG.drive" / "current"
@@ -78,6 +87,38 @@ def deploy_lua_extensions(
     return copied
 
 
+def deploy_license_plates(
+    level_id: str,
+    build_dir: str | Path = "build",
+    user_dir: str | Path | None = None,
+) -> list[Path]:
+    """Copy ``rusng_37`` and ``<level_id>`` license plate folders into BeamNG's user directory.
+
+    Copies ``<build_dir>/vehicles/common/licenseplates/rusng_37/`` and
+    ``<build_dir>/vehicles/common/licenseplates/<level_id>/`` (when present) into
+    ``<user_dir>/vehicles/common/licenseplates/``.
+    """
+    bdir = Path(build_dir)
+    udir = resolve_beamng_user_dir(user_dir)
+    src_root = bdir / "vehicles" / "common" / "licenseplates"
+    dst_root = udir / "vehicles" / "common" / "licenseplates"
+
+    plate_ids = list(dict.fromkeys(("rusng_37", level_id)))
+    copied: list[Path] = []
+    for plate_id in plate_ids:
+        src = src_root / plate_id
+        if not src.is_dir():
+            continue
+        dst = dst_root / plate_id
+        if dst.exists():
+            shutil.rmtree(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dst)
+        copied.append(dst)
+        print(f"Successfully deployed license plates to {dst}")
+    return copied
+
+
 def deploy(
     level_id: str = "ivanovo_mvp",
     *,
@@ -85,7 +126,7 @@ def deploy(
     build_dir: str | Path = "build",
     copy_zip: bool = False,
 ) -> bool:
-    """Deploy unpacked level and level-scoped Lua extensions to BeamNG's user folder.
+    """Deploy unpacked level, license plates, and level-scoped Lua extensions to BeamNG's user folder.
 
     By default, the mod zip is NOT copied into ``mods/`` when deploying the
     unpacked level folder to avoid double-mounting the same level in BeamNG.
@@ -111,6 +152,7 @@ def deploy(
     print(f"Successfully deployed level folder to {dst_dir}")
 
     deploy_lua_extensions(level_id, src_lua_dir, dst_lua_dir)
+    deploy_license_plates(level_id, bdir, udir)
 
     if copy_zip and src_zip.exists():
         dst_zip.parent.mkdir(parents=True, exist_ok=True)
