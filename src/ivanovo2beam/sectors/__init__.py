@@ -31,20 +31,29 @@ from ivanovo2beam.sectors.multiblock import (
     verify_tile_seams,
 )
 
-from ivanovo2beam.sectors.oblast import (
-    DEFAULT_CORRIDOR_PRESETS,
-    CorridorPreset,
-    DiskBudgetReport,
-    OblastBuildReport,
-    OblastSectorConfig,
-    build_oblast_sectors,
-    check_disk_budget,
-    load_oblast_config,
-    make_oblast_grid,
-    parse_sector_list,
-    select_corridor_sectors,
-    verify_oblast_manifest,
-)
+_OBLAST_EXPORTS = {
+    "DEFAULT_CORRIDOR_PRESETS",
+    "CorridorPreset",
+    "DiskBudgetReport",
+    "OblastBuildReport",
+    "OblastSectorConfig",
+    "build_oblast_sectors",
+    "check_disk_budget",
+    "load_oblast_config",
+    "make_oblast_grid",
+    "parse_sector_list",
+    "select_corridor_sectors",
+    "verify_oblast_manifest",
+}
+
+
+def __getattr__(name: str) -> object:
+    """Lazy-import ``sectors.oblast`` to avoid a cycle with ``streaming.sector_cache``."""
+    if name in _OBLAST_EXPORTS:
+        from ivanovo2beam.sectors import oblast as _oblast
+
+        return getattr(_oblast, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "CorridorPreset",
