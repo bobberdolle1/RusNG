@@ -33,6 +33,7 @@ from ivanovo2beam.beamng.night_lighting import (
     DEFAULT_WINDOW_MATERIALS,
     DEFAULT_WINDOW_PREFIXES,
     NightLightingSpec,
+    apply_window_emissive_to_stage0,
     build_night_lighting_config,
     emit_night_lighting_runtime,
     make_lit_tsstatic_fields,
@@ -277,21 +278,34 @@ class TestBeamNG041Atmosphere:
             assert p.moon_scale >= 0.12
 
     def test_info_json_default_plate_and_minimap_entry(self) -> None:
-        tile = build_minimap_entry(4095.0, origin_x=-2048.0, origin_y=-2048.0)
-        assert tile == {
-            "file": "minimap/terrain.png",
-            "size": [4095, 4095],
-            "offset": [-2048.0, 2047.0],
-        }
+        tiles = build_minimap_entry(4095.0, origin_x=-2048.0, origin_y=-2048.0)
+        assert isinstance(tiles, list)
+        assert len(tiles) == 1
+        assert tiles == [
+            {
+                "file": "minimap/terrain.png",
+                "size": [4095, 4095],
+                "offset": [-2048.0, 2047.0],
+            }
+        ]
         info = build_info_json(
             "ivanovo_city_slice",
             "Ivanovo",
             "desc",
             extent_m=4095.0,
-            minimap=[tile],
+            minimap=tiles,
         )
         assert info["defaultLicensePlate"] == "rusng_37"
-        assert info["minimap"] == [tile]
+        assert info["minimap"] == tiles
+        # Bare dict input is normalized to a 1-element list for ui/uiNavi.lua:377
+        info_from_dict = build_info_json(
+            "ivanovo_city_slice",
+            "Ivanovo",
+            "desc",
+            extent_m=4095.0,
+            minimap=tiles[0],
+        )
+        assert info_from_dict["minimap"] == tiles
 
 
 # ---------------------------------------------------------------------------
@@ -384,6 +398,17 @@ class TestNightLightingController:
         assert priorities["azs"] > priorities["sodium"] == priorities["led"] > priorities["courtyard"]
 
     def test_authoring_helpers_match_material_and_tsstatic_contract(self) -> None:
+        stage0 = {"baseColorMap": "/levels/ivanovo_city_slice/art/shapes/buildings/t_bld_atlas_facade_b.color.png", "instanceBaseColor": True}
+        apply_window_emissive_to_stage0(
+            stage0,
+            emissive_map="/levels/ivanovo_city_slice/art/shapes/buildings/t_bld_atlas_facade_e.color.png",
+        )
+        assert stage0["emissive"] is True
+        assert stage0["instanceEmissive"] is True
+        assert "instanceBaseColor" not in stage0
+        assert stage0["emissiveIntensityNits"] == pytest.approx(2400.0)
+        assert stage0["emissiveFactor"] == [1.0, 0.9, 0.72]
+
         stage1 = make_window_emissive_stage(
             emissive_map="/levels/ivanovo_city_slice/art/shapes/buildings/t_bld_atlas_facade_e.color.png",
             opacity_map="/levels/ivanovo_city_slice/art/shapes/buildings/t_bld_atlas_facade_eo.data.png",
@@ -393,12 +418,13 @@ class TestNightLightingController:
         assert stage1["instanceEmissive"] is True
         assert stage1["opacityFactor"] == pytest.approx(1.0)
         assert stage1["emissiveIntensityNits"] == pytest.approx(DEFAULT_WINDOW_EMISSIVE_NITS)
-        assert stage1["emissiveIntensityNits"] >= 1000.0
+        assert stage1["emissiveIntensityNits"] >= 2400.0
         assert "bld_interior_atlas" in DEFAULT_WINDOW_MATERIALS
 
-        fields = make_lit_tsstatic_fields("residential", group_index=3)
+        fields = make_lit_tsstatic_fields("residential", group_index=3, tint_rgb=(1.0, 0.74, 0.42))
         assert fields["useInstanceRenderData"] is True
-        assert fields["instanceColor"][3] == 0.0  # off during daytime
+        assert fields["instanceColor"] == [0.0, 0.0, 0.0, 1.0]  # zero daytime glow
+        assert fields["rusngNightTint"] == "1.0000 0.7400 0.4200"
         assert fields["rusngNightRole"] == "residential"
         assert fields["rusngNightGroup"] == "3"
 
@@ -445,20 +471,24 @@ class TestNightLightingController:
         cfg = build_night_lighting_config(spec)
         assert cfg["max_active_lights"] == 72
         assert cfg["min_window_emissive_nits"] == pytest.approx(DEFAULT_WINDOW_EMISSIVE_NITS)
-        assert DEFAULT_WINDOW_EMISSIVE_NITS >= 1500.0
+        assert DEFAULT_WINDOW_EMISSIVE_NITS >= 2400.0
         assert cfg["light_brightness_scale"] > 1.0
         assert cfg["light_radius_scale"] > 1.0
         assert cfg["light_role_tuning"]["azs"]["brightness_scale"] < 1.0
         assert cfg["light_role_tuning"]["azs"]["max_brightness"] <= 1.0
         assert cfg["light_role_tuning"]["sodium"]["brightness_scale"] > 1.0
-        assert cfg["night_chrome"]["night_color"][2] >= 0.40
-        assert cfg["night_chrome"]["moon_scale"] >= 0.20
+        assert cfg["night_chrome"]["night_color"][2] >= 0.50
+        assert cfg["night_chrome"]["moon_scale"] >= 0.25
         assert DEFAULT_LIGHT_ROLE_TUNING["azs"]["radius_scale"] == pytest.approx(1.0)
-        assert DEFAULT_NIGHT_CHROME["night_fog_color"][2] >= 0.30
+        assert DEFAULT_NIGHT_CHROME["night_fog_color"][2] >= 0.40
         assert cfg["default_license_plate"] == "rusng_37"
         ext_lua = render_night_lighting_lua(spec)
         assert ext_lua == render_night_lighting_lua(spec)
         assert "emissiveIntensityNits" in ext_lua
+        assert "mat:getField('emissiveMap', 0)" in ext_lua
+        assert "rusngNightTint" in ext_lua
+        assert "%.5f %.5f %.5f 1.000000" in ext_lua
+        assert "stage=0" in ext_lua
         assert "ensureReadableNightChrome" in ext_lua
         assert "rusngNight" in ext_lua
         assert "M.getState = M.snapshot" in ext_lua

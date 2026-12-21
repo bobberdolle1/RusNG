@@ -81,7 +81,7 @@ DEFAULT_WINDOW_MATERIALS: tuple[str, ...] = (
 #: and ``compressEmissiveExposure(lastFrameExposure)``. 180 nits disappears under
 #: night auto-exposure; 1200 nits produces warm, legible residential windows without
 #: blowing out like 4000-5000 nit floodlights/traffic signals.
-DEFAULT_WINDOW_EMISSIVE_NITS: float = 1800.0
+DEFAULT_WINDOW_EMISSIVE_NITS: float = 2400.0
 
 #: Per-role dynamic light brightness scales, max brightness caps, and radius scales.
 #: Prevents multi-lamp AZS canopies (3-4 overlapping SpotLights) from clipping pure
@@ -99,11 +99,11 @@ DEFAULT_LIGHT_ROLE_TUNING: dict[str, dict[str, float]] = {
 #: ``0 0 0 1`` on mission start (see ``core/celestial.lua:334-336`` and
 #: ``skyLutSkyP.hlsl:54``).
 DEFAULT_NIGHT_CHROME: dict[str, Any] = {
-    "night_color": [0.20, 0.28, 0.44, 1.0],
-    "night_fog_color": [0.16, 0.23, 0.36, 1.0],
+    "night_color": [0.24, 0.34, 0.54, 1.0],
+    "night_fog_color": [0.18, 0.26, 0.42, 1.0],
     "moon_light_color": [0.78, 0.88, 1.00, 1.0],
-    "ambient_scale": [0.96, 0.95, 0.96, 1.0],
-    "moon_scale": 0.24,
+    "ambient_scale": [1.00, 1.00, 1.00, 1.0],
+    "moon_scale": 0.28,
 }
 
 #: Default level-scoped Russian license plate template path (emitted by living_world.py).
@@ -398,6 +398,31 @@ class NightLightingEmitResult:
 # ---------------------------------------------------------------------------
 
 
+def apply_window_emissive_to_stage0(
+    stage0: dict[str, Any],
+    *,
+    emissive_map: str,
+    emissive_factor: tuple[float, float, float] = (1.0, 0.90, 0.72),
+    emissive_intensity_nits: float = DEFAULT_WINDOW_EMISSIVE_NITS,
+) -> dict[str, Any]:
+    """Configure single-layer ``Stages[0]`` window emission (BeamNG 0.41 canonical pattern).
+
+    Matches official BeamNG 0.41 assets (e.g. ``west_coast_usa`` ``floodlight``)
+    and ``defaultMat.hlsl:277-280`` / ``core/environment.lua:455-483``: sets
+    ``instanceEmissive=True`` with NO ``instanceBaseColor`` so ``TSStatic.instanceColor``
+    RGB scales *only* the emissive map (day ``[0,0,0,1]`` -> zero glow, night
+    ``[tintR*alpha, tintG*alpha, tintB*alpha, 1]`` -> warm glowing windows) while
+    daytime ``baseColor`` stays untouched.
+    """
+    stage0["emissive"] = True
+    stage0["emissiveMap"] = emissive_map
+    stage0["emissiveFactor"] = [round(float(c), 4) for c in emissive_factor]
+    stage0["emissiveIntensityNits"] = round(float(emissive_intensity_nits), 2)
+    stage0["instanceEmissive"] = True
+    stage0.pop("instanceBaseColor", None)
+    return stage0
+
+
 def make_window_emissive_stage(
     *,
     emissive_map: str,
@@ -406,17 +431,11 @@ def make_window_emissive_stage(
     emissive_factor: tuple[float, float, float] = (1.0, 0.88, 0.66),
     emissive_intensity_nits: float = DEFAULT_WINDOW_EMISSIVE_NITS,
 ) -> dict[str, Any]:
-    """Build a BeamNG 0.41 ``Stages[1]`` emissive window overlay definition.
+    """Build a legacy ``Stages[1]`` emissive window overlay definition.
 
-    Designed for ``bld_atlas_facade``, ``bld_atlas_strips``, church windows,
-    storefronts, and AZS kiosks. Leaving ``Stages[0]`` as the unlit daytime
-    facade ensures zero daytime glow while ``TSStatic.instanceColor`` alpha
-    smoothly scales window emission at night via ``instanceOpacity``.
-
-    Verified against BeamNG 0.41 ``defaultMat.hlsl``: ``Stages[1]`` blends via
-    ``layerBlendFactor = instanceColor.a * opacityMap`` even when
-    ``translucentBlendOp`` is ``"None"``, and multiplies emissive by
-    ``emissiveFactor * emissiveMap * instanceColor.rgb * layerBlendFactor``.
+    Prefer :func:`apply_window_emissive_to_stage0` for BeamNG 0.41 single-layer
+    ``instanceEmissive`` materials (avoids needing ``activeLayers: 2``).
+    Kept for backwards compatibility with legacy callers and tests.
     """
     return {
         "baseColorMap": base_color_map or emissive_map,
@@ -438,16 +457,18 @@ def make_lit_tsstatic_fields(
     tint_rgb: tuple[float, float, float] = (1.0, 1.0, 1.0),
     all_night: bool = False,
 ) -> dict[str, Any]:
-    """Return the exact TSStatic fields required by the RusNG night controller."""
+    """Return the exact TSStatic fields required by the RusNG night controller.
+
+    Uses BeamNG 0.41's canonical single-layer ``instanceEmissive`` contract:
+    daytime ``instanceColor`` starts at ``[0.0, 0.0, 0.0, 1.0]`` (zero glow)
+    while the deterministic room tint is stored in ``rusngNightTint`` so the
+    Lua runtime multiplies ``tintRGB * alpha`` at night.
+    """
     role_key = str(role).strip().lower()
     fields: dict[str, Any] = {
         "useInstanceRenderData": True,
-        "instanceColor": [
-            round(float(tint_rgb[0]), 4),
-            round(float(tint_rgb[1]), 4),
-            round(float(tint_rgb[2]), 4),
-            0.0,
-        ],
+        "instanceColor": [0.0, 0.0, 0.0, 1.0],
+        "rusngNightTint": f"{float(tint_rgb[0]):.4f} {float(tint_rgb[1]):.4f} {float(tint_rgb[2]):.4f}",
         "rusngNightRole": role_key,
     }
     if group_index is not None:
@@ -1051,37 +1072,33 @@ end
 
 local function bindWindowMaterialsOnce()
   materialBackups = {}
-  local minNits = tonumber(config.min_window_emissive_nits) or 1800.0
+  local minNits = tonumber(config.min_window_emissive_nits) or 2400.0
   for _, matName in ipairs(config.window_materials or {}) do
     local mat = scenetree and scenetree.findObject and scenetree.findObject(matName) or nil
     if mat and mat.getField then
-      local emissiveMap = mat:getField('emissiveMap', 1)
-      local opacityMap = mat:getField('opacityMap', 1)
+      -- BeamNG 0.41 single-layer pattern: Stages[0] carries emissiveMap + instanceEmissive
+      -- with NO instanceBaseColor (avoids activeLayers:2 overhead and matches floodlight).
+      local emissiveMap = mat:getField('emissiveMap', 0)
       if emissiveMap and emissiveMap ~= '' then
-        local origInstOp = mat:getField('instanceOpacity', 1)
-        local origOpFac = mat:getField('opacityFactor', 1)
-        local origInstEm = mat:getField('instanceEmissive', 1)
-        local origEmFlag = mat:getField('emissive', 1)
-        local origNits = mat:getField('emissiveIntensityNits', 1)
+        local origInstEm = mat:getField('instanceEmissive', 0)
+        local origEmFlag = mat:getField('emissive', 0)
+        local origInstBase = mat:getField('instanceBaseColor', 0)
+        local origNits = mat:getField('emissiveIntensityNits', 0)
         local changed = false
-        if origInstOp ~= '1' and origInstOp ~= 'true' then
-          mat:setField('instanceOpacity', 1, '1')
-          changed = true
-        end
-        if tonumber(origOpFac) ~= 1 then
-          mat:setField('opacityFactor', 1, '1')
-          changed = true
-        end
         if origInstEm ~= '1' and origInstEm ~= 'true' then
-          mat:setField('instanceEmissive', 1, '1')
+          mat:setField('instanceEmissive', 0, '1')
           changed = true
         end
         if origEmFlag ~= '1' and origEmFlag ~= 'true' then
-          mat:setField('emissive', 1, '1')
+          mat:setField('emissive', 0, '1')
+          changed = true
+        end
+        if origInstBase == '1' or origInstBase == 'true' then
+          mat:setField('instanceBaseColor', 0, '0')
           changed = true
         end
         if minNits > 0.0 and ((tonumber(origNits) or 0.0) < minNits) then
-          mat:setField('emissiveIntensityNits', 1, string.format('%.2f', minNits))
+          mat:setField('emissiveIntensityNits', 0, string.format('%.2f', minNits))
           changed = true
         end
         if changed then
@@ -1090,26 +1107,25 @@ local function bindWindowMaterialsOnce()
         end
         materialBackups[matName] = {
           obj = mat,
-          origInstOp = origInstOp,
-          origOpFac = origOpFac,
+          stage = 0,
           origInstEm = origInstEm,
           origEmFlag = origEmFlag,
+          origInstBase = origInstBase,
           origNits = origNits,
-          writtenInstOp = mat:getField('instanceOpacity', 1),
-          writtenOpFac = mat:getField('opacityFactor', 1),
-          writtenInstEm = mat:getField('instanceEmissive', 1),
-          writtenEmFlag = mat:getField('emissive', 1),
-          writtenNits = mat:getField('emissiveIntensityNits', 1),
+          writtenInstEm = mat:getField('instanceEmissive', 0),
+          writtenEmFlag = mat:getField('emissive', 0),
+          writtenInstBase = mat:getField('instanceBaseColor', 0),
+          writtenNits = mat:getField('emissiveIntensityNits', 0),
         }
-        logInfo(string.format('bindMat %s em=%s op=%s origInstOp=%s->%s origInstEm=%s->%s origEm=%s->%s nits=%s->%s changed=%s',
-          tostring(matName), tostring(emissiveMap), tostring(opacityMap),
-          tostring(origInstOp), tostring(materialBackups[matName].writtenInstOp),
+        logInfo(string.format('bindMat %s stage=0 em=%s origInstEm=%s->%s origEm=%s->%s origInstBase=%s->%s nits=%s->%s changed=%s',
+          tostring(matName), tostring(emissiveMap),
           tostring(origInstEm), tostring(materialBackups[matName].writtenInstEm),
           tostring(origEmFlag), tostring(materialBackups[matName].writtenEmFlag),
+          tostring(origInstBase), tostring(materialBackups[matName].writtenInstBase),
           tostring(origNits), tostring(materialBackups[matName].writtenNits),
           tostring(changed)))
       else
-        logInfo(string.format('bindMat %s SKIPPED (stage1 emissiveMap empty: %q)', tostring(matName), tostring(emissiveMap)))
+        logInfo(string.format('bindMat %s SKIPPED (stage0 emissiveMap empty: %q)', tostring(matName), tostring(emissiveMap)))
       end
     else
       logInfo(string.format('bindMat %s NOT FOUND in scenetree', tostring(matName)))
@@ -1142,16 +1158,28 @@ local function registerWindowObject(obj, role, explicitGroup, explicitAllNight)
   local dawnOff = schedule.dawn_off_min[1] + uDawn * (schedule.dawn_off_min[2] - schedule.dawn_off_min[1])
 
   local origField = obj:getField('instanceColor', 0)
-  local rgba = readInstanceColor(obj)
-  local r, g, b = rgba[1], rgba[2], rgba[3]
-
-  -- If daytime instanceColor RGB is unauthored (near white or black), assign deterministic palette tint.
-  local isUnauthored = ((r > 0.98 and g > 0.98 and b > 0.98) or (r < 0.02 and g < 0.02 and b < 0.02))
-  if isUnauthored and schedule.palette_rgb and #schedule.palette_rgb > 0 then
-    local idx = math.floor(uTint * #schedule.palette_rgb) + 1
-    if idx > #schedule.palette_rgb then idx = #schedule.palette_rgb end
-    local pal = schedule.palette_rgb[idx]
-    r, g, b = pal[1], pal[2], pal[3]
+  local r, g, b = nil, nil, nil
+  local tintField = readDynOrField(obj, 'rusngNightTint')
+  if tintField then
+    local parsedTint = parseColorTokens(tintField)
+    if parsedTint then
+      r, g, b = parsedTint[1], parsedTint[2], parsedTint[3]
+    end
+  end
+  if r == nil then
+    local rgba = readInstanceColor(obj)
+    local cr, cg, cb = rgba[1], rgba[2], rgba[3]
+    local isUnauthored = ((cr > 0.98 and cg > 0.98 and cb > 0.98) or (cr < 0.02 and cg < 0.02 and cb < 0.02))
+    if not isUnauthored then
+      r, g, b = cr, cg, cb
+    elseif schedule.palette_rgb and #schedule.palette_rgb > 0 then
+      local idx = math.floor(uTint * #schedule.palette_rgb) + 1
+      if idx > #schedule.palette_rgb then idx = #schedule.palette_rgb end
+      local pal = schedule.palette_rgb[idx]
+      r, g, b = pal[1], pal[2], pal[3]
+    else
+      r, g, b = 1.0, 0.82, 0.56
+    end
   end
 
   local allNightDyn = readDynOrField(obj, 'rusngAllNight')
@@ -1163,7 +1191,9 @@ local function registerWindowObject(obj, role, explicitGroup, explicitAllNight)
     role = role,
     original = origField,
     written = nil,
-    rgbStr = string.format('%.5f %.5f %.5f', r, g, b),
+    r = r,
+    g = g,
+    b = b,
     turnOnOffsetMin = turnOn,
     rampMin = rampMin,
     goesOffLate = goesOffLate,
@@ -1264,7 +1294,8 @@ local function applyWindowsAndGlobes(localMin, solar)
             obj:setField('useInstanceRenderData', 0, '1')
           end
         end
-        local colorStr = string.format('%s %.6f', entry.rgbStr, byte / 255.0)
+        local f = byte / 255.0
+        local colorStr = string.format('%.5f %.5f %.5f 1.000000', entry.r * f, entry.g * f, entry.b * f)
         obj:setField('instanceColor', 0, colorStr)
         if obj.updateInstanceRenderData then
           obj:updateInstanceRenderData()
@@ -1273,7 +1304,7 @@ local function applyWindowsAndGlobes(localMin, solar)
         entry.lastByte = byte
         if not sampleInfo and byte > 0 then
           sampleInfo = string.format('%s alpha=%.3f wrote=%q readback=%q',
-            tostring(entry.name), byte / 255.0, colorStr, tostring(entry.written))
+            tostring(entry.name), f, colorStr, tostring(entry.written))
         end
       end
     end
@@ -1557,7 +1588,7 @@ function M.snapshot()
   end
   local boundMats = {}
   for matName, backup in pairs(materialBackups) do
-    boundMats[matName] = {instOp = backup.writtenInstOp, instEm = backup.writtenInstEm, em = backup.writtenEmFlag, nits = backup.writtenNits}
+    boundMats[matName] = {stage = backup.stage or 0, instEm = backup.writtenInstEm, em = backup.writtenEmFlag, instBase = backup.writtenInstBase, nits = backup.writtenNits}
   end
   return {
     loaded = (config ~= nil),
@@ -1607,28 +1638,28 @@ function M.onExtensionUnloaded()
     for matName, backup in pairs(materialBackups) do
       local mat = scenetree and scenetree.findObject(matName) or nil
       if mat and mat == backup.obj then
+        local st = backup.stage or 0
         local changed = false
-        if mat:getField('instanceOpacity', 1) == backup.writtenInstOp and backup.origInstOp ~= nil then
-          mat:setField('instanceOpacity', 1, backup.origInstOp)
+        if mat:getField('instanceEmissive', st) == backup.writtenInstEm and backup.origInstEm ~= nil then
+          mat:setField('instanceEmissive', st, backup.origInstEm)
           changed = true
         end
-        if mat:getField('opacityFactor', 1) == backup.writtenOpFac and backup.origOpFac ~= nil then
-          mat:setField('opacityFactor', 1, backup.origOpFac)
+        if mat:getField('emissive', st) == backup.writtenEmFlag and backup.origEmFlag ~= nil then
+          mat:setField('emissive', st, backup.origEmFlag)
           changed = true
         end
-        if mat:getField('instanceEmissive', 1) == backup.writtenInstEm and backup.origInstEm ~= nil then
-          mat:setField('instanceEmissive', 1, backup.origInstEm)
+        if mat:getField('instanceBaseColor', st) == backup.writtenInstBase and backup.origInstBase ~= nil then
+          mat:setField('instanceBaseColor', st, backup.origInstBase)
           changed = true
         end
-        if mat:getField('emissive', 1) == backup.writtenEmFlag and backup.origEmFlag ~= nil then
-          mat:setField('emissive', 1, backup.origEmFlag)
+        if mat:getField('emissiveIntensityNits', st) == backup.writtenNits and backup.origNits ~= nil then
+          mat:setField('emissiveIntensityNits', st, backup.origNits)
           changed = true
         end
-        if mat:getField('emissiveIntensityNits', 1) == backup.writtenNits and backup.origNits ~= nil then
-          mat:setField('emissiveIntensityNits', 1, backup.origNits)
-          changed = true
+        if changed then
+          if mat.flush then mat:flush() end
+          if mat.reload then mat:reload() end
         end
-        if changed and mat.reload then mat:reload() end
       end
     end
     if skyBackup and scenetree and scenetree.findObjectById then

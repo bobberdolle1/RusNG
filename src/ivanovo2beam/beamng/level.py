@@ -349,19 +349,21 @@ def build_minimap_entry(
     origin_x: float = 0.0,
     origin_y: float = 0.0,
     file: str = "minimap/terrain.png",
-) -> dict[str, Any]:
-    """Build a BeamNG 0.41 ``info.json`` ``minimap`` tile entry.
+) -> list[dict[str, Any]]:
+    """Build a BeamNG 0.41 ``info.json`` ``minimap`` tile array (1-element list).
 
-    Matches ``core/levels.lua:170-174`` and ``ui/uiNavi.lua:364-370`` /
-    ``west_coast_usa/info.json`` where ``offset`` is the NW corner
-    ``[origin_x, origin_y + size]`` and ``file`` is level-relative.
+    Matches ``west_coast_usa/info.json``, ``core/levels.lua:170-174``, and
+    ``ui/uiNavi.lua:364-377`` where ``info.minimap`` is a list of tile dicts
+    with NW-corner ``offset = [origin_x, origin_y + size]``.
     """
     size = round(extent_m)
-    return {
-        "file": file.lstrip("/"),
-        "size": [size, size],
-        "offset": [round(float(origin_x), 2), round(float(origin_y) + size, 2)],
-    }
+    return [
+        {
+            "file": file.lstrip("/"),
+            "size": [size, size],
+            "offset": [round(float(origin_x), 2), round(float(origin_y) + size, 2)],
+        }
+    ]
 
 
 def build_info_json(
@@ -385,7 +387,7 @@ def build_info_json(
     spawn_points: Sequence[dict[str, Any]] | dict[str, Any] | None = None,
     default_spawn_point_name: str | None = "spawn_default",
     default_license_plate: str | None = "rusng_37",
-    minimap: Sequence[dict[str, Any]] | None = None,
+    minimap: Sequence[dict[str, Any]] | dict[str, Any] | None = None,
     season: str | None = None,
 ) -> dict[str, Any]:
     """Build a level's ``info.json``.
@@ -468,7 +470,10 @@ def build_info_json(
     if default_license_plate:
         info["defaultLicensePlate"] = default_license_plate
     if minimap is not None:
-        info["minimap"] = [dict(tile) for tile in minimap]
+        if isinstance(minimap, dict):
+            info["minimap"] = [dict(minimap)]
+        else:
+            info["minimap"] = [dict(tile) for tile in minimap]
     if default_spawn_point_name:
         info["defaultSpawnPointName"] = default_spawn_point_name
     if spawn_points is not None:
@@ -811,7 +816,7 @@ WEATHER_PRESETS: dict[str, AtmospherePreset] = {
         azimuth=0.0,
         elevation=-22.0,
         sun_scale=(1.0, 0.86, 0.76, 1.0),
-        ambient_scale=(0.98, 0.96, 0.98, 1.0),
+        ambient_scale=(1.00, 1.00, 1.00, 1.0),
         colorize=(0.20, 0.34, 0.62, 1.0),
         fog_scale=(0.40, 0.62, 0.94, 1.0),
         mie_scattering=0.00060,
@@ -822,10 +827,10 @@ WEATHER_PRESETS: dict[str, AtmospherePreset] = {
         shadow_distance=1600.0,
         over_dark_factor=(2000.0, 1000.0, 500.0, 100.0),
         moon_enabled=True,
-        moon_scale=0.26,
+        moon_scale=0.28,
         moon_light_color=(0.78, 0.88, 1.00, 1.0),
-        night_color=(0.20, 0.28, 0.44, 1.0),
-        night_fog_color=(0.16, 0.23, 0.36, 1.0),
+        night_color=(0.24, 0.34, 0.54, 1.0),
+        night_fog_color=(0.18, 0.26, 0.42, 1.0),
         fog_color=(0.68, 0.78, 0.92, 1.0),
         fog_density=0.00028,
         fog_density_offset=130.0,
