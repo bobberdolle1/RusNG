@@ -518,3 +518,35 @@ def test_qa_script_stream_optb_v4_fixes() -> None:
     assert "stop_wx = seam_x + 65.0" in qa_src
     assert "setGearboxMode('arcade')" in qa_src
     assert "input.event('parkingbrake', 0, 1)" in qa_src
+
+
+def test_lua_streamer_apply_origin_shift_reloads_collision_and_rebases_navgraph() -> None:
+    lua = generate_lua_streamer(LuaStreamerConfig(level_id="rusng_stream_proto"))
+    assert "activeNavSectors = {}" in lua
+    assert "state.activeNavSectors = navSecCopy" in lua
+
+    # Extract applyOriginShift function body.
+    m = re.search(r"local function applyOriginShift\(.*?\nend", lua, flags=re.S)
+    assert m is not None
+    body = m.group(0)
+
+    # Must NEVER skip be:reloadStaticCollision() when chunkCollisionMethod == "immediate".
+    assert 'if state.streamMode == "chunked_mesh" and state.chunkCollisionMethod == "immediate"' not in body
+    assert 'if state.streamMode == "chunked_mesh" and be and be.reloadStaticCollision then' in body
+    assert "be:reloadStaticCollision()" in body
+    assert "be:reloadCollision()" in body
+
+    # Must rebase navgraph window when activeNavSectors is populated.
+    assert "if state.activeNavSectors and #state.activeNavSectors > 0 then" in body
+    assert "updateNavgraphWindow(state.activeNavSectors)" in body
+
+    # Reload static collision and navgraph rebase must happen AFTER updating state.anchorX/Y/Z.
+    idx_anchor = body.index("state.anchorX = state.anchorX + shiftX")
+    idx_reload = body.index("be:reloadStaticCollision()")
+    idx_nav = body.index("updateNavgraphWindow(state.activeNavSectors)")
+    assert idx_anchor < idx_reload < idx_nav
+
+    # QA script re-issues ai.driveUsingPath for remaining waypoints after mid-drive shift.
+    qa_src = QA_SCRIPT.read_text(encoding="utf-8")
+    assert "rem_wps = [wp for wp in centerline_waypoints if float(wp.split(\"_\")[1]) * 100.0 > wx + 10.0]" in qa_src
+    assert "wpTargetList={{{rem_lua}}}" in qa_src
