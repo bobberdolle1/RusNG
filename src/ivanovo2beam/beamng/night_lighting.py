@@ -81,7 +81,30 @@ DEFAULT_WINDOW_MATERIALS: tuple[str, ...] = (
 #: and ``compressEmissiveExposure(lastFrameExposure)``. 180 nits disappears under
 #: night auto-exposure; 1200 nits produces warm, legible residential windows without
 #: blowing out like 4000-5000 nit floodlights/traffic signals.
-DEFAULT_WINDOW_EMISSIVE_NITS: float = 1200.0
+DEFAULT_WINDOW_EMISSIVE_NITS: float = 1800.0
+
+#: Per-role dynamic light brightness scales, max brightness caps, and radius scales.
+#: Prevents multi-lamp AZS canopies (3-4 overlapping SpotLights) from clipping pure
+#: white under night auto-exposure while keeping sodium/LED street pools rich.
+DEFAULT_LIGHT_ROLE_TUNING: dict[str, dict[str, float]] = {
+    "azs": {"brightness_scale": 0.55, "max_brightness": 0.95, "radius_scale": 1.00},
+    "sodium": {"brightness_scale": 1.55, "max_brightness": 4.50, "radius_scale": 1.25},
+    "led": {"brightness_scale": 1.55, "max_brightness": 4.50, "radius_scale": 1.25},
+    "courtyard": {"brightness_scale": 1.60, "max_brightness": 4.00, "radius_scale": 1.25},
+    "generic": {"brightness_scale": 1.50, "max_brightness": 4.00, "radius_scale": 1.20},
+}
+
+#: Readable moonlit twilight-blue night chrome restored after BeamNG 0.41's
+#: ``core_celestial.enableChrome`` zeroes ``nightColor`` / ``nightFogColor`` to
+#: ``0 0 0 1`` on mission start (see ``core/celestial.lua:334-336`` and
+#: ``skyLutSkyP.hlsl:54``).
+DEFAULT_NIGHT_CHROME: dict[str, Any] = {
+    "night_color": [0.20, 0.28, 0.44, 1.0],
+    "night_fog_color": [0.16, 0.23, 0.36, 1.0],
+    "moon_light_color": [0.78, 0.88, 1.00, 1.0],
+    "ambient_scale": [0.96, 0.95, 0.96, 1.0],
+    "moon_scale": 0.24,
+}
 
 #: Default level-scoped Russian license plate template path (emitted by living_world.py).
 DEFAULT_LICENSE_PLATE_TEMPLATE_PATH: str = (
@@ -321,6 +344,10 @@ class NightLightingSpec:
     min_window_emissive_nits: float = DEFAULT_WINDOW_EMISSIVE_NITS
     light_brightness_scale: float = 1.65
     light_radius_scale: float = 1.25
+    light_role_tuning: dict[str, dict[str, float]] = field(
+        default_factory=lambda: {k: dict(v) for k, v in DEFAULT_LIGHT_ROLE_TUNING.items()}
+    )
+    night_chrome: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_NIGHT_CHROME))
     default_license_plate: str | None = "rusng_37"
     window_materials: tuple[str, ...] = DEFAULT_WINDOW_MATERIALS
     window_prefixes: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_WINDOW_PREFIXES))
@@ -511,6 +538,8 @@ def build_night_lighting_config(spec: NightLightingSpec) -> dict[str, Any]:
         "min_window_emissive_nits": float(spec.min_window_emissive_nits),
         "light_brightness_scale": float(spec.light_brightness_scale),
         "light_radius_scale": float(spec.light_radius_scale),
+        "light_role_tuning": {k: dict(v) for k, v in sorted(spec.light_role_tuning.items())},
+        "night_chrome": dict(spec.night_chrome),
         "default_license_plate": spec.default_license_plate,
         "window_materials": list(spec.window_materials),
         "window_prefixes": dict(spec.window_prefixes),
@@ -657,6 +686,10 @@ local windows = {}
 local lights = {}
 local globes = {}
 local materialBackups = {}
+local skyBackup = nil
+local nightChromeApplied = false
+local lastLoggedWindowLit = -1
+local lastLoggedLightActive = -1
 local solarCache = nil
 local solarState = {}
 local solarTimer = 0.0
@@ -960,13 +993,70 @@ local function setLightEnabledSafe(lightObj, enabled)
   end
 end
 
+local function logInfo(msg)
+  if log then
+    log('I', 'rusngNight', tostring(msg))
+  end
+end
+
+local function fmtColor4(tbl, fallback)
+  local c = tbl or fallback
+  return string.format('%.4f %.4f %.4f %.4f', tonumber(c[1]) or 0.0, tonumber(c[2]) or 0.0, tonumber(c[3]) or 0.0, tonumber(c[4]) or 1.0)
+end
+
+-- BeamNG 0.41's core_celestial.enableChrome() wipes ScatterSky.nightColor and
+-- nightFogColor to "0 0 0 1" and disables useNightCubemap once per level load,
+-- producing pitch-black building/tree silhouettes. Re-apply readable moonlit
+-- twilight-blue night chrome without disabling stars.
+local function ensureReadableNightChrome(force)
+  if not config or not config.night_chrome or not scenetree then return end
+  local sky = scenetree.findObject and scenetree.findObject('sunsky') or nil
+  if not sky and scenetree.findClassObjects then
+    local names = scenetree.findClassObjects('ScatterSky')
+    if names and names[1] then sky = scenetree.findObject(names[1]) end
+  end
+  if not sky or not sky.getField then return end
+
+  local curNc = parseColorTokens(sky:getField('nightColor', 0))
+  local curSum = curNc and (curNc[1] + curNc[2] + curNc[3]) or 0.0
+  local wipedByCelestial = (curSum < 0.02)
+  if nightChromeApplied and not force and not wipedByCelestial then return end
+
+  if not skyBackup then
+    skyBackup = {
+      id = sky:getID(),
+      nightColor = sky:getField('nightColor', 0),
+      nightFogColor = sky:getField('nightFogColor', 0),
+      moonLightColor = sky:getField('moonLightColor', 0),
+      ambientScale = sky:getField('ambientScale', 0),
+      useNightCubemap = sky.useNightCubemap,
+      moonScale = sky.moonScale,
+    }
+  end
+
+  local nc = config.night_chrome
+  if nc.night_color then sky:setField('nightColor', 0, fmtColor4(nc.night_color)) end
+  if nc.night_fog_color then sky:setField('nightFogColor', 0, fmtColor4(nc.night_fog_color)) end
+  if nc.moon_light_color then sky:setField('moonLightColor', 0, fmtColor4(nc.moon_light_color)) end
+  if nc.ambient_scale then sky:setField('ambientScale', 0, fmtColor4(nc.ambient_scale)) end
+  if nc.moon_scale ~= nil then sky.moonScale = tonumber(nc.moon_scale) or sky.moonScale end
+  -- Keep useNightCubemap=false so skyLutSkyP.hlsl:54 uses our readable nightColor
+  -- instead of replacing it with the dark nightCubemap while additive stars stay crisp.
+  sky.useNightCubemap = false
+  if sky.postApply then sky:postApply() end
+  nightChromeApplied = true
+  logInfo(string.format('nightChrome applied (prevSum=%.4f, nightColor=%s, nightFog=%s)',
+    curSum, tostring(sky:getField('nightColor', 0)), tostring(sky:getField('nightFogColor', 0))))
+end
+
 local function bindWindowMaterialsOnce()
   materialBackups = {}
-  local minNits = tonumber(config.min_window_emissive_nits) or 1200.0
+  local minNits = tonumber(config.min_window_emissive_nits) or 1800.0
   for _, matName in ipairs(config.window_materials or {}) do
     local mat = scenetree and scenetree.findObject and scenetree.findObject(matName) or nil
     if mat and mat.getField then
       local emissiveMap = mat:getField('emissiveMap', 1)
+      local opacityMap = mat:getField('opacityMap', 1)
       if emissiveMap and emissiveMap ~= '' then
         local origInstOp = mat:getField('instanceOpacity', 1)
         local origOpFac = mat:getField('opacityFactor', 1)
@@ -994,8 +1084,9 @@ local function bindWindowMaterialsOnce()
           mat:setField('emissiveIntensityNits', 1, string.format('%.2f', minNits))
           changed = true
         end
-        if changed and mat.reload then
-          mat:reload()
+        if changed then
+          if mat.flush then mat:flush() end
+          if mat.reload then mat:reload() end
         end
         materialBackups[matName] = {
           obj = mat,
@@ -1010,7 +1101,18 @@ local function bindWindowMaterialsOnce()
           writtenEmFlag = mat:getField('emissive', 1),
           writtenNits = mat:getField('emissiveIntensityNits', 1),
         }
+        logInfo(string.format('bindMat %s em=%s op=%s origInstOp=%s->%s origInstEm=%s->%s origEm=%s->%s nits=%s->%s changed=%s',
+          tostring(matName), tostring(emissiveMap), tostring(opacityMap),
+          tostring(origInstOp), tostring(materialBackups[matName].writtenInstOp),
+          tostring(origInstEm), tostring(materialBackups[matName].writtenInstEm),
+          tostring(origEmFlag), tostring(materialBackups[matName].writtenEmFlag),
+          tostring(origNits), tostring(materialBackups[matName].writtenNits),
+          tostring(changed)))
+      else
+        logInfo(string.format('bindMat %s SKIPPED (stage1 emissiveMap empty: %q)', tostring(matName), tostring(emissiveMap)))
       end
+    else
+      logInfo(string.format('bindMat %s NOT FOUND in scenetree', tostring(matName)))
     end
   end
 end
@@ -1111,8 +1213,16 @@ local function registerLightObject(obj, cat)
   local x, y, z = readPosition(obj)
   local origBrightness = tonumber(obj:getField('brightness', 0)) or 1.0
   local origRadius = tonumber(obj:getField('radius', 0)) or 18.0
-  local brightScale = tonumber(config.light_brightness_scale) or 1.65
-  local radiusScale = tonumber(config.light_radius_scale) or 1.25
+  local roleTuning = config.light_role_tuning and config.light_role_tuning[cat.role] or nil
+  local brightScale = tonumber(roleTuning and roleTuning.brightness_scale)
+    or tonumber(config.light_brightness_scale) or 1.55
+  local radiusScale = tonumber(roleTuning and roleTuning.radius_scale)
+    or tonumber(config.light_radius_scale) or 1.25
+  local maxBright = tonumber(roleTuning and roleTuning.max_brightness) or nil
+  local targetBrightness = origBrightness * brightScale
+  if maxBright ~= nil and targetBrightness > maxBright then
+    targetBrightness = maxBright
+  end
   local targetRadius = origRadius * radiusScale
   if radiusScale ~= 1.0 and obj.setField then
     obj:setField('radius', 0, string.format('%.3f', targetRadius))
@@ -1131,7 +1241,7 @@ local function registerLightObject(obj, cat)
     dawnTailMin = cat.dawn_tail_min or 16.0,
     origBrightness = origBrightness,
     origRadius = origRadius,
-    baseBrightness = origBrightness * brightScale,
+    baseBrightness = targetBrightness,
     enabled = false,
     lastStep = -1,
   }
@@ -1139,12 +1249,21 @@ local function registerLightObject(obj, cat)
 end
 
 local function applyWindowsAndGlobes(localMin, solar)
+  local nonZeroAlpha = 0
+  local sampleInfo = nil
   for _, entry in ipairs(windows) do
     local alpha = evaluateWindowEntry(entry, localMin, solar)
     local byte = math.floor(alpha * 255.0 + 0.5)
+    if byte > 0 then nonZeroAlpha = nonZeroAlpha + 1 end
     if byte ~= entry.lastByte then
       local obj = scenetree.findObjectById(entry.id)
       if obj then
+        if obj.getField and obj.setField then
+          local uird = obj:getField('useInstanceRenderData', 0)
+          if uird ~= '1' and uird ~= 'true' then
+            obj:setField('useInstanceRenderData', 0, '1')
+          end
+        end
         local colorStr = string.format('%s %.6f', entry.rgbStr, byte / 255.0)
         obj:setField('instanceColor', 0, colorStr)
         if obj.updateInstanceRenderData then
@@ -1152,8 +1271,17 @@ local function applyWindowsAndGlobes(localMin, solar)
         end
         entry.written = obj:getField('instanceColor', 0)
         entry.lastByte = byte
+        if not sampleInfo and byte > 0 then
+          sampleInfo = string.format('%s alpha=%.3f wrote=%q readback=%q',
+            tostring(entry.name), byte / 255.0, colorStr, tostring(entry.written))
+        end
       end
     end
+  end
+  if nonZeroAlpha ~= lastLoggedWindowLit then
+    lastLoggedWindowLit = nonZeroAlpha
+    logInfo(string.format('applyWindows localMin=%.1f lit=%d/%d sample={%s}',
+      localMin, nonZeroAlpha, #windows, sampleInfo or 'none'))
   end
 
   local streetFactor = evaluateLampFactor(localMin, solar, 24.0, 16.0)
@@ -1238,6 +1366,22 @@ local function updateCulledLights(localMin, solar)
       light.enabled = false
     end
   end
+
+  if limit ~= lastLoggedLightActive then
+    lastLoggedLightActive = limit
+    local azsCount, sampleAzs, sampleStreet = 0, nil, nil
+    for i = 1, limit do
+      local l = candidates[i].light
+      if l.role == 'azs' then
+        azsCount = azsCount + 1
+        sampleAzs = sampleAzs or l.baseBrightness
+      elseif not sampleStreet then
+        sampleStreet = l.baseBrightness
+      end
+    end
+    logInfo(string.format('updateLights active=%d/%d (budget=%d) azs=%d sampleAzsBright=%s sampleStreetBright=%s',
+      limit, #lights, budget, azsCount, tostring(sampleAzs), tostring(sampleStreet)))
+  end
 end
 
 local function applyDefaultLicensePlate(vehId)
@@ -1263,6 +1407,7 @@ function M.load()
   end
 
   windows, lights, globes, materialBackups = {}, {}, {}, {}
+  skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
   solarCache, solarState, solarTimer, cullTimer, lastTodTime = nil, {}, 0.0, 0.0, nil
 
   local seenWindowIds = {}
@@ -1331,6 +1476,7 @@ function M.load()
   end
 
   bindWindowMaterialsOnce()
+  ensureReadableNightChrome(true)
 
   -- Apply level-default Russian region-37 license plate to any already-spawned vehicles.
   if scenetree and scenetree.findClassObjects then
@@ -1347,13 +1493,20 @@ function M.load()
     local solar = refreshSolarCache(tod)
     local localMin = minutesFromTodTime(tod.time)
     lastTodTime = tod.time
+    logInfo(string.format('loaded level=%s windows=%d lights=%d globes=%d tod=%.4f localMin=%.1f sunset=%.1f sunrise=%.1f astro=%s',
+      tostring(LEVEL_ID), #windows, #lights, #globes, tod.time, localMin,
+      solar.sunsetMin or -1, solar.sunriseMin or -1, tostring(solar.astronomical)))
     applyWindowsAndGlobes(localMin, solar)
     updateCulledLights(localMin, solar)
+  else
+    logInfo(string.format('loaded level=%s windows=%d lights=%d globes=%d (no tod yet)',
+      tostring(LEVEL_ID), #windows, #lights, #globes))
   end
 end
 
 function M.onUpdate(dtReal, dtSim, dtRaw)
   if not config then return end
+  ensureReadableNightChrome(false)
   local dt = tonumber(dtReal) or 0.016
   solarTimer = solarTimer + dt
   cullTimer = cullTimer + dt
@@ -1395,6 +1548,17 @@ function M.snapshot()
       activeLights = activeLights + 1
     end
   end
+  local sampleWindow = nil
+  for _, entry in ipairs(windows) do
+    if entry.lastByte > 0 then
+      sampleWindow = {name = entry.name, role = entry.role, alphaByte = entry.lastByte, written = entry.written}
+      break
+    end
+  end
+  local boundMats = {}
+  for matName, backup in pairs(materialBackups) do
+    boundMats[matName] = {instOp = backup.writtenInstOp, instEm = backup.writtenInstEm, em = backup.writtenEmFlag, nits = backup.writtenNits}
+  end
   return {
     loaded = (config ~= nil),
     levelId = LEVEL_ID,
@@ -1407,6 +1571,9 @@ function M.snapshot()
     activeLightCount = activeLights,
     globeCount = #globes,
     roleBreakdown = roleCounts,
+    nightChromeApplied = nightChromeApplied,
+    boundMaterials = boundMats,
+    sampleWindow = sampleWindow,
   }
 end
 
@@ -1464,11 +1631,26 @@ function M.onExtensionUnloaded()
         if changed and mat.reload then mat:reload() end
       end
     end
+    if skyBackup and scenetree and scenetree.findObjectById then
+      local sky = scenetree.findObjectById(skyBackup.id)
+      if sky then
+        if skyBackup.nightColor ~= nil then sky:setField('nightColor', 0, skyBackup.nightColor) end
+        if skyBackup.nightFogColor ~= nil then sky:setField('nightFogColor', 0, skyBackup.nightFogColor) end
+        if skyBackup.moonLightColor ~= nil then sky:setField('moonLightColor', 0, skyBackup.moonLightColor) end
+        if skyBackup.ambientScale ~= nil then sky:setField('ambientScale', 0, skyBackup.ambientScale) end
+        if skyBackup.useNightCubemap ~= nil then sky.useNightCubemap = skyBackup.useNightCubemap end
+        if skyBackup.moonScale ~= nil then sky.moonScale = skyBackup.moonScale end
+        if sky.postApply then sky:postApply() end
+      end
+    end
   end
   config = nil
   windows, lights, globes, materialBackups = {}, {}, {}, {}
+  skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
   solarCache, solarState, lastTodTime = nil, {}, nil
 end
+
+M.getState = M.snapshot
 
 function M.onVehicleSpawned(vehId)
   applyDefaultLicensePlate(vehId)
