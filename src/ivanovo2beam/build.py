@@ -2113,6 +2113,42 @@ def build_level(
     stage = time.perf_counter()
     report(0.88, "writing level files")
     files = tree.render()
+    # Generate top-down minimap PNG & BeamNG 0.41 info.json minimap tile entry
+    minimap_entry: dict[str, Any] | None = None
+    try:
+        from ivanovo2beam.beamng import level as _beamng_level_mod
+        from ivanovo2beam.beamng.textures import generate_minimap_png
+
+        minimap_rel = "minimap/terrain.png"
+        _mm_water: list[Any] = []
+        if water_network is not None:
+            _mm_water.extend(getattr(water_network, "water_bodies", ()) or ())
+            _mm_water.extend(getattr(water_network, "waterways", ()) or ())
+        generate_minimap_png(
+            level_dir,
+            heights=getattr(build, "heights", None),
+            origin_x=origin_x,
+            origin_y=origin_y,
+            extent_m=extent,
+            roads=roads,
+            water=_mm_water,
+            railways=railways,
+            size=1024,
+            rel_path=minimap_rel,
+        )
+        _minimap_fn = getattr(_beamng_level_mod, "build_minimap_entry", None)
+        if callable(_minimap_fn):
+            minimap_entry = _minimap_fn(extent, origin_x=origin_x, origin_y=origin_y, file=minimap_rel)
+        else:
+            _mm_size = round(extent)
+            minimap_entry = {
+                "file": minimap_rel,
+                "size": [_mm_size, _mm_size],
+                "offset": [round(float(origin_x), 2), round(float(origin_y) + _mm_size, 2)],
+            }
+    except Exception as exc:
+        warnings.append(f"minimap generation failed cleanly: {exc}")
+
     info_payload = build_info_json(
         level.id,
         level.title,
@@ -2124,6 +2160,8 @@ def build_level(
         spawn_points=spawn_points_info,
         season=config.season,
     )
+    if minimap_entry is not None:
+        info_payload["minimap"] = minimap_entry
     if bigmap_bundle is not None:
         try:
             from ivanovo2beam.beamng.bigmap import merge_spawn_points_into_info
@@ -2269,6 +2307,31 @@ def build_level(
                     "files": [str(p) for p in lw_res.files_written],
                 }
             )
+            # BeamNG 0.41 looks up vehicles/common/licenseplates/<level.id>/licensePlate-default.sktemplate.json
+            # on initial player spawn; mirror rusng_37 template under level.id so Russian 37 plates appear immediately.
+            try:
+                from ivanovo2beam.urban.living_world import build_license_plate_template
+
+                src_plate = getattr(lw_res, "plate_template_path", None)
+                plate_dst = (
+                    mod_root
+                    / "vehicles"
+                    / "common"
+                    / "licenseplates"
+                    / level.id
+                    / "licensePlate-default.sktemplate.json"
+                )
+                plate_dst.parent.mkdir(parents=True, exist_ok=True)
+                if src_plate is not None and Path(src_plate).is_file():
+                    plate_dst.write_bytes(Path(src_plate).read_bytes())
+                else:
+                    plate_dst.write_text(
+                        json.dumps(build_license_plate_template(LivingWorldConfig(enabled=True)), indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                living_world_stats["level_plate_template"] = str(plate_dst)
+            except Exception as plate_exc:
+                warnings.append(f"level default license plate mirror failed cleanly: {plate_exc}")
         except Exception as exc:
             warnings.append(f"living world export failed cleanly: {exc}")
 
@@ -2391,7 +2454,7 @@ def build_level(
             night_spec = NightLightingSpec(
                 level_id=level.id,
                 season=config.season,
-                max_active_lights=int(getattr(config, "night_max_active_lights", 48)),
+                max_active_lights=int(getattr(config, "night_max_active_lights", 72)),
             )
             night_res = emit_night_lighting_runtime(level_dir, night_spec, mod_root=mod_root)
             lua_extensions_to_load.insert(0, night_res.extension_stem)

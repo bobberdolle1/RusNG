@@ -280,3 +280,84 @@ def test_bake_procedural_textures_bc7_and_bc5_real_encode(tmp_path: Path) -> Non
     assert stage["baseColorMap"].endswith("t_urb_sidewalk_paving_b.color.dds")
     assert stage["normalMap"].endswith("t_urb_sidewalk_paving_nm.normal.dds")
     assert stage["roughnessMap"].endswith("t_urb_sidewalk_paving_r.data.dds")
+
+
+def test_collect_hardscape_building_polygons_handles_building_footprint() -> None:
+    from ivanovo2beam.buildings.footprints import BuildingFootprint
+    from ivanovo2beam.terrain.builder import _collect_hardscape_building_polygons
+
+    ring = np.array([[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [0.0, 15.0], [0.0, 0.0]], dtype=np.float64)
+    fp = BuildingFootprint(
+        osm_id=101,
+        ring=ring,
+        holes=(),
+        area_m2=300.0,
+        levels=5.0,
+        height_m=15.0,
+        height_source="levels",
+        klass="apartments",
+        building_tag="apartments",
+        name="Test Apt",
+        tags={"building": "apartments"},
+    )
+    raw_poly = Polygon([(50, 50), (60, 50), (60, 60), (50, 60)])
+    out = _collect_hardscape_building_polygons([fp, raw_poly])
+    assert len(out) == 2
+    assert not isinstance(out[0], BuildingFootprint)
+    assert np.asarray(out[0]).shape == (5, 2)
+    assert isinstance(out[1], Polygon)
+
+
+def test_night_max_active_lights_default_72_and_plate_mirror_in_build_py(tmp_path: Path) -> None:
+    base_cfg = {
+        "region": {
+            "id": "test_reg",
+            "title": "Test Region",
+            "bbox": [40.95, 56.98, 41.00, 57.02],
+            "projection": {"origin_lon": 40.975, "origin_lat": 57.00, "extent_m": 1000},
+        },
+        "terrain": {"source": "synthetic", "resolution_m": 10},
+    }
+    cfg = ProjectConfig.from_mapping(base_cfg, root=tmp_path)
+    assert cfg.night_max_active_lights == 72
+
+    src = (REPO_ROOT / "src" / "ivanovo2beam" / "build.py").read_text(encoding="utf-8")
+    assert 'getattr(config, "night_max_active_lights", 72)' in src
+    assert 'getattr(config, "night_max_active_lights", 48)' not in src
+    assert "licenseplates" in src and "licensePlate-default.sktemplate.json" in src
+    assert "generate_minimap_png(" in src
+    assert 'info_payload["minimap"] = minimap_entry' in src
+
+
+def test_generate_minimap_png_creates_valid_image(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from ivanovo2beam.beamng.textures import generate_minimap_png
+
+    heights = np.linspace(100.0, 120.0, 64 * 64, dtype=np.float32).reshape((64, 64))
+    roads = [
+        SimpleNamespace(
+            highway="primary",
+            points=np.array([[100.0, 100.0], [900.0, 900.0]], dtype=np.float64),
+        )
+    ]
+    water = [
+        SimpleNamespace(
+            points=np.array([[0.0, 500.0], [1000.0, 500.0]], dtype=np.float64),
+        )
+    ]
+    out = generate_minimap_png(
+        tmp_path,
+        heights=heights,
+        origin_x=0.0,
+        origin_y=0.0,
+        extent_m=1000.0,
+        roads=roads,
+        water=water,
+        size=128,
+        rel_path="minimap/terrain.png",
+    )
+    assert out.is_file()
+    blob = out.read_bytes()
+    assert blob[:8] == b"\x89PNG\r\n\x1a\n"
+    assert len(blob) > 500

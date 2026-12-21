@@ -480,7 +480,7 @@ class ProjectConfig:
     weather_preset: str = "partly_cloudy"
     season: str = "summer"
     night_lighting_enabled: bool = True
-    night_max_active_lights: int = 48
+    night_max_active_lights: int = 72
     railways_chunk_size_m: float = 800.0
     enable_fuel_facilities: bool = True
     enable_block_courtyards: bool = True
@@ -675,7 +675,7 @@ class ProjectConfig:
         ).strip().lower()
         night_cfg = raw.get("night_lighting") or {}
         night_lighting_enabled = bool(raw.get("night_lighting_enabled", night_cfg.get("enabled", True)))
-        night_max_active_lights = int(raw.get("night_max_active_lights", night_cfg.get("max_active_lights", 48)))
+        night_max_active_lights = int(raw.get("night_max_active_lights", night_cfg.get("max_active_lights", 72)))
         if night_max_active_lights < 0:
             raise ConfigError(f"{source}: night_max_active_lights must be >= 0, got {night_max_active_lights}")
         railways_cfg = raw.get("railways") or {}

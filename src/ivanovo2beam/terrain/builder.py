@@ -3659,9 +3659,11 @@ def _collect_hardscape_building_polygons(building_footprints: Sequence[Any]) -> 
     """Extract polygons from multi-story or commercial/industrial/civic buildings."""
     out: list[Any] = []
     for item in building_footprints:
-        if isinstance(item, (Polygon, np.ndarray, list, tuple)):
-            out.append(item)
-            continue
+        # BuildingFootprint is a NamedTuple; check object attributes BEFORE isinstance(..., tuple)
+        if not hasattr(item, "polygon") and not hasattr(item, "ring"):
+            if isinstance(item, (Polygon, np.ndarray, list, tuple)):
+                out.append(item)
+                continue
         levels = int(getattr(item, "levels", 1) or 1)
         arch = str(getattr(item, "archetype", "") or "").strip().lower()
         btag = str(getattr(item, "building_tag", "") or getattr(item, "klass", "") or "").strip().lower()
