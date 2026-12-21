@@ -1078,10 +1078,10 @@ def _synth_concrete_panel(size: int, seed_key: str) -> tuple[NDArray[np.uint8], 
     streak = np.clip(rain, 0.0, 1.0) * (1.0 - np.clip(fy * 1.15, 0.0, 1.0))
     damp_base = np.clip((fy - 0.72) / 0.28, 0.0, 1.0) * 0.16
 
-    base = 118.0 + panel_shift - spandrel * 88.0 + coarse * 12.0 + aggregate * 9.0 - streak * 26.0
+    base = 104.0 + panel_shift - spandrel * 80.0 + coarse * 12.0 + aggregate * 9.0 - streak * 26.0
     # Darken recessed mastic joint clearly & add subtle damp base weathering
     base = base * (0.30 + 0.70 * seam_mask) * (1.0 - damp_base)
-    albedo = np.stack((base + 3.5 + warm_shift, base + 1.5 + warm_shift * 0.4, base - 3.5 - warm_shift), axis=-1)
+    albedo = np.stack((base + 4.5 + warm_shift, base + 1.5 + warm_shift * 0.4, base - 5.0 - warm_shift), axis=-1)
     height = seam_mask * 0.84 - spandrel * 0.16 + aggregate * 0.14 + coarse * 0.06
     normal = _height_to_normal(height, strength=3.8)
     rough = 0.84 + aggregate * 0.08 - (1.0 - seam_mask) * 0.18 + damp_base * 0.06
@@ -2084,12 +2084,12 @@ def _synthesize_strips_atlas(
 
     # Authentic muted, weathered Central Russian urban palettes (zero bleached pastel boxes in HDR sun!)
     brick_kh_a, _, brick_kh_r = _synth_brick(work_bh, seed_key="strip_kh", brick_rgb=(126.0, 78.0, 60.0), mortar_rgb=(132.0, 126.0, 114.0), variation=(14.0, 10.0, 8.0), soot_strength=0.22)
-    brick_sil_a, _, brick_sil_r = _synth_brick(work_bh, seed_key="strip_sil", brick_rgb=(140.0, 136.0, 124.0), mortar_rgb=(112.0, 110.0, 104.0), variation=(11.0, 11.0, 9.0), soot_strength=0.20)
+    brick_sil_a, _, brick_sil_r = _synth_brick(work_bh, seed_key="strip_sil", brick_rgb=(122.0, 117.0, 105.0), mortar_rgb=(98.0, 95.0, 88.0), variation=(11.0, 10.0, 8.0), soot_strength=0.22)
     brick_in_a, _, brick_in_r = _synth_brick(work_bh, seed_key="strip_in", brick_rgb=(112.0, 64.0, 52.0), mortar_rgb=(120.0, 112.0, 102.0), variation=(14.0, 9.0, 7.0), soot_strength=0.30)
     brick_co_a, _, brick_co_r = _synth_brick(work_bh, seed_key="strip_co", brick_rgb=(116.0, 72.0, 56.0), mortar_rgb=(126.0, 118.0, 106.0), variation=(13.0, 8.0, 6.0), soot_strength=0.18)
     stalinka_a, _, stalinka_r = _synth_tinted_plaster(work_bh, seed_key="strip_stalinka", base_rgb=(146.0, 118.0, 76.0))
-    panel_cool_a, _, panel_cool_r = _synth_tinted_panel(work_bh, seed_key="strip_panel_cool", base_rgb=(112.0, 118.0, 124.0), spandrel_rgb=(90.0, 98.0, 106.0))
-    panel_cream_a, _, panel_cream_r = _synth_tinted_panel(work_bh, seed_key="strip_panel_cream", base_rgb=(134.0, 126.0, 110.0), spandrel_rgb=(110.0, 100.0, 86.0))
+    panel_cool_a, _, panel_cool_r = _synth_tinted_panel(work_bh, seed_key="strip_panel_cool", base_rgb=(100.0, 104.0, 108.0), spandrel_rgb=(82.0, 86.0, 90.0))
+    panel_cream_a, _, panel_cream_r = _synth_tinted_panel(work_bh, seed_key="strip_panel_cream", base_rgb=(116.0, 109.0, 94.0), spandrel_rgb=(94.0, 87.0, 75.0))
     sage_a, _, sage_r = _synth_tinted_plaster(work_bh, seed_key="strip_sage", base_rgb=(98.0, 116.0, 106.0))
     terra_a, _, terra_r = _synth_tinted_plaster(work_bh, seed_key="strip_terra", base_rgb=(132.0, 90.0, 78.0))
     plaster_a, _, plaster_r = _synth_plaster_civic(work_bh, "strip_plaster")
@@ -2602,13 +2602,28 @@ def _synth_dome_surface(
 
 
 #: Warm-dominant Russian apartment & commercial night lighting tint palette (RGB 0..255).
+#: Ordered with warm tungsten/amber entries repeated so cool TV glow appears only occasionally.
 _NIGHT_WINDOW_PALETTE: tuple[tuple[float, float, float], ...] = (
-    (255.0, 196.0, 118.0),  # 2700K warm incandescent
-    (255.0, 214.0, 152.0),  # 3000K cozy warm LED
-    (255.0, 182.0, 98.0),   # 2400K amber living room lamp
-    (248.0, 232.0, 198.0),  # 3400K soft warm white
-    (196.0, 222.0, 255.0),  # cool TV / kitchen fluorescent tint
+    (255.0, 186.0, 102.0),  # 2500K warm amber living room lamp
+    (255.0, 200.0, 122.0),  # 2700K warm incandescent
+    (255.0, 212.0, 146.0),  # 3000K cozy warm LED
+    (255.0, 174.0, 88.0),   # 2300K dim amber bedside lamp
+    (248.0, 224.0, 178.0),  # 3300K soft warm cream
+    (255.0, 196.0, 118.0),  # 2700K warm incandescent (weighted)
+    (176.0, 214.0, 255.0),  # occasional cool blue-white TV / kitchen glow
 )
+
+
+def _sample_window_intensity(rng: np.random.Generator, *, storefront: bool) -> float:
+    """Sample realistic per-pane brightness: dim cozy, warm tungsten, or rare bright."""
+    if storefront:
+        return float(rng.uniform(0.58, 0.88))
+    roll = float(rng.random())
+    if roll < 0.42:
+        return float(rng.uniform(0.22, 0.45))  # dim cozy room
+    if roll < 0.90:
+        return float(rng.uniform(0.55, 0.80))  # warm tungsten living room
+    return float(rng.uniform(0.86, 0.94))      # rare bright room (~0.92)
 
 
 def _render_emissive_window_mask(
@@ -2620,7 +2635,7 @@ def _render_emissive_window_mask(
     arched: bool = False,
     storefront: bool = False,
     rng: np.random.Generator,
-    lit_prob: float = 0.72,
+    lit_prob: float = 0.42,
     palette: Sequence[tuple[float, float, float]] = _NIGHT_WINDOW_PALETTE,
     is_nalichnik: bool = False,
 ) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
@@ -2641,9 +2656,9 @@ def _render_emissive_window_mask(
         return _clamp_u8(em), _clamp_u8(op)
 
     span_w = ix1 - ix0
-    mw_x = max(1, int(w * 0.028))
-    mw_y = max(1, int(h * 0.028))
-    # Subtle room depth & curtain brightness gradient inside lit panes
+    mw_x = max(2, int(w * 0.032))
+    mw_y = max(1, int(h * 0.032))
+    # Subtle room depth, curtain/blind silhouettes & brightness variation inside lit panes
     for k in range(panes_x):
         px0 = ix0 + (span_w * k) // panes_x + (mw_x // 2 + 1 if k > 0 else 0)
         px1 = ix0 + (span_w * (k + 1)) // panes_x - (mw_x // 2 if k < panes_x - 1 else 0)
@@ -2652,21 +2667,54 @@ def _render_emissive_window_mask(
         if float(rng.random()) > lit_prob:
             continue
         col = palette[int(rng.integers(0, len(palette)))]
-        intensity = float(rng.uniform(0.72, 1.0)) if not storefront else float(rng.uniform(0.88, 1.0))
+        intensity = _sample_window_intensity(rng, storefront=storefront)
         pw = px1 - px0
         ph = iy1 - iy0
         yy = np.linspace(0.0, 1.0, ph, dtype=np.float32)[:, None]
         xx = np.linspace(0.0, 1.0, pw, dtype=np.float32)[None, :]
-        # Softer brightness near window edges / curtains (no flat neon sticker squares!)
-        curtain_falloff = 0.78 + 0.22 * np.sin(xx * math.pi)
-        vert_grad = 0.82 + 0.18 * np.clip(1.0 - np.abs(yy - 0.35) * 1.25, 0.0, 1.0)
-        shade = np.clip(curtain_falloff * vert_grad * intensity, 0.0, 1.0)
+        # Soft interior falloff near sash edges so panes never look like flat glowing stickers
+        edge_x = 0.68 + 0.32 * np.sin(xx * math.pi)
+        vert_grad = 0.72 + 0.28 * np.clip(1.0 - np.abs(yy - 0.42) * 1.35, 0.0, 1.0)
+        shade_mod = edge_x * vert_grad
+
+        if not storefront:
+            style_roll = int(rng.integers(0, 4))
+            if style_roll == 0:
+                # Side draped curtains silencing outer strips
+                fold = 0.85 + 0.15 * np.sin(xx * math.pi * 6.0 + float(rng.uniform(0.0, 3.0)))
+                side = float(rng.uniform(0.18, 0.30))
+                curt_l = np.clip((side - xx) / 0.10, 0.0, 1.0)
+                curt_r = np.clip((xx - (1.0 - side)) / 0.10, 0.0, 1.0)
+                curtain = np.maximum(curt_l, curt_r)
+                shade_mod = shade_mod * (1.0 - curtain * 0.78) * fold
+            elif style_roll == 1:
+                # Partial upper venetian blinds / roller shade
+                blind_h = float(rng.uniform(0.24, 0.48))
+                slats = 0.62 + 0.38 * (np.sin(yy * math.pi * 16.0) > 0.0).astype(np.float32)
+                in_blind = (yy < blind_h).astype(np.float32)
+                shade_mod = shade_mod * (1.0 - in_blind * (1.0 - 0.24 * slats))
+            elif style_roll == 2:
+                # Cozy lower silhouette / sheer curtain across bottom corner
+                slope = float(rng.uniform(0.55, 0.78))
+                sil = np.clip((yy - slope) / 0.12, 0.0, 1.0) * np.clip((0.85 - np.abs(xx - 0.5)), 0.3, 1.0)
+                shade_mod = shade_mod * (1.0 - sil * 0.68)
+            else:
+                # Soft sheer tulle fold texture
+                tulle = 0.74 + 0.26 * np.sin(xx * math.pi * 8.0 + float(rng.uniform(0.0, 2.5)))
+                shade_mod = shade_mod * tulle
+        else:
+            # Storefront display shelf / awning shadow silhouette
+            shelf = ((yy > 0.58) & (yy < 0.66)).astype(np.float32) * 0.48
+            top_shadow = np.clip((0.20 - yy) / 0.20, 0.0, 1.0) * 0.35
+            shade_mod = shade_mod * (1.0 - shelf) * (1.0 - top_shadow)
+
+        shade = np.clip(shade_mod * intensity, 0.0, 1.0)
         em[iy0:iy1, px0:px1, 0] = col[0] * shade
         em[iy0:iy1, px0:px1, 1] = col[1] * shade
         em[iy0:iy1, px0:px1, 2] = col[2] * shade
         op[iy0:iy1, px0:px1] = np.clip(shade * 255.0, 0.0, 255.0)
 
-    # Mask out horizontal transom bar & industrial muntin bars so frame stays dark
+    # Mask out horizontal transom bar, muntin bars & dark mullions so frames stay strictly 0
     if has_transom:
         ty = iy0 + int((iy1 - iy0) * 0.30)
         em[max(0, ty - mw_y // 2) : min(h, ty + mw_y // 2 + 1), ix0:ix1] = 0.0
@@ -2676,6 +2724,12 @@ def _render_emissive_window_mask(
             hy = iy0 + int((iy1 - iy0) * row_frac)
             em[max(0, hy - mw_y // 2) : min(h, hy + max(1, mw_y // 2 + 1)), ix0:ix1] = 0.0
             op[max(0, hy - mw_y // 2) : min(h, hy + max(1, mw_y // 2 + 1)), ix0:ix1] = 0.0
+    elif not storefront and (iy1 - iy0) >= 16:
+        # Subtle cross muntin bar on residential casement panes
+        mid_y = iy0 + int((iy1 - iy0) * 0.54)
+        bar_h = max(1, mw_y // 2)
+        em[max(0, mid_y - bar_h) : min(h, mid_y + 1), ix0:ix1] = 0.0
+        op[max(0, mid_y - bar_h) : min(h, mid_y + 1), ix0:ix1] = 0.0
 
     return _clamp_u8(em), _clamp_u8(op)
 
@@ -2697,14 +2751,14 @@ def _synthesize_facade_emissive(
 
     specs = (
         # (col, row, seed, panes_x, transom, arched, storefront, is_nal, lit_prob, palette)
-        (0, 0, "em_win_apt_white", 2, False, False, False, False, 0.85, _NIGHT_WINDOW_PALETTE),
-        (1, 0, "em_win_apt_wood", 3, True, False, False, False, 0.80, _NIGHT_WINDOW_PALETTE),
-        (2, 0, "em_win_stairwell", 2, True, False, False, False, 1.00, ((255.0, 218.0, 158.0), (235.0, 240.0, 245.0))),
-        (3, 0, "em_win_ind_arch", 3, False, True, False, False, 0.90, ((210.0, 232.0, 255.0), (255.0, 206.0, 134.0))),
-        (0, 1, "em_win_nal_white", 2, True, False, False, True, 0.85, _NIGHT_WINDOW_PALETTE[:3]),
-        (1, 1, "em_win_nal_blue", 2, True, False, False, True, 0.85, _NIGHT_WINDOW_PALETTE[:3]),
-        (2, 1, "em_win_nal_wood", 2, True, False, False, True, 0.80, _NIGHT_WINDOW_PALETTE[:3]),
-        (3, 1, "em_win_storefront", 3, False, False, True, False, 1.00, ((255.0, 232.0, 192.0), (242.0, 246.0, 255.0))),
+        (0, 0, "em_win_apt_white", 2, False, False, False, False, 0.42, _NIGHT_WINDOW_PALETTE),
+        (1, 0, "em_win_apt_wood", 3, True, False, False, False, 0.40, _NIGHT_WINDOW_PALETTE),
+        (2, 0, "em_win_stairwell", 2, True, False, False, False, 0.58, ((255.0, 210.0, 144.0), (220.0, 232.0, 245.0))),
+        (3, 0, "em_win_ind_arch", 3, False, True, False, False, 0.42, ((190.0, 220.0, 255.0), (255.0, 198.0, 118.0))),
+        (0, 1, "em_win_nal_white", 2, True, False, False, True, 0.44, _NIGHT_WINDOW_PALETTE[:5]),
+        (1, 1, "em_win_nal_blue", 2, True, False, False, True, 0.42, _NIGHT_WINDOW_PALETTE[:5]),
+        (2, 1, "em_win_nal_wood", 2, True, False, False, True, 0.38, _NIGHT_WINDOW_PALETTE[:5]),
+        (3, 1, "em_win_storefront", 3, False, False, True, False, 0.55, ((255.0, 222.0, 172.0), (226.0, 238.0, 255.0))),
     )
     for col, row, skey, px, trans, arch, sf, is_nal, lp, pal in specs:
         t_em, t_op = _render_emissive_window_mask(
@@ -2729,10 +2783,10 @@ def _synthesize_strips_emissive(
 ) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
     """Synthesize deterministic night ``(emissive_rgb, opacity_u8)`` for ``bld_atlas_strips``.
 
-    Varies lit vs unlit apartments across the 4 window bays of each strip and
-    assigns warm 2700K-3400K tints, occasional cool TV/kitchen glow, cool/sodium
-    industrial shifts, and bright warm commercial vitrines. All walls, panel seams,
-    cornices, and pilasters remain strictly (0, 0, 0) black.
+    Keeps ~55-60% of apartment panes naturally dark across the 4 window bays of each
+    strip and varies dim cozy, warm tungsten, rare bright, and occasional cool TV glow
+    with curtain/blind/mullion silhouettes. All walls, panel seams, cornices, and
+    pilasters remain strictly (0, 0, 0) black.
     """
     em = np.zeros((atlas_size, atlas_size, 3), dtype=np.uint8)
     op = np.zeros((atlas_size, atlas_size), dtype=np.uint8)
@@ -2744,22 +2798,22 @@ def _synthesize_strips_emissive(
     bay_w = work_w // 4
 
     strip_win_kinds = (
-        ("strip_khrushchevka_brick", "apt_wood", 0.62),
-        ("strip_khrushchevka_silicate", "apt_pvc", 0.60),
-        ("strip_stalinka_ochre", "apt_wood", 0.64),
-        ("strip_brezhnevka_panel", "apt_pvc", 0.58),
-        ("strip_brezhnevka_cream", "apt_pvc", 0.62),
-        ("strip_plaster_sage", "apt_pvc", 0.58),
-        ("strip_plaster_terracotta", "apt_wood", 0.62),
-        ("strip_industrial_brick", "industrial", 0.74),
-        ("strip_civic_plaster", "apt_pvc", 0.56),
-        ("strip_commercial_shop", "storefront", 0.96),
-        ("strip_commercial_shop_brick", "storefront", 0.96),
-        ("strip_izba_wood_white", "nalichnik", 0.64),
-        ("strip_izba_painted_sage", "nalichnik", 0.62),
-        ("strip_izba_painted_blue", "nalichnik", 0.62),
-        ("strip_izba_painted_ochre", "nalichnik", 0.64),
-        ("strip_izba_brick_cottage", "apt_wood", 0.60),
+        ("strip_khrushchevka_brick", "apt_wood", 0.44),
+        ("strip_khrushchevka_silicate", "apt_pvc", 0.40),
+        ("strip_stalinka_ochre", "apt_wood", 0.46),
+        ("strip_brezhnevka_panel", "apt_pvc", 0.38),
+        ("strip_brezhnevka_cream", "apt_pvc", 0.42),
+        ("strip_plaster_sage", "apt_pvc", 0.40),
+        ("strip_plaster_terracotta", "apt_wood", 0.44),
+        ("strip_industrial_brick", "industrial", 0.42),
+        ("strip_civic_plaster", "apt_pvc", 0.38),
+        ("strip_commercial_shop", "storefront", 0.55),
+        ("strip_commercial_shop_brick", "storefront", 0.55),
+        ("strip_izba_wood_white", "nalichnik", 0.44),
+        ("strip_izba_painted_sage", "nalichnik", 0.42),
+        ("strip_izba_painted_blue", "nalichnik", 0.40),
+        ("strip_izba_painted_ochre", "nalichnik", 0.46),
+        ("strip_izba_brick_cottage", "apt_wood", 0.42),
     )
 
     for idx, (sname, win_kind, lit_prob) in enumerate(strip_win_kinds):
@@ -2770,27 +2824,24 @@ def _synthesize_strips_emissive(
         is_nal = win_kind == "nalichnik"
         win_w, win_h, wy0 = _strip_window_dims(work_w, work_bh, win_kind)
 
+        any_lit = False
         for bay in range(4):
             wx0 = bay * bay_w + (bay_w - win_w) // 2
             rng = _seeded_rng(f"em_{sname}_bay{bay}")
-            # Guarantee 2 varied lit windows per residential strip (~58-65% lit naturally!)
-            bay_on = (bay in (idx % 4, (idx + 2) % 4)) or (float(rng.random()) < lit_prob)
-            if not bay_on:
-                continue
             if is_sf:
-                pal = ((255.0, 232.0, 190.0), (242.0, 246.0, 255.0))
+                pal = ((255.0, 222.0, 172.0), (226.0, 238.0, 255.0))
                 w_em, w_op = _render_emissive_window_mask(
-                    win_w, height_px=win_h, panes_x=3, storefront=True, rng=rng, lit_prob=0.96, palette=pal
+                    win_w, height_px=win_h, panes_x=3, storefront=True, rng=rng, lit_prob=lit_prob, palette=pal
                 )
             elif is_ind:
-                pal = ((204.0, 228.0, 255.0), (255.0, 202.0, 128.0))
+                pal = ((190.0, 220.0, 255.0), (255.0, 198.0, 118.0))
                 w_em, w_op = _render_emissive_window_mask(
-                    win_w, height_px=win_h, panes_x=3, arched=True, rng=rng, lit_prob=0.88, palette=pal
+                    win_w, height_px=win_h, panes_x=3, arched=True, rng=rng, lit_prob=lit_prob, palette=pal
                 )
             elif is_nal:
                 w_em, w_op = _render_emissive_window_mask(
-                    win_w, height_px=win_h, panes_x=2, has_transom=True, is_nalichnik=True, rng=rng, lit_prob=0.92,
-                    palette=_NIGHT_WINDOW_PALETTE[:3],
+                    win_w, height_px=win_h, panes_x=2, has_transom=True, is_nalichnik=True, rng=rng, lit_prob=lit_prob,
+                    palette=_NIGHT_WINDOW_PALETTE[:5],
                 )
             else:
                 w_em, w_op = _render_emissive_window_mask(
@@ -2799,9 +2850,31 @@ def _synthesize_strips_emissive(
                     panes_x=(3 if win_kind == "apt_wood" else 2),
                     has_transom=(win_kind == "apt_wood"),
                     rng=rng,
-                    lit_prob=0.90,
+                    lit_prob=lit_prob,
                     palette=_NIGHT_WINDOW_PALETTE,
                 )
+            if int(np.max(w_op)) > 0:
+                any_lit = True
+            band_em[wy0 : wy0 + win_h, wx0 : wx0 + win_w] = w_em
+            band_op[wy0 : wy0 + win_h, wx0 : wx0 + win_w] = w_op
+
+        # Guarantee at least 1 lit window pane per strip so no typology reads as 100% dead
+        if not any_lit:
+            bay = idx % 4
+            wx0 = bay * bay_w + (bay_w - win_w) // 2
+            rng = _seeded_rng(f"em_{sname}_fallback_bay{bay}")
+            w_em, w_op = _render_emissive_window_mask(
+                win_w,
+                height_px=win_h,
+                panes_x=(3 if win_kind in {"storefront", "industrial", "apt_wood"} else 2),
+                has_transom=(win_kind in {"apt_wood", "nalichnik"}),
+                arched=is_ind,
+                storefront=is_sf,
+                is_nalichnik=is_nal,
+                rng=rng,
+                lit_prob=0.80,
+                palette=_NIGHT_WINDOW_PALETTE[:5],
+            )
             band_em[wy0 : wy0 + win_h, wx0 : wx0 + win_w] = w_em
             band_op[wy0 : wy0 + win_h, wx0 : wx0 + win_w] = w_op
 
@@ -2985,13 +3058,13 @@ def build_building_materials_json(
                     stage,
                     emissive_map=em_map,
                     emissive_factor=(1.0, 0.90, 0.72),
-                    emissive_intensity_nits=2400.0,
+                    emissive_intensity_nits=950.0,
                 )
             else:
                 stage["emissive"] = True
                 stage["emissiveMap"] = em_map
                 stage["emissiveFactor"] = [1.0, 0.9, 0.72]
-                stage["emissiveIntensityNits"] = 2400.0
+                stage["emissiveIntensityNits"] = 950.0
                 stage["instanceEmissive"] = True
             stage.pop("instanceBaseColor", None)
 

@@ -25,7 +25,12 @@ from ivanovo2beam.buildings.materials import (
     build_building_materials_json,
     write_building_textures,
 )
-from ivanovo2beam.buildings.mesh import MeshBuilder, build_procedural_building_mesh, map_atlas_uv_safe
+from ivanovo2beam.buildings.mesh import (
+    MeshBuilder,
+    _strip_floor_u_phases,
+    build_procedural_building_mesh,
+    map_atlas_uv_safe,
+)
 from ivanovo2beam.gis.projection import BBox, make_projection
 from ivanovo2beam.osm.types import OsmData, OsmWay
 
@@ -298,7 +303,7 @@ class TestNightLightingContract13:
             assert s0["emissive"] is True
             assert s0["instanceEmissive"] is True
             assert "instanceBaseColor" not in s0
-            assert s0["emissiveIntensityNits"] == pytest.approx(2400.0)
+            assert s0["emissiveIntensityNits"] == pytest.approx(950.0)
             assert s1 == {}
             em_name = Path(s0["emissiveMap"]).name
             eo_name = em_name.replace("_e.color.png", "_eo.data.png")
@@ -414,24 +419,76 @@ class TestNightLightingContract13:
         assert len(nonlit_names) == 1
         assert len(objs) == 5
 
-    def test_strips_emissive_window_coverage_and_2400_nits(self, tmp_path: Path) -> None:
+    def test_strips_emissive_window_coverage_and_950_nits(self, tmp_path: Path) -> None:
         shapes_dir = tmp_path / "art" / "shapes" / "buildings"
         write_building_textures(shapes_dir, tex_size=128, atlas_size=512)
         doc = build_building_materials_json("test_w8")
 
         for mat_key in ("bld_atlas_facade", "bld_atlas_strips"):
             s0 = doc[mat_key]["Stages"][0]
-            assert s0["emissiveIntensityNits"] == pytest.approx(2400.0)
+            assert s0["emissiveIntensityNits"] == pytest.approx(950.0)
             assert s0["instanceEmissive"] is True
             assert "instanceBaseColor" not in s0
             assert doc[mat_key]["Stages"][1] == {}
 
         strips_em = _decode_png(shapes_dir / "t_bld_atlas_strips_e.color.png").astype(np.float32)
         strips_eo = _decode_png(shapes_dir / "t_bld_atlas_strips_eo.data.png").astype(np.float32)
-        # Rectangular physical-proportion windows lift lit share well above old 3% arrow slits
-        assert float(np.mean(strips_em > 10.0)) > 0.10
-        assert float(np.mean(strips_em)) > 16.0
-        assert float(np.mean(strips_eo == 0.0)) > 0.55
+        # Natural apartment sparsity: ~6-12% non-zero atlas coverage with wide cozy-to-bright spread
+        nz_frac = float(np.mean(np.max(strips_em, axis=-1) > 0.0))
+        assert 0.055 <= nz_frac <= 0.13
+        assert float(np.mean(strips_em)) > 3.5
+        assert float(np.mean(strips_eo == 0.0)) > 0.85
+        lit_eo = strips_eo[strips_eo > 0.0]
+        assert float(np.std(lit_eo)) > 30.0
+        # Ensure cool blue-white TV glow appears occasionally alongside dominant warm tungsten
+        lit_rgb = strips_em[np.max(strips_em, axis=-1) > 10.0]
+        assert bool(np.any(lit_rgb[:, 2] > lit_rgb[:, 0]))
+        assert float(np.mean(lit_rgb[:, 0] > lit_rgb[:, 2])) > 0.65
+
+    def test_strip_wall_u_phase_offsets_break_vertical_and_block_repetition(self) -> None:
+        # Adjacent floors on the same edge never share the same 4-bay U-phase
+        phases_a = _strip_floor_u_phases(1001, 0, 9)
+        phases_b = _strip_floor_u_phases(1002, 0, 9)
+        assert phases_a == _strip_floor_u_phases(1001, 0, 9)  # strictly deterministic
+        assert all(p in {0.0, 0.25, 0.5, 0.75} for p in phases_a)
+        assert all(phases_a[i] != phases_a[i + 1] for i in range(len(phases_a) - 1))
+        assert phases_a != phases_b
+
+        # Multi-storey panel blocks at different positions emit distinct strip UV phases per floor
+        ring_a = _rect(24.0, 12.0, 0.0, 0.0)
+        ring_b = _rect(24.0, 12.0, 40.0, 15.0)
+        fp_a = BuildingFootprint(7201, ring_a, "apartments", 27.0, 9.0, "", 288.0, "levels")
+        fp_b = BuildingFootprint(7202, ring_b, "apartments", 27.0, 9.0, "", 288.0, "levels")
+        gram = classify_building_grammar(fp_a)
+        m_a = build_procedural_building_mesh(ring_a, grammar=gram, height_m=27.0, lod=0)
+        m_b = build_procedural_building_mesh(ring_b, grammar=classify_building_grammar(fp_b), height_m=27.0, lod=0)
+        # Compare per-(floor z-band, edge) minimum strip U so we verify floor-by-floor phase differs
+        def _strip_floor_u_map(mesh) -> dict[tuple[float, float, float, float], float]:
+            out: dict[tuple[float, float, float, float], float] = {}
+            for tri, tri_uv, mat in zip(mesh.triangles, mesh.triangle_uvs, mesh.triangle_materials):
+                if mat != "bld_atlas_strips":
+                    continue
+                pts = [mesh.positions[vi] for vi, _ni in tri]
+                zs = [p[2] for p in pts]
+                z_lo, z_hi = round(min(zs), 2), round(max(zs), 2)
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                # Identify facade edge plane regardless of which diagonal triangle of the quad we hit
+                x_key = round(min(xs), 1) if (max(xs) - min(xs)) < 0.05 else 999.0
+                y_key = round(min(ys), 1) if (max(ys) - min(ys)) < 0.05 else 999.0
+                u_min = round(min(mesh.uvs[uvi][0] for uvi in tri_uv), 4)
+                key = (x_key, y_key, z_lo, z_hi)
+                out[key] = min(out.get(key, u_min), u_min)
+            return out
+
+        map_a = _strip_floor_u_map(m_a)
+        map_b = _strip_floor_u_map(m_b)
+        assert len(map_a) >= 36  # 4 edges * 9 floors
+        assert map_a != map_b
+        # Confirm adjacent floors on the south facade (y == -6.0) never share the same U-phase
+        south_floors = sorted((k[2], u) for k, u in map_a.items() if abs(k[1] + 6.0) < 0.05)
+        assert len(south_floors) == 9
+        assert all(south_floors[i][1] != south_floors[i + 1][1] for i in range(len(south_floors) - 1))
 
     def test_orthodox_five_dome_has_lod1_drum_windows_and_triple_apse(self) -> None:
         ring = _rect(24.0, 20.0)
