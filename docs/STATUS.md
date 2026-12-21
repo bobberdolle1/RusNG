@@ -6,7 +6,28 @@
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m` iteration lab)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
 **Scaling Experiments:** `ivanovo_dual_terrain_exp` (P2 Dual-Block), `ivanovo_single_8192_2m` (P0), `ivanovo_hybrid_corridor` (P1)  
-**Status:** **Wave 13 Complete — `stream_optb_v7` `8/8` Gates PASS, `rusng_oblast_corridors` `0` `map.lua:2619` Errors, GOST `1.3.1`/`1.3.2` 3D X-Blades, Tier 4 Live Measured & Minimap Diagnosed** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+**Status:** **Wave 14 Complete — `rusng_oblast_corridors` Midnight Windows (`950 nits`), `29,897`-Node Navgraph & `navSeamConnected=true` LIVE, Tier 4 Measured (`0` Errors), `full_oblast` `3,055`-Sector Pack Launched** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap)
+
+---
+
+## Wave 14 — Deploy Streamer Fix, Multi-Sector Night + `29,897`-Node Navgraph LIVE & Tier 4 Real Telemetry (`cb33851`)
+
+- **Code delivered & pushed (`cb33851`, `7/7` `test_deploy_and_plates.py` green):**
+  - `scripts/deploy.py`: `deploy_lua_extensions(..., include_streamer=True)` now copies level-local `rusngStreamProto.lua` alongside `rusng<Pascal>Night.lua` so stale 2-sector streamers in `UserDir/lua/ge/extensions/` cannot shadow multi-sector Oblast levels.
+- **Live BeamNG `0.41.0.0.332972` Results (`.scratch/wave14_qa/`):**
+  - **`rusng_oblast_corridors` (83 sectors, `checkA_corridor_w14.json`) — PASS:**
+    - Deployed `rusngStreamProto.lua` (`29,269 B`) + `rusngRusngOblastCorridorsNight.lua` (`42,252 B`); both `loaded=true`.
+    - `streamMode="multi_sector"`, `activeSector="sector_x0000_y0000"`, `activeRadius=1`, `managedChunks=149`, `loadingScreenTriggers=0`, `errors={}`.
+    - **`navNodeCount=29,897`**, **`navEdgeCount=32,864`**, **`navSeamConnected=true`** (`navProbeCount=8`, `navgraph_reset_ms=465.39 ms`).
+    - **Midnight (`time=0.50`, `w14_corridor_midnight.png`):** visually verified warm glowing windows across the entire Ivanovo skyline (`activeWindowCount=24/24`, `nightChromeApplied=true`, `emissiveIntensityNits=950`, all 8 sampled `rusngBldg_*` chunks non-zero RGB `instanceColor`). Plate visually verified: **`HGJ-7935 | 37`**.
+    - Drive test reached **`66.54 km/h`** (`end_speed_kmh=67.39`); post-drive `errors={}`, `loadingScreenTriggers=0`, `map_lua_2619_count=0`.
+    - Honest note: `activeLightCount=0` (roadside streetlamps in Oblast sectors emit geometry only, not dynamic `SpotLight`/`PointLight` yet).
+  - **Tier 4 `ivanovo_golden_sector` (`living_windows: "room_box"` + `interactive.enabled: true`, `checkB_tier4_w14.json`) — PASS (`0` `rusng`/missing errors):**
+    - `night_loaded=true`, `interactive_loaded=true`, `activeWindowCount=152/170`, `activeLightCount=9/132`, `globeCount=19`, `nightChromeApplied=true`, `emissiveIntensityNits=950`, plate **`X782BK | 37`**.
+    - Day (`time=0.24`, 20 samples): avg **`29.97 FPS`**, 1% low `23.94`, CPU `5.46 ms`, GPU `7.08 ms` (`20%` util), VRAM `4,881 / 10,240 MiB`, RAM `4,867.1 MiB`.
+    - Midnight (`time=0.50`, 20 samples): avg **`30.03 FPS`**, 1% low `24.11`, CPU `4.07 ms`, GPU `6.88 ms` (`30%` util), VRAM `4,851 / 10,240 MiB`, RAM `4,801.4 MiB`.
+    - Honest note: FPS was capped at `30 FPS` by an active frame limiter (GPU only `20–30%` utilized); uncapped FPS needs re-testing without the 30 FPS limiter.
+- **`full_oblast` `3,055`-Sector Pack:** `F:` free `57.17 GiB`, dry-run passed (`3,055` sectors, `11.934 GiB` nominal / `~18.67 GiB` stratified); resumable background build launched with `--corridor full_oblast --real-gis --fetch-dem --resume`.
 
 ---
 
