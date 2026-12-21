@@ -16,6 +16,8 @@ from ivanovo2beam.gis.projection import BBox, RegionProjection, make_projection
 from ivanovo2beam.osm.types import OsmData, OsmWay
 from ivanovo2beam.roads.network import Road
 from ivanovo2beam.roads.railways import (
+    CROSSING_DECK_RAISE_M,
+    CROSSING_RAIL_HEAD_PROTRUSION_M,
     DEFAULT_RAIL_CHUNK_SIZE_M,
     MATERIAL_RAIL_BALLAST,
     MATERIAL_RAIL_CONCRETE,
@@ -378,11 +380,32 @@ class TestLevelCrossingsAndBridges:
         assert len(lod0.material_triangles.get(MATERIAL_RAIL_CROSSING_DECK, ())) > 0
         assert len(lod0.material_triangles.get(MATERIAL_RAIL_SIGNAL_DARK, ())) > 0
 
-        # ZERO protrusion above road surface anywhere across the 10m carriageway (x in [55, 65])
-        for m in (lod0, col):
-            in_road = [p for p in m.positions if 55.5 <= p[0] <= 64.5]
-            assert in_road
-            assert max(p[2] for p in in_road) <= road_z + 1e-6
+        # Raised deck + rail heads sit cleanly above road DecalRoad (+0.030-0.045 m)
+        # while beveled Colmesh-1 ramps keep crossing drive smooth at 40-60 km/h.
+        in_road_lod0 = [p for p in lod0.positions if 55.5 <= p[0] <= 64.5]
+        in_road_col = [p for p in col.positions if 55.5 <= p[0] <= 64.5]
+        assert in_road_lod0 and in_road_col
+        expected_deck_z = road_z + CROSSING_DECK_RAISE_M
+        expected_rail_z = expected_deck_z + CROSSING_RAIL_HEAD_PROTRUSION_M
+        assert 0.030 <= CROSSING_DECK_RAISE_M <= 0.045
+        assert max(p[2] for p in in_road_lod0) == pytest.approx(expected_rail_z, abs=1e-4)
+        assert max(p[2] for p in in_road_col) == pytest.approx(expected_deck_z, abs=1e-4)
+        assert min(p[2] for p in in_road_col) == pytest.approx(road_z, abs=1e-4)
+
+        # High-contrast dark rubber deck + bright steel rail heads + dark flangeway grooves
+        deck_zs = [
+            lod0.positions[vi][2]
+            for tri in lod0.material_triangles[MATERIAL_RAIL_CROSSING_DECK]
+            for vi, _, _ in tri
+        ]
+        assert max(deck_zs) == pytest.approx(expected_deck_z, abs=1e-4)
+        flange_zs = [
+            lod0.positions[vi][2]
+            for tri in lod0.material_triangles[MATERIAL_RAIL_SIGNAL_DARK]
+            for vi, _, _ in tri
+        ]
+        assert min(flange_zs) < expected_deck_z - 0.020
+        assert min(flange_zs) > road_z
 
         # Away from crossing, rails stand at full R65 height (115.0 + 0.180 m)
         far_pts = [p for p in lod0.positions if p[0] < 20.0]

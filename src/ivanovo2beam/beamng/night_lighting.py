@@ -716,6 +716,9 @@ local solarState = {}
 local solarTimer = 0.0
 local cullTimer = 0.0
 local lastTodTime = nil
+local minimapRoadsReset = false
+local minimapRoadsReResetDone = false
+local minimapRoadsTimer = 0.0
 
 local solarKeys = {'latitude', 'longitude', 'year', 'month', 'day', 'utcOffset', 'dstRule'}
 
@@ -1017,6 +1020,38 @@ end
 local function logInfo(msg)
   if log then
     log('I', 'rusngNight', tostring(msg))
+  end
+end
+
+-- BeamNG 0.41's circular HUD minimap caches empty kdNodes on frame 1 before
+-- map.getMap().nodes is populated. Reset ui_apps_minimap_roads once nodes are
+-- ready, plus a 1-second delayed re-reset once to catch late road registration.
+local function resetMinimapRoadsOnce(dt)
+  if minimapRoadsReset and minimapRoadsReResetDone then return end
+  if not minimapRoadsReset then
+    if not (map and map.getMap and next((map.getMap() or {}).nodes or {}) ~= nil) then
+      return
+    end
+    local ok = pcall(function()
+      if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
+        ui_apps_minimap_roads.reset()
+      end
+    end)
+    if ok and ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
+      minimapRoadsReset = true
+      minimapRoadsTimer = 0.0
+      logInfo('rusngNight: minimap roads reset')
+    end
+  elseif not minimapRoadsReResetDone then
+    minimapRoadsTimer = minimapRoadsTimer + (tonumber(dt) or 0.0)
+    if minimapRoadsTimer >= 1.0 then
+      pcall(function()
+        if ui_apps_minimap_roads and ui_apps_minimap_roads.reset then
+          ui_apps_minimap_roads.reset()
+        end
+      end)
+      minimapRoadsReResetDone = true
+    end
   end
 end
 
@@ -1440,6 +1475,7 @@ function M.load()
   windows, lights, globes, materialBackups = {}, {}, {}, {}
   skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
   solarCache, solarState, solarTimer, cullTimer, lastTodTime = nil, {}, 0.0, 0.0, nil
+  minimapRoadsReset, minimapRoadsReResetDone, minimapRoadsTimer = false, false, 0.0
 
   local seenWindowIds = {}
   local seenGlobeIds = {}
@@ -1508,6 +1544,7 @@ function M.load()
 
   bindWindowMaterialsOnce()
   ensureReadableNightChrome(true)
+  resetMinimapRoadsOnce(0.0)
 
   -- Apply level-default Russian region-37 license plate to any already-spawned vehicles.
   if scenetree and scenetree.findClassObjects then
@@ -1539,6 +1576,7 @@ function M.onUpdate(dtReal, dtSim, dtRaw)
   if not config then return end
   ensureReadableNightChrome(false)
   local dt = tonumber(dtReal) or 0.016
+  resetMinimapRoadsOnce(dt)
   solarTimer = solarTimer + dt
   cullTimer = cullTimer + dt
 
@@ -1679,6 +1717,7 @@ function M.onExtensionUnloaded()
   windows, lights, globes, materialBackups = {}, {}, {}, {}
   skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
   solarCache, solarState, lastTodTime = nil, {}, nil
+  minimapRoadsReset, minimapRoadsReResetDone, minimapRoadsTimer = false, false, 0.0
 end
 
 M.getState = M.snapshot

@@ -370,6 +370,11 @@ class TestNightLightingController:
         assert "instanceColor" in ext_lua
         assert "onExtensionUnloaded" in ext_lua
         assert "onClientEndMission" in ext_lua
+        assert "resetMinimapRoadsOnce" in ext_lua
+        assert "ui_apps_minimap_roads.reset()" in ext_lua
+        assert "map.getMap" in ext_lua
+        assert "rusngNight: minimap roads reset" in ext_lua
+        assert "minimapRoadsTimer >= 1.0" in ext_lua
         assert result.extension_stem in main_lua
 
     def test_staggered_schedules_and_azs_all_night_contract(self) -> None:
