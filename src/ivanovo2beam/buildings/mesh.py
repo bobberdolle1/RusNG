@@ -57,6 +57,9 @@ _FALLBACK_TILE_SIZES: dict[str, tuple[float, float]] = {
     "bld_roof_metal": (2.0, 2.0),
     "bld_roof_metal_green": (2.0, 2.0),
     "bld_roof_metal_red": (2.0, 2.0),
+    "bld_roof_metal_blue": (2.0, 2.0),
+    "bld_roof_graphite": (2.0, 2.0),
+    "bld_roof_terracotta": (2.2, 2.2),
 }
 
 
@@ -1856,14 +1859,26 @@ def _emit_zakomara_row(
             center_f = (x0 + tx * s_mid + nx * proj, y0 + ty * s_mid + ny * proj, z_eave)
             center_b = (x0 + tx * s_mid - nx * 0.08, y0 + ty * s_mid - ny * 0.08, z_eave)
             for a_i in range(6):
-                # Front arch face + solid back face with clean uniform wall normal (no radial starburst shading)
+                # Front arch face + solid back face with clean uniform wall normal & planar UVs
+                ang0 = math.pi * a_i / 6.0
+                ang1 = math.pi * (a_i + 1) / 6.0
+                uc = s_mid / 4.0
+                vc = z_eave / 3.0
+                u_a0 = (s_mid - hw * math.cos(ang0)) / 4.0
+                v_a0 = (z_eave + zh * math.sin(ang0)) / 3.0
+                u_a1 = (s_mid - hw * math.cos(ang1)) / 4.0
+                v_a1 = (z_eave + zh * math.sin(ang1)) / 3.0
                 builder.mesh.add_triangle(
                     center_f, pts_arch[a_i], pts_arch[a_i + 1],
-                    normal=(nx, ny, 0.0), material=wall_mat,
+                    normal=(nx, ny, 0.0),
+                    uv0=(uc, vc), uv1=(u_a0, v_a0), uv2=(u_a1, v_a1),
+                    material=wall_mat,
                 )
                 builder.mesh.add_triangle(
                     center_b, pts_back[a_i + 1], pts_back[a_i],
-                    normal=(-nx, -ny, 0.0), material=wall_mat,
+                    normal=(-nx, -ny, 0.0),
+                    uv0=(uc, vc), uv1=(u_a1, v_a1), uv2=(u_a0, v_a0),
+                    material=wall_mat,
                 )
                 p0_r = (pts_arch[a_i][0] + nx * 0.06, pts_arch[a_i][1] + ny * 0.06, pts_arch[a_i][2] + 0.09)
                 p1_r = (pts_arch[a_i + 1][0] + nx * 0.06, pts_arch[a_i + 1][1] + ny * 0.06, pts_arch[a_i + 1][2] + 0.09)
@@ -2129,6 +2144,129 @@ def _emit_orthodox_church(
                         cross_h=side_cross_h,
                         wall_mat=wall_mat, dome_mat=dome_mat, lod=lod,
                     )
+        # Attached tall tiered western bell tower (колокольня) & perimeter fence on cathedral footprints
+        if max(span_x, span_y) >= 12.0 and lod <= 1:
+            bt_r = max(1.6, min(3.4, min_span * 0.20))
+            bt_x = minx + bt_r * 0.75
+            bt_y = ry
+            bt_z0 = max(z_skirt, z_eave - nave_h)
+            bt_t1 = z_eave + max(3.5, upper_h * 0.36)
+            bt_t2 = bt_t1 + max(4.0, upper_h * 0.34)
+            bt_spire = bt_t2 + max(4.5, upper_h * 0.38)
+            bt_segs = 8 if lod == 0 else 6
+            _emit_lathe_profile(
+                builder, bt_x, bt_y, bt_z0,
+                [(bt_r * 1.06, 0.0), (bt_r, 0.6), (bt_r, bt_t1 - bt_z0 - 0.4), (bt_r * 1.10, bt_t1 - bt_z0), (bt_r * 0.84, bt_t1 - bt_z0)],
+                segments=bt_segs, material=wall_mat, uv_scale_u=2.0,
+            )
+            _emit_lathe_profile(
+                builder, bt_x, bt_y, bt_t1,
+                [(bt_r * 0.84, 0.0), (bt_r * 0.80, bt_t2 - bt_t1 - 0.4), (bt_r * 0.88, bt_t2 - bt_t1), (bt_r * 0.60, bt_t2 - bt_t1)],
+                segments=bt_segs, material=wall_mat, uv_scale_u=2.0,
+            )
+            _emit_lathe_profile(
+                builder, bt_x, bt_y, bt_t2,
+                [(bt_r * 0.62, 0.0), (bt_r * 0.16, bt_spire - bt_t2)],
+                segments=bt_segs, material=dome_mat, uv_scale_u=1.0,
+            )
+            bt_dome_r = max(0.55, bt_r * 0.24)
+            bt_dome_h = bt_dome_r * 1.65
+            bt_apex = _emit_onion_dome(
+                builder, bt_x, bt_y, bt_spire - 0.12, bt_dome_r, bt_dome_h,
+                segments=(10 if lod == 0 else 6), material=dome_mat,
+            )
+            _emit_orthodox_cross(
+                builder, bt_x, bt_y, bt_apex - 0.04, max(1.4, bt_dome_h * 0.85),
+                dome_material=dome_mat, include_orb=(lod == 0),
+            )
+        if lod == 0:
+            _emit_church_perimeter_fence(
+                builder, polygon, z_base=max(0.0, z_eave - nave_h), pillar_mat=wall_mat,
+            )
+
+
+def _emit_church_perimeter_fence(
+    builder: MeshBuilder,
+    polygon: Polygon,
+    *,
+    z_base: float,
+    pillar_mat: str = "bld_plaster_civic",
+    offset_m: float = 4.5,
+) -> None:
+    """Emit a white brick-and-wrought-iron perimeter church fence around a cathedral footprint."""
+    buf = polygon.buffer(offset_m, join_style=2)
+    if buf.is_empty:
+        return
+    if hasattr(buf, "geoms"):
+        buf = max(buf.geoms, key=lambda g: g.area)
+    coords = np.asarray(buf.exterior.coords, dtype=np.float64)
+    if coords.shape[0] < 4:
+        return
+    fence_h = 1.85
+    rail_uv_v0, rail_uv_v1 = map_atlas_uv_safe("fence_wrought_picket", 0.0, 0.0)[1], map_atlas_uv_safe("fence_wrought_picket", 0.0, 1.0)[1]
+    n_seg = coords.shape[0] - 1
+    for i in range(n_seg):
+        x0, y0 = float(coords[i, 0]), float(coords[i, 1])
+        x1, y1 = float(coords[i + 1, 0]), float(coords[i + 1, 1])
+        elen = math.hypot(x1 - x0, y1 - y0)
+        if elen < 1.2:
+            continue
+        tx, ty = (x1 - x0) / elen, (y1 - y0) / elen
+        nx, ny = ty, -tx
+        # Low white brick base curb + wrought-iron railing strip
+        builder.add_quad(
+            (x0, y0, z_base), (x1, y1, z_base), (x1, y1, z_base + 0.55), (x0, y0, z_base + 0.55),
+            uvs=((0.0, 0.0), (elen / 2.5, 0.0), (elen / 2.5, 0.35), (0.0, 0.35)),
+            material=pillar_mat,
+        )
+        builder.add_quad(
+            (x0, y0, z_base + 0.55), (x1, y1, z_base + 0.55), (x1, y1, z_base + fence_h), (x0, y0, z_base + fence_h),
+            uvs=((0.0, rail_uv_v0), (elen / 2.5, rail_uv_v0), (elen / 2.5, rail_uv_v1), (0.0, rail_uv_v1)),
+            material="bld_atlas_fence",
+        )
+        # Corner brick pillar with cap
+        _emit_oriented_prism(
+            builder, (x0, y0), (tx, ty), (nx, ny),
+            s0=-0.22, s1=0.22, d0=-0.22, d1=0.22,
+            z0=z_base, z1=z_base + fence_h + 0.32,
+            material=pillar_mat, tile_w=1.2, tile_h=1.2,
+        )
+
+
+def _emit_industrial_chimney(
+    builder: MeshBuilder,
+    polygon: Polygon,
+    *,
+    z_base: float,
+    height_m: float,
+    lod: int = 0,
+) -> None:
+    """Emit a tapered red-and-white banded industrial smokestack (like Ivanovo textile mills)."""
+    rep = polygon.representative_point()
+    cx, cy = float(rep.x), float(rep.y)
+    minx, miny, maxx, maxy = polygon.bounds
+    base_r = max(1.1, min(3.8, 0.44 * min(maxx - minx, maxy - miny)))
+    top_r = max(0.55, base_r * 0.48)
+    total_h = max(16.0, height_m)
+    segs = 12 if lod == 0 else (8 if lod == 1 else 6)
+    n_bands = 6 if lod <= 1 else 3
+    for bi in range(n_bands):
+        t0 = bi / n_bands
+        t1 = (bi + 1) / n_bands
+        r0 = base_r + (top_r - base_r) * t0
+        r1 = base_r + (top_r - base_r) * t1
+        z0 = z_base + total_h * t0
+        z1 = z_base + total_h * t1
+        # Upper third uses alternating high-visibility aviation red/white bands
+        if bi >= max(1, n_bands - 3) and bi % 2 == 1:
+            mat = "bld_plaster_civic"
+        else:
+            mat = "bld_brick_industrial"
+        _emit_lathe_profile(
+            builder, cx, cy, z0,
+            [(r0, 0.0), (r1, z1 - z0)],
+            segments=segs, material=mat, uv_scale_u=2.0,
+        )
 
 
 def _emit_proud_window_box(
@@ -2426,11 +2564,33 @@ def _build_procedural_body(
 
     z_skirt = min_height_m - skirt_depth_m
     z_eave = min_height_m + height_m
-    plinth_h = min(grammar.plinth_height_m, max(0.0, height_m - 1.4)) if lod == 0 else 0.0
+    _urban_plinth_typologies = {
+        "commercial_retail",
+        "stalinka",
+        "khrushchevka_brick",
+        "khrushchevka_panel",
+        "brezhnevka_panel",
+        "modern_residential",
+        "civic_public",
+    }
+    raw_plinth_h = grammar.plinth_height_m
+    if grammar.typology in _urban_plinth_typologies and min_height_m <= 0.5 and height_m >= 3.2:
+        raw_plinth_h = max(raw_plinth_h, 0.90)
+    plinth_h = min(raw_plinth_h, max(0.0, height_m - 1.4)) if lod == 0 else 0.0
     z_plinth = min_height_m + plinth_h
 
     polygon = Polygon(ring, holes)
     minx, miny, maxx, maxy = polygon.bounds
+    if (
+        getattr(grammar, "is_chimney", False)
+        or (
+            grammar.typology == "industrial_mill"
+            and height_m >= 18.0
+            and max(maxx - minx, maxy - miny) <= 9.0
+        )
+    ):
+        _emit_industrial_chimney(builder, polygon, z_base=z_skirt, height_m=height_m + skirt_depth_m, lod=lod)
+        return
     xs = ring[:, 0]
     ys = ring[:, 1]
     centre_x = _centre(xs)
@@ -2610,7 +2770,7 @@ def _build_procedural_body(
                 u0 = s_edge_accum / tile_w
                 u1 = (s_edge_accum + elen) / tile_w
                 v0 = (z_plinth - z_skirt) / tile_h
-                v1 = (z_eave - z_skirt) / tile_h
+                v1 = (wall_top_z - z_skirt) / tile_h
                 builder.add_quad(
                     (x0, y0, z_plinth), (x1, y1, z_plinth), (x1, y1, wall_top_z), (x0, y0, wall_top_z),
                     uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),

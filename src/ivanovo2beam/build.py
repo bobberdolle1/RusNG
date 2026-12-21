@@ -1875,6 +1875,14 @@ def build_level(
         try:
             from ivanovo2beam.assets import export_external_assets
 
+            road_prop_placements = _collect_road_prop_placements(
+                tree,
+                network_ir=network_ir,
+                signal_report=signal_report,
+                fuel_sites=fuel_sites,
+                osm_data=osm_data,
+                projection=config.projection,
+            )
             ext_objects, asset_export_stats_obj = export_external_assets(
                 asset_manifest_obj,
                 build,
@@ -1882,10 +1890,17 @@ def build_level(
                 level_dir=level_dir,
                 projection=config.projection,
                 footprints=raw_buildings_for_assets,
+                osm_data=osm_data,
+                roads=roads,
+                road_prop_placements=road_prop_placements,
                 cache_dir=config.cache_dir,
             )
             for obj in ext_objects:
                 tree.add_object(("level_objects", "external_assets"), obj)
+            replaced_slots = list(getattr(asset_export_stats_obj, "replaced_road_prop_slots", ()) or ())
+            if replaced_slots:
+                suppressed_props = _suppress_replaced_road_props(tree, replaced_slots)
+                external_asset_stats["suppressed_procedural_props"] = suppressed_props
             if hasattr(asset_export_stats_obj, "as_dict"):
                 external_asset_stats.update(asset_export_stats_obj.as_dict())
             else:
@@ -2742,3 +2757,217 @@ def _choose_spawn(
     if best_fallback is not None:
         return best_fallback
     return (anchor_x, anchor_y, sample(anchor_x, anchor_y), 0.0, 0.0)
+
+
+def _extract_yaw_from_tsstatic(obj: dict[str, Any]) -> float | None:
+    """Recover CCW world-XY yaw (radians) from a BeamNG ``TSStatic`` row-vector ``rotationMatrix``."""
+    rm = obj.get("rotationMatrix")
+    if isinstance(rm, (list, tuple)) and len(rm) >= 2:
+        try:
+            return math.atan2(float(rm[1]), float(rm[0]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _classify_road_prop_tsstatic_role(obj: dict[str, Any]) -> str | None:
+    """Map an emitted procedural ``road_props`` TSStatic object to a ``road_prop_role``."""
+    shape = str(obj.get("shapeName") or "").lower()
+    name = str(obj.get("name") or "").lower()
+    tag = f"{shape} {name}"
+    if "priorityroad" in tag or "sign_2_1" in tag:
+        return "sign_2_1"
+    if "give_way" in tag or "sign_2_4" in tag:
+        return "sign_2_4"
+    if "sign_stop" in tag or "sign_2_5" in tag:
+        return "sign_2_5"
+    if "sign_speed_" in tag or "sign_3_24" in tag:
+        return "sign_speed_limit"
+    if "sign_zebra" in tag or "warn_zebra" in tag or "sign_5_19" in tag:
+        return "sign_pedestrian_crossing"
+    if "sign_parking" in tag or "sign_6_4" in tag:
+        return "sign_parking"
+    if "sign_1_34_1" in tag:
+        return "sign_1_34_1"
+    if "sign_1_34_2" in tag:
+        return "sign_1_34_2"
+    if "sign_1_34_3" in tag:
+        return "sign_1_34_3"
+    if "overhead_gantry" in tag or "gantry" in tag:
+        return "overhead_gantry"
+    if "trolleybus_pole" in tag or "trolley_pole" in tag:
+        return "trolleybus_pole"
+    if "s_busstop" in tag or "s_sign_busstop" in tag or "bus_stop" in tag or "busstop" in tag:
+        return "bus_stop"
+    if "traffic_light_mast" in tag or "signal_mast" in tag:
+        return "traffic_light_mast"
+    if "traffic_light" in tag or "trafficlight" in tag or "traffic_signal" in tag or "svetofor" in tag:
+        return "traffic_light"
+    if "railway_barrier" in tag or "crossing_barrier" in tag:
+        return "railway_barrier"
+    if "railway_signal" in tag:
+        return "railway_signal"
+    if "railway_sign" in tag:
+        return "railway_sign"
+    if "speed_bump" in tag or "speedbump" in tag:
+        return "speed_bump"
+    if "streetlight_courtyard" in tag:
+        return "streetlight_courtyard"
+    if "streetlight_rural" in tag:
+        return "streetlight_rural"
+    if "streetlight" in tag or "street_light" in tag:
+        return "streetlight_urban"
+    if "fence_barrier" in tag:
+        return "fence_barrier"
+    return None
+
+
+def _collect_road_prop_placements(
+    tree: Any,
+    *,
+    network_ir: Any = None,
+    signal_report: Any = None,
+    fuel_sites: Sequence[Any] = (),
+    osm_data: Any = None,
+    projection: Any = None,
+) -> dict[str, list[tuple[str, float, float, float | None]]]:
+    """Collect exact ``(key, x, y, yaw_rad)`` placement slots grouped by ``road_prop_role``."""
+    buckets: dict[str, list[tuple[str, float, float, float | None]]] = {}
+    seen_role_xy: set[tuple[str, int, int]] = set()
+
+    def _add(role: str, key: str, x: float, y: float, yaw_rad: float | None = None) -> None:
+        r = role.strip().lower()
+        cell = (r, int(round(x * 2.0)), int(round(y * 2.0)))
+        if cell in seen_role_xy:
+            return
+        seen_role_xy.add(cell)
+        buckets.setdefault(r, []).append((key, float(x), float(y), yaw_rad))
+
+    # 1. Exact slots from already-emitted procedural road_props TSStatic objects.
+    for idx, obj in enumerate(tree.objects.get(("level_objects", "road_props"), ())):
+        if obj.get("class") != "TSStatic":
+            continue
+        pos = obj.get("position")
+        if not isinstance(pos, (list, tuple)) or len(pos) < 2:
+            continue
+        role = _classify_road_prop_tsstatic_role(obj)
+        if role is None:
+            continue
+        key = str(obj.get("name") or f"{role}_obj_{idx}")
+        _add(role, key, float(pos[0]), float(pos[1]), _extract_yaw_from_tsstatic(obj))
+
+    # 2. Semantic placements from signal_report (exact yaw & coordinates).
+    if signal_report is not None:
+        for idx, sig in enumerate(getattr(signal_report, "placed_signals", ()) or ()):
+            pos = getattr(sig, "position", None)
+            if pos is not None and len(pos) >= 2:
+                yaw_val = getattr(sig, "yaw_rad", None)
+                if yaw_val is None and hasattr(sig, "yaw_deg"):
+                    yaw_val = math.radians(float(sig.yaw_deg))
+                sig_id = str(getattr(sig, "signal_id", f"sig_{idx}"))
+                _add("traffic_light", sig_id, float(pos[0]), float(pos[1]), float(yaw_val) if yaw_val is not None else None)
+
+    # 3. Semantic placements from network_ir (bus stops, level crossings, crosswalks).
+    if network_ir is not None:
+        for idx, bs in enumerate(getattr(network_ir, "bus_stops", ()) or ()):
+            pt = getattr(bs, "position", None) or getattr(bs, "xy", None)
+            if pt is not None and len(pt) >= 2:
+                yaw_val = getattr(bs, "yaw_rad", None)
+                _add("bus_stop", f"ir_bs_{idx}", float(pt[0]), float(pt[1]), float(yaw_val) if yaw_val is not None else None)
+            elif hasattr(bs, "x") and hasattr(bs, "y"):
+                yaw_val = getattr(bs, "yaw_rad", None)
+                _add("bus_stop", f"ir_bs_{idx}", float(bs.x), float(bs.y), float(yaw_val) if yaw_val is not None else None)
+        for idx, lc in enumerate(getattr(network_ir, "level_crossings", ()) or ()):
+            pt = getattr(lc, "position", None) or getattr(lc, "xy", None)
+            if pt is not None and len(pt) >= 2:
+                _add("railway_barrier", f"ir_lc_{idx}", float(pt[0]), float(pt[1]), None)
+                _add("railway_sign", f"ir_lcs_{idx}", float(pt[0]), float(pt[1]), None)
+            elif hasattr(lc, "x") and hasattr(lc, "y"):
+                _add("railway_barrier", f"ir_lc_{idx}", float(lc.x), float(lc.y), None)
+                _add("railway_sign", f"ir_lcs_{idx}", float(lc.x), float(lc.y), None)
+        for idx, cw in enumerate(getattr(network_ir, "crosswalks", ()) or ()):
+            pt = getattr(cw, "position", None) or getattr(cw, "center", None)
+            if pt is not None and len(pt) >= 2:
+                _add("sign_pedestrian_crossing", f"ir_cw_{idx}", float(pt[0]), float(pt[1]), None)
+
+    # 4. Fuel station sites.
+    for idx, site in enumerate(fuel_sites or ()):
+        pt = getattr(site, "center", None) or getattr(site, "position", None)
+        if pt is not None and len(pt) >= 2:
+            yaw_val = getattr(site, "yaw_rad", None)
+            _add("fuel", f"fuel_{idx}", float(pt[0]), float(pt[1]), float(yaw_val) if yaw_val is not None else None)
+        elif hasattr(site, "x") and hasattr(site, "y"):
+            yaw_val = getattr(site, "yaw_rad", None)
+            _add("fuel", f"fuel_{idx}", float(site.x), float(site.y), float(yaw_val) if yaw_val is not None else None)
+
+    # 5. OSM tag fallbacks for kiosks, speed bumps, bus stops, signals, level crossings, etc.
+    if osm_data is not None and projection is not None:
+        _osm_node_role_map = (
+            ("highway", "bus_stop", "bus_stop"),
+            ("amenity", "fuel", "fuel"),
+            ("shop", "kiosk", "kiosk"),
+            ("building", "kiosk", "kiosk"),
+            ("highway", "traffic_signals", "traffic_light"),
+            ("railway", "level_crossing", "railway_barrier"),
+            ("traffic_calming", "bump", "speed_bump"),
+            ("highway", "give_way", "sign_2_4"),
+            ("highway", "stop", "sign_2_5"),
+            ("amenity", "parking", "sign_parking"),
+            ("highway", "crossing", "sign_pedestrian_crossing"),
+        )
+        for nid, tags in getattr(osm_data, "node_tags", {}).items():
+            ll = osm_data.nodes.get(nid)
+            if ll is None:
+                continue
+            for tk, tv, role in _osm_node_role_map:
+                if tags.get(tk) == tv:
+                    wx, wy = projection.geo_to_world(ll[0], ll[1])
+                    _add(role, f"osm_n_{nid}_{role}", wx, wy, None)
+
+    return buckets
+
+
+def _suppress_replaced_road_props(
+    tree: Any,
+    replaced_slots: Sequence[dict[str, Any]],
+    *,
+    radius_m: float = 2.0,
+) -> int:
+    """Remove duplicate procedural ``road_props`` TSStatic objects replaced by external assets."""
+    key_tuple = ("level_objects", "road_props")
+    existing = tree.objects.get(key_tuple)
+    if not existing or not replaced_slots:
+        return 0
+    replaced_keys = {str(s.get("key") or "") for s in replaced_slots if s.get("key")}
+    by_role: dict[str, list[tuple[float, float]]] = {}
+    for s in replaced_slots:
+        r = str(s.get("role") or "").strip().lower()
+        if r:
+            by_role.setdefault(r, []).append((float(s["x"]), float(s["y"])))
+    r2 = radius_m * radius_m
+    kept: list[dict[str, Any]] = []
+    removed = 0
+    for obj in existing:
+        if obj.get("class") != "TSStatic":
+            kept.append(obj)
+            continue
+        name = str(obj.get("name") or "")
+        if name and name in replaced_keys:
+            removed += 1
+            continue
+        role = _classify_road_prop_tsstatic_role(obj)
+        pos = obj.get("position")
+        suppressed = False
+        if role and role in by_role and isinstance(pos, (list, tuple)) and len(pos) >= 2:
+            ox, oy = float(pos[0]), float(pos[1])
+            for sx, sy in by_role[role]:
+                if (ox - sx) ** 2 + (oy - sy) ** 2 <= r2:
+                    suppressed = True
+                    break
+        if suppressed:
+            removed += 1
+        else:
+            kept.append(obj)
+    if removed:
+        tree.objects[key_tuple] = kept
+    return removed

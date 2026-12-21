@@ -677,3 +677,107 @@ def test_p6_pilot_local_uubi_ivanovo_import(tmp_path: Path, projection) -> None:
     )
     first_stage = next(iter(mat_term.values()))["Stages"][0]
     assert "baseColorMap" in first_stage and "emissiveMap" in first_stage
+
+
+def test_ccd_resolve_texture_prefers_appended_dds(tmp_path: Path) -> None:
+    """CCD keeps original extension before ``.dds`` (``foo.tga`` -> ``foo.tga.dds``)."""
+    from ivanovo2beam.assets.ccd_n2 import _resolve_ccd_virtual_path
+
+    tex_dir = tmp_path / "export" / "texturesdds"
+    tex_dir.mkdir(parents=True)
+    appended = tex_dir / "stolbik.tga.dds"
+    replaced = tex_dir / "stolbik.dds"
+    appended.write_bytes(b"appended")
+    replaced.write_bytes(b"replaced")
+
+    resolved = _resolve_ccd_virtual_path(
+        "textures:stolbik.tga",
+        base_dir=tmp_path,
+        ccd_root=tmp_path / "export",
+    )
+    assert resolved == appended.resolve()
+
+
+def test_export_external_assets_road_prop_role_wiring(tmp_path: Path) -> None:
+    """``export_external_assets`` resolves ``road_prop_role`` slots with exact position & yaw."""
+    from types import SimpleNamespace
+
+    from ivanovo2beam.assets.manifest import (
+        ExternalAssetEntry,
+        AssetManifest,
+        PlacementSpec,
+        LODConfig,
+        CollisionConfig,
+        MaterialsConfig,
+        export_external_assets,
+    )
+
+    dae_src = tmp_path / "sign_2_1.dae"
+    dae_src.write_text(
+        """<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset>
+  <library_geometries>
+    <geometry id="g" name="g">
+      <mesh>
+        <source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array>
+          <technique_common><accessor source="#pa" count="3" stride="3">
+            <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+        <triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="s"><node id="n"><instance_geometry url="#g"/></node></visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#s"/></scene>
+</COLLADA>""",
+        encoding="utf-8",
+    )
+    entry = ExternalAssetEntry(
+        id="ccd_sign_2_1",
+        source=str(dae_src),
+        format="collada",
+        license="cc0",
+        category="prop",
+        placement=PlacementSpec(mode="osm_tag_rule", road_prop_role="sign_2_1", yaw_deg=0.0, dedupe_radius_m=2.0),
+        lod=LODConfig(enabled=False),
+        collision=CollisionConfig(mode="none"),
+        materials=MaterialsConfig(cook_bc7_dds=False),
+    )
+    manifest = AssetManifest(version=1, assets=(entry,))
+    build = SimpleNamespace(
+        origin_x=0.0,
+        origin_y=0.0,
+        size_m=500.0,
+        cell_size_m=1.0,
+        elevations=np.full((500, 500), 100.0, dtype=np.float32),
+    )
+    target_yaw = 0.75
+
+    # Without road_prop_placements -> 0 emitted (clean public fallback)
+    objs_empty, stats_empty = export_external_assets(
+        manifest, build, level_id="test_lvl", level_dir=tmp_path / "lvl_empty"
+    )
+    assert objs_empty == []
+    assert stats_empty.placements_emitted == 0
+
+    # With road_prop_placements -> emitted with exact position & yaw
+    objs, stats = export_external_assets(
+        manifest,
+        build,
+        level_id="test_lvl",
+        level_dir=tmp_path / "lvl_wired",
+        road_prop_placements={"sign_2_1": [("sig_a", 120.0, 240.0, target_yaw)]},
+    )
+    assert stats.placements_emitted == 1
+    assert len(objs) == 1
+    assert objs[0]["position"][0] == pytest.approx(120.0, abs=1e-3)
+    assert objs[0]["position"][1] == pytest.approx(240.0, abs=1e-3)
+    rm = objs[0]["rotationMatrix"]
+    assert math.atan2(rm[1], rm[0]) == pytest.approx(target_yaw, abs=1e-4)
+    assert "sign_2_1" in stats.replaced_road_prop_roles
+    assert len(stats.replaced_road_prop_slots) == 1
