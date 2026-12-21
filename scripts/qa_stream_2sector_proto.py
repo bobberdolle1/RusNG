@@ -781,6 +781,20 @@ def run_live_qa(args: argparse.Namespace, prep: dict[str, Any]) -> dict[str, Any
                 )
                 rebase_settled = _wait_for_rebase_settled(mcp, timeout_s=0.5)
                 mid_drive_shift_done = True
+                # Re-sync vehicle mailbox and re-issue AI path for remaining waypoints after mid-drive map.reset().
+                rem_wps = [wp for wp in centerline_waypoints if float(wp.split("_")[1]) * 100.0 > wx + 10.0]
+                if rem_wps:
+                    rem_lua = ",".join(f"'{wp}'" for wp in rem_wps)
+                    _run_lua_json(
+                        mcp,
+                        (
+                            "local v = be:getPlayerVehicle(0); "
+                            "if v then "
+                            "  if map and map.request then map.request(v:getID(), -1) end; "
+                            f"  v:queueLuaCommand(\"ai.setSpeed(16); ai.setSpeedMode('limit'); ai.driveUsingPath{{wpTargetList={{{rem_lua}}}, noOfLaps=1, routeSpeed=16, routeSpeedMode='limit', driveInLane='off'}}\") "
+                            "end; return jsonEncode({ok=true})"
+                        ),
+                    )
                 screenshots["04_post_shift"] = _snap_screenshot(
                     mcp, shots_dir, "04_post_shift.png", f"Mid-drive Floating Origin shift at {spd:.1f} km/h"
                 )

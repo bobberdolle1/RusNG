@@ -837,3 +837,131 @@ class TestExpandedUrbanStreetlightsAndNightContract:
         for sp in spots:
             assert sp["castShadows"] is False
             assert sp["isEnabled"] is False
+
+
+class TestGostCrossbuckGeometry:
+    @staticmethod
+    def _point_in_tri_xz(
+        px: float,
+        pz: float,
+        a: tuple[float, float],
+        b: tuple[float, float],
+        c: tuple[float, float],
+    ) -> bool:
+        def _sign(p1: tuple[float, float], p2: tuple[float, float], p3: tuple[float, float]) -> float:
+            return (p1[0] - p3[0]) * (p2[1] - p3[1]) - (p2[0] - p3[0]) * (p1[1] - p3[1])
+
+        d1 = _sign((px, pz), a, b)
+        d2 = _sign((px, pz), b, c)
+        d3 = _sign((px, pz), c, a)
+        has_neg = (d1 < -1e-6) or (d2 < -1e-6) or (d3 < -1e-6)
+        has_pos = (d1 > 1e-6) or (d2 > 1e-6) or (d3 > 1e-6)
+        return not (has_neg and has_pos)
+
+    @pytest.mark.parametrize(("code", "exp_w", "exp_h"), [("1.3.1", 1.20, 0.70), ("1.3.2", 1.20, 0.85)])
+    def test_crossbuck_specs_x_blades_hollow_midpoints_and_lod1_parity(
+        self, code: str, exp_w: float, exp_h: float
+    ) -> None:
+        from ivanovo2beam.roads.signage import _append_sign_geometry
+
+        spec = GOST_SIGN_CATALOG[code]
+        assert spec.shape == "crossbuck"
+        assert spec.width_m == pytest.approx(exp_w)
+        assert spec.height_m == pytest.approx(exp_h)
+
+        mount_z = 2.0
+        l0_p, l0_n, l0_u, l0_t = [], [], [], []
+        l1_p, l1_n, l1_u, l1_t = [], [], [], []
+        col_p, col_n, col_u, col_t = [], [], [], []
+        _append_sign_geometry(
+            shape="crossbuck",
+            width_m=spec.width_m,
+            height_m=spec.height_m,
+            mount_z_m=mount_z,
+            front_uv_rect=spec.uv_rect,
+            steel_uv_rect=(0.0, 0.0, 0.125, 0.125),
+            double_post=False,
+            lod0_pos=l0_p,
+            lod0_nrm=l0_n,
+            lod0_uv=l0_u,
+            lod0_tris=l0_t,
+            lod1_pos=l1_p,
+            lod1_nrm=l1_n,
+            lod1_uv=l1_u,
+            lod1_tris=l1_t,
+            col_pos=col_p,
+            col_nrm=col_n,
+            col_uv=col_u,
+            col_tris=col_t,
+        )
+
+        # More triangles/verts than a single 4-vert rectangular front/back plate + pole.
+        # Pole alone is 12 tris on LOD0 (6-sided) and 8 tris on LOD1 (4-sided).
+        # Each 3D crossbuck blade emits 12 tris (front + back + 4 side edges).
+        min_blade_tris = 24 if code == "1.3.1" else 48
+        assert len(l0_t) >= 12 + min_blade_tris
+        assert len(l1_t) >= 8 + min_blade_tris
+
+        # Verify NO front-facing triangle covers the hollow top or bottom midpoint (0, mount_z +/- hh).
+        hh = spec.height_m * 0.5
+        for label, pos, nrm, tris in (("LOD0", l0_p, l0_n, l0_t), ("LOD1", l1_p, l1_n, l1_t)):
+            for i0, i1, i2 in tris:
+                if nrm[i0][1] < -0.5 and pos[i0][1] <= -0.040:  # front-facing (-Y) sign face, excluding pole
+                    a = (pos[i0][0], pos[i0][2])
+                    b = (pos[i1][0], pos[i1][2])
+                    c = (pos[i2][0], pos[i2][2])
+                    assert not self._point_in_tri_xz(0.0, mount_z + hh, a, b, c), (
+                        f"{code} {label} front tri covers hollow top midpoint (0, +{hh})"
+                    )
+                    assert not self._point_in_tri_xz(0.0, mount_z - hh, a, b, c), (
+                        f"{code} {label} front tri covers hollow bottom midpoint (0, -{hh})"
+                    )
+
+        # Verify atlas cell has transparent background outside blade strips and crisp white center + red tips.
+        base_img, _, _ = build_gost_p4_atlas_images()
+        x0 = spec.grid_col * GOST_ATLAS_CELL_PX
+        y0 = spec.grid_row * GOST_ATLAS_CELL_PX
+        assert base_img.getpixel((x0 + 4, y0 + 4))[3] == 0  # transparent corner (zero white bleed)
+        # Blade center is white; blade left/right tips are red.
+        mid_px = base_img.getpixel((x0 + 128, y0 + 88))
+        tip_l_px = base_img.getpixel((x0 + 32, y0 + 88))
+        tip_r_px = base_img.getpixel((x0 + 224, y0 + 88))
+        assert mid_px[0] > 230 and mid_px[1] > 230 and mid_px[2] > 230
+        assert tip_l_px[0] > 180 and tip_l_px[1] < 80 and tip_l_px[2] < 80
+        assert tip_r_px[0] > 180 and tip_r_px[1] < 80 and tip_r_px[2] < 80
+        if code == "1.3.2":
+            chev_px = base_img.getpixel((x0 + 128, y0 + 192))
+            assert chev_px[0] > 180 and chev_px[1] < 80 and chev_px[2] < 80
+
+    def test_crossbuck_1_3_2_has_more_tris_than_1_3_1(self) -> None:
+        from ivanovo2beam.roads.signage import _append_sign_geometry
+
+        counts: dict[str, int] = {}
+        for code in ("1.3.1", "1.3.2"):
+            spec = GOST_SIGN_CATALOG[code]
+            l0_p, l0_n, l0_u, l0_t = [], [], [], []
+            l1_p, l1_n, l1_u, l1_t = [], [], [], []
+            c_p, c_n, c_u, c_t = [], [], [], []
+            _append_sign_geometry(
+                shape="crossbuck",
+                width_m=spec.width_m,
+                height_m=spec.height_m,
+                mount_z_m=2.0,
+                front_uv_rect=spec.uv_rect,
+                steel_uv_rect=(0.0, 0.0, 0.125, 0.125),
+                double_post=False,
+                lod0_pos=l0_p,
+                lod0_nrm=l0_n,
+                lod0_uv=l0_u,
+                lod0_tris=l0_t,
+                lod1_pos=l1_p,
+                lod1_nrm=l1_n,
+                lod1_uv=l1_u,
+                lod1_tris=l1_t,
+                col_pos=c_p,
+                col_nrm=c_n,
+                col_uv=c_u,
+                col_tris=c_t,
+            )
+            counts[code] = len(l0_t)
+        assert counts["1.3.2"] == counts["1.3.1"] + 24

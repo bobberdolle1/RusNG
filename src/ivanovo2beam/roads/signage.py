@@ -202,8 +202,8 @@ GOST_SIGN_CATALOG: dict[str, GostSignSpec] = {
     "1.1": GostSignSpec("1.1", "triangle", 0.90, 0.78, 7, 0, "Ж/д переезд со шлагбаумом"),
     # Row 1: Warning (1.x)
     "1.2": GostSignSpec("1.2", "triangle", 0.90, 0.78, 0, 1, "Ж/д переезд без шлагбаума"),
-    "1.3.1": GostSignSpec("1.3.1", "crossbuck", 1.10, 0.55, 1, 1, "Однопутная железная дорога"),
-    "1.3.2": GostSignSpec("1.3.2", "crossbuck", 1.10, 0.62, 2, 1, "Многопутная железная дорога"),
+    "1.3.1": GostSignSpec("1.3.1", "crossbuck", 1.20, 0.70, 1, 1, "Однопутная железная дорога"),
+    "1.3.2": GostSignSpec("1.3.2", "crossbuck", 1.20, 0.85, 2, 1, "Многопутная железная дорога"),
     "1.4.1": GostSignSpec("1.4.1", "rect_tall", 0.35, 0.95, 3, 1, "Приближение к ж/д переезду (3 полосы)"),
     "1.4.2": GostSignSpec("1.4.2", "rect_tall", 0.35, 0.95, 4, 1, "Приближение к ж/д переезду (2 полосы)"),
     "1.4.3": GostSignSpec("1.4.3", "rect_tall", 0.35, 0.95, 5, 1, "Приближение к ж/д переезду (1 полоса)"),
@@ -553,16 +553,20 @@ def _render_gost_cell(
         for wx in (-26, -6, 14, 28):
             draw.ellipse((tx + wx - 6, ty + 22, tx + wx + 6, ty + 34), fill=_COL_BLACK)
     elif code in {"1.3.1", "1.3.2"}:
-        draw.rectangle((x0, y0, x0 + w, y0 + h), fill=_COL_WHITE)
-        for sgn in (-1, 1):
-            p0 = (cx - 95, cy - sgn * 48)
-            p1 = (cx + 95, cy + sgn * 48)
-            draw.line([p0, p1], fill=_COL_BLACK, width=28)
-            draw.line([p0, p1], fill=_COL_WHITE, width=20)
-            draw.line([p0, (cx - 60, cy - sgn * 30)], fill=_COL_RED, width=20)
-            draw.line([(cx + 60, cy + sgn * 30), p1], fill=_COL_RED, width=20)
+        # Clean horizontal blade strip UV region (zero white-background bleed):
+        # Upper band [y=40..136]: crisp white center + bright red outer tips + thin black border.
+        # Lower band [y=164..220]: red chevron strip with thin black border (for 1.3.2 lower ^ bar).
+        draw.rectangle((x0, y0, x0 + w, y0 + h), fill=(0, 0, 0, 0))
+        bx0, bx1 = x0 + 8, x0 + w - 8
+        by0, by1 = y0 + 40, y0 + 136
+        draw.rectangle((bx0, by0, bx1, by1), fill=_COL_WHITE, outline=_COL_BLACK, width=6)
+        tip_w = 50
+        draw.rectangle((bx0 + 6, by0 + 6, bx0 + 6 + tip_w, by1 - 6), fill=_COL_RED)
+        draw.rectangle((bx1 - 6 - tip_w, by0 + 6, bx1 - 6, by1 - 6), fill=_COL_RED)
         if code == "1.3.2":
-            draw.line([(cx - 75, cy + 68), (cx, cy + 32), (cx + 75, cy + 68)], fill=_COL_RED, width=14)
+            cy0, cy1 = y0 + 164, y0 + 220
+            draw.rectangle((bx0, cy0, bx1, cy1), fill=_COL_WHITE, outline=_COL_BLACK, width=6)
+            draw.rectangle((bx0 + 6, cy0 + 6, bx1 - 6, cy1 - 6), fill=_COL_RED)
     elif code in {"1.4.1", "1.4.2", "1.4.3"}:
         draw.rectangle((x0 + 48, y0 + 8, x0 + w - 48, y0 + h - 8), fill=_COL_WHITE, outline=_COL_RED, width=6)
         bars = {"1.4.1": (-48, 0, 48), "1.4.2": (-24, 24), "1.4.3": (0,)}[code]
@@ -921,6 +925,184 @@ def _append_prism_pole(
         )
 
 
+def _append_crossbuck_blade(
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+    tris: list[tuple[int, int, int]],
+    *,
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    blade_width: float,
+    front_y: float,
+    back_y: float,
+    front_uv: tuple[float, float, float, float],
+    steel_uv: tuple[float, float, float, float],
+) -> None:
+    """Emit one 3D diagonal crossbuck blade (front, galvanized back, and 4 side depth edges)."""
+    dx = p1[0] - p0[0]
+    dz = p1[1] - p0[1]
+    length = math.hypot(dx, dz)
+    if length <= 1e-6:
+        return
+    tx, tz = dx / length, dz / length
+    # Left-hand perpendicular in XZ so (p0 -> p1) with +offset winds CCW facing (0, -1, 0).
+    nx, nz = -tz, tx
+    hw = blade_width * 0.5
+    ox, oz = nx * hw, nz * hw
+
+    # 4 blade corners in (x, z): bottom-left, bottom-right, top-right, top-left
+    c_bl = (p0[0] - ox, p0[1] - oz)
+    c_br = (p1[0] - ox, p1[1] - oz)
+    c_tr = (p1[0] + ox, p1[1] + oz)
+    c_tl = (p0[0] + ox, p0[1] + oz)
+
+    u0, v0, u1, v1 = front_uv
+    su0, sv0, su1, sv1 = steel_uv
+
+    # Front face facing -Y
+    _append_poly_fan(
+        positions,
+        normals,
+        uvs,
+        tris,
+        [(c_bl[0], front_y, c_bl[1]), (c_br[0], front_y, c_br[1]), (c_tr[0], front_y, c_tr[1]), (c_tl[0], front_y, c_tl[1])],
+        [(u0, v0), (u1, v0), (u1, v1), (u0, v1)],
+        (0.0, -1.0, 0.0),
+    )
+    # Back face facing +Y (galvanized steel)
+    _append_poly_fan(
+        positions,
+        normals,
+        uvs,
+        tris,
+        [(c_br[0], back_y, c_br[1]), (c_bl[0], back_y, c_bl[1]), (c_tl[0], back_y, c_tl[1]), (c_tr[0], back_y, c_tr[1])],
+        [(su0, sv0), (su1, sv0), (su1, sv1), (su0, sv1)],
+        (0.0, 1.0, 0.0),
+    )
+    # Thin side depth edges (galvanized steel)
+    edge_uv = [(su0, sv0), (su1, sv0), (su1, sv1), (su0, sv1)]
+    edges = [
+        (c_tl, c_tr, (nx, 0.0, nz)),
+        (c_br, c_bl, (-nx, 0.0, -nz)),
+        (c_bl, c_tl, (-tx, 0.0, -tz)),
+        (c_tr, c_br, (tx, 0.0, tz)),
+    ]
+    for a, b, norm in edges:
+        _append_poly_fan(
+            positions,
+            normals,
+            uvs,
+            tris,
+            [(a[0], front_y, a[1]), (b[0], front_y, b[1]), (b[0], back_y, b[1]), (a[0], back_y, a[1])],
+            edge_uv,
+            norm,
+        )
+
+
+def _append_crossbuck_geometry(
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+    tris: list[tuple[int, int, int]],
+    *,
+    width_m: float,
+    height_m: float,
+    center_z: float,
+    front_y: float,
+    back_y: float,
+    front_uv_rect: tuple[float, float, float, float],
+    steel_uv_rect: tuple[float, float, float, float],
+) -> None:
+    """Emit GOST 1.3.1 (X-blades) or 1.3.2 (X-blades + lower ^ chevron) 3D geometry."""
+    u0, v0, u1, v1 = front_uv_rect
+    du = u1 - u0
+    dv = v1 - v0
+    # Cell-relative UV bounds matching the horizontal strips drawn for 1.3.1 / 1.3.2 (256px cell):
+    # Note: v0 = bottom of cell, v1 = top of cell.
+    blade_uv = (
+        u0 + (10.0 / 256.0) * du,
+        v1 - (134.0 / 256.0) * dv,
+        u0 + (246.0 / 256.0) * du,
+        v1 - (42.0 / 256.0) * dv,
+    )
+    chev_uv = (
+        u0 + (12.0 / 256.0) * du,
+        v1 - (216.0 / 256.0) * dv,
+        u0 + (244.0 / 256.0) * du,
+        v1 - (168.0 / 256.0) * dv,
+    )
+
+    is_multi = height_m > 0.75
+    cross_cz = center_z + (0.10 if is_multi else 0.0)
+    ang = math.radians(24.0)
+    hl = max(0.30, (width_m * 0.5) / math.cos(ang) - 0.04)
+    dx = hl * math.cos(ang)
+    dz = hl * math.sin(ang)
+    blade_w = 0.15
+
+    # Two X-blades, offset 2 mm in Y to eliminate Z-fighting at the crossing.
+    _append_crossbuck_blade(
+        positions,
+        normals,
+        uvs,
+        tris,
+        p0=(-dx, cross_cz - dz),
+        p1=(dx, cross_cz + dz),
+        blade_width=blade_w,
+        front_y=front_y - 0.002,
+        back_y=back_y - 0.002,
+        front_uv=blade_uv,
+        steel_uv=steel_uv_rect,
+    )
+    _append_crossbuck_blade(
+        positions,
+        normals,
+        uvs,
+        tris,
+        p0=(-dx, cross_cz + dz),
+        p1=(dx, cross_cz - dz),
+        blade_width=blade_w,
+        front_y=front_y,
+        back_y=back_y,
+        front_uv=blade_uv,
+        steel_uv=steel_uv_rect,
+    )
+
+    if is_multi:
+        # Lower ^ chevron bar for GOST 1.3.2 (multi-track railway crossing).
+        ch_hw = width_m * 0.38
+        apex_z = center_z - 0.17
+        wing_z = center_z - 0.34
+        chev_w = 0.11
+        _append_crossbuck_blade(
+            positions,
+            normals,
+            uvs,
+            tris,
+            p0=(-ch_hw, wing_z),
+            p1=(0.0, apex_z),
+            blade_width=chev_w,
+            front_y=front_y,
+            back_y=back_y,
+            front_uv=chev_uv,
+            steel_uv=steel_uv_rect,
+        )
+        _append_crossbuck_blade(
+            positions,
+            normals,
+            uvs,
+            tris,
+            p0=(0.0, apex_z),
+            p1=(ch_hw, wing_z),
+            blade_width=chev_w,
+            front_y=front_y,
+            back_y=back_y,
+            front_uv=chev_uv,
+            steel_uv=steel_uv_rect,
+        )
+
+
 def _append_sign_geometry(
     *,
     shape: str,
@@ -970,39 +1152,54 @@ def _append_sign_geometry(
                 x, y, z = l0_p[k]
                 l0_p[k] = (x + px, y, z)
 
-    outline = _shape_outline_xz(shape, width_m, height_m)
-    front_pts = [(ox, front_y, center_z + oz) for ox, oz in outline]
-    front_uvs = [
-        (u0 + ((ox / hw) * 0.5 + 0.5) * (u1 - u0), v0 + ((oz / hh) * 0.5 + 0.5) * (v1 - v0))
-        for ox, oz in outline
-    ]
-    _append_poly_fan(l0_p, l0_n, l0_u, l0_t, front_pts, front_uvs, (0.0, -1.0, 0.0))
+    if shape == "crossbuck":
+        _append_crossbuck_geometry(
+            l0_p,
+            l0_n,
+            l0_u,
+            l0_t,
+            width_m=width_m,
+            height_m=height_m,
+            center_z=center_z,
+            front_y=front_y,
+            back_y=back_y,
+            front_uv_rect=front_uv_rect,
+            steel_uv_rect=steel_uv_rect,
+        )
+    else:
+        outline = _shape_outline_xz(shape, width_m, height_m)
+        front_pts = [(ox, front_y, center_z + oz) for ox, oz in outline]
+        front_uvs = [
+            (u0 + ((ox / hw) * 0.5 + 0.5) * (u1 - u0), v0 + ((oz / hh) * 0.5 + 0.5) * (v1 - v0))
+            for ox, oz in outline
+        ]
+        _append_poly_fan(l0_p, l0_n, l0_u, l0_t, front_pts, front_uvs, (0.0, -1.0, 0.0))
 
-    back_outline = list(reversed(outline))
-    back_pts = [(ox, back_y, center_z + oz) for ox, oz in back_outline]
-    back_uvs = [
-        (su0 + ((ox / hw) * 0.5 + 0.5) * (su1 - su0), sv0 + ((oz / hh) * 0.5 + 0.5) * (sv1 - sv0))
-        for ox, oz in back_outline
-    ]
-    _append_poly_fan(l0_p, l0_n, l0_u, l0_t, back_pts, back_uvs, (0.0, 1.0, 0.0))
+        back_outline = list(reversed(outline))
+        back_pts = [(ox, back_y, center_z + oz) for ox, oz in back_outline]
+        back_uvs = [
+            (su0 + ((ox / hw) * 0.5 + 0.5) * (su1 - su0), sv0 + ((oz / hh) * 0.5 + 0.5) * (sv1 - sv0))
+            for ox, oz in back_outline
+        ]
+        _append_poly_fan(l0_p, l0_n, l0_u, l0_t, back_pts, back_uvs, (0.0, 1.0, 0.0))
 
-    # Galvanized C-channel mounting brackets & pole clamps behind the sign plate
-    if width_m >= 0.30 and height_m >= 0.30:
-        br_hw = min(hw * 0.72, max(0.12, hw - 0.05))
-        for bz_off in (-hh * 0.42, hh * 0.42):
-            _append_box(
-                l0_p,
-                l0_n,
-                l0_u,
-                l0_t,
-                0.0,
-                -0.016,
-                center_z + bz_off - 0.016,
-                center_z + bz_off + 0.016,
-                br_hw,
-                0.016,
-                steel_uv_rect,
-            )
+        # Galvanized C-channel mounting brackets & pole clamps behind the sign plate
+        if width_m >= 0.30 and height_m >= 0.30:
+            br_hw = min(hw * 0.72, max(0.12, hw - 0.05))
+            for bz_off in (-hh * 0.42, hh * 0.42):
+                _append_box(
+                    l0_p,
+                    l0_n,
+                    l0_u,
+                    l0_t,
+                    0.0,
+                    -0.016,
+                    center_z + bz_off - 0.016,
+                    center_z + bz_off + 0.016,
+                    br_hw,
+                    0.016,
+                    steel_uv_rect,
+                )
 
     l1_p: list[tuple[float, float, float]] = []
     l1_n: list[tuple[float, float, float]] = []
@@ -1015,29 +1212,44 @@ def _append_sign_geometry(
             for k in range(b, len(l1_p)):
                 x, y, z = l1_p[k]
                 l1_p[k] = (x + px, y, z)
-    q_front = [
-        (-hw, front_y, center_z - hh),
-        (hw, front_y, center_z - hh),
-        (hw, front_y, center_z + hh),
-        (-hw, front_y, center_z + hh),
-    ]
-    q_uv = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-    _append_poly_fan(l1_p, l1_n, l1_u, l1_t, q_front, q_uv, (0.0, -1.0, 0.0))
-    q_back = [
-        (-hw, back_y, center_z + hh),
-        (hw, back_y, center_z + hh),
-        (hw, back_y, center_z - hh),
-        (-hw, back_y, center_z - hh),
-    ]
-    _append_poly_fan(
-        l1_p,
-        l1_n,
-        l1_u,
-        l1_t,
-        q_back,
-        [(su0, sv1), (su1, sv1), (su1, sv0), (su0, sv0)],
-        (0.0, 1.0, 0.0),
-    )
+    if shape == "crossbuck":
+        _append_crossbuck_geometry(
+            l1_p,
+            l1_n,
+            l1_u,
+            l1_t,
+            width_m=width_m,
+            height_m=height_m,
+            center_z=center_z,
+            front_y=front_y,
+            back_y=back_y,
+            front_uv_rect=front_uv_rect,
+            steel_uv_rect=steel_uv_rect,
+        )
+    else:
+        q_front = [
+            (-hw, front_y, center_z - hh),
+            (hw, front_y, center_z - hh),
+            (hw, front_y, center_z + hh),
+            (-hw, front_y, center_z + hh),
+        ]
+        q_uv = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+        _append_poly_fan(l1_p, l1_n, l1_u, l1_t, q_front, q_uv, (0.0, -1.0, 0.0))
+        q_back = [
+            (-hw, back_y, center_z + hh),
+            (hw, back_y, center_z + hh),
+            (hw, back_y, center_z - hh),
+            (-hw, back_y, center_z - hh),
+        ]
+        _append_poly_fan(
+            l1_p,
+            l1_n,
+            l1_u,
+            l1_t,
+            q_back,
+            [(su0, sv1), (su1, sv1), (su1, sv0), (su0, sv0)],
+            (0.0, 1.0, 0.0),
+        )
 
     c_p: list[tuple[float, float, float]] = []
     c_n: list[tuple[float, float, float]] = []

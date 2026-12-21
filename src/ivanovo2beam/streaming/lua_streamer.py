@@ -124,6 +124,7 @@ local state = {{
   raycastMisses = 0,
   raycastHits = 0,
   navLoadedKey = nil,
+  activeNavSectors = {{}},
   lastHitchMs = 0.0,
   captureHitchFrames = 0,
   hitchPeakMs = 0.0,
@@ -1173,6 +1174,11 @@ local function updateNavgraphWindow(sectorKeys)
     end
   end
 
+  local navSecCopy = {{}}
+  for _, sKey in ipairs(sectorKeys) do
+    navSecCopy[#navSecCopy + 1] = sKey
+  end
+  state.activeNavSectors = navSecCopy
   state.navLoadedKey = table.concat(sectorKeys, "|")
   state.lastReport["navgraph_reset_ms"] = navMs
   state.lastReport.navNodeCount = nodeCount
@@ -1346,14 +1352,13 @@ local function applyOriginShift(dx, dy, dz)
     end)
   end
 
-  -- 6. Rebuild static collision once after shifting TSStatic ground/road chunks
+  -- 6. Rebuild static collision once after shifting TSStatic ground/road chunks.
+  -- Always reload static collision on shift even when chunkCollisionMethod == "immediate",
+  -- because obj:setPosition() on existing TSStatic chunks leaves BeamNG 0.41's BVH at pre-shift coords.
   local tCol = makeTimer()
   local reloadMs = nil
   local reloadMethod = "none"
-  if state.streamMode == "chunked_mesh" and state.chunkCollisionMethod == "immediate" then
-    reloadMethod = "immediate"
-    reloadMs = 0.0
-  elseif state.streamMode == "chunked_mesh" and be and be.reloadStaticCollision then
+  if state.streamMode == "chunked_mesh" and be and be.reloadStaticCollision then
     local ok, err = pcall(function() be:reloadStaticCollision() end)
     if ok then
       reloadMethod = "reloadStaticCollision"
@@ -1369,6 +1374,11 @@ local function applyOriginShift(dx, dy, dz)
     else
       recordError("rebaseReloadCollision", err)
     end
+  end
+
+  -- 6b. Rebase navgraph window to the new anchor so map.nodes and active AI mapmgr track local coords.
+  if state.activeNavSectors and #state.activeNavSectors > 0 then
+    updateNavgraphWindow(state.activeNavSectors)
   end
 
   -- 7. Defer delta measurement until async setClusterPosRelRot(-1) settles on physics thread
