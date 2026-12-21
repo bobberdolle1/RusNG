@@ -4040,6 +4040,29 @@ def _plan_junction_signs(
                             anchor_xy=(sx, sy),
                         )
                     )
+                elif len(junc.approaches) >= 3:
+                    # Fallback to topology-inferred 2.1 (Main Road) / 2.4 (Yield) when OSM lacks priority tags
+                    from ivanovo2beam.roads.junctions import infer_junction_priority_signs
+
+                    inferred_prio = infer_junction_priority_signs(junc)
+                    inf_code = inferred_prio.get(app.segment_id)
+                    if inf_code in {"2.1", "2.4"}:
+                        planned.append(
+                            PlannedSign(
+                                sign_id=next_id("inf_prio"),
+                                gost_code=inf_code,
+                                category="priority",
+                                segment_id=seg.segment_id,
+                                xy=(px, py),
+                                travel_xy=(tx, ty),
+                                side="right",
+                                plate_half_width_m=(0.45 if inf_code == "2.4" else 0.35),
+                                confidence=ConfidenceLevel.INFERRED.value,
+                                has_sidewalk=has_sw,
+                                half_width_m=seg.half_width_m,
+                                anchor_xy=(sx, sy),
+                            )
+                        )
             else:
                 # Signalized junction -> 6.16 STOP plate at stop line
                 planned.append(

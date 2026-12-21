@@ -85,6 +85,9 @@ BUS_STOP_SIGN = "/art/shapes/objects/s_sign_busstop.dae"
 DEFAULT_PROP_CHUNK_SIZE_M = 750.0
 RUSNG_POLE_MATERIAL = "rusng_pole_atlas"
 RUSNG_POLE_LAMP_MATERIAL = "rusng_pole_lamp"
+RUSNG_CURB_WHITE_MATERIAL = "rusng_curb_white"
+RUSNG_CURB_BLACK_MATERIAL = "rusng_curb_black"
+RUSNG_RAILING_MATERIAL = "rusng_cast_iron_railing"
 POLE_ATLAS_SIZE = 512
 STREETLIGHT_SPOT_SPACING_M = 36.0
 DEFAULT_MAX_STREETLIGHT_SPOTS = 1600
@@ -1056,6 +1059,57 @@ def emit_rusng_pole_assets(level_dir: Path, level_id: str) -> Path:
                 "metallicMap": f"/levels/{level_id}/art/shapes/props/{m_name}",
                 "roughnessFactor": 1.0,
                 "metallicFactor": 1.0,
+            },
+            {},
+            {},
+            {},
+        ],
+        "version": 1.5,
+    }
+    doc[RUSNG_CURB_WHITE_MATERIAL] = {
+        "name": RUSNG_CURB_WHITE_MATERIAL,
+        "mapTo": RUSNG_CURB_WHITE_MATERIAL,
+        "class": "Material",
+        "persistentId": stable_uuid(level_id, "Material", RUSNG_CURB_WHITE_MATERIAL),
+        "Stages": [
+            {
+                "baseColorFactor": [0.91, 0.91, 0.886, 1.0],
+                "roughnessFactor": 0.78,
+                "metallicFactor": 0.0,
+            },
+            {},
+            {},
+            {},
+        ],
+        "version": 1.5,
+    }
+    doc[RUSNG_CURB_BLACK_MATERIAL] = {
+        "name": RUSNG_CURB_BLACK_MATERIAL,
+        "mapTo": RUSNG_CURB_BLACK_MATERIAL,
+        "class": "Material",
+        "persistentId": stable_uuid(level_id, "Material", RUSNG_CURB_BLACK_MATERIAL),
+        "Stages": [
+            {
+                "baseColorFactor": [0.125, 0.137, 0.157, 1.0],
+                "roughnessFactor": 0.80,
+                "metallicFactor": 0.0,
+            },
+            {},
+            {},
+            {},
+        ],
+        "version": 1.5,
+    }
+    doc[RUSNG_RAILING_MATERIAL] = {
+        "name": RUSNG_RAILING_MATERIAL,
+        "mapTo": RUSNG_RAILING_MATERIAL,
+        "class": "Material",
+        "persistentId": stable_uuid(level_id, "Material", RUSNG_RAILING_MATERIAL),
+        "Stages": [
+            {
+                "baseColorFactor": [0.149, 0.165, 0.188, 1.0],
+                "roughnessFactor": 0.55,
+                "metallicFactor": 0.72,
             },
             {},
             {},
@@ -2584,6 +2638,29 @@ def add_roadside_props_to_scene(
             tree.add_object(group_path, obj)
             counts["pole_chunks"] += 1
 
+    # 3b2. Russian Avenue B/W Painted Curbs & Open-Frame Cast-Iron Pedestrian Railings
+    if use_chunking and level_dir is not None:
+        curb_segs, rail_segs = build_avenue_curbs_and_railings(
+            drivable_roads,
+            network_ir,
+            carriageway_index=idx,
+        )
+        if curb_segs or rail_segs:
+            emit_rusng_pole_assets(level_dir, tree.level_id)
+            cr_counts = _export_curb_railing_chunks(
+                tree,
+                group_path,
+                parent_name,
+                level_dir,
+                build,
+                curb_segs,
+                rail_segs,
+                chunk_size_m=chunk_size_m,
+            )
+            counts["curb_railing_chunks"] = cr_counts["chunks"]
+            counts["avenue_curbs"] = cr_counts["curbs"]
+            counts["pedestrian_railings"] = cr_counts["railings"]
+
     # 3c. Procedural OSM Trolleybus Overhead Catenary (co-located with streetlights, config-toggleable)
     if network_ir is not None and any(s.trolley_wire for s in network_ir.segments):
         from ivanovo2beam.roads.trolleybus import export_trolleybus_catenary
@@ -2760,3 +2837,205 @@ def build_avenue_curbs_and_railings(
                     sr += step_r
 
     return curbs, railings
+
+
+def _build_curb_railing_chunk_xml(
+    mesh_id: str,
+    mat_tris: dict[str, list[tuple[int, int, int]]],
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+) -> str:
+    """Build a lightweight multi-material COLLADA 1.4.1 ``.dae`` for curbs & railings."""
+    mat_names = sorted(k for k, v in mat_tris.items() if v)
+    pos_str = " ".join(f"{x:.4f} {y:.4f} {z:.4f}" for x, y, z in positions)
+    nrm_str = " ".join(f"{x:.4f} {y:.4f} {z:.4f}" for x, y, z in normals)
+    uv_str = " ".join(f"{u:.4f} {v:.4f}" for u, v in uvs)
+
+    effects = "\n".join(
+        f'    <effect id="{m}-effect"><profile_COMMON><technique sid="common"><phong>'
+        f'<diffuse><color>0.5 0.5 0.5 1</color></diffuse></phong></technique></profile_COMMON></effect>'
+        for m in mat_names
+    )
+    materials = "\n".join(
+        f'    <material id="{m}-material" name="{m}"><instance_effect url="#{m}-effect"/></material>'
+        for m in mat_names
+    )
+    tri_blocks = "\n".join(
+        f'        <triangles material="{m}-material" count="{len(mat_tris[m])}">\n'
+        f'          <input semantic="VERTEX" source="#{mesh_id}-verts" offset="0"/>\n'
+        f'          <input semantic="NORMAL" source="#{mesh_id}-nrm" offset="1"/>\n'
+        f'          <input semantic="TEXCOORD" source="#{mesh_id}-uv" offset="2" set="0"/>\n'
+        f'          <p>{" ".join(f"{a} {a} {a} {b} {b} {b} {c} {c} {c}" for a, b, c in mat_tris[m])}</p>\n'
+        f'        </triangles>'
+        for m in mat_names
+    )
+    inst_mats = "\n".join(
+        f'                <instance_material symbol="{m}-material" target="#{m}-material"/>'
+        for m in mat_names
+    )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">\n'
+        '  <asset>\n'
+        f'    <created>{_FIXED_TIMESTAMP}</created>\n'
+        f'    <modified>{_FIXED_TIMESTAMP}</modified>\n'
+        '    <up_axis>Z_UP</up_axis>\n'
+        '  </asset>\n'
+        f'  <library_effects>\n{effects}\n  </library_effects>\n'
+        f'  <library_materials>\n{materials}\n  </library_materials>\n'
+        '  <library_geometries>\n'
+        f'    <geometry id="{mesh_id}-geom" name="{mesh_id}">\n'
+        '      <mesh>\n'
+        f'        <source id="{mesh_id}-pos">\n'
+        f'          <float_array id="{mesh_id}-pos-arr" count="{len(positions) * 3}">{pos_str}</float_array>\n'
+        f'          <technique_common><accessor source="#{mesh_id}-pos-arr" count="{len(positions)}" stride="3">'
+        '<param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>'
+        '</accessor></technique_common>\n'
+        '        </source>\n'
+        f'        <source id="{mesh_id}-nrm">\n'
+        f'          <float_array id="{mesh_id}-nrm-arr" count="{len(normals) * 3}">{nrm_str}</float_array>\n'
+        f'          <technique_common><accessor source="#{mesh_id}-nrm-arr" count="{len(normals)}" stride="3">'
+        '<param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>'
+        '</accessor></technique_common>\n'
+        '        </source>\n'
+        f'        <source id="{mesh_id}-uv">\n'
+        f'          <float_array id="{mesh_id}-uv-arr" count="{len(uvs) * 2}">{uv_str}</float_array>\n'
+        f'          <technique_common><accessor source="#{mesh_id}-uv-arr" count="{len(uvs)}" stride="2">'
+        '<param name="S" type="float"/><param name="T" type="float"/>'
+        '</accessor></technique_common>\n'
+        '        </source>\n'
+        f'        <vertices id="{mesh_id}-verts"><input semantic="POSITION" source="#{mesh_id}-pos"/></vertices>\n'
+        f'{tri_blocks}\n'
+        '      </mesh>\n'
+        '    </geometry>\n'
+        '  </library_geometries>\n'
+        '  <library_visual_scenes>\n'
+        '    <visual_scene id="Scene" name="Scene">\n'
+        '      <node id="base00" name="base00" type="NODE">\n'
+        '        <node id="start01" name="start01" type="NODE">\n'
+        f'          <node id="{mesh_id}" name="{mesh_id}" type="NODE">\n'
+        f'            <instance_geometry url="#{mesh_id}-geom">\n'
+        f'              <bind_material><technique_common>\n{inst_mats}\n              </technique_common></bind_material>\n'
+        '            </instance_geometry>\n'
+        '          </node>\n'
+        '        </node>\n'
+        '      </node>\n'
+        '    </visual_scene>\n'
+        '  </library_visual_scenes>\n'
+        '  <scene><instance_visual_scene url="#Scene"/></scene>\n'
+        '</COLLADA>\n'
+    )
+
+
+def _export_curb_railing_chunks(
+    tree: Any,
+    group_path: tuple[str, ...],
+    parent_name: str,
+    level_dir: Path,
+    build: Any,
+    curb_segs: Sequence[AvenueCurbSegment],
+    rail_segs: Sequence[CastIronRailingSegment],
+    *,
+    chunk_size_m: float = DEFAULT_PROP_CHUNK_SIZE_M,
+) -> dict[str, int]:
+    """Emit chunked Collada `.dae` meshes for avenue B/W curbs and open-frame railings."""
+    props_dir = level_dir / "art" / "shapes" / "props"
+    props_dir.mkdir(parents=True, exist_ok=True)
+    buckets: dict[tuple[int, int], tuple[list[AvenueCurbSegment], list[CastIronRailingSegment]]] = {}
+    for c in curb_segs:
+        ck = (math.floor(c.xy[0] / chunk_size_m), math.floor(c.xy[1] / chunk_size_m))
+        buckets.setdefault(ck, ([], []))[0].append(c)
+    for r in rail_segs:
+        ck = (math.floor(r.xy[0] / chunk_size_m), math.floor(r.xy[1] / chunk_size_m))
+        buckets.setdefault(ck, ([], []))[1].append(r)
+
+    def _add_local_box(
+        pos: list[tuple[float, float, float]],
+        nrm: list[tuple[float, float, float]],
+        uv: list[tuple[float, float]],
+        tri_list: list[tuple[int, int, int]],
+        ox: float,
+        oy: float,
+        oz: float,
+        yaw: float,
+        lx0: float,
+        lx1: float,
+        ly0: float,
+        ly1: float,
+        lz0: float,
+        lz1: float,
+    ) -> None:
+        tmp_p: list[tuple[float, float, float]] = []
+        tmp_n: list[tuple[float, float, float]] = []
+        tmp_u: list[tuple[float, float]] = []
+        tmp_t: list[tuple[int, int, int]] = []
+        _append_pole_box(tmp_p, tmp_n, tmp_u, tmp_t, lx0, lx1, ly0, ly1, lz0, lz1, (0.0, 0.0, 1.0, 1.0))
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        base = len(pos)
+        for px, py, pz in tmp_p:
+            pos.append((ox + cy * px - sy * py, oy + sy * px + cy * py, oz + pz))
+        for nx, ny, nz in tmp_n:
+            nrm.append((cy * nx - sy * ny, sy * nx + cy * ny, nz))
+        uv.extend(tmp_u)
+        for a, b, c_i in tmp_t:
+            tri_list.append((base + a, base + b, base + c_i))
+
+    chunk_count = 0
+    for (ix, iy), (c_list, r_list) in sorted(buckets.items()):
+        xs = [c.xy[0] for c in c_list] + [r.xy[0] for r in r_list]
+        ys = [c.xy[1] for c in c_list] + [r.xy[1] for r in r_list]
+        cx = 0.5 * (min(xs) + max(xs))
+        cy = 0.5 * (min(ys) + max(ys))
+        cz = _sample_z(cx, cy, build)
+        positions: list[tuple[float, float, float]] = []
+        normals: list[tuple[float, float, float]] = []
+        uvs: list[tuple[float, float]] = []
+        mat_tris: dict[str, list[tuple[int, int, int]]] = {}
+
+        for c in c_list:
+            gz = _sample_z(c.xy[0], c.xy[1], build)
+            mat = RUSNG_CURB_WHITE_MATERIAL if c.is_white else RUSNG_CURB_BLACK_MATERIAL
+            t_list = mat_tris.setdefault(mat, [])
+            hl, hw = c.length_m * 0.5, c.width_m * 0.5
+            _add_local_box(
+                positions, normals, uvs, t_list,
+                c.xy[0] - cx, c.xy[1] - cy, gz - cz, c.yaw_rad,
+                -hl, hl, -hw, hw, -0.04, 0.14,
+            )
+
+        for r in r_list:
+            gz = _sample_z(r.xy[0], r.xy[1], build)
+            t_list = mat_tris.setdefault(RUSNG_RAILING_MATERIAL, [])
+            ox, oy, oz = r.xy[0] - cx, r.xy[1] - cy, gz - cz
+            hl = r.length_m * 0.5
+            # Top rail (0.82..0.85) & lower rail (0.14..0.17)
+            _add_local_box(positions, normals, uvs, t_list, ox, oy, oz, r.yaw_rad, -hl, hl, -0.02, 0.02, 0.82, 0.85)
+            _add_local_box(positions, normals, uvs, t_list, ox, oy, oz, r.yaw_rad, -hl, hl, -0.018, 0.018, 0.14, 0.17)
+            # 2 end posts (0.04x0.04, -0.05..0.86)
+            for ex in (-hl + 0.02, hl - 0.02):
+                _add_local_box(positions, normals, uvs, t_list, ox, oy, oz, r.yaw_rad, ex - 0.02, ex + 0.02, -0.02, 0.02, -0.05, 0.86)
+            # 7 vertical open-frame pickets (0.025x0.025, 0.14..0.84)
+            n_pickets = 7
+            for pi in range(n_pickets):
+                px_l = -hl + 0.25 + (r.length_m - 0.50) * (pi / (n_pickets - 1))
+                _add_local_box(positions, normals, uvs, t_list, ox, oy, oz, r.yaw_rad, px_l - 0.0125, px_l + 0.0125, -0.0125, 0.0125, 0.14, 0.84)
+
+        mesh_id = f"rusng_curb_rail_chunk_{ix}_{iy}"
+        dae_path = props_dir / f"{mesh_id}.dae"
+        dae_path.write_text(_build_curb_railing_chunk_xml(mesh_id, mat_tris, positions, normals, uvs), encoding="utf-8")
+        obj = _make_tsstatic(
+            tree.level_id,
+            key=mesh_id,
+            shape_name=f"/levels/{tree.level_id}/art/shapes/props/{dae_path.name}",
+            x=cx,
+            y=cy,
+            z=cz,
+            yaw_rad=0.0,
+            parent=parent_name,
+            collision_type="None",
+        )
+        tree.add_object(group_path, obj)
+        chunk_count += 1
+
+    return {"chunks": chunk_count, "curbs": len(curb_segs), "railings": len(rail_segs)}

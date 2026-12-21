@@ -2087,6 +2087,88 @@ def generate_junction_gost_markings(
                     emitted_keys.add(str(obj["name"]))
                     out.append(obj)
 
+        # Topology-inferred GOST 1.18 turn arrows for multi-lane avenue/arterial approaches lacking OSM turn:lanes
+        if len(junc.approaches) >= 3:
+            from ivanovo2beam.roads.junctions import infer_approach_turn_arrows
+            from ivanovo2beam.roads.semantics import classify_street_archetype
+
+            for app in junc.approaches:
+                if app.lanes_in < 2:
+                    continue
+                seg = network_ir.get_segment(app.segment_id)
+                if not _seg_exported(seg) or seg is None or seg.length_m < MIN_ARROW_SEGMENT_LENGTH_M:
+                    continue
+                if classify_street_archetype(seg) not in {"avenue", "arterial"}:
+                    continue
+                dir_val = LaneDirection.FORWARD.value if app.at_end else LaneDirection.BACKWARD.value
+                dir_lanes = [ln for ln in seg.lanes if ln.direction == dir_val]
+                has_explicit = any(
+                    ln.turn_provenance is not None
+                    and ln.turn_provenance.confidence in {ConfidenceLevel.EXPLICIT, ConfidenceLevel.MANUAL_OVERRIDE}
+                    for ln in dir_lanes
+                )
+                if has_explicit:
+                    continue
+                inferred = infer_approach_turn_arrows(junc, app, lanes_in=app.lanes_in)
+                pts_xy = np.asarray(seg.points_xy, dtype=np.float64)
+                if pts_xy.shape[0] < 2:
+                    continue
+                # Place arrow stencil 16 m upstream of junction/stop line along approach
+                setback_m = min(18.0, seg.length_m * 0.35)
+                for sl in junc.stop_lines:
+                    if sl.segment_id == seg.segment_id:
+                        setback_m = max(setback_m, float(sl.offset_from_junction_m) + 12.0)
+                setback_m = min(setback_m, seg.length_m - 6.0)
+                if setback_m < 6.0:
+                    continue
+                s_tip = (seg.length_m - setback_m) if app.at_end else setback_m
+                s_tail = (s_tip - 5.0) if app.at_end else (s_tip + 5.0)
+                s_lo, s_hi = max(0.5, min(s_tip, s_tail)), min(seg.length_m - 0.5, max(s_tip, s_tail))
+                if s_hi - s_lo < 2.0:
+                    continue
+                base_pts3d = _segment_z_points(seg, z_sampler=z_sampler)
+                sub = slice_polyline_by_arc_length(base_pts3d, s_lo, s_hi, reverse=(not app.at_end))
+                if sub.shape[0] < 2:
+                    continue
+                # Compute lane offset perpendicular to travel direction (right of travel = (ty, -tx))
+                tv = sub[-1, :2] - sub[0, :2]
+                tlen = float(math.hypot(float(tv[0]), float(tv[1]))) or 1.0
+                tx, ty = float(tv[0]) / tlen, float(tv[1]) / tlen
+                rx, ry = ty, -tx
+                lane_w = max(2.8, seg.width_m / max(1, seg.total_lanes))
+                for l_idx, turns in enumerate(inferred):
+                    resolved = resolve_arrow_material(turns)
+                    if resolved is None:
+                        continue
+                    arrow_kind, mat_name = resolved
+                    # In standard right-hand traffic, incoming lanes sit on right half [0 .. +half_w]
+                    # l_idx=0 is leftmost incoming lane (nearest centerline), l_idx=n-1 is rightmost (nearest curb)
+                    lat_base = 0.0 if seg.oneway else (seg.half_width_m - app.lanes_in * lane_w)
+                    lat_off = lat_base + (l_idx + 0.5) * lane_w
+                    arrow_pts = sub.copy()
+                    arrow_pts[:, 0] += rx * lat_off
+                    arrow_pts[:, 1] += ry * lat_off
+                    if not seg.bridge:
+                        arrow_pts[:, 2] += 0.012
+                    key = f"gost_inf_arrow_{junc.node_id}_{seg.segment_id}_{l_idx}_{arrow_kind}"
+                    if key not in emitted_keys:
+                        emitted_keys.add(key)
+                        out.append(
+                            _make_marking_decal(
+                                level_id,
+                                key=key,
+                                nodes_xyz=np.round(arrow_pts, 5),
+                                width_m=1.65,
+                                material=mat_name,
+                                texture_length=5.0,
+                                render_priority=TRANSVERSE_MARKING_RENDER_PRIORITY,
+                                parent=parent,
+                                bridge=seg.bridge,
+                                improved_spline=False,
+                                distance_fade=(120.0, 40.0),
+                            )
+                        )
+
     emitted_crosswalks: list[tuple[float, float, float, float]] = []
     for cw in network_ir.crosswalks:
         seg = network_ir.get_segment(cw.segment_id)

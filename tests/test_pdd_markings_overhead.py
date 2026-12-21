@@ -1219,3 +1219,86 @@ class TestRusNGRebootPddAndStreetlights:
         assert MATERIAL_LIBRARY["Asphalt"].base_color[0] <= 75
         assert MATERIAL_LIBRARY["Asphalt_worn"].base_color[0] <= 85
         assert 100 <= MATERIAL_LIBRARY["Concrete"].base_color[0] <= 130
+
+    def test_phase2b_live_pipeline_wiring(self, tmp_path: Path) -> None:
+        from ivanovo2beam.roads.markings import generate_junction_gost_markings
+
+        # 1. add_roadside_props_to_scene writes rusng_curb_rail_chunk_*.dae & 3 PBR materials
+        pts_w = np.array([[-100.0, 0.0], [0.0, 0.0]], dtype=np.float64)
+        pts_e = np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64)
+        pts_n = np.array([[0.0, 0.0], [0.0, 80.0]], dtype=np.float64)
+        pts_s = np.array([[0.0, -80.0], [0.0, 0.0]], dtype=np.float64)
+
+        seg_w = _make_seg("seg_w", 951, pts_w, highway="primary", role=RoadRole.ARTERIAL.value, lanes_fwd=2, lanes_bwd=2, width_m=14.0, in_settlement=True, start_node=1, end_node=10)
+        seg_e = _make_seg("seg_e", 952, pts_e, highway="primary", role=RoadRole.ARTERIAL.value, lanes_fwd=2, lanes_bwd=2, width_m=14.0, in_settlement=True, start_node=10, end_node=2)
+        seg_n = _make_seg("seg_n", 953, pts_n, highway="secondary", role=RoadRole.COLLECTOR.value, lanes_fwd=1, lanes_bwd=1, width_m=8.0, in_settlement=True, start_node=10, end_node=3)
+        seg_s = _make_seg("seg_s", 954, pts_s, highway="secondary", role=RoadRole.COLLECTOR.value, lanes_fwd=1, lanes_bwd=1, width_m=8.0, in_settlement=True, start_node=4, end_node=10)
+
+        junc = JunctionIR(
+            "j_wire",
+            10,
+            (0.0, 0.0),
+            100.0,
+            JunctionKind.FOUR_WAY.value,
+            (
+                JunctionApproachIR("seg_w", 951, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 80, "none"),
+                JunctionApproachIR("seg_e", 952, False, 90.0, (1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 80, "none"),
+                JunctionApproachIR("seg_n", 953, False, 0.0, (0.0, 1.0), RoadRole.COLLECTOR.value, "secondary", 1, 1, 8.0, 70, "none"),
+                JunctionApproachIR("seg_s", 954, True, 180.0, (0.0, -1.0), RoadRole.COLLECTOR.value, "secondary", 1, 1, 8.0, 70, "none"),
+            ),
+            (),
+            (),
+            (),
+            (),
+            (),
+            (),
+            False,
+            (),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_w, seg_e, seg_n, seg_s),
+            junctions=(junc,),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        roads = [
+            Road(951, "primary", pts_w, 14.0, 4, "asphalt", False, False, False, 0, "пр. Ленина", 60.0, 80, True, "Asphalt", "road_asphalt_4lane"),
+            Road(952, "primary", pts_e, 14.0, 4, "asphalt", False, False, False, 0, "пр. Ленина", 60.0, 80, True, "Asphalt", "road_asphalt_4lane"),
+        ]
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-150.0, origin_y=-150.0, cell_size_m=20.0)
+        tree = SceneTree(level_id="wire_lvl")
+        counts = add_roadside_props_to_scene(
+            tree,
+            roads,
+            build,
+            level_dir=tmp_path,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=True,
+        )
+        assert counts["curb_railing_chunks"] >= 1
+        assert counts["avenue_curbs"] >= 10
+        assert counts["pedestrian_railings"] >= 4
+        props_dir = tmp_path / "art" / "shapes" / "props"
+        dae_files = list(props_dir.glob("rusng_curb_rail_chunk_*.dae"))
+        assert dae_files and dae_files[0].stat().st_size > 500
+        mats = json.loads((props_dir / "main.materials.json").read_text(encoding="utf-8"))
+        assert {"rusng_curb_white", "rusng_curb_black", "rusng_cast_iron_railing"}.issubset(mats.keys())
+        cr_objs = [o for o in tree.objects[ROAD_PROPS_GROUP] if "rusng_curb_rail_chunk_" in str(o.get("name", ""))]
+        assert cr_objs and all(o.get("collisionType") == "None" for o in cr_objs)
+
+        # 2. generate_junction_gost_markings emits inferred 1.18 arrows without OSM turn:lanes
+        decals = generate_junction_gost_markings(ir, "wire_lvl")
+        inf_arrows = [d for d in decals if "gost_inf_arrow_" in d["name"]]
+        assert len(inf_arrows) >= 2
+
+        # 3. plan_gost_signage emits inferred 2.1/2.4 priority signs on unsignalized junction with control="none"
+        plans = plan_gost_signage(ir)
+        prio_codes = {p.gost_code for p in plans if p.category == "priority" and p.sign_id.startswith("inf_prio")}
+        assert prio_codes == {"2.1", "2.4"}
