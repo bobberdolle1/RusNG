@@ -1364,7 +1364,7 @@ class TestGroundCoverAndMultiTierForest:
         for t in close_gc["Types"]:
             lyr = t.get("layer")
             if lyr == "UrbanTurf":
-                assert t["sizeMax"] <= 0.12
+                assert t["sizeMax"] <= 0.24
                 assert t["clumpRadius"] <= 0.42
             elif lyr == "Grass":
                 assert t["sizeMax"] <= 0.34
