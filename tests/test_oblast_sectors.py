@@ -473,3 +473,125 @@ def test_cli_real_gis_flags_and_synthetic_override(capsys: pytest.CaptureFixture
     payload_syn = json.loads(capsys.readouterr().out)
     assert payload_syn["dry_run"] is True
     assert payload_syn["real_gis"] is False
+
+
+def test_visual_upgrade_roof_materials_950_nits_ground_and_spawn(tmp_path: Path) -> None:
+    """Verify 950-nit windows, dedicated roof PBR materials, matte ground/asphalt, and centered spawn."""
+    from ivanovo2beam.osm.types import OsmData, OsmWay
+    from ivanovo2beam.sectors.oblast import _setup_building_materials
+    from ivanovo2beam.streaming.lua_streamer import LuaStreamerConfig, generate_lua_streamer
+
+    # 1. Mock atlas directory containing strips + roof + plinth DDS placeholders.
+    atlas_dir = tmp_path / "atlas_src"
+    atlas_dir.mkdir()
+    for fname in (
+        "t_bld_atlas_strips_b.color.dds",
+        "t_bld_atlas_strips_e.color.dds",
+        "t_bld_atlas_strips_nm.normal.dds",
+        "t_bld_atlas_strips_r.data.dds",
+        "t_bld_roof_tar_b.color.dds",
+        "t_bld_roof_slate_b.color.dds",
+        "t_bld_roof_metal_b.color.dds",
+        "t_bld_plinth_stone_b.color.dds",
+    ):
+        (atlas_dir / fname).write_bytes(b"DDS ")
+
+    lvl_probe = tmp_path / "mat_probe"
+    wall_mat, roof_mat, has_atlas = _setup_building_materials(lvl_probe, "rusng_probe", atlas_dir)
+    assert has_atlas is True
+    assert wall_mat == "bld_atlas_strips"
+    assert roof_mat == "bld_roof_tar"
+    assert roof_mat not in ("bld_atlas_strips", "bld_atlas_facade")
+
+    bmats = json.loads((lvl_probe / "art" / "shapes" / "buildings" / "main.materials.json").read_text(encoding="utf-8"))
+    assert bmats["bld_atlas_strips"]["Stages"][0]["emissiveIntensityNits"] == 950.0
+    for rm in ("bld_roof_tar", "bld_roof_slate", "bld_roof_metal", "bld_plinth_stone"):
+        assert rm in bmats
+        assert "emissive" not in bmats[rm]["Stages"][0]
+
+    # 2. Full OSM emit with real atlas verifies roof materials != window atlas, instanceColor, ground/road PNGs, qa_spawn.json.
+    cfg = _fast_cfg(
+        tmp_path,
+        building_atlas_dir=atlas_dir,
+        real_gis_level_id="rusng_oblast_vis_lvl",
+        emit_level_dir=tmp_path / "levels" / "rusng_oblast_vis_lvl",
+    )
+    _, proj = make_oblast_grid(cfg)
+    osm = OsmData(source="vis_test")
+    pts = {
+        1: (2200.0, 2048.0),
+        2: (4096.0, 2048.0),
+        3: (5800.0, 2048.0),
+        10: (3000.0, 2100.0),
+        11: (3040.0, 2100.0),
+        12: (3040.0, 2120.0),
+        13: (3020.0, 2120.0),
+        14: (3020.0, 2135.0),
+        15: (3000.0, 2135.0),
+        20: (3200.0, 2100.0),
+        21: (3212.0, 2100.0),
+        22: (3212.0, 2110.0),
+        23: (3200.0, 2110.0),
+    }
+    for nid, (wx, wy) in pts.items():
+        osm.nodes[nid] = proj.world_to_geo(wx, wy)
+    osm.ways = [
+        OsmWay(id=100, nodes=(1, 2, 3), tags={"highway": "primary", "lanes": "2"}),
+        OsmWay(id=200, nodes=(10, 11, 12, 13, 14, 15, 10), tags={"building": "apartments", "building:levels": "9"}),
+        OsmWay(id=201, nodes=(20, 21, 22, 23, 20), tags={"building": "house"}),
+    ]
+    report = build_oblast_sectors(
+        [SectorId(0, 0), SectorId(1, 0)],
+        cfg,
+        osm_data=osm,
+        building_atlas_dir=atlas_dir,
+        free_bytes_override=50 * 1024**3,
+    )
+    assert report.failed_sectors == (), f"errors={report.errors}"
+    lvl = report.level_dir
+    assert lvl is not None
+
+    # Check emitted building chunk materials never put atlas on roofs & include night metadata.
+    sec0_meta = json.loads((lvl / "streamCache" / "sector_0_0" / "sector_meta.json").read_text(encoding="utf-8"))
+    bldg_mats_seen = {m for bc in sec0_meta["building_chunks"] for m in bc["materials"]}
+    assert "bld_atlas_strips" in bldg_mats_seen
+    assert "bld_roof_tar" in bldg_mats_seen
+    assert "bld_roof_slate" in bldg_mats_seen
+    assert "bld_plinth_stone" in bldg_mats_seen
+
+    items_text = (
+        lvl / "main" / "MissionGroup" / "level_objects" / "stream_buildings" / "items.level.json"
+    ).read_text(encoding="utf-8")
+    assert '"instanceColor":[0.0,0.0,0.0,1.0]' in items_text or '"instanceColor"' in items_text
+    assert '"rusngNightTint"' in items_text
+
+    # Check night_meta only lists wall material as emissive.
+    night0 = json.loads((lvl / "streamCache" / "sector_0_0" / "night_meta.json").read_text(encoding="utf-8"))
+    assert night0["emissive_materials"] == ["bld_atlas_strips"]
+
+    # Check ground/road polished materials exist with matte roughness & gentle normal strength.
+    sg_dir = lvl / "art" / "shapes" / "stream_ground"
+    sg_mats = json.loads((sg_dir / "main.materials.json").read_text(encoding="utf-8"))
+    assert sg_mats["Grass"]["Stages"][0]["normalMapStrength"] == 0.35
+    assert sg_mats["Grass"]["Stages"][0]["roughnessFactor"] == 0.90
+    assert (sg_dir / "t_oblast_grass_b.color.png").is_file()
+    assert (sg_dir / "t_oblast_gravel_b.color.png").is_file()
+    assert (sg_dir / "t_oblast_asphalt_2lane_b.color.png").is_file()
+
+    # Check ground tiles contain only Grass (no coarse 51 m jagged gravel triangles).
+    assert all(gt["materials"] == ["Grass"] for gt in sec0_meta["ground_tiles"])
+
+    # Check qa_spawn.json centers spawn strictly on the primary road segment centerline (y == 2048.0).
+    qa_spawn = json.loads((lvl / "streamCache" / "qa_spawn.json").read_text(encoding="utf-8"))
+    assert qa_spawn["highway"] == "primary"
+    assert qa_spawn["spawn"][1] == pytest.approx(2048.0, abs=0.01)
+    assert qa_spawn["waypoint_xy"][1] == pytest.approx(2048.0, abs=0.01)
+
+    # 3. Verify lua_streamer fixes for nil position crash, swap batching, and real-GIS navgraph seam check.
+    lua = generate_lua_streamer(LuaStreamerConfig(level_id="rusng_oblast_vis_lvl"))
+    assert "if data.building_chunks and #data.building_chunks > 0 then" in lua
+    assert 'if type(p) ~= "table" or p[1] == nil or p[2] == nil or p[3] == nil then' not in lua  # inverted form used
+    assert 'if type(p) == "table" and p[1] ~= nil and p[2] ~= nil and p[3] ~= nil then' in lua
+    assert "if spawned > 0 then" in lua
+    assert "navSeamStart" in lua
+    assert "sectorsById" in lua

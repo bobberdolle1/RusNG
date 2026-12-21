@@ -344,6 +344,11 @@ local function spawnSectorObjects(sectorKey)
     recordError("spawnSectorObjects", err or "missing buildings list")
     return 0
   end
+  if data.building_chunks and #data.building_chunks > 0 then
+    -- Real-GIS buildings are already baked into chunk .dae meshes; do not spawn unit-cube placeholders.
+    state.objectHandles[sectorKey] = {{}}
+    return 0
+  end
   if not createObject then
     recordError("spawnSectorObjects", "createObject unavailable")
     return 0
@@ -351,24 +356,29 @@ local function spawnSectorObjects(sectorKey)
   local handles = {{}}
   local missionGroup = scenetree and scenetree.MissionGroup
   for i, entry in ipairs(data.buildings) do
-    local ok, obj = pcall(function()
-      local ts = createObject("TSStatic")
-      ts:setField("shapeName", 0, entry.shape or "/levels/{config.level_id}/{STREAM_BUILDING_DAE_REL}")
-      ts:setField("collisionType", 0, entry.collisionType or "Visible Mesh Final")
-      local p = entry.position
-      ts:setPosition(vec3(p[1] - state.anchorX, p[2] - state.anchorY, p[3] - state.anchorZ))
-      local s = entry.scale or {{ 6, 6, 4 }}
-      ts:setScale(vec3(s[1], s[2], s[3]))
-      ts:registerObject("rusngProto_" .. sectorKey .. "_" .. tostring(i) .. "_" .. tostring(state.swapCount))
-      if missionGroup and missionGroup.addObject then
-        missionGroup:addObject(ts)
+    local p = entry and entry.position
+    if type(p) == "table" and p[1] ~= nil and p[2] ~= nil and p[3] ~= nil then
+      local ok, obj = pcall(function()
+        local ts = createObject("TSStatic")
+        ts:setField("shapeName", 0, entry.shape or "/levels/{config.level_id}/{STREAM_BUILDING_DAE_REL}")
+        ts:setField("collisionType", 0, entry.collisionType or "Visible Mesh Final")
+        ts:setPosition(vec3(p[1] - state.anchorX, p[2] - state.anchorY, p[3] - state.anchorZ))
+        local s = entry.scale
+        if type(s) ~= "table" or s[1] == nil or s[2] == nil or s[3] == nil then
+          s = {{ 6, 6, 4 }}
+        end
+        ts:setScale(vec3(s[1], s[2], s[3]))
+        ts:registerObject("rusngProto_" .. sectorKey .. "_" .. tostring(i) .. "_" .. tostring(state.swapCount))
+        if missionGroup and missionGroup.addObject then
+          missionGroup:addObject(ts)
+        end
+        return ts
+      end)
+      if ok and obj then
+        handles[#handles + 1] = obj
+      else
+        recordError("createTSStatic", obj)
       end
-      return ts
-    end)
-    if ok and obj then
-      handles[#handles + 1] = obj
-    else
-      recordError("createTSStatic", obj)
     end
   end
   state.objectHandles[sectorKey] = handles
@@ -583,10 +593,12 @@ local function prefetchSectorChunks(sectorKey)
       spawned = spawned + 1
     end
   end
-  if state.chunkCollisionMethod == "reloadStaticCollision" and be and be.reloadStaticCollision then
-    pcall(function() be:reloadStaticCollision() end)
-  elseif state.chunkCollisionMethod == "reloadCollision" and be and be.reloadCollision then
-    pcall(function() be:reloadCollision() end)
+  if spawned > 0 then
+    if state.chunkCollisionMethod == "reloadStaticCollision" and be and be.reloadStaticCollision then
+      pcall(function() be:reloadStaticCollision() end)
+    elseif state.chunkCollisionMethod == "reloadCollision" and be and be.reloadCollision then
+      pcall(function() be:reloadCollision() end)
+    end
   end
   return spawned
 end
@@ -874,6 +886,7 @@ local function updateNavgraphWindow(sectorKeys)
     return {{ ok = false, error = "map.reset unavailable" }}
   end
   local merged = {{}}
+  local sectorsById = {{}}
   local nodeCount = 0
   for _, sKey in ipairs(sectorKeys) do
     local data, err = safeReadJson(state.cacheRoot .. "/" .. sKey .. "/navgraph.json")
@@ -894,6 +907,8 @@ local function updateNavgraphWindow(sectorKeys)
             }}
           end
         end
+        sectorsById[nid] = sectorsById[nid] or {{}}
+        sectorsById[nid][sKey] = true
         if merged[nid] then
           for lid, ld in pairs(linksCopy) do
             merged[nid].links[lid] = ld
@@ -964,12 +979,90 @@ local function updateNavgraphWindow(sectorKeys)
   end
 
   local seamConnected = nil
+  local navSeamStart = nil
+  local navSeamEnd = nil
   if map.getPath and nodeCount >= 2 then
-    local pok, path = pcall(function() return map.getPath("p152_0000", "p152_0040") end)
-    if pok and type(path) == "table" and #path > 0 then
-      seamConnected = true
+    if merged["p152_0000"] and merged["p152_0040"] then
+      navSeamStart = "p152_0000"
+      navSeamEnd = "p152_0040"
+      local pok, path = pcall(function() return map.getPath(navSeamStart, navSeamEnd) end)
+      seamConnected = pok and type(path) == "table" and #path > 0 or false
     else
+      -- Real-GIS navgraph: pick adjacent west/east neighbors across any shared seam node.
+      local probes = {{}}
+      for nid, nd in pairs(merged) do
+        local secSet = sectorsById[nid]
+        local isShared = false
+        if secSet then
+          local cnt = 0
+          for _, _ in pairs(secSet) do cnt = cnt + 1 end
+          isShared = cnt >= 2
+        end
+        if isShared and nd.links then
+          local westNbr = nil
+          local eastNbr = nil
+          local seamX = nd.pos.x + state.anchorX
+          for lid, _ in pairs(nd.links) do
+            local lnd = merged[lid]
+            if lnd then
+              local lx = lnd.pos.x + state.anchorX
+              if lx < seamX - 1.0 and westNbr == nil then
+                westNbr = lid
+              elseif lx > seamX + 1.0 and eastNbr == nil then
+                eastNbr = lid
+              end
+            end
+          end
+          if westNbr and eastNbr then
+            probes[#probes + 1] = {{ westNbr, eastNbr }}
+            if #probes >= 8 then break end
+          end
+        end
+      end
+      if #probes == 0 then
+        -- Fallback: check any link crossing sectorSizeM boundary.
+        for nid, nd in pairs(merged) do
+          local nx = nd.pos.x + state.anchorX
+          if nx < state.sectorSizeM and nd.links then
+            for lid, _ in pairs(nd.links) do
+              local lnd = merged[lid]
+              if lnd and (lnd.pos.x + state.anchorX) >= state.sectorSizeM then
+                probes[#probes + 1] = {{ nid, lid }}
+                if #probes >= 8 then break end
+              end
+            end
+          end
+          if #probes >= 8 then break end
+        end
+      end
       seamConnected = false
+      for _, pr in ipairs(probes) do
+        local pok, path = pcall(function() return map.getPath(pr[1], pr[2]) end)
+        if pok and type(path) == "table" and #path > 0 then
+          seamConnected = true
+          navSeamStart = pr[1]
+          navSeamEnd = pr[2]
+          break
+        end
+      end
+      if not seamConnected and #probes > 0 then
+        -- Structural fallback if BeamNG path query hasn't indexed yet on same frame: check shared seam node connectivity.
+        for _, pr in ipairs(probes) do
+          local wNd = merged[pr[1]]
+          if wNd and wNd.links then
+            for mid, _ in pairs(wNd.links) do
+              local mNd = merged[mid]
+              if mNd and mNd.links and mNd.links[pr[2]] then
+                navSeamStart = pr[1]
+                navSeamEnd = pr[2]
+                seamConnected = true
+                break
+              end
+            end
+          end
+          if seamConnected then break end
+        end
+      end
     end
   end
 
@@ -977,11 +1070,15 @@ local function updateNavgraphWindow(sectorKeys)
   state.lastReport["navgraph_reset_ms"] = navMs
   state.lastReport.navNodeCount = nodeCount
   state.lastReport.navSeamConnected = seamConnected
+  state.lastReport.navSeamStart = navSeamStart
+  state.lastReport.navSeamEnd = navSeamEnd
   return {{
     ok = true,
     navgraphResetMs = navMs,
     navNodeCount = nodeCount,
     navSeamConnected = seamConnected,
+    navSeamStart = navSeamStart,
+    navSeamEnd = navSeamEnd,
   }}
 end
 
@@ -1142,7 +1239,10 @@ local function applyOriginShift(dx, dy, dz)
   local tCol = makeTimer()
   local reloadMs = nil
   local reloadMethod = "none"
-  if state.streamMode == "chunked_mesh" and state.chunkCollisionMethod == "reloadStaticCollision" and be and be.reloadStaticCollision then
+  if state.streamMode == "chunked_mesh" and state.chunkCollisionMethod == "immediate" then
+    reloadMethod = "immediate"
+    reloadMs = 0.0
+  elseif state.streamMode == "chunked_mesh" and be and be.reloadStaticCollision then
     local ok, err = pcall(function() be:reloadStaticCollision() end)
     if ok then
       reloadMethod = "reloadStaticCollision"
@@ -1150,9 +1250,6 @@ local function applyOriginShift(dx, dy, dz)
     else
       recordError("rebaseReloadStaticCollision", err)
     end
-  elseif state.streamMode == "chunked_mesh" and state.chunkCollisionMethod == "immediate" then
-    reloadMethod = "immediate"
-    reloadMs = 0.0
   elseif be and be.reloadCollision then
     local ok, err = pcall(function() be:reloadCollision() end)
     if ok then

@@ -806,21 +806,63 @@ _RAILWAY_TYPES: frozenset[str] = frozenset(
     {"rail", "tram", "light_rail", "subway", "narrow_gauge", "preserved", "disused"}
 )
 
-#: Atlas texture filenames copied when real building atlas DDS files are present.
+#: Atlas, roof, and plinth texture filenames copied when real building DDS files are present.
 _BLD_ATLAS_TEXTURE_FILES: tuple[str, ...] = (
-    "t_bld_atlas_facade_b.color.dds",
-    "t_bld_atlas_facade_e.color.dds",
-    "t_bld_atlas_facade_eo.data.dds",
-    "t_bld_atlas_facade_m.data.dds",
-    "t_bld_atlas_facade_nm.normal.dds",
-    "t_bld_atlas_facade_r.data.dds",
     "t_bld_atlas_strips_b.color.dds",
     "t_bld_atlas_strips_e.color.dds",
     "t_bld_atlas_strips_eo.data.dds",
     "t_bld_atlas_strips_m.data.dds",
     "t_bld_atlas_strips_nm.normal.dds",
     "t_bld_atlas_strips_r.data.dds",
+    "t_bld_atlas_facade_b.color.dds",
+    "t_bld_atlas_facade_e.color.dds",
+    "t_bld_atlas_facade_eo.data.dds",
+    "t_bld_atlas_facade_m.data.dds",
+    "t_bld_atlas_facade_nm.normal.dds",
+    "t_bld_atlas_facade_r.data.dds",
+    "t_bld_roof_tar_b.color.dds",
+    "t_bld_roof_tar_nm.normal.dds",
+    "t_bld_roof_tar_r.data.dds",
+    "t_bld_roof_slate_b.color.dds",
+    "t_bld_roof_slate_nm.normal.dds",
+    "t_bld_roof_slate_r.data.dds",
+    "t_bld_roof_metal_b.color.dds",
+    "t_bld_roof_metal_nm.normal.dds",
+    "t_bld_roof_metal_r.data.dds",
+    "t_bld_roof_metal_m.data.dds",
+    "t_bld_plinth_stone_b.color.dds",
+    "t_bld_plinth_stone_nm.normal.dds",
+    "t_bld_plinth_stone_r.data.dds",
 )
+
+#: Minimum safe half-width (m) for streamed OSM road collider ribbons.
+_MIN_ROAD_HALF_WIDTH_M: dict[str, float] = {
+    "motorway": 5.5,
+    "motorway_link": 4.0,
+    "trunk": 5.5,
+    "trunk_link": 4.0,
+    "primary": 4.75,
+    "primary_link": 3.75,
+    "secondary": 4.25,
+    "secondary_link": 3.5,
+    "tertiary": 3.75,
+    "tertiary_link": 3.25,
+    "unclassified": 3.5,
+    "residential": 3.5,
+    "living_street": 2.75,
+    "service": 2.75,
+}
+
+#: Physical repeat dimensions (width_m, height_m) for separate roof/plinth materials.
+_ROOF_TILE_SIZES_M: dict[str, tuple[float, float]] = {
+    "bld_roof_tar": (4.0, 4.0),
+    "bld_roof_slate": (2.2, 2.2),
+    "bld_roof_metal": (2.0, 2.0),
+    "bld_fallback_roof": (4.0, 4.0),
+}
+
+#: Window night emissive intensity in nits (matches buildings/materials.py 950-nit standard).
+OBLAST_WINDOW_EMISSIVE_NITS: float = 950.0
 
 
 class DemElevationSampler:
@@ -1373,12 +1415,15 @@ def _emit_real_osm_road_ribbons(
     skirt_width_m: float = ROAD_SKIRT_WIDTH_M,
     skirt_drop_m: float = ROAD_SKIRT_DROP_M,
 ) -> list[dict[str, Any]]:
-    """Emit column-chunked COLLADA ``ASPHALT`` + ``Gravel`` skirt road ribbons from real OSM roads."""
+    """Emit column-chunked COLLADA ``ASPHALT`` + smooth beveled ``Gravel`` verge road ribbons."""
     x0, y0, x1, y1 = bounds
     col_w = (x1 - x0) / float(subtiles_per_side)
     ribbon_dir = sector_dir / "road_ribbons"
     ribbon_dir.mkdir(parents=True, exist_ok=True)
-    sk = max(0.35, float(skirt_width_m))
+    sk = max(3.2, float(skirt_width_m))
+    flat_sh = min(1.3, sk * 0.42)
+    eff_drop = max(0.55, float(skirt_drop_m))
+    base_edge_z = max(0.14, float(road_z_offset_m))
 
     ribbons_meta: list[dict[str, Any]] = []
     for col in range(subtiles_per_side):
@@ -1404,11 +1449,35 @@ def _emit_real_osm_road_ribbons(
             chains = _clip_polyline_to_rect(pts, rx0, y0, rx1, y1)
             if not chains:
                 continue
-            hw = max(1.75, float(road.get("width_m", 6.0)) * 0.5)
-            z_bias = float(road_z_offset_m) + _HIGHWAY_PRIORITY_BIAS_M.get(str(road.get("highway", "")), 0.002)
-            offsets = np.array([-(hw + sk), -hw, 0.0, hw, hw + sk], dtype=np.float64)
-            z_deltas = np.array([-skirt_drop_m, z_bias, z_bias, z_bias, -skirt_drop_m], dtype=np.float64)
-            u_vals = np.array([0.0, 0.0, 0.5, 1.0, 1.0], dtype=np.float64)
+            hw_kind = str(road.get("highway", ""))
+            min_hw = _MIN_ROAD_HALF_WIDTH_M.get(hw_kind, 3.0)
+            hw = max(min_hw, float(road.get("width_m", 6.0)) * 0.5)
+            z_edge = base_edge_z + _HIGHWAY_PRIORITY_BIAS_M.get(hw_kind, 0.002)
+            # Emit 3 separate clean-UV sub-ribbons (left verge, asphalt crown, right verge)
+            # so gravel verges never stretch U=0->0 barcode stripes.
+            sub_specs = (
+                (
+                    MAT_ROAD_ASPHALT,
+                    np.array([-hw, 0.0, hw], dtype=np.float64),
+                    np.array([z_edge, z_edge + 0.03, z_edge], dtype=np.float64),
+                    np.array([0.0, 0.5, 1.0], dtype=np.float64),
+                    14.0,
+                ),
+                (
+                    MAT_GRAVEL,
+                    np.array([-(hw + sk), -(hw + flat_sh), -hw], dtype=np.float64),
+                    np.array([z_edge - eff_drop, z_edge - 0.03, z_edge - 0.005], dtype=np.float64),
+                    np.array([0.0, 0.5, 1.0], dtype=np.float64),
+                    6.0,
+                ),
+                (
+                    MAT_GRAVEL,
+                    np.array([hw, hw + flat_sh, hw + sk], dtype=np.float64),
+                    np.array([z_edge - 0.005, z_edge - 0.03, z_edge - eff_drop], dtype=np.float64),
+                    np.array([0.0, 0.5, 1.0], dtype=np.float64),
+                    6.0,
+                ),
+            )
 
             for chain in chains:
                 arr = _resample_polyline_xy(chain, max(4.0, road_step_m), max_points=180)
@@ -1416,11 +1485,9 @@ def _emit_real_osm_road_ribbons(
                     continue
                 rxs = arr[:, 0]
                 rys = arr[:, 1]
-                # Segment tangent normals via forward/backward/central differences.
                 tang = np.empty_like(arr)
                 if len(arr) == 2:
-                    d = arr[1] - arr[0]
-                    tang[:] = d
+                    tang[:] = arr[1] - arr[0]
                 else:
                     tang[0] = arr[1] - arr[0]
                     tang[-1] = arr[-1] - arr[-2]
@@ -1429,40 +1496,42 @@ def _emit_real_osm_road_ribbons(
                 t_len = np.where(t_len > 1e-9, t_len, 1.0)
                 nx_perp = -tang[:, 1] / t_len
                 ny_perp = tang[:, 0] / t_len
-
-                wx_grid = rxs[:, None] + nx_perp[:, None] * offsets[None, :]
-                wy_grid = rys[:, None] + ny_perp[:, None] * offsets[None, :]
-                wz_base = np.asarray(elevation_sampler(wx_grid, wy_grid), dtype=np.float64)
-                wz_grid = wz_base + z_deltas[None, :]
-                nrm_grid = _sample_world_normals(elevation_sampler, wx_grid, wy_grid, eps=0.5)
-
-                local_pos = np.stack([wx_grid - origin_x, wy_grid - origin_y, wz_grid - float(base_z)], axis=-1).reshape(-1, 3)
-                flat_nrm = nrm_grid.reshape(-1, 3)
                 seg_d = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(rxs), np.diff(rys)))])
-                v_grid = np.broadcast_to((seg_d / 12.0)[:, None], wx_grid.shape)
-                u_grid = np.broadcast_to(u_vals[None, :], wx_grid.shape)
-                uvs = np.stack([u_grid, v_grid], axis=-1).reshape(-1, 2)
-
-                stride = len(offsets)
                 n_seg = len(arr) - 1
-                for i in range(n_seg):
-                    base_i = vert_offset + i * stride
-                    next_i = vert_offset + (i + 1) * stride
-                    for j in range(stride - 1):
-                        a = base_i + j
-                        b = next_i + j
-                        c = next_i + j + 1
-                        d_idx = base_i + j + 1
-                        mat = MAT_ROAD_ASPHALT if (j in (1, 2)) else MAT_GRAVEL
-                        mat_tris[mat].append((a, b, c))
-                        mat_tris[mat].append((a, c, d_idx))
 
-                pos_parts.append(local_pos)
-                nrm_parts.append(flat_nrm)
-                uv_parts.append(uvs)
-                vert_offset += len(local_pos)
-                min_y = min(min_y, float(np.min(wy_grid)))
-                max_y = max(max_y, float(np.max(wy_grid)))
+                for mat, offsets, z_deltas, u_vals, v_repeat in sub_specs:
+                    wx_grid = rxs[:, None] + nx_perp[:, None] * offsets[None, :]
+                    wy_grid = rys[:, None] + ny_perp[:, None] * offsets[None, :]
+                    wz_base = np.asarray(elevation_sampler(wx_grid, wy_grid), dtype=np.float64)
+                    wz_grid = wz_base + z_deltas[None, :]
+                    nrm_grid = _sample_world_normals(elevation_sampler, wx_grid, wy_grid, eps=0.5)
+
+                    local_pos = np.stack(
+                        [wx_grid - origin_x, wy_grid - origin_y, wz_grid - float(base_z)], axis=-1
+                    ).reshape(-1, 3)
+                    flat_nrm = nrm_grid.reshape(-1, 3)
+                    v_grid = np.broadcast_to((seg_d / v_repeat)[:, None], wx_grid.shape)
+                    u_grid = np.broadcast_to(u_vals[None, :], wx_grid.shape)
+                    uvs = np.stack([u_grid, v_grid], axis=-1).reshape(-1, 2)
+
+                    stride = len(offsets)
+                    for i in range(n_seg):
+                        base_i = vert_offset + i * stride
+                        next_i = vert_offset + (i + 1) * stride
+                        for j in range(stride - 1):
+                            a = base_i + j
+                            b = next_i + j
+                            c = next_i + j + 1
+                            d_idx = base_i + j + 1
+                            mat_tris[mat].append((a, b, c))
+                            mat_tris[mat].append((a, c, d_idx))
+
+                    pos_parts.append(local_pos)
+                    nrm_parts.append(flat_nrm)
+                    uv_parts.append(uvs)
+                    vert_offset += len(local_pos)
+                    min_y = min(min_y, float(np.min(wy_grid)))
+                    max_y = max(max_y, float(np.max(wy_grid)))
                 road_count += 1
 
         if not mat_tris[MAT_ROAD_ASPHALT] and not mat_tris[MAT_GRAVEL]:
@@ -1501,12 +1570,224 @@ def _emit_real_osm_road_ribbons(
     return ribbons_meta
 
 
+def _write_rgb_png(path: Path, rgb: NDArray[np.uint8]) -> None:
+    """Write a deterministic 8-bit RGB PNG using only stdlib zlib/struct."""
+    import struct
+    import zlib
+
+    arr = np.asarray(rgb, dtype=np.uint8)
+    h, w, c = arr.shape
+    if c != 3:
+        raise ValueError(f"expected RGB array, got shape {arr.shape}")
+    raw = b"".join(b"\x00" + arr[y].tobytes() for y in range(h))
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw, level=6)) + _chunk(b"IEND", b"")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png)
+
+
+def _periodic_value_noise(size: int, grid: int, seed: int) -> NDArray[np.float32]:
+    """Generate tileable ``size x size`` smooth periodic value noise in ``[0, 1]``."""
+    rng = np.random.default_rng(seed)
+    coarse = rng.random((grid, grid), dtype=np.float32)
+    coords = np.linspace(0.0, float(grid), size, endpoint=False, dtype=np.float32)
+    ix = np.floor(coords).astype(np.int32)
+    fx = coords - ix
+    sx = fx * fx * (3.0 - 2.0 * fx)
+    i0 = ix % grid
+    i1 = (ix + 1) % grid
+    c00 = coarse[np.ix_(i0, i0)]
+    c10 = coarse[np.ix_(i0, i1)]
+    c01 = coarse[np.ix_(i1, i0)]
+    c11 = coarse[np.ix_(i1, i1)]
+    top = c00 + (c10 - c00) * sx[None, :]
+    bot = c01 + (c11 - c01) * sx[None, :]
+    return top + (bot - top) * sx[:, None]
+
+
+def _height_to_gentle_normal_rgb(height: NDArray[np.float32], strength: float) -> NDArray[np.uint8]:
+    """Convert periodic scalar height field into a gentle tangent-space normal map."""
+    dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * float(strength)
+    dy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) * float(strength)
+    nx = -dx
+    ny = dy
+    nz = np.ones_like(height)
+    inv = 1.0 / np.maximum(np.sqrt(nx * nx + ny * ny + nz * nz), 1e-6)
+    rgb = np.stack([(nx * inv * 0.5 + 0.5), (ny * inv * 0.5 + 0.5), (nz * inv * 0.5 + 0.5)], axis=-1)
+    return np.clip(rgb * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+
+
+def _write_oblast_ground_and_road_materials(out_dir: Path, level_id: str) -> Path:
+    """Emit crisp, seamless, matte Central Russian meadow, gravel verge, and marked asphalt PBR assets."""
+    tex_dir = out_dir / "art" / "shapes" / "stream_ground"
+    tex_dir.mkdir(parents=True, exist_ok=True)
+    base_url = f"/levels/{level_id}/art/shapes/stream_ground"
+
+    # 1. Seamless muted Central Russian summer meadow grass (no harsh straw streaks or glare).
+    gsz = 512
+    g_lo = _periodic_value_noise(gsz, 6, 101)
+    g_mid = _periodic_value_noise(gsz, 18, 202)
+    g_hi = _periodic_value_noise(gsz, 64, 303)
+    g_fine = _periodic_value_noise(gsz, 128, 404)
+    g_mix = 0.45 * g_lo + 0.30 * g_mid + 0.16 * g_hi + 0.09 * g_fine
+    clover = np.clip((g_lo - 0.52) * 2.2, 0.0, 1.0)
+    grass_r = 66.0 + 34.0 * g_mix + 8.0 * clover
+    grass_g = 86.0 + 40.0 * g_mix - 4.0 * clover
+    grass_b = 46.0 + 22.0 * g_mix + 2.0 * clover
+    grass_rgb = np.clip(np.stack([grass_r, grass_g, grass_b], axis=-1), 0.0, 255.0).astype(np.uint8)
+    _write_rgb_png(tex_dir / "t_oblast_grass_b.color.png", grass_rgb)
+    _write_rgb_png(
+        tex_dir / "t_oblast_grass_nm.normal.png",
+        _height_to_gentle_normal_rgb(0.4 * g_hi + 0.6 * g_fine, strength=0.65),
+    )
+
+    # 2. Seamless muted Russian dusty gravel verge.
+    rsz = 256
+    r_lo = _periodic_value_noise(rsz, 8, 505)
+    r_hi = _periodic_value_noise(rsz, 48, 606)
+    r_fine = _periodic_value_noise(rsz, 128, 707)
+    r_mix = 0.35 * r_lo + 0.35 * r_hi + 0.30 * r_fine
+    gravel_rgb = np.clip(
+        np.stack([112.0 + 34.0 * r_mix, 108.0 + 32.0 * r_mix, 96.0 + 28.0 * r_mix], axis=-1),
+        0.0,
+        255.0,
+    ).astype(np.uint8)
+    _write_rgb_png(tex_dir / "t_oblast_gravel_b.color.png", gravel_rgb)
+    _write_rgb_png(
+        tex_dir / "t_oblast_gravel_nm.normal.png",
+        _height_to_gentle_normal_rgb(0.5 * r_hi + 0.5 * r_fine, strength=0.80),
+    )
+
+    # 3. Seamless 2-lane weathered grey asphalt with tire wear tracks and crisp GOST edge/center markings.
+    asz = 512
+    a_lo = _periodic_value_noise(asz, 8, 808)
+    a_mid = _periodic_value_noise(asz, 24, 909)
+    a_fine = _periodic_value_noise(asz, 128, 1010)
+    a_mix = 0.28 * a_lo + 0.28 * a_mid + 0.44 * a_fine
+    u = np.linspace(0.0, 1.0, asz, endpoint=False, dtype=np.float32)[None, :]
+    v = np.linspace(0.0, 1.0, asz, endpoint=False, dtype=np.float32)[:, None]
+
+    wear = (
+        np.exp(-((u - 0.21) / 0.055) ** 2)
+        + np.exp(-((u - 0.38) / 0.055) ** 2)
+        + np.exp(-((u - 0.62) / 0.055) ** 2)
+        + np.exp(-((u - 0.79) / 0.055) ** 2)
+    )
+    asp = 82.0 + 22.0 * a_mix - 12.0 * wear
+    asp_r = asp.copy()
+    asp_g = asp + 1.0
+    asp_b = asp + 3.0
+
+    # Faded weathered white edge lines & dashed centerline.
+    edge_mask = ((u >= 0.042) & (u <= 0.068)) | ((u >= 0.932) & (u <= 0.958))
+    dash_mask = (u >= 0.486) & (u <= 0.514) & (v >= 0.08) & (v <= 0.48)
+    paint = (edge_mask | dash_mask).astype(np.float32) * (0.72 + 0.20 * a_fine)
+    asp_r = asp_r * (1.0 - paint) + 214.0 * paint
+    asp_g = asp_g * (1.0 - paint) + 212.0 * paint
+    asp_b = asp_b * (1.0 - paint) + 204.0 * paint
+    asphalt_rgb = np.clip(np.stack([asp_r, asp_g, asp_b], axis=-1), 0.0, 255.0).astype(np.uint8)
+    _write_rgb_png(tex_dir / "t_oblast_asphalt_2lane_b.color.png", asphalt_rgb)
+    _write_rgb_png(
+        tex_dir / "t_oblast_asphalt_2lane_nm.normal.png",
+        _height_to_gentle_normal_rgb(0.35 * a_mid + 0.65 * a_fine, strength=0.70),
+    )
+
+    mats = {
+        MAT_ROAD_ASPHALT: {
+            "name": MAT_ROAD_ASPHALT,
+            "mapTo": MAT_ROAD_ASPHALT,
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", f"stream_{MAT_ROAD_ASPHALT}"),
+            "Stages": [
+                {
+                    "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                    "baseColorMap": f"{base_url}/t_oblast_asphalt_2lane_b.color.png",
+                    "metallicFactor": 0.0,
+                    "normalMap": f"{base_url}/t_oblast_asphalt_2lane_nm.normal.png",
+                    "normalMapStrength": 0.35,
+                    "roughnessFactor": 0.86,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "ASPHALT",
+            "castShadows": False,
+            "groundType": "ASPHALT",
+            "materialTag0": "RoadAndPath",
+            "materialTag1": "beamng",
+            "translucent": False,
+            "version": 1.5,
+        },
+        MAT_GRASS: {
+            "name": MAT_GRASS,
+            "mapTo": MAT_GRASS,
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", f"stream_{MAT_GRASS}"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.95, 0.98, 0.92, 1.0],
+                    "baseColorMap": f"{base_url}/t_oblast_grass_b.color.png",
+                    "metallicFactor": 0.0,
+                    "normalMap": f"{base_url}/t_oblast_grass_nm.normal.png",
+                    "normalMapStrength": 0.35,
+                    "roughnessFactor": 0.90,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "GRASS",
+            "castShadows": True,
+            "groundType": "GRASS",
+            "materialTag0": "Terrain",
+            "materialTag1": "beamng",
+            "translucent": False,
+            "version": 1.5,
+        },
+        MAT_GRAVEL: {
+            "name": MAT_GRAVEL,
+            "mapTo": MAT_GRAVEL,
+            "class": "Material",
+            "persistentId": stable_uuid(level_id, "Material", f"stream_{MAT_GRAVEL}"),
+            "Stages": [
+                {
+                    "baseColorFactor": [0.96, 0.94, 0.90, 1.0],
+                    "baseColorMap": f"{base_url}/t_oblast_gravel_b.color.png",
+                    "metallicFactor": 0.0,
+                    "normalMap": f"{base_url}/t_oblast_gravel_nm.normal.png",
+                    "normalMapStrength": 0.30,
+                    "roughnessFactor": 0.92,
+                },
+                {},
+                {},
+                {},
+            ],
+            "annotation": "GRAVEL",
+            "castShadows": True,
+            "groundType": "GRAVEL",
+            "materialTag0": "Terrain",
+            "materialTag1": "beamng",
+            "translucent": False,
+            "version": 1.5,
+        },
+    }
+    out_path = tex_dir / "main.materials.json"
+    out_path.write_text(json.dumps(mats, indent=2, sort_keys=True), encoding="utf-8")
+    return out_path
+
+
 def _setup_building_materials(
     out_root: Path,
     level_id: str,
     building_atlas_dir: Path | None,
 ) -> tuple[str, str, bool]:
-    """Copy ``bld_atlas_*`` emissive textures when present, else emit zero-missing-texture fallback materials."""
+    """Copy ``bld_atlas_strips`` + real roof/plinth PBR textures when present, else zero-missing fallback."""
     bldg_art_dir = out_root / "art" / "shapes" / "buildings"
     bldg_art_dir.mkdir(parents=True, exist_ok=True)
     mats_path = bldg_art_dir / "main.materials.json"
@@ -1514,9 +1795,8 @@ def _setup_building_materials(
     has_atlas = False
     if building_atlas_dir is not None and Path(building_atlas_dir).is_dir():
         src_dir = Path(building_atlas_dir)
-        facade_ok = (src_dir / "t_bld_atlas_facade_b.color.dds").is_file()
         strips_ok = (src_dir / "t_bld_atlas_strips_b.color.dds").is_file()
-        if facade_ok and strips_ok:
+        if strips_ok:
             for fname in _BLD_ATLAS_TEXTURE_FILES:
                 src_fp = src_dir / fname
                 if src_fp.is_file():
@@ -1530,11 +1810,11 @@ def _setup_building_materials(
                     "baseColorMap": f"{base_url}/{prefix}_b.color.dds",
                     "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
                     "roughnessFactor": 1.0,
-                    "metallicFactor": 1.0,
+                    "metallicFactor": 1.0 if (bldg_art_dir / f"{prefix}_m.data.dds").is_file() else 0.0,
                 }
                 if (bldg_art_dir / f"{prefix}_nm.normal.dds").is_file():
                     stage0["normalMap"] = f"{base_url}/{prefix}_nm.normal.dds"
-                    stage0["normalMapStrength"] = 0.7
+                    stage0["normalMapStrength"] = 0.65
                 if (bldg_art_dir / f"{prefix}_r.data.dds").is_file():
                     stage0["roughnessMap"] = f"{base_url}/{prefix}_r.data.dds"
                 if (bldg_art_dir / f"{prefix}_m.data.dds").is_file():
@@ -1543,7 +1823,7 @@ def _setup_building_materials(
                     stage0["emissive"] = True
                     stage0["emissiveMap"] = f"{base_url}/{prefix}_e.color.dds"
                     stage0["emissiveFactor"] = [1.0, 0.9, 0.72]
-                    stage0["emissiveIntensityNits"] = 2400.0
+                    stage0["emissiveIntensityNits"] = OBLAST_WINDOW_EMISSIVE_NITS
                     stage0["instanceEmissive"] = True
                 return {
                     "name": name,
@@ -1560,13 +1840,98 @@ def _setup_building_materials(
                     "version": 1.5,
                 }
 
-            mats = {
-                "bld_atlas_facade": _atlas_mat("bld_atlas_facade", "t_bld_atlas_facade"),
+            def _surface_mat(
+                name: str,
+                prefix: str,
+                *,
+                fallback_rgb: list[float],
+                roughness: float,
+                metallic: float,
+                normal_strength: float,
+                ground_type: str,
+            ) -> dict[str, Any]:
+                b_fp = bldg_art_dir / f"{prefix}_b.color.dds"
+                if b_fp.is_file():
+                    stage0: dict[str, Any] = {
+                        "baseColorMap": f"{base_url}/{prefix}_b.color.dds",
+                        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                        "roughnessFactor": roughness,
+                        "metallicFactor": metallic,
+                    }
+                    if (bldg_art_dir / f"{prefix}_nm.normal.dds").is_file():
+                        stage0["normalMap"] = f"{base_url}/{prefix}_nm.normal.dds"
+                        stage0["normalMapStrength"] = normal_strength
+                    if (bldg_art_dir / f"{prefix}_r.data.dds").is_file():
+                        stage0["roughnessMap"] = f"{base_url}/{prefix}_r.data.dds"
+                        stage0["roughnessFactor"] = 1.0
+                    if (bldg_art_dir / f"{prefix}_m.data.dds").is_file():
+                        stage0["metallicMap"] = f"{base_url}/{prefix}_m.data.dds"
+                        stage0["metallicFactor"] = 1.0
+                else:
+                    stage0 = {
+                        "baseColorFactor": fallback_rgb,
+                        "roughnessFactor": roughness,
+                        "metallicFactor": metallic,
+                    }
+                return {
+                    "name": name,
+                    "mapTo": name,
+                    "class": "Material",
+                    "persistentId": stable_uuid(level_id, "Material", name),
+                    "Stages": [stage0, {}, {}, {}],
+                    "annotation": "BUILDINGS",
+                    "groundType": ground_type,
+                    "materialTag0": "beamng",
+                    "materialTag1": "building",
+                    "materialTag2": "rusng",
+                    "translucentBlendOp": "None",
+                    "version": 1.5,
+                }
+
+            mats: dict[str, Any] = {
                 "bld_atlas_strips": _atlas_mat("bld_atlas_strips", "t_bld_atlas_strips"),
+                "bld_roof_tar": _surface_mat(
+                    "bld_roof_tar",
+                    "t_bld_roof_tar",
+                    fallback_rgb=[0.24, 0.24, 0.26, 1.0],
+                    roughness=0.92,
+                    metallic=0.0,
+                    normal_strength=0.45,
+                    ground_type="CONCRETE",
+                ),
+                "bld_roof_slate": _surface_mat(
+                    "bld_roof_slate",
+                    "t_bld_roof_slate",
+                    fallback_rgb=[0.38, 0.39, 0.40, 1.0],
+                    roughness=0.88,
+                    metallic=0.0,
+                    normal_strength=0.50,
+                    ground_type="CONCRETE",
+                ),
+                "bld_roof_metal": _surface_mat(
+                    "bld_roof_metal",
+                    "t_bld_roof_metal",
+                    fallback_rgb=[0.42, 0.45, 0.47, 1.0],
+                    roughness=0.50,
+                    metallic=0.65,
+                    normal_strength=0.45,
+                    ground_type="METAL",
+                ),
+                "bld_plinth_stone": _surface_mat(
+                    "bld_plinth_stone",
+                    "t_bld_plinth_stone",
+                    fallback_rgb=[0.48, 0.46, 0.43, 1.0],
+                    roughness=0.90,
+                    metallic=0.0,
+                    normal_strength=0.45,
+                    ground_type="CONCRETE",
+                ),
             }
+            if (bldg_art_dir / "t_bld_atlas_facade_b.color.dds").is_file():
+                mats["bld_atlas_facade"] = _atlas_mat("bld_atlas_facade", "t_bld_atlas_facade")
             mats_path.write_text(json.dumps(mats, indent=2, sort_keys=True), encoding="utf-8")
             has_atlas = True
-            return ("bld_atlas_facade", "bld_atlas_strips", True)
+            return ("bld_atlas_strips", "bld_roof_tar", True)
 
     fallback_mats = {
         "bld_fallback_wall": {
@@ -1598,7 +1963,7 @@ def _setup_building_materials(
             "persistentId": stable_uuid(level_id, "Material", "bld_fallback_roof"),
             "Stages": [
                 {
-                    "baseColorFactor": [0.34, 0.35, 0.37, 1.0],
+                    "baseColorFactor": [0.30, 0.31, 0.33, 1.0],
                     "metallicFactor": 0.0,
                     "roughnessFactor": 0.90,
                 },
@@ -1618,19 +1983,121 @@ def _setup_building_materials(
     return ("bld_fallback_wall", "bld_fallback_roof", has_atlas)
 
 
+def _select_oblast_building_style(
+    klass: str,
+    levels: float,
+    seed: int,
+    *,
+    has_atlas: bool,
+    default_roof: str,
+) -> tuple[str, str | None, str]:
+    """Deterministically pick ``(strip_region, ground_strip_region, roof_material)``."""
+    k = str(klass or "yes").lower()
+    lv = max(1, int(round(float(levels or 1.0))))
+    if not has_atlas:
+        return ("", None, default_roof)
+    if k in ("apartments", "dormitory", "residential") and lv >= 6:
+        strips = ("strip_brezhnevka_panel", "strip_brezhnevka_cream", "strip_plaster_sage")
+        return (strips[seed % len(strips)], None, "bld_roof_tar")
+    if k in ("apartments", "dormitory", "residential") and lv >= 3:
+        strips = ("strip_khrushchevka_brick", "strip_khrushchevka_silicate", "strip_stalinka_ochre")
+        return (strips[seed % len(strips)], "strip_commercial_shop" if (lv >= 4 and (seed & 3) == 0) else None, "bld_roof_tar")
+    if k in ("house", "detached", "semidetached_house", "terrace", "bungalow", "cabin", "farm"):
+        strips = (
+            "strip_izba_wood_white",
+            "strip_izba_painted_sage",
+            "strip_izba_painted_blue",
+            "strip_izba_painted_ochre",
+            "strip_izba_brick_cottage",
+        )
+        roof = "bld_roof_metal" if (seed % 5 == 0) else "bld_roof_slate"
+        return (strips[seed % len(strips)], None, roof)
+    if k in ("commercial", "retail", "supermarket", "office", "hotel", "kiosk"):
+        strips = ("strip_commercial_shop", "strip_commercial_shop_brick")
+        gf = strips[seed % len(strips)]
+        upper = "strip_civic_plaster" if lv >= 3 else gf
+        return (upper, gf, "bld_roof_tar")
+    if k in ("industrial", "warehouse", "manufacture", "factory", "hangar"):
+        return ("strip_industrial_brick", None, "bld_roof_metal")
+    if k in ("garage", "garages", "shed", "outbuilding", "barn"):
+        return ("strip_izba_wood_white" if (seed & 1) else "strip_industrial_brick", None, "bld_roof_metal")
+    if k in ("school", "kindergarten", "university", "college", "hospital", "clinic", "civic", "public", "government"):
+        strips = ("strip_civic_plaster", "strip_plaster_sage", "strip_plaster_terracotta")
+        return (strips[seed % len(strips)], None, "bld_roof_tar")
+    if lv >= 4:
+        return ("strip_khrushchevka_silicate" if (seed & 1) else "strip_brezhnevka_panel", None, "bld_roof_tar")
+    return ("strip_khrushchevka_brick" if (seed & 1) else "strip_izba_brick_cottage", None, "bld_roof_slate")
+
+
+def _triangulate_flat_roof(ring: Sequence[tuple[float, float]]) -> list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
+    """Triangulate arbitrary concave or convex flat roof footprints cleanly via Shapely."""
+    try:
+        from shapely import constrained_delaunay_triangles
+        from shapely.geometry import Polygon
+
+        poly = Polygon(ring)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if poly.is_empty:
+            return []
+        geoms = [poly] if poly.geom_type == "Polygon" else list(getattr(poly, "geoms", ()))
+        out: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = []
+        for g in geoms:
+            if g.geom_type != "Polygon" or g.area < 0.1:
+                continue
+            cd = constrained_delaunay_triangles(g)
+            for tri in getattr(cd, "geoms", ()):
+                coords = list(tri.exterior.coords)
+                if len(coords) < 4:
+                    continue
+                if not g.covers(tri.representative_point()):
+                    continue
+                p0, p1, p2 = (float(coords[0][0]), float(coords[0][1])), (float(coords[1][0]), float(coords[1][1])), (float(coords[2][0]), float(coords[2][1]))
+                cross = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+                if abs(cross) < 1e-4:
+                    continue
+                out.append((p0, p1, p2) if cross > 0.0 else (p0, p2, p1))
+        if out:
+            return out
+    except Exception:
+        pass
+    cx = sum(p[0] for p in ring) / len(ring)
+    cy = sum(p[1] for p in ring) / len(ring)
+    return [
+        ((cx, cy), ring[i], ring[(i + 1) % len(ring)])
+        for i in range(len(ring))
+    ]
+
+
 def _extrude_footprint_to_arrays(
     coords: Sequence[tuple[float, float]],
     base_z_local: float,
     height_m: float,
-) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]], list[tuple[float, float]], list[tuple[int, int, int]], list[tuple[int, int, int]]]:
-    """Extrude a closed 2D building polygon ring into wall and roof triangles."""
+    *,
+    levels: float = 1.0,
+    building_seed: int = 0,
+    strip_region: str = "",
+    ground_strip_region: str | None = None,
+    use_plinth: bool = False,
+    roof_tile_size: tuple[float, float] = (4.0, 4.0),
+    add_parapet: bool = False,
+) -> tuple[
+    list[tuple[float, float, float]],
+    list[tuple[float, float, float]],
+    list[tuple[float, float]],
+    list[tuple[int, int, int]],
+    list[tuple[int, int, int]],
+    list[tuple[int, int, int]],
+]:
+    """Extrude a closed 2D building polygon ring into plinth, per-storey walls, parapet, and roof."""
+    from ivanovo2beam.buildings.mesh import _strip_floor_u_phases, map_atlas_uv_safe
+
     ring = [(float(p[0]), float(p[1])) for p in coords]
     if len(ring) >= 2 and ring[0] == ring[-1]:
         ring = ring[:-1]
     if len(ring) < 3:
-        return ([], [], [], [], [])
+        return ([], [], [], [], [], [])
 
-    # Ensure counter-clockwise winding for outward-facing wall normals.
     signed_area = 0.5 * sum(
         ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
         for i in range(len(ring))
@@ -1642,48 +2109,93 @@ def _extrude_footprint_to_arrays(
     normals: list[tuple[float, float, float]] = []
     uvs: list[tuple[float, float]] = []
     wall_tris: list[tuple[int, int, int]] = []
+    plinth_tris: list[tuple[int, int, int]] = []
     roof_tris: list[tuple[int, int, int]] = []
 
     z0 = float(base_z_local)
-    z1 = z0 + max(2.5, float(height_m))
-    v_top = max(0.25, float(height_m) / 15.0)
+    eff_h = max(2.5, float(height_m))
+    z1 = z0 + eff_h
+    plinth_h = 0.65 if (use_plinth and eff_h >= 3.2) else 0.0
+    z_plinth = z0 + plinth_h
+    upper_h = max(1.8, z1 - z_plinth)
+    n_floors = max(1, min(16, int(round(max(float(levels), upper_h / 3.0))))) if strip_region else 1
+    storey_h = upper_h / float(n_floors)
+    parapet_h = 0.28 if (add_parapet and n_floors >= 3) else 0.0
+    z_roof = z1 - parapet_h if parapet_h > 0.0 else z1
+    rtw, rth = max(0.5, float(roof_tile_size[0])), max(0.5, float(roof_tile_size[1]))
+
     perim = 0.0
-    for i in range(len(ring)):
-        ax, ay = ring[i]
-        bx, by = ring[(i + 1) % len(ring)]
+    for edge_idx in range(len(ring)):
+        ax, ay = ring[edge_idx]
+        bx, by = ring[(edge_idx + 1) % len(ring)]
         edge_len = math.hypot(bx - ax, by - ay)
         if edge_len < 0.15:
             continue
         nx = (by - ay) / edge_len
         ny = -(bx - ax) / edge_len
-        base = len(positions)
+
+        if plinth_h > 0.0:
+            pu0 = perim / 3.2
+            pu1 = (perim + edge_len) / 3.2
+            pv1 = plinth_h / 2.0
+            base = len(positions)
+            positions.extend([(ax, ay, z0), (bx, by, z0), (bx, by, z_plinth), (ax, ay, z_plinth)])
+            normals.extend([(nx, ny, 0.0)] * 4)
+            uvs.extend([(pu0, 0.0), (pu1, 0.0), (pu1, pv1), (pu0, pv1)])
+            plinth_tris.append((base, base + 1, base + 2))
+            plinth_tris.append((base, base + 2, base + 3))
+
         u0 = perim / 12.0
         u1 = (perim + edge_len) / 12.0
+        if strip_region:
+            u_phases = _strip_floor_u_phases(building_seed, edge_idx, n_floors)
+            for s_idx in range(n_floors):
+                zb = z_plinth + s_idx * storey_h
+                zt = z_plinth + (s_idx + 1) * storey_h
+                s_reg = ground_strip_region if (s_idx == 0 and ground_strip_region) else strip_region
+                u_shift = u_phases[s_idx]
+                uv00 = map_atlas_uv_safe(s_reg, u0 + u_shift, 0.0)
+                uv10 = map_atlas_uv_safe(s_reg, u1 + u_shift, 0.0)
+                uv11 = map_atlas_uv_safe(s_reg, u1 + u_shift, 1.0)
+                uv01 = map_atlas_uv_safe(s_reg, u0 + u_shift, 1.0)
+                base = len(positions)
+                positions.extend([(ax, ay, zb), (bx, by, zb), (bx, by, zt), (ax, ay, zt)])
+                normals.extend([(nx, ny, 0.0)] * 4)
+                uvs.extend([uv00, uv10, uv11, uv01])
+                wall_tris.append((base, base + 1, base + 2))
+                wall_tris.append((base, base + 2, base + 3))
+        else:
+            v_top = max(0.5, upper_h / 3.0)
+            base = len(positions)
+            positions.extend([(ax, ay, z_plinth), (bx, by, z_plinth), (bx, by, z1), (ax, ay, z1)])
+            normals.extend([(nx, ny, 0.0)] * 4)
+            uvs.extend([(u0, 0.0), (u1, 0.0), (u1, v_top), (u0, v_top)])
+            wall_tris.append((base, base + 1, base + 2))
+            wall_tris.append((base, base + 2, base + 3))
+
+        if parapet_h > 0.0:
+            # Subtle raised concrete cornice/parapet rim around flat Soviet roofs.
+            px_a, py_a = ax + nx * 0.06, ay + ny * 0.06
+            px_b, py_b = bx + nx * 0.06, by + ny * 0.06
+            base = len(positions)
+            positions.extend([(px_a, py_a, z_roof), (px_b, py_b, z_roof), (px_b, py_b, z1 + 0.06), (px_a, py_a, z1 + 0.06)])
+            normals.extend([(nx, ny, 0.0)] * 4)
+            uvs.extend([(perim / 3.2, 0.0), ((perim + edge_len) / 3.2, 0.0), ((perim + edge_len) / 3.2, 0.2), (perim / 3.2, 0.2)])
+            target_parapet = plinth_tris if use_plinth else roof_tris
+            target_parapet.append((base, base + 1, base + 2))
+            target_parapet.append((base, base + 2, base + 3))
+
         perim += edge_len
-        positions.extend([(ax, ay, z0), (bx, by, z0), (bx, by, z1), (ax, ay, z1)])
-        normals.extend([(nx, ny, 0.0)] * 4)
-        uvs.extend([(u0, 0.0), (u1, 0.0), (u1, v_top), (u0, v_top)])
-        wall_tris.append((base, base + 1, base + 2))
-        wall_tris.append((base, base + 2, base + 3))
 
-    # Flat roof cap using fan from centroid (always valid for convex & star-shaped footprints).
-    cx = sum(p[0] for p in ring) / len(ring)
-    cy = sum(p[1] for p in ring) / len(ring)
-    center_idx = len(positions)
-    positions.append((cx, cy, z1))
-    normals.append((0.0, 0.0, 1.0))
-    uvs.append((0.5, 0.5))
-    ring_start = len(positions)
-    for px, py in ring:
-        positions.append((px, py, z1))
-        normals.append((0.0, 0.0, 1.0))
-        uvs.append(((px - cx) / 12.0 + 0.5, (py - cy) / 12.0 + 0.5))
-    for i in range(len(ring)):
-        i0 = ring_start + i
-        i1 = ring_start + ((i + 1) % len(ring))
-        roof_tris.append((center_idx, i0, i1))
+    # Concave-safe flat roof cap mapped onto dedicated roof PBR material (never window atlas!).
+    for p0, p1, p2 in _triangulate_flat_roof(ring):
+        base = len(positions)
+        positions.extend([(p0[0], p0[1], z_roof), (p1[0], p1[1], z_roof), (p2[0], p2[1], z_roof)])
+        normals.extend([(0.0, 0.0, 1.0)] * 3)
+        uvs.extend([(p0[0] / rtw, p0[1] / rth), (p1[0] / rtw, p1[1] / rth), (p2[0] / rtw, p2[1] / rth)])
+        roof_tris.append((base, base + 1, base + 2))
 
-    return (positions, normals, uvs, wall_tris, roof_tris)
+    return (positions, normals, uvs, wall_tris, plinth_tris, roof_tris)
 
 
 def _emit_sector_building_chunks(
@@ -1699,15 +2211,18 @@ def _emit_sector_building_chunks(
     roof_material: str,
     chunks_per_side: int = 2,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Emit extruded real OSM building chunk ``.dae`` files and JSON descriptors."""
+    """Emit real OSM building chunk ``.dae`` files with proper strip UVs, plinths, and separate PBR roofs."""
     if not buildings:
         return ([], [])
+    from ivanovo2beam.buildings.mesh import _det_mix32
 
     x0, y0, x1, y1 = bounds
     cw = (x1 - x0) / float(chunks_per_side)
     ch = (y1 - y0) / float(chunks_per_side)
     bldg_dir = sector_dir / "buildings"
     bldg_dir.mkdir(parents=True, exist_ok=True)
+    has_atlas = wall_material == "bld_atlas_strips"
+    plinth_mat = "bld_plinth_stone" if has_atlas else wall_material
 
     buckets: dict[tuple[int, int], list[Any]] = {}
     records: list[dict[str, Any]] = []
@@ -1735,28 +2250,49 @@ def _emit_sector_building_chunks(
         all_pos: list[tuple[float, float, float]] = []
         all_nrm: list[tuple[float, float, float]] = []
         all_uv: list[tuple[float, float]] = []
-        mat_tris: dict[str, list[tuple[int, int, int]]] = {wall_material: [], roof_material: []}
+        mat_tris: dict[str, list[tuple[int, int, int]]] = {}
 
         for b in items:
             ring_arr = np.asarray(b.ring, dtype=np.float64)
             if ring_arr.ndim != 2 or len(ring_arr) < 3:
                 continue
             ground_zs = np.asarray(elevation_sampler(ring_arr[:, 0], ring_arr[:, 1]), dtype=np.float64)
-            # Seat foundation 0.5 m below lowest corner so sloped parcels never float.
             b_base_local = float(np.min(ground_zs)) - 0.5 - float(base_z) + float(b.min_height_m or 0.0)
             local_ring = [(float(px) - ox, float(py) - oy) for px, py in ring_arr]
             eff_h = max(2.5, float(b.height_m) - float(b.min_height_m or 0.0))
-            pos, nrm, uv, wtris, rtris = _extrude_footprint_to_arrays(local_ring, b_base_local, eff_h)
+            seed = _det_mix32(int(b.osm_id), col, row)
+            strip_reg, gf_reg, chosen_roof = _select_oblast_building_style(
+                str(b.klass),
+                float(b.levels),
+                seed,
+                has_atlas=has_atlas,
+                default_roof=roof_material,
+            )
+            pos, nrm, uv, wtris, ptris, rtris = _extrude_footprint_to_arrays(
+                local_ring,
+                b_base_local,
+                eff_h,
+                levels=float(b.levels),
+                building_seed=seed,
+                strip_region=strip_reg,
+                ground_strip_region=gf_reg,
+                use_plinth=has_atlas,
+                roof_tile_size=_ROOF_TILE_SIZES_M.get(chosen_roof, (4.0, 4.0)),
+                add_parapet=(chosen_roof == "bld_roof_tar"),
+            )
             if not wtris:
                 continue
             v_off = len(all_pos)
             all_pos.extend(pos)
             all_nrm.extend(nrm)
             all_uv.extend(uv)
-            mat_tris[wall_material].extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in wtris)
-            mat_tris[roof_material].extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in rtris)
+            mat_tris.setdefault(wall_material, []).extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in wtris)
+            if ptris:
+                mat_tris.setdefault(plinth_mat, []).extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in ptris)
+            if rtris:
+                mat_tris.setdefault(chosen_roof, []).extend((a + v_off, b_i + v_off, c + v_off) for a, b_i, c in rtris)
 
-        if not mat_tris[wall_material]:
+        if not mat_tris.get(wall_material):
             continue
 
         chunk_id = f"{slot}_bldg_c{col}_r{row}"
@@ -1789,19 +2325,16 @@ def _emit_sector_building_chunks(
     return (chunk_meta, records)
 
 
-def _pick_real_seam_spawn(
+def _pick_real_seam_spawn_info(
     sector_a_dir: Path,
     sector_b_dir: Path,
     meta_a: dict[str, Any],
     base_z: float,
-) -> tuple[float, float, float, float]:
-    """Choose a real OSM road spawn point inside sector A approaching the shared east seam."""
-    seam_x = float(meta_a["bounds"][2])
-    mid_y = 0.5 * (float(meta_a["bounds"][1]) + float(meta_a["bounds"][3]))
-    nav_a = json.loads((sector_a_dir / "navgraph.json").read_text(encoding="utf-8")).get("nodes", {})
-    nav_b = json.loads((sector_b_dir / "navgraph.json").read_text(encoding="utf-8")).get("nodes", {})
-    shared = sorted(set(nav_a) & set(nav_b))
-
+) -> dict[str, Any]:
+    """Choose the widest straight OSM road segment centerline inside sector A for safe QA spawn."""
+    x0, y0, x1, y1 = (float(v) for v in meta_a["bounds"])
+    seam_x = x1
+    mid_y = 0.5 * (y0 + y1)
     hw_rank = {
         "motorway": 0,
         "trunk": 1,
@@ -1810,8 +2343,83 @@ def _pick_real_seam_spawn(
         "tertiary": 4,
         "unclassified": 5,
         "residential": 6,
-        "service": 7,
+        "living_street": 7,
+        "service": 8,
     }
+    nav_a = json.loads((sector_a_dir / "navgraph.json").read_text(encoding="utf-8")).get("nodes", {})
+
+    def _interp_z(px: float, py: float) -> float:
+        if not nav_a:
+            return float(base_z) + 45.0
+        best_d2 = float("inf")
+        best_z = float(base_z) + 45.0
+        for nd in nav_a.values():
+            np_pos = nd.get("pos") or [px, py, best_z]
+            d2 = (float(np_pos[0]) - px) ** 2 + (float(np_pos[1]) - py) ** 2
+            if d2 < best_d2:
+                best_d2 = d2
+                best_z = float(np_pos[2])
+        return best_z
+
+    roads_fp = sector_a_dir / "roads.json"
+    if roads_fp.is_file():
+        roads = json.loads(roads_fp.read_text(encoding="utf-8")).get("roads", [])
+        candidates: list[tuple[tuple[float, ...], dict[str, Any]]] = []
+        margin = 60.0
+        for road in roads:
+            pts = road.get("points") or []
+            if len(pts) < 2:
+                continue
+            hw = str(road.get("highway", "road"))
+            width = max(float(road.get("width_m", 6.0)), _MIN_ROAD_HALF_WIDTH_M.get(hw, 3.0) * 2.0)
+            rank = hw_rank.get(hw, 9)
+            for idx in range(len(pts) - 1):
+                ax, ay = float(pts[idx][0]), float(pts[idx][1])
+                bx, by = float(pts[idx + 1][0]), float(pts[idx + 1][1])
+                seg_len = math.hypot(bx - ax, by - ay)
+                if seg_len < 30.0:
+                    continue
+                mx, my = 0.5 * (ax + bx), 0.5 * (ay + by)
+                if not (x0 + margin <= mx <= x1 - margin and y0 + margin <= my <= y1 - margin):
+                    continue
+                # Orient segment tangent forward toward +X (east seam) when mostly horizontal.
+                dx, dy = bx - ax, by - ay
+                if dx < 0.0:
+                    dx, dy = -dx, -dy
+                ux, uy = dx / seg_len, dy / seg_len
+                # Prefer wide, major-class, long straight segments oriented roughly eastbound.
+                score = (
+                    -float(min(rank, 6)),
+                    round(width, 1),
+                    min(seg_len, 260.0),
+                    ux * 40.0,
+                )
+                # Keep QA waypoint strictly on the straight road centerline away from intersections.
+                wp_dist = min(seg_len * 0.40, 85.0)
+                wz = _interp_z(mx, my) + max(0.18, float(meta_a.get("road_z_offset_m", 0.04)) + 0.14) + 0.30
+                heading = math.atan2(uy, ux) + 0.5 * math.pi
+                candidates.append(
+                    (
+                        score,
+                        {
+                            "spawn": [round(mx, 3), round(my, 3), round(wz, 3)],
+                            "heading_rad": round(heading, 6),
+                            "tangent_xy": [round(ux, 6), round(uy, 6)],
+                            "road_id": str(road.get("id", "")),
+                            "highway": hw,
+                            "width_m": round(width, 2),
+                            "segment_len_m": round(seg_len, 2),
+                            "waypoint_xy": [round(mx + ux * wp_dist, 3), round(my + uy * wp_dist, 3)],
+                            "drive_distance_m": round(wp_dist, 2),
+                        },
+                    )
+                )
+        if candidates:
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            return candidates[0][1]
+
+    nav_b = json.loads((sector_b_dir / "navgraph.json").read_text(encoding="utf-8")).get("nodes", {}) if (sector_b_dir / "navgraph.json").is_file() else {}
+    shared = sorted(set(nav_a) & set(nav_b))
     if shared:
         best_seam = min(
             shared,
@@ -1821,32 +2429,40 @@ def _pick_real_seam_spawn(
             ),
         )
         sx, sy, sz = (float(v) for v in nav_a[best_seam]["pos"])
-        # Walk up to ~200 m west along connected links inside sector A.
-        cur = best_seam
-        visited = {cur}
-        prev = cur
-        while True:
-            cx, cy, _ = (float(v) for v in nav_a[cur]["pos"])
-            if seam_x - cx >= 150.0:
-                break
-            cands = [
-                lid
-                for lid in nav_a[cur].get("links", {})
-                if lid in nav_a and lid not in visited and float(nav_a[lid]["pos"][0]) < cx
-            ]
-            if not cands:
-                break
-            nxt = min(cands, key=lambda lid: abs(float(nav_a[lid]["pos"][1]) - sy))
-            visited.add(nxt)
-            prev = cur
-            cur = nxt
-        px, py, pz = (float(v) for v in nav_a[cur]["pos"])
-        tx, ty, _ = (float(v) for v in nav_a[prev]["pos"]) if prev != cur else (sx, sy, sz)
-        dx, dy = tx - px, ty - py
-        heading = math.atan2(dy, dx) + 0.5 * math.pi if math.hypot(dx, dy) > 1e-3 else 0.5 * math.pi
-        return (px, py, pz + 0.35, heading)
+        return {
+            "spawn": [round(sx - 40.0, 3), round(sy, 3), round(sz + 0.45, 3)],
+            "heading_rad": round(0.5 * math.pi, 6),
+            "tangent_xy": [1.0, 0.0],
+            "road_id": best_seam,
+            "highway": str(nav_a[best_seam].get("highway", "road")),
+            "width_m": round(float(nav_a[best_seam].get("radius", 4.5)) * 2.0, 2),
+            "segment_len_m": 40.0,
+            "waypoint_xy": [round(sx, 3), round(sy, 3)],
+            "drive_distance_m": 40.0,
+        }
+    return {
+        "spawn": [round(seam_x - 250.0, 3), round(mid_y, 3), round(float(base_z) + 45.0, 3)],
+        "heading_rad": round(0.5 * math.pi, 6),
+        "tangent_xy": [1.0, 0.0],
+        "road_id": "",
+        "highway": "road",
+        "width_m": 9.0,
+        "segment_len_m": 100.0,
+        "waypoint_xy": [round(seam_x - 160.0, 3), round(mid_y, 3)],
+        "drive_distance_m": 90.0,
+    }
 
-    return (seam_x - 250.0, mid_y, float(base_z) + 45.0, 0.5 * math.pi)
+
+def _pick_real_seam_spawn(
+    sector_a_dir: Path,
+    sector_b_dir: Path,
+    meta_a: dict[str, Any],
+    base_z: float,
+) -> tuple[float, float, float, float]:
+    """Return ``(x, y, z, heading_rad)`` centered on the widest straight road segment."""
+    info = _pick_real_seam_spawn_info(sector_a_dir, sector_b_dir, meta_a, base_z)
+    sx, sy, sz = (float(v) for v in info["spawn"])
+    return (sx, sy, sz, float(info["heading_rad"]))
 
 
 def build_oblast_level_directory(
@@ -1938,6 +2554,7 @@ def build_oblast_level_directory(
     write_terrain_base_textures(out_dir, cfg.materials, size=DEFAULT_BASE_TEX_SIZE)
     write_road_materials(out_dir, lid)
     write_stream_ground_materials(out_dir, lid)
+    _write_oblast_ground_and_road_materials(out_dir, lid)
     write_stream_building_dae(out_dir)
 
     road_mats_path = out_dir / "art" / "road" / "main.materials.json"
@@ -2041,22 +2658,40 @@ def build_oblast_level_directory(
                     "scale": [1.0, 1.0, 1.0],
                     "collisionType": "Collision Mesh",
                     "decalType": "None",
+                    "instanceColor": [0.0, 0.0, 0.0, 1.0],
+                    "rusngNightTint": [1.0, 0.90, 0.72, 1.0],
                 },
             )
 
     if (stream_cache / "sector_1_0" / "sector_meta.json").is_file():
-        spawn_x, spawn_y, spawn_z, heading_rad = _pick_real_seam_spawn(
+        spawn_info = _pick_real_seam_spawn_info(
             stream_cache / "sector_0_0",
             stream_cache / "sector_1_0",
             sec0_meta,
             cfg.base_z,
         )
+        spawn_x, spawn_y, spawn_z = (float(v) for v in spawn_info["spawn"])
+        heading_rad = float(spawn_info["heading_rad"])
     else:
         b = sec0_meta["bounds"]
         spawn_x = 0.5 * (float(b[0]) + float(b[2]))
         spawn_y = 0.5 * (float(b[1]) + float(b[3]))
         spawn_z = cfg.base_z + 45.0
         heading_rad = 0.5 * math.pi
+        spawn_info = {
+            "spawn": [round(spawn_x, 3), round(spawn_y, 3), round(spawn_z, 3)],
+            "heading_rad": round(heading_rad, 6),
+            "tangent_xy": [1.0, 0.0],
+            "road_id": "",
+            "highway": "road",
+            "width_m": 9.0,
+            "segment_len_m": 100.0,
+            "waypoint_xy": [round(spawn_x + 80.0, 3), round(spawn_y, 3)],
+            "drive_distance_m": 80.0,
+        }
+    (stream_cache / "qa_spawn.json").write_text(
+        json.dumps(spawn_info, indent=2, sort_keys=True), encoding="utf-8"
+    )
 
     add_spawn_point(
         tree,
@@ -2183,33 +2818,14 @@ def _emit_real_dem_ground_tiles(
     subtiles_per_side: int = DEFAULT_SUBTILES_PER_SIDE,
     subtile_segments: int = DEFAULT_SUBTILE_SEGMENTS,
 ) -> list[dict[str, Any]]:
-    """Emit ``N x N`` real-DEM ground sub-tiles painted ``Gravel`` near real OSM roads and ``Grass`` elsewhere."""
+    """Emit ``N x N`` real-DEM ground sub-tiles painted natural muted ``Grass`` (verges live on road ribbons)."""
     x0, y0, x1, y1 = bounds
     tile_w = (x1 - x0) / float(subtiles_per_side)
     tile_h = (y1 - y0) / float(subtiles_per_side)
     ground_dir = sector_dir / "ground_tiles"
     ground_dir.mkdir(parents=True, exist_ok=True)
     n = subtile_segments + 1
-
-    # Pre-collect segment endpoints for fast vectorized distance-to-road gravel shoulders.
-    seg_ax: list[float] = []
-    seg_ay: list[float] = []
-    seg_bx: list[float] = []
-    seg_by: list[float] = []
-    for road in roads:
-        if road.get("highway") not in ("motorway", "trunk", "primary", "secondary", "tertiary"):
-            continue
-        pts = road.get("points") or []
-        for a, b in zip(pts[:-1], pts[1:], strict=True):
-            seg_ax.append(float(a[0]))
-            seg_ay.append(float(a[1]))
-            seg_bx.append(float(b[0]))
-            seg_by.append(float(b[1]))
-    ax_arr = np.asarray(seg_ax, dtype=np.float64)
-    ay_arr = np.asarray(seg_ay, dtype=np.float64)
-    bx_arr = np.asarray(seg_bx, dtype=np.float64)
-    by_arr = np.asarray(seg_by, dtype=np.float64)
-    has_segs = len(ax_arr) > 0
+    _ = roads  # gravel verges now live cleanly inside _emit_real_osm_road_ribbons
 
     ground_meta: list[dict[str, Any]] = []
     for col in range(subtiles_per_side):
@@ -2226,40 +2842,18 @@ def _emit_real_dem_ground_tiles(
 
             local_pos = np.stack([wx - tx0, wy - ty0, wz - float(base_z)], axis=-1).reshape(-1, 3)
             flat_nrm = normals.reshape(-1, 3)
-            uvs = np.stack([wx / 16.0, wy / 16.0], axis=-1).reshape(-1, 2)
+            # 1 repeat per 14 m avoids stretching across both near-field and aerial views.
+            uvs = np.stack([wx / 14.0, wy / 14.0], axis=-1).reshape(-1, 2)
 
-            near_road = np.zeros((subtile_segments, subtile_segments), dtype=bool)
-            if has_segs:
-                # Filter segments overlapping this sub-tile padded by 20 m.
-                mask = (
-                    (np.maximum(ax_arr, bx_arr) >= tx0 - 20.0)
-                    & (np.minimum(ax_arr, bx_arr) <= tx1 + 20.0)
-                    & (np.maximum(ay_arr, by_arr) >= ty0 - 20.0)
-                    & (np.minimum(ay_arr, by_arr) <= ty1 + 20.0)
-                )
-                if np.any(mask):
-                    sax, say, sbx, sby = ax_arr[mask], ay_arr[mask], bx_arr[mask], by_arr[mask]
-                    dx = sbx - sax
-                    dy = sby - say
-                    len2 = np.maximum(dx * dx + dy * dy, 1e-9)
-                    cx = 0.5 * (wx[:-1, :-1] + wx[1:, 1:])
-                    cy = 0.5 * (wy[:-1, :-1] + wy[1:, 1:])
-                    px = cx.reshape(-1, 1)
-                    py = cy.reshape(-1, 1)
-                    t = np.clip(((px - sax) * dx + (py - say) * dy) / len2, 0.0, 1.0)
-                    dist2 = (px - (sax + t * dx)) ** 2 + (py - (say + t * dy)) ** 2
-                    near_road = (np.min(dist2, axis=1) <= 22.0**2).reshape(subtile_segments, subtile_segments)
-
-            mat_tris: dict[str, list[tuple[int, int, int]]] = {MAT_GRASS: [], MAT_GRAVEL: []}
+            mat_tris: dict[str, list[tuple[int, int, int]]] = {MAT_GRASS: []}
             for r in range(subtile_segments):
                 for c in range(subtile_segments):
                     i00 = r * n + c
                     i10 = i00 + 1
                     i01 = (r + 1) * n + c
                     i11 = i01 + 1
-                    mat = MAT_GRAVEL if near_road[r, c] else MAT_GRASS
-                    mat_tris[mat].append((i00, i10, i11))
-                    mat_tris[mat].append((i00, i11, i01))
+                    mat_tris[MAT_GRASS].append((i00, i10, i11))
+                    mat_tris[MAT_GRASS].append((i00, i11, i01))
 
             tile_id = f"{slot}_g_c{col}_r{row}"
             dae_path = ground_dir / f"ground_c{col}_r{row}.dae"
@@ -2662,7 +3256,7 @@ def build_oblast_sectors(
                     json.dumps(
                         {
                             "slot": slot,
-                            "emissive_materials": [wall_mat, roof_mat] if atlas_copied else [],
+                            "emissive_materials": [wall_mat] if atlas_copied else [],
                             "azs_canopy_lights": len(feats["azs"]),
                             "streetlights": len(feats["streetlamps"]),
                             "streetlamp_positions": feats["streetlamps"],
