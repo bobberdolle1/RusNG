@@ -20,12 +20,15 @@ from ivanovo2beam.beamng.level import (
     WEATHER_PRESETS,
     SceneTree,
     build_info_json,
+    build_minimap_entry,
     build_sun_and_sky,
     get_weather_preset,
 )
 from ivanovo2beam.beamng.night_lighting import (
     DEFAULT_LIGHT_CATEGORIES,
     DEFAULT_ROLE_SCHEDULES,
+    DEFAULT_WINDOW_EMISSIVE_NITS,
+    DEFAULT_WINDOW_MATERIALS,
     DEFAULT_WINDOW_PREFIXES,
     NightLightingSpec,
     build_night_lighting_config,
@@ -255,6 +258,39 @@ class TestBeamNG041Atmosphere:
         assert objs["theLevelInfo"]["fogDensity"] > 0.0012
         assert objs["clouds"]["coverage"] >= 0.85
 
+    def test_readable_moonlit_night_sky_and_no_pitch_black_void(self) -> None:
+        night = get_weather_preset("night")
+        # Must stay well above the old pitch-black (0.04, 0.05, 0.09) void.
+        assert night.night_color[2] >= 0.30
+        assert night.night_color[0] >= 0.14
+        assert night.night_fog_color[2] >= 0.25
+        assert night.moon_enabled is True
+        assert night.moon_scale >= 0.20
+        assert night.moon_light_color[2] > night.moon_light_color[0]
+
+        for preset_name in ("clear_day", "partly_cloudy", "morning_fog", "sunset", "night"):
+            p = get_weather_preset(preset_name)
+            assert p.night_color[2] >= 0.25
+            assert p.night_fog_color[2] >= 0.20
+            assert p.moon_scale >= 0.12
+
+    def test_info_json_default_plate_and_minimap_entry(self) -> None:
+        tile = build_minimap_entry(4095.0, origin_x=-2048.0, origin_y=-2048.0)
+        assert tile == {
+            "file": "minimap/terrain.png",
+            "size": [4095, 4095],
+            "offset": [-2048.0, 2047.0],
+        }
+        info = build_info_json(
+            "ivanovo_city_slice",
+            "Ivanovo",
+            "desc",
+            extent_m=4095.0,
+            minimap=[tile],
+        )
+        assert info["defaultLicensePlate"] == "rusng_37"
+        assert info["minimap"] == [tile]
+
 
 # ---------------------------------------------------------------------------
 # 2. Night Lighting Solar Controller
@@ -328,8 +364,8 @@ class TestNightLightingController:
         # Residential must stagger dusk turn-on across >= 60 minutes and partially dim late night
         res = schedules["residential"]
         assert res["turn_on_min"][1] - res["turn_on_min"][0] >= 60.0
-        assert 0.4 <= res["late_off_fraction"] <= 0.8
-        assert len(res["palette_rgb"]) >= 4  # warm amber + neutral + cool variety
+        assert 0.35 <= res["late_off_fraction"] <= 0.45
+        assert len(res["palette_rgb"]) >= 5  # warm amber + neutral LED + cool TV variety
 
         # AZS must turn on before sunset and NEVER turn off late at night
         azs = schedules["azs"]
@@ -354,6 +390,9 @@ class TestNightLightingController:
         assert stage1["instanceOpacity"] is True
         assert stage1["instanceEmissive"] is True
         assert stage1["opacityFactor"] == pytest.approx(1.0)
+        assert stage1["emissiveIntensityNits"] == pytest.approx(DEFAULT_WINDOW_EMISSIVE_NITS)
+        assert stage1["emissiveIntensityNits"] >= 1000.0
+        assert "bld_interior_atlas" in DEFAULT_WINDOW_MATERIALS
 
         fields = make_lit_tsstatic_fields("residential", group_index=3)
         assert fields["useInstanceRenderData"] is True
@@ -375,6 +414,8 @@ class TestNightLightingController:
         assert lamp["name"] == "rusng_lamp_sodium_001"
         assert lamp["class"] == "SpotLight"
         assert lamp["isEnabled"] is False
+        assert lamp["brightness"] >= 2.0
+        assert lamp["radius"] >= 22.0
         assert "nightLight" not in lamp
 
         azs_light = make_night_light_object(
@@ -396,7 +437,21 @@ class TestNightLightingController:
             sanitize_level_id("!!!")
 
         spec = NightLightingSpec(level_id="ivanovo_golden_sector")
-        assert render_night_lighting_lua(spec) == render_night_lighting_lua(spec)
+        assert spec.max_active_lights == 72
+        assert spec.min_window_emissive_nits >= 1000.0
+        assert spec.default_license_plate == "rusng_37"
+        cfg = build_night_lighting_config(spec)
+        assert cfg["max_active_lights"] == 72
+        assert cfg["min_window_emissive_nits"] == pytest.approx(DEFAULT_WINDOW_EMISSIVE_NITS)
+        assert cfg["light_brightness_scale"] > 1.0
+        assert cfg["light_radius_scale"] > 1.0
+        assert cfg["default_license_plate"] == "rusng_37"
+        ext_lua = render_night_lighting_lua(spec)
+        assert ext_lua == render_night_lighting_lua(spec)
+        assert "emissiveIntensityNits" in ext_lua
+        assert "onVehicleSpawned" in ext_lua
+        assert "setPlateText" in ext_lua
+        assert "origRadius" in ext_lua
         assert render_main_level_lua(spec) == render_main_level_lua(spec)
 
 

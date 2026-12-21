@@ -72,6 +72,20 @@ DEFAULT_GLOBE_PREFIXES: tuple[str, ...] = (
 DEFAULT_WINDOW_MATERIALS: tuple[str, ...] = (
     "bld_atlas_facade",
     "bld_atlas_strips",
+    "bld_interior_atlas",
+)
+
+#: Default HDR physical emissive intensity (nits) for ``Stages[1]`` lit windows.
+#: Verified against BeamNG 0.41 ``defaultMat.hlsl`` where ``outLayer.emissive`` is
+#: attenuated by ``emissiveFactor * emissiveMap * instanceColor.rgb * instanceColor.a * opacityMap``
+#: and ``compressEmissiveExposure(lastFrameExposure)``. 180 nits disappears under
+#: night auto-exposure; 1200 nits produces warm, legible residential windows without
+#: blowing out like 4000-5000 nit floodlights/traffic signals.
+DEFAULT_WINDOW_EMISSIVE_NITS: float = 1200.0
+
+#: Default level-scoped Russian license plate template path (emitted by living_world.py).
+DEFAULT_LICENSE_PLATE_TEMPLATE_PATH: str = (
+    "vehicles/common/licenseplates/rusng_37/licensePlate-default.sktemplate.json"
 )
 
 
@@ -129,18 +143,20 @@ DEFAULT_ROLE_SCHEDULES: dict[str, NightGroupSchedule] = {
     "residential": NightGroupSchedule(
         role="residential",
         # Staggered dusk wave spanning ~66 minutes (approx 20:30-22:00 summer Ivanovo).
-        turn_on_offset_min_range=(-18.0, 48.0),
-        ramp_duration_min_range=(12.0, 24.0),
-        late_off_fraction=0.62,
+        turn_on_offset_min_range=(-24.0, 42.0),
+        ramp_duration_min_range=(10.0, 22.0),
+        # ~42% dim late at night (within 35-45% dark windows, 58% warmly lit).
+        late_off_fraction=0.42,
         late_off_hour_range=(23.3, 25.5),
         late_min_alpha=0.0,
         dawn_off_offset_min_range=(-25.0, 15.0),
         palette_rgb=(
-            (1.00, 0.78, 0.48),  # warm incandescent
-            (1.00, 0.85, 0.62),  # warm white LED
-            (1.00, 0.72, 0.40),  # cozy amber lamp
+            (1.00, 0.74, 0.42),  # 2700K warm incandescent
+            (1.00, 0.80, 0.52),  # 3000K warm white LED
+            (1.00, 0.70, 0.36),  # cozy amber bedside lamp
+            (1.00, 0.86, 0.64),  # 3400K warm-neutral flat
             (0.95, 0.94, 0.92),  # neutral daylight LED
-            (0.86, 0.92, 1.00),  # cool kitchen / TV glow
+            (0.76, 0.87, 1.00),  # rare cool kitchen / TV glow
         ),
     ),
     "commercial": NightGroupSchedule(
@@ -233,50 +249,50 @@ DEFAULT_LIGHT_CATEGORIES: tuple[LightCategorySpec, ...] = (
         prefix="rusng_azs_light_",
         role="azs",
         default_rgb=(0.96, 0.98, 1.00),
-        cull_distance_m=280.0,
+        cull_distance_m=360.0,
         priority=100,
-        dusk_lead_min=28.0,
-        dawn_tail_min=18.0,
+        dusk_lead_min=30.0,
+        dawn_tail_min=20.0,
         all_night=True,
     ),
     LightCategorySpec(
         prefix="rusng_lamp_sodium_",
         role="sodium",
         default_rgb=(1.00, 0.72, 0.36),
-        cull_distance_m=220.0,
+        cull_distance_m=280.0,
         priority=80,
-        dusk_lead_min=20.0,
-        dawn_tail_min=14.0,
+        dusk_lead_min=24.0,
+        dawn_tail_min=16.0,
         all_night=True,
     ),
     LightCategorySpec(
         prefix="rusng_lamp_led_",
         role="led",
         default_rgb=(0.92, 0.96, 1.00),
-        cull_distance_m=220.0,
+        cull_distance_m=280.0,
         priority=80,
-        dusk_lead_min=20.0,
-        dawn_tail_min=14.0,
+        dusk_lead_min=24.0,
+        dawn_tail_min=16.0,
         all_night=True,
     ),
     LightCategorySpec(
         prefix="rusng_lamp_courtyard_",
         role="courtyard",
         default_rgb=(1.00, 0.80, 0.50),
-        cull_distance_m=120.0,
+        cull_distance_m=165.0,
         priority=45,
-        dusk_lead_min=18.0,
-        dawn_tail_min=12.0,
+        dusk_lead_min=22.0,
+        dawn_tail_min=14.0,
         all_night=True,
     ),
     LightCategorySpec(
         prefix="rusng_lamp_",
         role="generic",
         default_rgb=(1.00, 0.78, 0.46),
-        cull_distance_m=180.0,
+        cull_distance_m=220.0,
         priority=60,
-        dusk_lead_min=20.0,
-        dawn_tail_min=14.0,
+        dusk_lead_min=24.0,
+        dawn_tail_min=16.0,
         all_night=True,
     ),
 )
@@ -298,10 +314,14 @@ class NightLightingSpec:
 
     level_id: str
     season: str = DEFAULT_SEASON
-    max_active_lights: int = 48
+    max_active_lights: int = 72
     cull_interval_s: float = 0.25
     solar_interval_s: float = 0.50
     num_window_phase_buckets: int = 12
+    min_window_emissive_nits: float = DEFAULT_WINDOW_EMISSIVE_NITS
+    light_brightness_scale: float = 1.65
+    light_radius_scale: float = 1.25
+    default_license_plate: str | None = "rusng_37"
     window_materials: tuple[str, ...] = DEFAULT_WINDOW_MATERIALS
     window_prefixes: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_WINDOW_PREFIXES))
     globe_prefixes: tuple[str, ...] = DEFAULT_GLOBE_PREFIXES
@@ -356,8 +376,8 @@ def make_window_emissive_stage(
     emissive_map: str,
     opacity_map: str | None = None,
     base_color_map: str | None = None,
-    emissive_factor: tuple[float, float, float] = (1.0, 0.86, 0.62),
-    emissive_intensity_nits: float = 180.0,
+    emissive_factor: tuple[float, float, float] = (1.0, 0.88, 0.66),
+    emissive_intensity_nits: float = DEFAULT_WINDOW_EMISSIVE_NITS,
 ) -> dict[str, Any]:
     """Build a BeamNG 0.41 ``Stages[1]`` emissive window overlay definition.
 
@@ -365,6 +385,11 @@ def make_window_emissive_stage(
     storefronts, and AZS kiosks. Leaving ``Stages[0]`` as the unlit daytime
     facade ensures zero daytime glow while ``TSStatic.instanceColor`` alpha
     smoothly scales window emission at night via ``instanceOpacity``.
+
+    Verified against BeamNG 0.41 ``defaultMat.hlsl``: ``Stages[1]`` blends via
+    ``layerBlendFactor = instanceColor.a * opacityMap`` even when
+    ``translucentBlendOp`` is ``"None"``, and multiplies emissive by
+    ``emissiveFactor * emissiveMap * instanceColor.rgb * layerBlendFactor``.
     """
     return {
         "baseColorMap": base_color_map or emissive_map,
@@ -414,10 +439,10 @@ def make_night_light_object(
     position: Sequence[float],
     category: str = "sodium",
     light_class: str = "SpotLight",
-    brightness: float = 1.15,
-    radius: float = 18.0,
-    inner_angle: float = 65.0,
-    outer_angle: float = 115.0,
+    brightness: float = 2.4,
+    radius: float = 24.0,
+    inner_angle: float = 70.0,
+    outer_angle: float = 122.0,
     cast_shadows: bool = False,
     color_rgb: tuple[float, float, float] | None = None,
 ) -> dict[str, Any]:
@@ -483,6 +508,10 @@ def build_night_lighting_config(spec: NightLightingSpec) -> dict[str, Any]:
         "cull_interval_s": float(spec.cull_interval_s),
         "solar_interval_s": float(spec.solar_interval_s),
         "num_window_phase_buckets": int(spec.num_window_phase_buckets),
+        "min_window_emissive_nits": float(spec.min_window_emissive_nits),
+        "light_brightness_scale": float(spec.light_brightness_scale),
+        "light_radius_scale": float(spec.light_radius_scale),
+        "default_license_plate": spec.default_license_plate,
         "window_materials": list(spec.window_materials),
         "window_prefixes": dict(spec.window_prefixes),
         "globe_prefixes": list(spec.globe_prefixes),
@@ -933,6 +962,7 @@ end
 
 local function bindWindowMaterialsOnce()
   materialBackups = {}
+  local minNits = tonumber(config.min_window_emissive_nits) or 1200.0
   for _, matName in ipairs(config.window_materials or {}) do
     local mat = scenetree and scenetree.findObject and scenetree.findObject(matName) or nil
     if mat and mat.getField then
@@ -940,6 +970,9 @@ local function bindWindowMaterialsOnce()
       if emissiveMap and emissiveMap ~= '' then
         local origInstOp = mat:getField('instanceOpacity', 1)
         local origOpFac = mat:getField('opacityFactor', 1)
+        local origInstEm = mat:getField('instanceEmissive', 1)
+        local origEmFlag = mat:getField('emissive', 1)
+        local origNits = mat:getField('emissiveIntensityNits', 1)
         local changed = false
         if origInstOp ~= '1' and origInstOp ~= 'true' then
           mat:setField('instanceOpacity', 1, '1')
@@ -949,6 +982,18 @@ local function bindWindowMaterialsOnce()
           mat:setField('opacityFactor', 1, '1')
           changed = true
         end
+        if origInstEm ~= '1' and origInstEm ~= 'true' then
+          mat:setField('instanceEmissive', 1, '1')
+          changed = true
+        end
+        if origEmFlag ~= '1' and origEmFlag ~= 'true' then
+          mat:setField('emissive', 1, '1')
+          changed = true
+        end
+        if minNits > 0.0 and ((tonumber(origNits) or 0.0) < minNits) then
+          mat:setField('emissiveIntensityNits', 1, string.format('%.2f', minNits))
+          changed = true
+        end
         if changed and mat.reload then
           mat:reload()
         end
@@ -956,8 +1001,14 @@ local function bindWindowMaterialsOnce()
           obj = mat,
           origInstOp = origInstOp,
           origOpFac = origOpFac,
+          origInstEm = origInstEm,
+          origEmFlag = origEmFlag,
+          origNits = origNits,
           writtenInstOp = mat:getField('instanceOpacity', 1),
           writtenOpFac = mat:getField('opacityFactor', 1),
+          writtenInstEm = mat:getField('instanceEmissive', 1),
+          writtenEmFlag = mat:getField('emissive', 1),
+          writtenNits = mat:getField('emissiveIntensityNits', 1),
         }
       end
     end
@@ -1058,7 +1109,15 @@ end
 
 local function registerLightObject(obj, cat)
   local x, y, z = readPosition(obj)
-  local baseBrightness = tonumber(obj:getField('brightness', 0)) or 1.0
+  local origBrightness = tonumber(obj:getField('brightness', 0)) or 1.0
+  local origRadius = tonumber(obj:getField('radius', 0)) or 18.0
+  local brightScale = tonumber(config.light_brightness_scale) or 1.65
+  local radiusScale = tonumber(config.light_radius_scale) or 1.25
+  local targetRadius = origRadius * radiusScale
+  if radiusScale ~= 1.0 and obj.setField then
+    obj:setField('radius', 0, string.format('%.3f', targetRadius))
+    if obj.postApply then obj:postApply() end
+  end
   lights[#lights + 1] = {
     id = obj:getID(),
     name = obj.getName and obj:getName() or tostring(obj:getID()),
@@ -1066,11 +1125,13 @@ local function registerLightObject(obj, cat)
     x = x,
     y = y,
     z = z,
-    cullDistSq = (cat.cull_distance_m or 180.0) * (cat.cull_distance_m or 180.0),
+    cullDistSq = (cat.cull_distance_m or 220.0) * (cat.cull_distance_m or 220.0),
     priority = cat.priority or 50,
-    duskLeadMin = cat.dusk_lead_min or 20.0,
-    dawnTailMin = cat.dawn_tail_min or 14.0,
-    baseBrightness = baseBrightness,
+    duskLeadMin = cat.dusk_lead_min or 24.0,
+    dawnTailMin = cat.dawn_tail_min or 16.0,
+    origBrightness = origBrightness,
+    origRadius = origRadius,
+    baseBrightness = origBrightness * brightScale,
     enabled = false,
     lastStep = -1,
   }
@@ -1095,8 +1156,8 @@ local function applyWindowsAndGlobes(localMin, solar)
     end
   end
 
-  local streetFactor = evaluateLampFactor(localMin, solar, 20.0, 14.0)
-  local azsFactor = evaluateLampFactor(localMin, solar, 28.0, 18.0)
+  local streetFactor = evaluateLampFactor(localMin, solar, 24.0, 16.0)
+  local azsFactor = evaluateLampFactor(localMin, solar, 30.0, 20.0)
 
   for _, globe in ipairs(globes) do
     local factor = globe.isAzs and azsFactor or streetFactor
@@ -1146,7 +1207,7 @@ local function updateCulledLights(localMin, solar)
     return a.distSq < b.distSq
   end)
 
-  local budget = config.max_active_lights or 48
+  local budget = config.max_active_lights or 72
   local activeSet = {}
   local limit = math.min(#candidates, budget)
   for i = 1, limit do
@@ -1176,6 +1237,19 @@ local function updateCulledLights(localMin, solar)
       end
       light.enabled = false
     end
+  end
+end
+
+local function applyDefaultLicensePlate(vehId)
+  if not config or not config.default_license_plate or config.default_license_plate == '' then return end
+  if not core_vehicles or not core_vehicles.setPlateText or not FS or not FS.fileExists then return end
+  local designPath = 'vehicles/common/licenseplates/' .. tostring(config.default_license_plate) .. '/licensePlate-default.sktemplate.json'
+  if not FS:fileExists(designPath) then return end
+  local veh = scenetree and scenetree.findObjectById(vehId) or nil
+  if not veh then return end
+  local current = veh.getDynDataFieldbyName and veh:getDynDataFieldbyName('licenseDesign', 0) or ''
+  if current == nil or current == '' or string.find(current, '/default/', 1, true) then
+    pcall(core_vehicles.setPlateText, nil, vehId, designPath)
   end
 end
 
@@ -1257,6 +1331,16 @@ function M.load()
   end
 
   bindWindowMaterialsOnce()
+
+  -- Apply level-default Russian region-37 license plate to any already-spawned vehicles.
+  if scenetree and scenetree.findClassObjects then
+    for _, vehName in ipairs(scenetree.findClassObjects('BeamNGVehicle') or {}) do
+      local veh = scenetree.findObject(vehName)
+      if veh and veh.getID then
+        applyDefaultLicensePlate(veh:getID())
+      end
+    end
+  end
 
   local tod = getTimeOfDayState()
   if tod and tod.time ~= nil then
@@ -1345,7 +1429,10 @@ function M.onExtensionUnloaded()
     for _, light in ipairs(lights) do
       local obj = scenetree and scenetree.findObjectById(light.id) or nil
       if obj then
-        obj:setField('brightness', 0, string.format('%.4f', light.baseBrightness))
+        obj:setField('brightness', 0, string.format('%.4f', light.origBrightness or light.baseBrightness))
+        if light.origRadius ~= nil then
+          obj:setField('radius', 0, string.format('%.3f', light.origRadius))
+        end
         if obj.postApply then obj:postApply() end
         setLightEnabledSafe(obj, false)
       end
@@ -1362,6 +1449,18 @@ function M.onExtensionUnloaded()
           mat:setField('opacityFactor', 1, backup.origOpFac)
           changed = true
         end
+        if mat:getField('instanceEmissive', 1) == backup.writtenInstEm and backup.origInstEm ~= nil then
+          mat:setField('instanceEmissive', 1, backup.origInstEm)
+          changed = true
+        end
+        if mat:getField('emissive', 1) == backup.writtenEmFlag and backup.origEmFlag ~= nil then
+          mat:setField('emissive', 1, backup.origEmFlag)
+          changed = true
+        end
+        if mat:getField('emissiveIntensityNits', 1) == backup.writtenNits and backup.origNits ~= nil then
+          mat:setField('emissiveIntensityNits', 1, backup.origNits)
+          changed = true
+        end
         if changed and mat.reload then mat:reload() end
       end
     end
@@ -1369,6 +1468,10 @@ function M.onExtensionUnloaded()
   config = nil
   windows, lights, globes, materialBackups = {}, {}, {}, {}
   solarCache, solarState, lastTodTime = nil, {}, nil
+end
+
+function M.onVehicleSpawned(vehId)
+  applyDefaultLicensePlate(vehId)
 end
 
 M.onExtensionLoaded = M.load
