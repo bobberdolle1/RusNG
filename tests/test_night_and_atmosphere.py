@@ -26,6 +26,8 @@ from ivanovo2beam.beamng.level import (
 )
 from ivanovo2beam.beamng.night_lighting import (
     DEFAULT_LIGHT_CATEGORIES,
+    DEFAULT_LIGHT_ROLE_TUNING,
+    DEFAULT_NIGHT_CHROME,
     DEFAULT_ROLE_SCHEDULES,
     DEFAULT_WINDOW_EMISSIVE_NITS,
     DEFAULT_WINDOW_MATERIALS,
@@ -443,12 +445,24 @@ class TestNightLightingController:
         cfg = build_night_lighting_config(spec)
         assert cfg["max_active_lights"] == 72
         assert cfg["min_window_emissive_nits"] == pytest.approx(DEFAULT_WINDOW_EMISSIVE_NITS)
+        assert DEFAULT_WINDOW_EMISSIVE_NITS >= 1500.0
         assert cfg["light_brightness_scale"] > 1.0
         assert cfg["light_radius_scale"] > 1.0
+        assert cfg["light_role_tuning"]["azs"]["brightness_scale"] < 1.0
+        assert cfg["light_role_tuning"]["azs"]["max_brightness"] <= 1.0
+        assert cfg["light_role_tuning"]["sodium"]["brightness_scale"] > 1.0
+        assert cfg["night_chrome"]["night_color"][2] >= 0.40
+        assert cfg["night_chrome"]["moon_scale"] >= 0.20
+        assert DEFAULT_LIGHT_ROLE_TUNING["azs"]["radius_scale"] == pytest.approx(1.0)
+        assert DEFAULT_NIGHT_CHROME["night_fog_color"][2] >= 0.30
         assert cfg["default_license_plate"] == "rusng_37"
         ext_lua = render_night_lighting_lua(spec)
         assert ext_lua == render_night_lighting_lua(spec)
         assert "emissiveIntensityNits" in ext_lua
+        assert "ensureReadableNightChrome" in ext_lua
+        assert "rusngNight" in ext_lua
+        assert "M.getState = M.snapshot" in ext_lua
+        assert "light_role_tuning" in ext_lua
         assert "onVehicleSpawned" in ext_lua
         assert "setPlateText" in ext_lua
         assert "origRadius" in ext_lua
