@@ -1856,9 +1856,15 @@ def _emit_zakomara_row(
             center_f = (x0 + tx * s_mid + nx * proj, y0 + ty * s_mid + ny * proj, z_eave)
             center_b = (x0 + tx * s_mid - nx * 0.08, y0 + ty * s_mid - ny * 0.08, z_eave)
             for a_i in range(6):
-                # Front arch face + solid back face + projecting roof rim
-                builder.mesh.add_triangle(center_f, pts_arch[a_i], pts_arch[a_i + 1], material=wall_mat)
-                builder.mesh.add_triangle(center_b, pts_back[a_i + 1], pts_back[a_i], material=wall_mat)
+                # Front arch face + solid back face with clean uniform wall normal (no radial starburst shading)
+                builder.mesh.add_triangle(
+                    center_f, pts_arch[a_i], pts_arch[a_i + 1],
+                    normal=(nx, ny, 0.0), material=wall_mat,
+                )
+                builder.mesh.add_triangle(
+                    center_b, pts_back[a_i + 1], pts_back[a_i],
+                    normal=(-nx, -ny, 0.0), material=wall_mat,
+                )
                 p0_r = (pts_arch[a_i][0] + nx * 0.06, pts_arch[a_i][1] + ny * 0.06, pts_arch[a_i][2] + 0.09)
                 p1_r = (pts_arch[a_i + 1][0] + nx * 0.06, pts_arch[a_i + 1][1] + ny * 0.06, pts_arch[a_i + 1][2] + 0.09)
                 builder.add_quad(pts_arch[a_i], pts_arch[a_i + 1], p1_r, p0_r, material=roof_mat)
@@ -1995,23 +2001,43 @@ def _emit_orthodox_church(
             _emit_orthodox_cross(builder, rx, ry, dome_apex - 0.05, cross_h, dome_material=dome_mat, include_orb=(lod == 0))
         return
 
-    # Standard nave roof deck (clean shallow hip capping четверик).
+    # Harmonize church roof & apse half-domes (конхи) with weathered matte green/slate zinc
+    # so curved apses never render as shiny black chrome against painted onion domes.
+    church_roof_mat = (
+        "bld_roof_metal_green"
+        if (roof_mat == "bld_roof_metal" and dome_mat in {"bld_dome_green", "bld_dome_gold"})
+        else roof_mat
+    )
+    church_roof_tw, _ = material_tile_size(church_roof_mat)
+
+    # Standard nave roof: subtle raised hipped/vaulted cap rising behind the zakomary.
     # ``z_eave`` is already the decomposed nave wall top; ``height_m`` is the full OSM apex height.
     nave_h = _orthodox_church_nave_height(height_m, ctype)
     upper_h = max(3.5, height_m - nave_h)
     roof_h = max(1.2, min(3.8, grammar.roof_height_m))
-    builder.add_roof_triangles(polygon, lambda _x, _y: z_eave, material=roof_mat, up=True, tile_size_m=roof_tw)
+    vault_h = min(1.25, max(0.55, min_span * 0.075)) if lod == 0 else 0.0
+    if vault_h > 0.0:
+        max_ext_d = max(1e-6, polygon.exterior.distance(Point(rx, ry)))
+
+        def _lift_church_vault(x: float, y: float) -> float:
+            d = polygon.exterior.distance(Point(x, y))
+            return z_eave + vault_h * min(1.0, (d / max_ext_d) ** 0.85)
+
+        builder.add_roof_triangles(polygon, _lift_church_vault, material=church_roof_mat, up=True, tile_size_m=church_roof_tw)
+    else:
+        builder.add_roof_triangles(polygon, lambda _x, _y: z_eave, material=church_roof_mat, up=True, tile_size_m=church_roof_tw)
+    drum_deck_z = z_eave + vault_h * 0.42
 
     if lod == 0:
         # Deep 3D zakomaras along upper eaves + semicircular eastern altar apse(s)
-        _emit_zakomara_row(builder, ring, z_eave, wall_mat=wall_mat, roof_mat=roof_mat)
+        _emit_zakomara_row(builder, ring, z_eave, wall_mat=wall_mat, roof_mat=church_roof_mat)
         apse_r = max(1.5, min(3.9, min_span * 0.27))
         apse_z0 = max(z_skirt, z_eave - nave_h)
         apse_z1 = z_eave - nave_h * 0.16
         apse_cx = maxx - apse_r * 0.16
         _emit_semicircular_apse(
             builder, apse_cx, ry, apse_z0, apse_z1,
-            apse_r, wall_mat=wall_mat, roof_mat=roof_mat, with_window=True,
+            apse_r, wall_mat=wall_mat, roof_mat=church_roof_mat, with_window=True,
         )
         # Traditional triple eastern apses on five-dome cathedrals
         if ctype == "five_dome" and span_y >= 10.0:
@@ -2021,7 +2047,7 @@ def _emit_orthodox_church(
                 _emit_semicircular_apse(
                     builder, maxx - side_r * 0.24, ry + sy * side_off_y,
                     apse_z0, apse_z1 - nave_h * 0.12,
-                    side_r, wall_mat=wall_mat, roof_mat=roof_mat, with_window=True,
+                    side_r, wall_mat=wall_mat, roof_mat=church_roof_mat, with_window=True,
                 )
 
     if ctype == "tent_roof":
@@ -2033,21 +2059,21 @@ def _emit_orthodox_church(
             _emit_lathe_profile(
                 builder, rx, ry, z_eave,
                 [(oct_r, 0.0), (oct_r * 0.9, oct_h), (0.12, oct_h + tent_h)],
-                segments=6, material=roof_mat,
+                segments=6, material=church_roof_mat,
             )
             return
         _emit_lathe_profile(
-            builder, rx, ry, z_eave,
+            builder, rx, ry, drum_deck_z,
             [(oct_r, 0.0), (oct_r, oct_h * 0.92), (oct_r * 1.08, oct_h), (oct_r * 0.96, oct_h)],
             segments=segs, material=wall_mat, uv_scale_u=2.0,
         )
         _emit_lathe_profile(
-            builder, rx, ry, z_eave + oct_h,
+            builder, rx, ry, drum_deck_z + oct_h,
             [(oct_r * 1.05, 0.0), (oct_r * 0.18, tent_h)],
-            segments=segs, material=roof_mat, uv_scale_u=2.0,
+            segments=segs, material=church_roof_mat, uv_scale_u=2.0,
         )
         _emit_drum_and_onion_dome(
-            builder, rx, ry, z_eave + oct_h + tent_h - 0.15,
+            builder, rx, ry, drum_deck_z + oct_h + tent_h - 0.15,
             drum_r=max(0.45, oct_r * 0.19), drum_h=max(0.9, tent_h * 0.14),
             dome_r=max(0.65, oct_r * 0.27), dome_h=max(1.3, tent_h * 0.20),
             wall_mat=wall_mat, dome_mat=dome_mat, lod=lod,
