@@ -305,6 +305,56 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
+def cmd_build_oblast_sectors(args: argparse.Namespace) -> int:
+    """Build or dry-run seamless Ivanovo Oblast Option B/C streaming sectors."""
+    from ivanovo2beam.sectors.oblast import (
+        build_oblast_sectors,
+        load_oblast_config,
+        make_oblast_grid,
+        parse_sector_list,
+        select_corridor_sectors,
+    )
+
+    cfg_path = Path(args.sectors_config)
+    if not cfg_path.is_absolute():
+        cfg_path = REPO_ROOT / cfg_path
+    cfg, presets = load_oblast_config(cfg_path)
+    if args.output_dir is not None:
+        cfg = dataclasses.replace(cfg, output_dir=Path(args.output_dir))
+
+    grid, proj = make_oblast_grid(cfg)
+    if args.sectors:
+        selected = parse_sector_list(args.sectors)
+        corridor_label = None
+    else:
+        corridor_label = args.corridor or "ivanovo_shuya_2sector"
+        selected = select_corridor_sectors(corridor_label, grid, proj, presets)
+
+    try:
+        report = build_oblast_sectors(
+            selected,
+            cfg,
+            corridor=corridor_label,
+            dry_run=args.dry_run,
+            resume=args.resume,
+            max_sectors=args.max_sectors,
+        )
+    except (RuntimeError, ValueError) as exc:
+        raise ConfigError(str(exc)) from exc
+
+    if args.json:
+        _emit(report.to_dict(), as_json=True)
+    else:
+        mode = "DRY-RUN" if report.dry_run else "BUILD"
+        print(f"oblast-sectors {mode}: corridor={report.corridor or 'custom'}")
+        print(f"  selected  {len(report.selected_sectors)} sectors")
+        print(f"  built     {len(report.built_sectors)}, skipped {len(report.skipped_sectors)}, failed {len(report.failed_sectors)}")
+        print(f"  disk      {report.disk_budget.projected_bytes / (1024**3):.3f} GiB projected, {report.disk_budget.remaining_bytes / (1024**3):.2f} GiB remaining")
+        if report.disk_budget.warning:
+            print(f"  warning   {report.disk_budget.warning}")
+    return 0 if not report.failed_sectors else 1
+
+
 def _find_beamng_userdata() -> Path | None:
     """Locate BeamNG's user data folder.
 
@@ -414,6 +464,31 @@ def build_parser() -> argparse.ArgumentParser:
     validate = sub.add_parser("validate", help="validate a built level")
     validate.add_argument("--beamng", help="BeamNG install root, to check asset references")
     validate.set_defaults(func=cmd_validate)
+
+    oblast = sub.add_parser(
+        "build-oblast-sectors",
+        help="build or dry-run seamless Ivanovo Oblast Option B/C streaming sectors",
+    )
+    oblast.add_argument(
+        "--sectors-config",
+        default="configs/ivanovo_oblast_sectors.yaml",
+        help="oblast sector grid YAML config (default: configs/ivanovo_oblast_sectors.yaml)",
+    )
+    oblast.add_argument(
+        "--corridor",
+        default=None,
+        help="named corridor preset (ivanovo_shuya_2sector, ivanovo_shuya, ivanovo_plyos, ivanovo_kineshma_yuryevets, ivanovo_teikovo, full_oblast)",
+    )
+    oblast.add_argument(
+        "--sectors",
+        default=None,
+        help="comma-separated explicit SectorId list (e.g. sector_x0000_y0000,sector_x0001_y0000)",
+    )
+    oblast.add_argument("--dry-run", action="store_true", help="plan sectors and run disk budget check only")
+    oblast.add_argument("--resume", action="store_true", help="skip sectors already built with matching SHA-256")
+    oblast.add_argument("--max-sectors", type=int, default=None, help="cap number of sectors processed")
+    oblast.add_argument("--output-dir", default=None, help="override output directory for built sectors")
+    oblast.set_defaults(func=cmd_build_oblast_sectors)
 
     return parser
 

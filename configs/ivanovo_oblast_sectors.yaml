@@ -1,0 +1,93 @@
+# RusNG T5-4 — Real-GIS Seamless Ivanovo Oblast Sector Grid Configuration
+#
+# Uses the shared Ivanovo Oblast Transverse Mercator projection:
+#   central_meridian: 41.10, latitude_of_origin: 57.00, origin: [40.97393, 56.99987]
+# Option B/C streaming architecture:
+#   4x4 chunked .dae ground sub-tiles + ASPHALT road collider ribbons per sector
+#   + buried 256x256 anchor TerrainBlock + Floating Origin rebase config.
+
+region:
+  id: ivanovo_oblast
+  level_id: ivanovo_oblast_stream
+  title: "RusNG: Ivanovo Oblast Seamless Sector Stream"
+  bbox:
+    west: 39.00
+    south: 56.10
+    east: 43.20
+    north: 57.80
+  origin_x: 0.0
+  origin_y: 0.0
+
+streaming:
+  sector_size_m: 4096.0
+  grid_size: 512
+  base_z: 80.0
+  max_height: 160.0
+  subtiles_per_side: 4
+  subtile_segments: 20
+  road_half_width_m: 4.5
+  road_step_m: 10.0
+  road_z_offset_m: 0.04
+  nav_step_m: 100.0
+  rebase_threshold_m: 8000.0
+  snap_grid_m: 4.0
+
+disk_budget:
+  min_free_gib: 10.0
+  estimated_bytes_per_sector: 4194304
+
+paths:
+  cache_dir: .cache/oblast_sectors
+  output_dir: build/oblast_sectors
+
+materials:
+  - Grass
+  - Meadow
+  - ForestFloor
+  - Dirt
+  - Gravel
+  - Asphalt
+  - RoadVerge
+
+corridors:
+  ivanovo_shuya_2sector:
+    description: "First target for 2-sector real-GIS live streaming test (Ivanovo P152 seam)."
+    explicit_sectors:
+      - sector_x0000_y0000
+      - sector_x0001_y0000
+
+  ivanovo_shuya:
+    description: "Full Ivanovo -> Kokhma -> Shuya P152 corridor (~33 km)."
+    buffer_sectors: 0
+    waypoints_lonlat:
+      - [40.97393, 56.99987]
+      - [41.11670, 56.93330]
+      - [41.36444, 56.84861]
+
+  ivanovo_plyos:
+    description: "Ivanovo -> Privolzhsk -> Plyos (Volga) corridor (~70 km)."
+    buffer_sectors: 0
+    waypoints_lonlat:
+      - [40.97393, 56.99987]
+      - [41.28900, 57.37700]
+      - [41.51500, 57.45800]
+
+  ivanovo_kineshma_yuryevets:
+    description: "Ivanovo -> Vichuga -> Kineshma -> Yuryevets Volga corridor (~160 km)."
+    buffer_sectors: 0
+    waypoints_lonlat:
+      - [40.97393, 56.99987]
+      - [41.93000, 57.20700]
+      - [42.15000, 57.44500]
+      - [43.10500, 57.32000]
+
+  ivanovo_teikovo:
+    description: "Ivanovo -> Teikovo western arterial corridor (~35 km)."
+    buffer_sectors: 0
+    waypoints_lonlat:
+      - [40.97393, 56.99987]
+      - [40.53300, 56.85400]
+
+  full_oblast:
+    description: "Full ~220 x 145 km Ivanovo Oblast regional bounding box."
+    full_bbox: true
