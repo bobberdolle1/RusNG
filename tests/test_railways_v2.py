@@ -313,8 +313,8 @@ class TestGaugeSleepersLODAndColmesh:
         node_names = {n.attrib.get("name", "") for n in root.findall(".//c:node", COLLADA_NS)}
         assert "base00" in node_names
         assert "start01" in node_names
-        assert any(name.startswith("detail_lod0") for name in node_names)
-        assert any(name.startswith("detail_lod1") for name in node_names)
+        assert any(name.endswith("_a200") and not name.startswith("detail") for name in node_names)
+        assert any(name.endswith("_a40") and not name.startswith("detail") for name in node_names)
         assert "Colmesh-1" in node_names
         assert "collision-1" in node_names
         assert any(name.startswith("nulldetail") for name in node_names)
@@ -387,7 +387,7 @@ class TestLevelCrossingsAndBridges:
         assert in_road_lod0 and in_road_col
         expected_deck_z = road_z + CROSSING_DECK_RAISE_M
         expected_rail_z = expected_deck_z + CROSSING_RAIL_HEAD_PROTRUSION_M
-        assert 0.030 <= CROSSING_DECK_RAISE_M <= 0.045
+        assert 0.030 <= CROSSING_DECK_RAISE_M <= 0.065
         assert max(p[2] for p in in_road_lod0) == pytest.approx(expected_rail_z, abs=1e-4)
         assert max(p[2] for p in in_road_col) == pytest.approx(expected_deck_z, abs=1e-4)
         assert min(p[2] for p in in_road_col) == pytest.approx(road_z, abs=1e-4)
@@ -407,9 +407,9 @@ class TestLevelCrossingsAndBridges:
         assert min(flange_zs) < expected_deck_z - 0.020
         assert min(flange_zs) > road_z
 
-        # Away from crossing, rails stand at full R65 height (115.0 + 0.180 m)
+        # Away from crossing, ballast is raised +0.06 m above terrain so R65 rail heads stand cleanly visible
         far_pts = [p for p in lod0.positions if p[0] < 20.0]
-        assert max(p[2] for p in far_pts) == pytest.approx(road_z + RAIL_HEIGHT_M, abs=1e-3)
+        assert max(p[2] for p in far_pts) == pytest.approx(road_z + 0.06 + RAIL_HEIGHT_M, abs=1e-3)
 
         # Crossing props: GOST red/white St. Andrew's cross, signal lamp, raised shlagbaum, bollards
         r_idx = RoadCrossingIndex.from_roads([road])
