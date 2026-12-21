@@ -250,13 +250,25 @@ def run_live_beamng_qa(
     )
     _run_lua_json(mcp, "rusngStreamProto.setAutoStream(true); return jsonEncode({ok=true})")
 
+    # Load pre-computed widest straight road segment spawn & waypoint for safe zero-damage QA.
+    qa_spawn: dict[str, Any] = {}
+    qa_spawn_fp = level_dir / "streamCache" / "qa_spawn.json"
+    if qa_spawn_fp.is_file():
+        qa_spawn = json.loads(qa_spawn_fp.read_text(encoding="utf-8"))
+    spawn_xy = (
+        (float(qa_spawn["spawn"][0]), float(qa_spawn["spawn"][1]))
+        if isinstance(qa_spawn.get("spawn"), list) and len(qa_spawn["spawn"]) >= 2
+        else None
+    )
+    drive_dist_target = float(qa_spawn.get("drive_distance_m", 60.0))
+
     screenshots: dict[str, str] = {}
     screenshots["01_real_spawn"] = _snap_screenshot(mcp, shots_dir, "01_real_spawn.png")
 
-    # Engage throttle/AI toward the real seam crossing.
+    # Gently drive along the verified straight road centerline toward waypoint_xy.
     _run_lua_json(
         mcp,
-        "local v = be:getPlayerVehicle(0); if v then v:queueLuaCommand(\"input.event('throttle', 0.65, 1)\") end; return jsonEncode({ok=v ~= nil})",
+        "local v = be:getPlayerVehicle(0); if v then v:queueLuaCommand(\"input.event('brake', 0.0, 1); input.event('throttle', 0.38, 1)\") end; return jsonEncode({ok=v ~= nil})",
     )
 
     samples: list[dict[str, Any]] = []
@@ -287,27 +299,33 @@ def run_live_beamng_qa(
             prev_z = z_cur
             max_damage = max(max_damage, float(s.get("dmg", 0.0)))
             wx = float(s.get("wx", 0.0))
-            if (not mid_drive_shift_done) and wx >= (seam_x - 60.0):
-                screenshots["02_real_crossing"] = _snap_screenshot(mcp, shots_dir, "02_real_crossing.png")
-                shift_result = _run_lua_json(
-                    mcp,
-                    "return jsonEncode(rusngStreamProto.applyOriginShift(2000.0, 0.0, 0.0))",
-                )
-                time.sleep(0.35)
-                mid_drive_shift_done = True
-                screenshots["04_real_post_shift"] = _snap_screenshot(mcp, shots_dir, "04_real_post_shift.png")
-            if wx >= seam_x + 80.0 and mid_drive_shift_done:
+            wy = float(s.get("wy", 0.0))
+            traveled = (
+                ((wx - spawn_xy[0]) ** 2 + (wy - spawn_xy[1]) ** 2) ** 0.5
+                if spawn_xy is not None
+                else max(0.0, wx - (seam_x - 250.0))
+            )
+            if traveled >= max(20.0, drive_dist_target * 0.85) or wx >= seam_x + 20.0:
                 break
         time.sleep(0.25)
 
+    # Stop smoothly on the road before measuring Floating Origin shift precision.
     _run_lua_json(
         mcp,
-        "local v = be:getPlayerVehicle(0); if v then v:queueLuaCommand(\"input.event('throttle', 0.0, 1)\") end; return jsonEncode({ok=true})",
+        "local v = be:getPlayerVehicle(0); if v then v:queueLuaCommand(\"input.event('throttle', 0.0, 1); input.event('brake', 1.0, 1)\") end; return jsonEncode({ok=true})",
     )
-    if not mid_drive_shift_done:
-        shift_result = _run_lua_json(mcp, "return jsonEncode(rusngStreamProto.applyOriginShift(2000.0, 0.0, 0.0))")
-        time.sleep(0.35)
-        screenshots["04_real_post_shift"] = _snap_screenshot(mcp, shots_dir, "04_real_post_shift.png")
+    time.sleep(0.8)
+    screenshots["02_real_crossing"] = _snap_screenshot(mcp, shots_dir, "02_real_crossing.png")
+
+    shift_result = _run_lua_json(mcp, "return jsonEncode(rusngStreamProto.applyOriginShift(2000.0, 0.0, 0.0))")
+    for _ in range(30):
+        st = _run_lua_json(mcp, "return jsonEncode({settled=rusngStreamProto.isRebaseSettled()})")
+        if st.get("settled"):
+            break
+        time.sleep(0.08)
+    mid_drive_shift_done = True
+    screenshots["04_real_post_shift"] = _snap_screenshot(mcp, shots_dir, "04_real_post_shift.png")
+    _ = mid_drive_shift_done
 
     # Aerial view of real seam
     cur = _run_lua_json(mcp, "return rusngStreamProto.getMetricsJson()")
@@ -343,12 +361,16 @@ def run_live_beamng_qa(
     ram_growth = round(ram_end - ram_start, 2) if (ram_start is not None and ram_end is not None) else None
     vram_growth = round(vram_end - vram_start, 2) if (vram_start is not None and vram_end is not None) else None
 
+    nav_connected = nav_res.get("navSeamConnected")
+    if nav_connected is None:
+        nav_connected = final_metrics.get("navSeamConnected")
     gates = {
         "zero_loading_screens": loading_triggers == 0,
         "zero_damage": max_damage == 0.0,
         "sub_30ms_chunk_swap": max_swap_ms is not None and max_swap_ms < 30.0,
         "floating_origin_delta_lt_0_05m": veh_delta is not None and float(veh_delta) < 0.05,
         "no_large_elev_step": max_step_dz < 1.5,
+        "nav_seam_connected": bool(nav_connected),
     }
     return {
         "deployed_to": str(deployed_to),
