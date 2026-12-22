@@ -1175,5 +1175,143 @@ class TestSignageBatchingWindingAndReadability:
         plans = plan_gost_signage(ir)
         assert any(p.gost_code == "6.10.2" and p.segment_id == "short_urb_in" for p in plans)
 
+    def test_urban_avenues_use_thin_dark_wire_spans_not_truss_gantries(self, tmp_path: Path) -> None:
+        from ivanovo2beam.roads.semantics import PedestrianCrossingIR
+        from ivanovo2beam.roads.signage import (
+            OverheadGantryPlan,
+            OverheadSignMount,
+            _DARK_WIRE_CELL,
+            _POLE_CONCRETE_CELL,
+            _cell_uv_rect,
+            build_gost_p4_atlas_images,
+            build_overhead_gantry_xml,
+            place_gost_signage_for_network,
+            plan_overhead_gantries,
+        )
+
+        prov = RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test")
+
+        # 1. Urban 4-lane primary avenue junction approach + crosswalk -> ALWAYS wire_span (never truss portal/cantilever)
+        seg_in = _make_seg(
+            "urb_ave_in", 41, 1, 2, np.array([[-120.0, 0.0], [0.0, 0.0]]),
+            role=RoadRole.ARTERIAL.value, highway="primary", width_m=14.0,
+            lanes_fwd=2, lanes_bwd=2, speed_kph=60.0, in_settlement=True,
+            settlement_name="Иваново", street_name="Шереметевский пр.",
+        )
+        seg_out = _make_seg(
+            "urb_ave_out", 42, 2, 3, np.array([[0.0, 0.0], [120.0, 0.0]]),
+            role=RoadRole.ARTERIAL.value, highway="primary", width_m=14.0,
+            lanes_fwd=2, lanes_bwd=2, speed_kph=60.0, in_settlement=True,
+            settlement_name="Иваново", street_name="Шереметевский пр.",
+        )
+        seg_side = _make_seg(
+            "urb_side", 43, 2, 4, np.array([[0.0, 0.0], [0.0, 90.0]]),
+            role=RoadRole.COLLECTOR.value, highway="tertiary", width_m=8.0,
+            lanes_fwd=1, lanes_bwd=1, speed_kph=60.0, in_settlement=True,
+            settlement_name="Иваново", street_name="ул. Пушкина",
+        )
+        cw = PedestrianCrossingIR(
+            "cw_urb_sig", 4101, "urb_ave_in", 95.0, (-25.0, 0.0), (1.0, 0.0), 4.0,
+            "traffic_signals", True, True, "1.14.1", ("5.19.1", "5.19.2"), (), prov,
+        )
+        junc = JunctionIR(
+            junction_id="j_urb_ave", node_id=2, xy=(0.0, 0.0), z=0.0, kind=JunctionKind.T_JUNCTION.value,
+            approaches=(
+                JunctionApproachIR("urb_ave_in", 41, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 60, "signal"),
+                JunctionApproachIR("urb_ave_out", 42, False, 90.0, (1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 60, "signal"),
+                JunctionApproachIR("urb_side", 43, False, 0.0, (0.0, 1.0), RoadRole.COLLECTOR.value, "tertiary", 1, 1, 8.0, 60, "signal"),
+            ),
+            maneuvers=(), turn_restrictions=(), conflict_pairs=(), stop_lines=(),
+            crosswalks=("cw_urb_sig",), islands=(), signalized=True, signal_groups=(),
+        )
+        ir_urb = RoadNetworkIR(
+            segments=(seg_in, seg_out, seg_side), junctions=(junc,),
+            crosswalks=(cw,), bus_stops=(), level_crossings=(), settlements=(),
+            rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        g_plans = plan_overhead_gantries(ir_urb)
+        assert g_plans, "Expected overhead wire spans on urban avenue"
+        assert all(p.kind == "wire_span" for p in g_plans), f"Unexpected truss gantry on urban avenue: {g_plans}"
+        assert any(p.category == "crosswalk" and p.has_signal for p in g_plans)
+
+        # 2. Rural primary 90 km/h outside built-up area -> NO heavy truss gantry
+        seg_rur = _make_seg(
+            "rur_prim_90", 44, 1, 2, np.array([[-120.0, 0.0], [0.0, 0.0]]),
+            role=RoadRole.HIGHWAY.value, highway="primary", width_m=14.0,
+            lanes_fwd=2, lanes_bwd=2, speed_kph=90.0, in_settlement=False,
+        )
+        cw_rur = PedestrianCrossingIR(
+            "cw_rur", 4401, "rur_prim_90", 60.0, (-60.0, 0.0), (1.0, 0.0), 4.0,
+            "uncontrolled", True, False, "1.14.1", ("5.19.1",), (), prov,
+        )
+        ir_rur = RoadNetworkIR(
+            segments=(seg_rur,), junctions=(), crosswalks=(cw_rur,),
+            bus_stops=(), level_crossings=(), settlements=(), rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        assert plan_overhead_gantries(ir_rur) == []
+
+        # 3. Rural trunk 90 km/h outside built-up area -> heavy truss gantry allowed
+        seg_trunk = _make_seg(
+            "rur_trunk_90", 45, 1, 2, np.array([[-120.0, 0.0], [0.0, 0.0]]),
+            role=RoadRole.HIGHWAY.value, highway="trunk", width_m=14.0,
+            lanes_fwd=2, lanes_bwd=2, speed_kph=90.0, in_settlement=False,
+        )
+        cw_trunk = PedestrianCrossingIR(
+            "cw_trunk", 4501, "rur_trunk_90", 60.0, (-60.0, 0.0), (1.0, 0.0), 4.0,
+            "traffic_signals", True, True, "1.14.1", ("5.19.1",), (), prov,
+        )
+        ir_trunk = RoadNetworkIR(
+            segments=(seg_trunk,), junctions=(), crosswalks=(cw_trunk,),
+            bus_stops=(), level_crossings=(), settlements=(), rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        trunk_plans = plan_overhead_gantries(ir_trunk)
+        assert any(p.kind == "g_cantilever" for p in trunk_plans)
+
+        # 4. Verify dark wire & weathered pole atlas cells + thin sagging cable geometry + pole reuse
+        base_img, _, _ = build_gost_p4_atlas_images()
+        wx = _DARK_WIRE_CELL[0] * 256 + 128
+        wy = _DARK_WIRE_CELL[1] * 256 + 128
+        wire_rgb = base_img.getpixel((wx, wy))[:3]
+        assert max(wire_rgb) <= 65, f"Expected dark steel cable color, got {wire_rgb}"
+        px = _POLE_CONCRETE_CELL[0] * 256 + 128
+        py = _POLE_CONCRETE_CELL[1] * 256 + 128
+        pole_rgb = base_img.getpixel((px, py))[:3]
+        assert 120 <= pole_rgb[0] <= 170, f"Expected weathered concrete pole color, got {pole_rgb}"
+
+        ws_plan = OverheadGantryPlan(
+            gantry_id="ws_test", kind="wire_span", segment_id="urb_ave_in", category="crosswalk",
+            anchor_xy=(0.0, 0.0), travel_xy=(1.0, 0.0), road_half_width_m=7.0, verge_margin_m=1.25,
+            clearance_z_m=5.5,
+            mounts=(OverheadSignMount(3.0, "5.19.1", 0.95, 0.95, None, True),),
+            has_signal=True,
+        )
+        xml_new = build_overhead_gantry_xml(
+            "ws_new", ws_plan,
+            mounts_uv=[(GOST_P4_MATERIAL, _cell_uv_rect(0, 6), _cell_uv_rect(7, 7))],
+        )
+        # Reusing both existing streetlight poles must omit both pole Colmesh boxes
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-200.0, origin_y=-200.0, cell_size_m=20.0)
+        tree = SceneTree(level_id="ws_reuse_lvl")
+        _, stats = place_gost_signage_for_network(
+            tree, ir_urb, build, level_dir=tmp_path, batch_chunks=False,
+            existing_pole_positions=[(-25.0, -8.25), (-25.0, 8.25)],
+        )
+        assert stats["overhead_gantries"] >= 1
+        assert "ws_new" in xml_new
+        ws_reused_plan = OverheadGantryPlan(
+            gantry_id="ws_reused", kind="wire_span", segment_id="urb_ave_in", category="crosswalk",
+            anchor_xy=(0.0, 0.0), travel_xy=(1.0, 0.0), road_half_width_m=7.0, verge_margin_m=1.25,
+            clearance_z_m=5.5,
+            mounts=(OverheadSignMount(3.0, "5.19.1", 0.95, 0.95, None, True),),
+            reuse_left_pole=True, reuse_right_pole=True,
+        )
+        assert ws_reused_plan.new_column_world_xy() == []
+        assert len(ws_reused_plan.column_world_xy()) == 2
+
+
 
 

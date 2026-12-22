@@ -567,3 +567,100 @@ class TestRoadsideProps:
         cidx_med = build_carriageway_index([r_p1, r_p2])
         assert _resolve_pole_orientation(100.0, 6.0, 0.0, -1.0, r_p1, cidx_med, is_lit=True) is None
 
+    def test_rural_highways_get_no_curbs_or_railings_and_urban_palette_is_softened(self, tmp_path: Path) -> None:
+        from dataclasses import replace as dc_replace
+
+        from ivanovo2beam.roads.props import (
+            RUSNG_CURB_BLACK_MATERIAL,
+            RUSNG_CURB_WHITE_MATERIAL,
+            RUSNG_RAILING_MATERIAL,
+            build_avenue_curbs_and_railings,
+            emit_rusng_pole_assets,
+        )
+        from ivanovo2beam.roads.semantics import (
+            ConfidenceLevel,
+            LaneDirection,
+            LaneSpec,
+            ReservationKind,
+            RoadNetworkIR,
+            RoadRole,
+            RoadSegmentIR,
+            RuleProvenance,
+            SpatialReservationIndex,
+            UrbanExportIR,
+        )
+
+        pts = np.array([[0.0, 0.0], [120.0, 0.0]], dtype=np.float64)
+        prov = RuleProvenance("test", ConfidenceLevel.EXPLICIT, "unit test")
+
+        def _ir_seg(wid: int, hw: str, role: str, speed: float, in_set: bool) -> RoadSegmentIR:
+            lanes = (
+                LaneSpec(0, 0, LaneDirection.FORWARD.value, ("through",), speed, 3.5, False, False, prov),
+                LaneSpec(1, 0, LaneDirection.BACKWARD.value, ("through",), speed, 3.5, False, False, prov),
+            )
+            return RoadSegmentIR(
+                segment_id=f"seg_{wid}", osm_way_id=wid, start_node_id=1, end_node_id=2, node_ids=(1, 2),
+                points_xy=pts, points_z=None, length_m=120.0, highway=hw, role=role,
+                surface="asphalt", paved=True, drivable=True, bridge=False, tunnel=False, layer=0,
+                oneway=False, roundabout=False, divided=False, width_m=7.0,
+                lanes_forward=1, lanes_backward=1, lanes=lanes, speed_limit_kph=speed,
+                overtaking_zones=(), marking_zones=(), in_settlement=in_set,
+                settlement_name=("Иваново" if in_set else ""), settlement_kind=("city" if in_set else ""),
+                road_ref="Р-152", street_name="", priority_rank=80,
+            )
+
+        # 1. Rural trunk 90 km/h outside settlement -> ZERO curbs/railings
+        r_trunk = dc_replace(_road(950, pts, highway="trunk", width_m=14.0), maxspeed_kph=90.0)
+        ir_trunk = RoadNetworkIR(
+            segments=(_ir_seg(950, "trunk", RoadRole.HIGHWAY.value, 90.0, False),),
+            junctions=(), crosswalks=(), bus_stops=(), level_crossings=(), settlements=(),
+            rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        assert build_avenue_curbs_and_railings([r_trunk], ir_trunk) == ([], [])
+
+        # 2. Rural primary 90 km/h outside settlement -> ZERO curbs/railings
+        r_prim_rural = dc_replace(_road(951, pts, highway="primary", width_m=7.0), maxspeed_kph=90.0)
+        ir_prim_rural = RoadNetworkIR(
+            segments=(_ir_seg(951, "primary", RoadRole.HIGHWAY.value, 90.0, False),),
+            junctions=(), crosswalks=(), bus_stops=(), level_crossings=(), settlements=(),
+            rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        assert build_avenue_curbs_and_railings([r_prim_rural], ir_prim_rural) == ([], [])
+
+        # 3. Rural primary 60 km/h outside settlement with NO adjacent buildings -> ZERO curbs/railings
+        r_prim_no_bldg = dc_replace(_road(952, pts, highway="primary", width_m=7.0), maxspeed_kph=60.0)
+        ir_prim_no_bldg = RoadNetworkIR(
+            segments=(_ir_seg(952, "primary", RoadRole.ARTERIAL.value, 60.0, False),),
+            junctions=(), crosswalks=(), bus_stops=(), level_crossings=(), settlements=(),
+            rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        assert build_avenue_curbs_and_railings([r_prim_no_bldg], ir_prim_no_bldg) == ([], [])
+
+        # 4. Urban primary 60 km/h inside settlement -> curbs & railings emitted with softened concrete hex
+        r_urb = dc_replace(_road(953, pts, highway="primary", width_m=14.0), maxspeed_kph=60.0)
+        res_bldg = SpatialReservationIndex()
+        res_bldg.reserve_circle("b1", ReservationKind.BUILDING.value, 60.0, 18.0, 6.0)
+        ir_urb = RoadNetworkIR(
+            segments=(_ir_seg(953, "primary", RoadRole.ARTERIAL.value, 60.0, True),),
+            junctions=(), crosswalks=(), bus_stops=(), level_crossings=(), settlements=(),
+            rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), res_bldg),
+        )
+        curbs, rails = build_avenue_curbs_and_railings([r_urb], ir_urb)
+        assert curbs and rails
+        assert all(c.color_hex != "#ECECE8" and c.color_hex != "#1E2024" for c in curbs)
+
+        # 5. Softened PBR material palette (no harsh pure-white [0.91] or near-black [0.125])
+        mat_path = emit_rusng_pole_assets(tmp_path, "curb_pal_lvl")
+        mats = json.loads(mat_path.read_text(encoding="utf-8"))
+        w_rgb = mats[RUSNG_CURB_WHITE_MATERIAL]["Stages"][0]["baseColorFactor"][:3]
+        b_rgb = mats[RUSNG_CURB_BLACK_MATERIAL]["Stages"][0]["baseColorFactor"][:3]
+        r_rgb = mats[RUSNG_RAILING_MATERIAL]["Stages"][0]["baseColorFactor"][:3]
+        assert all(0.65 <= v <= 0.78 for v in w_rgb), f"Expected weathered grey-white ~sRGB 175-190, got {w_rgb}"
+        assert all(0.25 <= v <= 0.36 for v in b_rgb), f"Expected weathered dark grey ~sRGB 70-85, got {b_rgb}"
+        assert all(0.25 <= v <= 0.38 for v in r_rgb), f"Expected weathered graphite railing, got {r_rgb}"
+
+

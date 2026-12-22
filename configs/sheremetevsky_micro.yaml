@@ -1,0 +1,112 @@
+# ivanovo2beam — Sheremetevsky Prospekt Hero Micro-Slice (350m x 350m, 0.5m/px terrain).
+#
+# Ultra-fast vertical slice matching real Ivanovo reference photos & Mapillary:
+#   * BBox: west=40.97930, south=56.99640, east=40.98507, north=56.99954 (349.9m x 349.5m)
+#   * Hero #1: way/88559633 — Hotel Tsentralnaya / City Hall (Sheremetevsky Pr. 1, Constructivism)
+#   * Hero #2: way/107709597 — IGKhTU (Sheremetevsky Pr. 7)
+#   * Hero #3: way/119084095 / 119084088 — IGMA (Sheremetevsky Pr. 8)
+#   * Hero #4: way/88707860 — IONB Science Library (Sheremetevsky Pr. 11)
+#   * Pushkina St / Circus signalized intersection, trolleybus wires, stop «Студенческая»
+#
+# Preserves the Ivanovo Oblast 1:1 Transverse Mercator origin [40.97393, 56.99987]
+# so every coordinate matches configs/ivanovo_city_slice.yaml 1:1.
+
+region:
+  id: ivanovo_oblast
+  title: Ivanovo Oblast
+  bbox:
+    west: 39.00
+    south: 56.10
+    east: 43.20
+    north: 57.80
+  projection:
+    central_meridian: 41.10
+    latitude_of_origin: 57.00
+    origin: [40.97393, 56.99987]
+
+terrain:
+  source: copernicus_glo30
+  resolution_m: 30
+
+sectors:
+  size_m: 1000
+
+roads:
+  simplify_tolerance_m: 0.4
+  junction_snap_m: 0.4
+  corridor_half_width_m: 10.0
+  max_grade: 0.08
+  verge_policy: bounded_verge
+
+level:
+  id: sheremetevsky_micro
+  title: "RusNG: Sheremetevsky Prospekt (Vertical Slice)"
+  # Exact center of 350m x 350m hero box (56.99640..56.99954, 40.97930..40.98507)
+  center: [40.982185, 56.997970]
+  # Hero approach toward Hotel Tsentralnaya (way/88559633) on way/1230331942
+  spawn: [40.981927, 56.997675]
+  terrain:
+    # 511.5m x 511.5m tile at 0.5m/px for razor-clean road edges, curbs & sidewalks
+    grid_size: 1024
+    square_size_m: 0.5
+  ground_margin_m: 6.0
+  time_of_day: 0.24
+  axis_tilt: 23.44
+  weather_preset: partly_cloudy
+  season: summer
+
+buildings:
+  enabled: true
+  max_buildings: 500
+  priority_mode: corridor_aware
+  corridor_radius_m: 120.0
+  chunk_size_m: 250.0
+  lod_thresholds: [600, 200, 14]
+  nulldetail_px: 6
+  fences: true
+
+vegetation:
+  enabled: true
+  max_trees: 4000
+
+water:
+  enabled: true
+
+railways:
+  enabled: false
+
+bridges:
+  enabled: true
+
+satellite:
+  enabled: false
+
+wayfinding:
+  enabled: true
+
+bigmap:
+  enabled: true
+
+companion:
+  enabled: false
+
+audio:
+  enabled: true
+
+living_world:
+  enabled: true
+
+gameplay:
+  enabled: true
+  fines_enabled: false
+  driving_school_enabled: false
+
+interactive:
+  enabled: false
+
+cache:
+  dir: .cache
+
+build:
+  dir: build
+  bake_procedural_dds: true

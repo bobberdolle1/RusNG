@@ -1378,4 +1378,275 @@ class TestRegressionArrowOrientationAndJunctionConsistency:
             assert dot > -0.90
 
 
+class TestCrosswalkAlignmentAndYieldContainment:
+    """Regression tests for skewed crosswalks, carriageway clipping, 1.13 yield containment, and T-junction aprons."""
+
+    def test_crosswalk_axis_perpendicular_to_local_tangent_on_curve_and_diagonal(self) -> None:
+        # Curved road turning 60 deg across 100 m
+        thetas = np.linspace(0.0, math.radians(60.0), 21)
+        radius = 80.0
+        pts_curve = np.column_stack((radius * np.sin(thetas), radius * (1.0 - np.cos(thetas))))
+        seg_curve = _make_seg_ir("seg_curve", 901, pts_curve, width_m=8.0)
+
+        mid_i = 10
+        mid_pt = (float(pts_curve[mid_i, 0]), float(pts_curve[mid_i, 1]))
+        t_vec = pts_curve[mid_i + 1] - pts_curve[mid_i - 1]
+        t_unit = t_vec / np.linalg.norm(t_vec)
+
+        # Deliberately pass a heading skewed 45 deg and 90 deg from the road tangent
+        for skew_deg in (45.0, 90.0):
+            ang = math.atan2(float(t_unit[1]), float(t_unit[0])) + math.radians(skew_deg)
+            bad_heading = (math.cos(ang), math.sin(ang))
+            cw = PedestrianCrossingIR(
+                f"cw_skew_{int(skew_deg)}",
+                9010 + int(skew_deg),
+                seg_curve.segment_id,
+                40.0,
+                mid_pt,
+                bad_heading,
+                4.0,
+                "traffic_signals",
+                True,
+                True,
+                "1.14.1",
+                ("5.19.1", "5.19.2"),
+                (),
+                _prov(ConfidenceLevel.EXPLICIT, "skew_test"),
+            )
+            obj = generate_crosswalk_decal(cw, seg_curve, "test_level")
+            assert obj is not None
+            nds = np.asarray(obj["nodes"], dtype=np.float64)[:, :2]
+            axis = nds[-1] - nds[0]
+            axis_len = float(np.linalg.norm(axis))
+            axis_u = axis / axis_len
+            # Crosswalk ribbon axis must be strictly perpendicular to local road tangent (<= 3 deg)
+            skew_from_perp = math.degrees(math.asin(min(1.0, abs(float(np.dot(axis_u, t_unit))))))
+            assert skew_from_perp <= 3.0, f"skew={skew_from_perp:.2f} deg for input skew={skew_deg}"
+            # Must sit strictly inside edge lines (width_m - 2 * 0.30 m)
+            assert axis_len <= seg_curve.width_m - 0.60 + 1e-3
+
+        # Diagonal straight road with inferred 4-lane highway width (15.0 m vs rendered 14.0 m)
+        pts_diag = np.array([[0.0, 0.0], [70.0, 70.0]], dtype=np.float64)
+        seg_diag = _make_seg_ir(
+            "seg_diag",
+            902,
+            pts_diag,
+            lanes_forward=2,
+            lanes_backward=2,
+            width_m=15.0,
+            role=RoadRole.HIGHWAY.value,
+        )
+        cw_diag = PedestrianCrossingIR(
+            "cw_diag",
+            9020,
+            seg_diag.segment_id,
+            50.0,
+            (35.0, 35.0),
+            (1.0, 0.0),  # 45 deg off diagonal road
+            4.0,
+            "traffic_signals",
+            True,
+            True,
+            "1.14.2",
+            ("5.19.1", "5.19.2"),
+            (),
+            _prov(ConfidenceLevel.INFERRED, "highway"),
+        )
+        obj_d = generate_crosswalk_decal(cw_diag, seg_diag, "test_level")
+        assert obj_d is not None
+        nds_d = np.asarray(obj_d["nodes"], dtype=np.float64)[:, :2]
+        axis_d = nds_d[-1] - nds_d[0]
+        len_d = float(np.linalg.norm(axis_d))
+        axis_du = axis_d / len_d
+        t_diag = np.array([1.0, 1.0]) / math.sqrt(2.0)
+        assert math.degrees(math.asin(min(1.0, abs(float(np.dot(axis_du, t_diag)))))) <= 1.0
+        # Clamped inside rendered 14.0 m carriageway (<= 13.4 m)
+        assert len_d <= 14.0 - 0.60 + 1e-3
+
+    def test_no_yield_shark_teeth_inside_four_lane_main_road_or_on_main_approach(self) -> None:
+        # 4-lane main road running E-W at y=0 (width 14 m => y in [-7, +7])
+        main_pts = np.array([[0.0, 0.0], [120.0, 0.0]], dtype=np.float64)
+        seg_main = _make_seg_ir(
+            "seg_main",
+            801,
+            main_pts,
+            lanes_forward=2,
+            lanes_backward=2,
+            width_m=14.0,
+            role=RoadRole.HIGHWAY.value,
+        )
+        # Minor side road joining from the north as a short 6 m stub (cannot clear y=+7 m!)
+        stub_pts = np.array([[60.0, 0.0], [60.0, 6.0]], dtype=np.float64)
+        seg_stub = _make_seg_ir(
+            "seg_stub",
+            802,
+            stub_pts,
+            lanes_forward=1,
+            lanes_backward=1,
+            width_m=7.0,
+            role=RoadRole.URBAN_STREET.value,
+        )
+        # Minor side road joining from the south (long enough: 30 m)
+        minor_pts = np.array([[60.0, 0.0], [60.0, -30.0]], dtype=np.float64)
+        seg_minor = _make_seg_ir(
+            "seg_minor",
+            803,
+            minor_pts,
+            lanes_forward=1,
+            lanes_backward=1,
+            width_m=7.0,
+            role=RoadRole.URBAN_STREET.value,
+        )
+        # Bad yield lines: one on MAIN approach, one on short stub inside main road (y=+3),
+        # one on south minor road initially placed inside main road (y=-3)
+        sl_main_bad = StopLineIR("sl_main_bad", seg_main.segment_id, (52.0, -3.5), (1.0, 0.0), 6.5, "1.13", 8.0, _prov())
+        sl_stub_bad = StopLineIR("sl_stub_bad", seg_stub.segment_id, (58.2, 3.0), (0.0, -1.0), 3.15, "1.13", 3.0, _prov())
+        sl_minor_in = StopLineIR("sl_minor_in", seg_minor.segment_id, (61.7, -3.0), (0.0, 1.0), 3.15, "1.13", 3.0, _prov())
+        junc = JunctionIR(
+            "j_800",
+            800,
+            (60.0, 0.0),
+            0.0,
+            JunctionKind.FOUR_WAY.value,
+            (
+                JunctionApproachIR("seg_main", 801, True, 270.0, (-1.0, 0.0), RoadRole.HIGHWAY.value, "primary", 2, 2, 14.0, 80, "main"),
+                JunctionApproachIR("seg_stub", 802, False, 0.0, (0.0, 1.0), RoadRole.URBAN_STREET.value, "residential", 1, 1, 7.0, 30, "yield"),
+                JunctionApproachIR("seg_minor", 803, False, 180.0, (0.0, -1.0), RoadRole.URBAN_STREET.value, "residential", 1, 1, 7.0, 30, "yield"),
+            ),
+            (),
+            (),
+            (),
+            (sl_main_bad, sl_stub_bad, sl_minor_in),
+            (),
+            (),
+            False,
+            (),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_main, seg_stub, seg_minor),
+            junctions=(junc,),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        jm = generate_junction_gost_markings(ir, "test_level", exported_osm_ids={801, 802, 803})
+        yields = [o for o in jm if o["material"] == "m_marking_yield_triangles"]
+        names = {o["name"] for o in yields}
+        # Main-road 1.13 and short-stub inside-carriageway 1.13 must be suppressed
+        assert "gost_sl_main_bad" not in names
+        assert "gost_sl_stub_bad" not in names
+        # South minor road yield line must be pushed cleanly outside main carriageway (y <= -7.0)
+        assert "gost_sl_minor_in" in names
+        y_obj = next(o for o in yields if o["name"] == "gost_sl_minor_in")
+        ys = [float(n[1]) for n in y_obj["nodes"]]
+        assert max(ys) <= -7.0, f"yield line leaked into 4-lane main carriageway: ys={ys}"
+
+    def test_stop_line_maintains_gost_gap_from_crosswalk(self) -> None:
+        seg = _make_seg_ir("seg_cw_sl", 810, np.array([[0.0, 0.0], [80.0, 0.0]]), lanes_forward=2, lanes_backward=2, width_m=14.0)
+        # Crosswalk at x=60, width 6 m => spans x=[57, 63]
+        cw = PedestrianCrossingIR(
+            "cw_810",
+            8100,
+            seg.segment_id,
+            60.0,
+            (60.0, 0.0),
+            (1.0, 0.0),
+            4.0,
+            "traffic_signals",
+            True,
+            True,
+            "1.14.2",
+            ("5.19.1", "5.19.2"),
+            (),
+            _prov(),
+        )
+        # Stop line initially overlapping the zebra at x=58.0
+        sl = StopLineIR("sl_810", seg.segment_id, (58.0, -3.5), (1.0, 0.0), 6.5, "1.12", 22.0, _prov())
+        junc = JunctionIR(
+            "j_810",
+            810,
+            (80.0, 0.0),
+            0.0,
+            JunctionKind.T_JUNCTION.value,
+            (JunctionApproachIR("seg_cw_sl", 810, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 2, 2, 14.0, 80, "signal"),),
+            (),
+            (),
+            (),
+            (sl,),
+            ("cw_810",),
+            (),
+            True,
+            (),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg,),
+            junctions=(junc,),
+            crosswalks=(cw,),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        jm = generate_junction_gost_markings(ir, "test_level", exported_osm_ids={810})
+        sl_objs = [o for o in jm if o["material"] == "m_marking_stopline"]
+        assert len(sl_objs) == 1
+        xs = [float(n[0]) for n in sl_objs[0]["nodes"]]
+        # Crosswalk spans [57, 63]; stop line must sit >= 1.0 m upstream (x <= 56.0)
+        assert max(xs) <= 56.0 + 1e-3, f"stop line too close to crosswalk: xs={xs}"
+
+    def test_t_junction_apron_polygon_has_filleted_curb_returns(self) -> None:
+        from ivanovo2beam.roads.junctions import build_intersection_models, compute_junction_apron_polygon
+
+        seg_w = _make_seg_ir("seg_w", 910, np.array([[0.0, 0.0], [50.0, 0.0]]), width_m=10.0, role=RoadRole.ARTERIAL.value)
+        seg_e = _make_seg_ir("seg_e", 911, np.array([[50.0, 0.0], [100.0, 0.0]]), width_m=10.0, role=RoadRole.ARTERIAL.value)
+        seg_s = _make_seg_ir("seg_s", 912, np.array([[50.0, 0.0], [50.0, -40.0]]), width_m=7.0, role=RoadRole.URBAN_STREET.value)
+        junc = JunctionIR(
+            "j_t",
+            9100,
+            (50.0, 0.0),
+            0.0,
+            JunctionKind.T_JUNCTION.value,
+            (
+                JunctionApproachIR("seg_w", 910, True, 270.0, (-1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 1, 1, 10.0, 80, "main"),
+                JunctionApproachIR("seg_e", 911, False, 90.0, (1.0, 0.0), RoadRole.ARTERIAL.value, "primary", 1, 1, 10.0, 80, "main"),
+                JunctionApproachIR("seg_s", 912, False, 180.0, (0.0, -1.0), RoadRole.URBAN_STREET.value, "residential", 1, 1, 7.0, 30, "yield"),
+            ),
+            (),
+            (),
+            (),
+            (),
+            (),
+            (),
+            False,
+            (),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_w, seg_e, seg_s),
+            junctions=(junc,),
+            crosswalks=(),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        apron = compute_junction_apron_polygon(junc, ir, junc.approaches)
+        assert len(apron) >= 8
+        models = build_intersection_models(ir)
+        assert len(models) == 1
+        assert len(models[0].polygon_xy) == len(apron)
+        # Ensure rounded curb-return corners actually flare outward (beyond bare intersection box half-widths)
+        ys = [p[1] for p in apron]
+        assert min(ys) < -5.5
+        assert max(ys) >= 4.9
+
+
+
 

@@ -94,22 +94,24 @@ DEFAULT_WINDOW_EMISSIVE_NITS: float = 950.0
 #: white under night auto-exposure while keeping sodium/LED street pools rich.
 DEFAULT_LIGHT_ROLE_TUNING: dict[str, dict[str, float]] = {
     "azs": {"brightness_scale": 0.48, "max_brightness": 0.78, "radius_scale": 1.00},
-    "sodium": {"brightness_scale": 1.55, "max_brightness": 4.50, "radius_scale": 1.25},
-    "led": {"brightness_scale": 1.55, "max_brightness": 4.50, "radius_scale": 1.25},
-    "courtyard": {"brightness_scale": 1.60, "max_brightness": 4.00, "radius_scale": 1.25},
-    "generic": {"brightness_scale": 1.50, "max_brightness": 4.00, "radius_scale": 1.20},
+    "sodium": {"brightness_scale": 2.15, "max_brightness": 6.50, "radius_scale": 1.45},
+    "led": {"brightness_scale": 2.10, "max_brightness": 6.50, "radius_scale": 1.45},
+    "courtyard": {"brightness_scale": 2.00, "max_brightness": 5.50, "radius_scale": 1.40},
+    "generic": {"brightness_scale": 1.90, "max_brightness": 5.20, "radius_scale": 1.35},
 }
 
 #: Readable moonlit twilight-blue night chrome restored after BeamNG 0.41's
 #: ``core_celestial.enableChrome`` zeroes ``nightColor`` / ``nightFogColor`` to
 #: ``0 0 0 1`` on mission start (see ``core/celestial.lua:334-336`` and
-#: ``skyLutSkyP.hlsl:54``).
+#: ``skyLutSkyP.hlsl:54``). Calibrated to compensate for BeamNG's dark
+#: ``gradient_nightColor.png`` midnight midpoint (~0.227x) so unlit streets,
+#: trees and facades read naturally instead of collapsing into #000000 void.
 DEFAULT_NIGHT_CHROME: dict[str, Any] = {
-    "night_color": [0.24, 0.34, 0.54, 1.0],
-    "night_fog_color": [0.18, 0.26, 0.42, 1.0],
-    "moon_light_color": [0.78, 0.88, 1.00, 1.0],
-    "ambient_scale": [1.00, 1.00, 1.00, 1.0],
-    "moon_scale": 0.28,
+    "night_color": [0.48, 0.62, 0.92, 1.0],
+    "night_fog_color": [0.38, 0.50, 0.76, 1.0],
+    "moon_light_color": [0.82, 0.90, 1.00, 1.0],
+    "ambient_scale": [1.25, 1.25, 1.35, 1.0],
+    "moon_scale": 0.35,
 }
 
 #: Default level-scoped Russian license plate template path (emitted by living_world.py).
@@ -1166,7 +1168,7 @@ local function ensureReadableNightChrome(force)
 
   local curNc = parseColorTokens(sky:getField('nightColor', 0))
   local curSum = curNc and (curNc[1] + curNc[2] + curNc[3]) or 0.0
-  local wipedByCelestial = (curSum < 0.02)
+  local wipedByCelestial = (curSum < 0.10)
   if nightChromeApplied and not force and not wipedByCelestial then return end
 
   if not skyBackup then

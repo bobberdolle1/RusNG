@@ -1175,7 +1175,7 @@ class TestGroundCoverAndMultiTierForest:
         assert {"Grass", "Meadow", "DryGrass", "Field", "ForestFloor"}.issubset(active_layers)
         assert 850_000 <= stats.total_max_elements <= 1_100_000
         close_gc = next(o for o in objs if o["name"] == "gc_meadow_grass_close")
-        assert close_gc["radius"] <= 48.0
+        assert 95.0 <= close_gc["radius"] <= 120.0
         for t in close_gc["Types"]:
             if t.get("clumpRadius") is not None:
                 assert t["clumpRadius"] <= 1.0

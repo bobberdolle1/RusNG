@@ -328,3 +328,139 @@ def test_urban_exact_mode_avoids_4m_terrain_false_rejects_but_keeps_hardscape_cl
     m1, ox1, oy1, c1 = build_keepout_mask(build_1m)
     ctx_1m = _KeepoutContext(build_1m, m1, ox1, oy1, c1, stats=VegetationExportStats())
     assert not ctx_1m.check_point(30.0, 30.0, road_margin_m=2.6, urban_exact_mode=True)
+
+
+def test_urban_trees_slender_species_trunk_cap_and_fence_pole_clearance(tmp_path: Path) -> None:
+    """Urban street/park/courtyard trees must be slender species with <=0.45m trunks and >=1.8m clearance."""
+    import json
+    import time
+
+    from shapely.geometry import LineString
+
+    from ivanovo2beam.vegetation.forest import (
+        COURTYARD_SPECIES_DISTRIBUTION,
+        PRIVATE_YARD_SPECIES_DISTRIBUTION,
+        URBAN_BOULEVARD_SPECIES_DISTRIBUTION,
+        URBAN_FORBIDDEN_FOREST_SPECIES,
+        URBAN_SPECIES_SCALE_LIMITS,
+        URBAN_SPECIES_TRUNK_DIAMETER_M,
+        _COURTYARD_BUSH_CURB_CLEARANCE_M,
+        _EXPLICIT_TREE_CURB_CLEARANCE_M,
+        _is_bush_species,
+    )
+
+    assert _COURTYARD_BUSH_CURB_CLEARANCE_M >= 1.8
+    assert _EXPLICIT_TREE_CURB_CLEARANCE_M >= 1.8
+
+    for dist in (
+        URBAN_BOULEVARD_SPECIES_DISTRIBUTION,
+        COURTYARD_SPECIES_DISTRIBUTION,
+        PRIVATE_YARD_SPECIES_DISTRIBUTION,
+    ):
+        for sp, _w in dist:
+            assert sp not in URBAN_FORBIDDEN_FOREST_SPECIES, f"Gnarled forest species {sp} in urban mix"
+            if not _is_bush_species(sp):
+                assert sp in URBAN_SPECIES_TRUNK_DIAMETER_M
+                assert sp in URBAN_SPECIES_SCALE_LIMITS
+                s_lo, s_hi = URBAN_SPECIES_SCALE_LIMITS[sp]
+                max_dbh = URBAN_SPECIES_TRUNK_DIAMETER_M[sp] * s_hi
+                assert max_dbh <= 0.46, f"{sp} exceeds urban trunk cap: {max_dbh:.3f}m"
+                assert s_lo < s_hi
+
+    # Synthetic 350x350m urban corridor (like sheremetevsky_micro) with fences, poles, buildings & park
+    n = 350
+    mat_idx = _mat_index()
+    layers = np.full((n, n), mat_idx["Grass"], dtype=np.uint8)
+    build = SimpleNamespace(
+        elevations=np.full((n, n), 120.0, dtype=np.float64),
+        layers=layers,
+        materials=DEFAULT_MATERIAL_ORDER,
+        origin_x=0.0,
+        origin_y=0.0,
+        cell_size_m=1.0,
+        grid_size=n,
+    )
+    road = SimpleNamespace(
+        points=[(10.0, 175.0), (340.0, 175.0)],
+        width_m=14.0,
+        half_width_m=7.0,
+        sidewalk_width_m=2.0,
+        highway="primary",
+        osm_id=1,
+    )
+    buildings = [
+        SimpleNamespace(
+            osm_id=10 + i,
+            ring=np.asarray(box(30.0 + i * 50.0, 120.0, 65.0 + i * 50.0, 152.0).exterior.coords),
+            area_m2=1120.0,
+            levels=5,
+            height_m=16.0,
+            klass="apartments",
+        )
+        for i in range(5)
+    ]
+    # Pedestrian fences sitting 1m outside the sidewalk edge (y=185 and y=165)
+    fences = [
+        LineString([(20.0, 185.0), (320.0, 185.0)]),
+        LineString([(20.0, 165.0), (320.0, 165.0)]),
+    ]
+    # Lamp / traffic signal poles
+    poles = [(60.0 + i * 40.0, 186.0) for i in range(6)] + [(80.0 + i * 40.0, 164.0) for i in range(6)]
+    park = VegetationArea(
+        osm_id=501,
+        ring=np.asarray(box(20.0, 184.0, 320.0, 260.0).exterior.coords),
+        kind="park",
+        is_urban_green=True,
+    )
+    # Explicit OSM tree too close to fence (should be rejected!)
+    bad_pts = [
+        TreePoint(osm_id=900, xy=(100.0, 186.2)),  # 1.2m from fence (< 1.8m) -> rejected
+        TreePoint(osm_id=901, xy=(100.0, 187.5)),  # 0.0m/1.5m from pole at (100, 186) -> rejected
+        TreePoint(osm_id=902, xy=(120.0, 195.0)),  # clear -> allowed
+    ]
+
+    t0 = time.perf_counter()
+    _, exp_stats = export_vegetation(
+        [park],
+        build,
+        level_id="micro_test",
+        level_dir=tmp_path,
+        roads=[road],
+        buildings=buildings,
+        fences=fences,
+        poles=poles,
+        tree_points=bad_pts,
+        max_trees=800,
+        beamng_dir=False,
+        include_groundcover=True,
+    )
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 15.0, f"350x350m vegetation export took {elapsed:.2f}s"
+    assert exp_stats.total_trees > 0
+
+    road_line = LineString(road.points)
+    bld_polys = [Polygon(b.ring) for b in buildings]
+    eff_hw = road.half_width_m + road.sidewalk_width_m
+    saw_canopy = 0
+    for forest_file in (tmp_path / "forest").glob("*.forest4.json"):
+        sp = forest_file.name.replace(".forest4.json", "")
+        assert sp not in URBAN_FORBIDDEN_FOREST_SPECIES, f"Forbidden gnarled tree placed: {sp}"
+        for line in forest_file.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            px, py = float(item["pos"][0]), float(item["pos"][1])
+            sc = float(item["scale"])
+            pt = Point(px, py)
+            assert pt.distance(road_line) >= eff_hw + 1.8 - 1e-5
+            for f in fences:
+                assert pt.distance(f) >= 1.8 - 1e-5
+            for pol in poles:
+                assert pt.distance(Point(pol)) >= 1.8 - 1e-5
+            for bp in bld_polys:
+                assert pt.distance(bp) >= 1.8 - 1e-5
+            if not _is_bush_species(sp):
+                saw_canopy += 1
+                if sp in URBAN_SPECIES_TRUNK_DIAMETER_M:
+                    assert URBAN_SPECIES_TRUNK_DIAMETER_M[sp] * sc <= 0.46
+    assert saw_canopy > 0
