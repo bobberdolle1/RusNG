@@ -114,8 +114,16 @@ _BRIDGE_ROAD_MIN_SPACING_M = 0.5
 _GROUND_ROAD_MIN_SPACING_M = 1.5
 _GROUND_ROAD_REVERSAL_DOT = _OFFSET_STRIP_REVERSAL_DOT
 _MAX_SPLINE_SEG_RATIO = 3.5
-_SAFE_IMPROVED_SPLINE_MAX_RATIO = 6.0
+_SAFE_IMPROVED_SPLINE_MAX_RATIO = 5.0
 _SAFE_IMPROVED_SPLINE_MIN_SEG_M = 1.0
+_BRIDGE_DECK_STEP_M = 2.0
+_BRIDGE_DECK_SEAM_CLEARANCE_M = 0.25
+_LINEAR_ONLY_MATERIAL_PREFIXES = (
+    "m_line_",
+    "m_marking_",
+    "m_road_asphalt_edge_grass",
+    "m_asphalt_trackwear",
+)
 
 #: Default BeamNG DecalRoad spline sampling detail (0.5 avoids 2 m-node dropout).
 DECAL_ROAD_DETAIL = 0.5
@@ -340,33 +348,167 @@ def _simplify_3d_z_aware(
     return pts[keep]
 
 
+def _predict_bridge_deck_seams_local(bridge_total_len_m: float) -> np.ndarray:
+    """Predict ``bridges.py`` (``DECK_STEP_M = 2.0``) transverse deck seam arc-lengths."""
+    if not math.isfinite(bridge_total_len_m) or bridge_total_len_m <= 1.0:
+        return np.empty(0, dtype=np.float64)
+    n_bays = max(1, round(bridge_total_len_m / _BRIDGE_DECK_STEP_M))
+    bay_m = bridge_total_len_m / float(n_bays)
+    return np.asarray([k * bay_m for k in range(n_bays + 1)], dtype=np.float64)
+
+
+def _min_bridge_seam_dist(s_val: float, seams: np.ndarray) -> float:
+    if seams.size == 0:
+        return float("inf")
+    return float(np.min(np.abs(seams - s_val)))
+
+
+def _shift_bridge_slice_cuts_off_seams(
+    pts: np.ndarray,
+    slices: list[np.ndarray],
+    max_segment_length_m: float,
+    *,
+    min_tail_m: float = MIN_BRIDGE_SEGMENT_LENGTH_M,
+) -> tuple[list[np.ndarray], list[float]]:
+    """Shift internal bridge DecalRoad slice cuts clear of 2.0 m deck cross-section seams.
+
+    Torque3D ``overObjects=True`` ``ClippedPolyList`` can suffer float32 cancellation
+    (producing ``inf`` / ``-nan`` or huge local-range overflows) when a slice end-cap
+    plane lands ``< 1 mm`` from a transverse bridge deck triangle seam (as observed on
+    ``way488516208_0`` and ``way488516208_0_mark_1_2`` at seam 60 / ``s = 120.0 m``).
+    """
+    total_len = _polyline_arc_length_xy(pts)
+    seams = _predict_bridge_deck_seams_local(total_len)
+    if len(slices) <= 1 or seams.size == 0:
+        starts: list[float] = []
+        acc = 0.0
+        for sl in slices:
+            starts.append(acc)
+            acc += _polyline_arc_length_xy(sl)
+        return slices, starts
+
+    cuts: list[float] = [0.0]
+    acc = 0.0
+    for sl in slices[:-1]:
+        acc += _polyline_arc_length_xy(sl)
+        cuts.append(min(total_len, acc))
+    cuts.append(total_len)
+
+    min_slice = max(float(min_tail_m), 4.0)
+    max_slice = max(min_slice + 1.0, float(max_segment_length_m) - 0.10)
+    shifted = False
+    for k in range(1, len(cuts) - 1):
+        cur_d = _min_bridge_seam_dist(cuts[k], seams)
+        if cur_d >= _BRIDGE_DECK_SEAM_CLEARANCE_M:
+            continue
+        best_cut = cuts[k]
+        best_d = cur_d
+        for delta in (-0.55, 0.55, -0.85, 0.85, -0.40, 0.40, -1.05, 1.05):
+            cand = cuts[k] + delta
+            if cand - cuts[k - 1] < min_slice or cuts[k + 1] - cand < min_slice:
+                continue
+            if cand - cuts[k - 1] > max_slice or cuts[k + 1] - cand > max_slice:
+                continue
+            cand_d = _min_bridge_seam_dist(cand, seams)
+            if cand_d > best_d:
+                best_d = cand_d
+                best_cut = cand
+        if best_cut != cuts[k]:
+            cuts[k] = best_cut
+            shifted = True
+
+    if not shifted:
+        return slices, cuts[:-1]
+
+    rebuilt: list[np.ndarray] = []
+    starts = []
+    for k in range(len(cuts) - 1):
+        sl = _slice_3d_arc_window(pts, cuts[k], cuts[k + 1])
+        if sl.shape[0] >= 2:
+            rebuilt.append(sl)
+            starts.append(cuts[k])
+    if not rebuilt:
+        starts = []
+        acc = 0.0
+        for sl in slices:
+            starts.append(acc)
+            acc += _polyline_arc_length_xy(sl)
+        return slices, starts
+    return rebuilt, starts
+
+
 def _simplify_bridge_decal_points(
     points: np.ndarray,
     *,
     xy_tol_m: float = 0.05,
     z_tol_m: float = 0.04,
     min_nodes: int = MIN_BRIDGE_NODES,
+    slice_s0_m: float = 0.0,
+    bridge_total_len_m: float = 0.0,
 ) -> np.ndarray:
     """Simplify bridge DecalRoad polylines to eliminate collinear 2 m node jitter.
 
     Preserves exact endpoints, bounds XY deviation to ``xy_tol_m`` and vertical Z
-    error to ``z_tol_m``, and subdivides the longest chord when needed so at least
-    ``min_nodes`` (3) vertices remain for BeamNG ``overObjects=True`` validation.
+    error to ``z_tol_m``, caps chord length to ``30 m`` so adjacent ratios stay
+    compact, nudges interior nodes clear of predicted 2.0 m bridge deck seams,
+    and subdivides the longest chord when needed so at least ``min_nodes`` (3)
+    vertices remain for BeamNG ``overObjects=True`` validation.
     """
     arr = np.asarray(points, dtype=np.float64)
     if arr.shape[0] <= min_nodes:
-        return arr
-    simplified = _simplify_3d_z_aware(
-        arr,
-        tol_xy=xy_tol_m,
-        tol_z=z_tol_m,
-        max_seg_m=0.0,
-    )
+        simplified = arr.copy()
+    else:
+        simplified = _simplify_3d_z_aware(
+            arr,
+            tol_xy=xy_tol_m,
+            tol_z=z_tol_m,
+            max_seg_m=30.0,
+        ).copy()
     while simplified.shape[0] < min_nodes and simplified.shape[0] >= 2:
         segs = np.hypot(np.diff(simplified[:, 0]), np.diff(simplified[:, 1]))
         idx = int(np.argmax(segs))
         mid = 0.5 * (simplified[idx] + simplified[idx + 1])
         simplified = np.insert(simplified, idx + 1, mid, axis=0)
+
+    seams = _predict_bridge_deck_seams_local(bridge_total_len_m)
+    if seams.size > 0 and simplified.shape[0] >= 3 and arr.shape[0] >= 2:
+        orig_segs = np.hypot(np.diff(arr[:, 0]), np.diff(arr[:, 1]))
+        orig_cum = np.concatenate(([0.0], np.cumsum(orig_segs)))
+        orig_len = float(orig_cum[-1])
+        simp_segs = np.hypot(np.diff(simplified[:, 0]), np.diff(simplified[:, 1]))
+        simp_cum = np.concatenate(([0.0], np.cumsum(simp_segs)))
+        for i in range(1, simplified.shape[0] - 1):
+            s_local = float(simp_cum[i])
+            cur_d = _min_bridge_seam_dist(slice_s0_m + s_local, seams)
+            if cur_d >= _BRIDGE_DECK_SEAM_CLEARANCE_M or orig_len <= 1e-6:
+                continue
+            s_lo = float(simp_cum[i - 1]) + 0.75
+            s_hi = float(simp_cum[i + 1]) - 0.75
+            if s_lo >= s_hi:
+                continue
+            best_pt: np.ndarray | None = None
+            best_d = cur_d
+            prev_pt = simplified[i - 1]
+            next_pt = simplified[i + 1]
+            for delta in (-0.45, 0.45, -0.35, 0.35, -0.60, 0.60, -0.28, 0.28):
+                cand_s = s_local + delta
+                if cand_s < s_lo or cand_s > s_hi:
+                    continue
+                cand_d = _min_bridge_seam_dist(slice_s0_m + cand_s, seams)
+                if cand_d <= best_d:
+                    continue
+                cx = float(np.interp(cand_s, orig_cum, arr[:, 0]))
+                cy = float(np.interp(cand_s, orig_cum, arr[:, 1]))
+                cz = float(np.interp(cand_s, orig_cum, arr[:, 2]))
+                ix, iy = cx - float(prev_pt[0]), cy - float(prev_pt[1])
+                ox, oy = float(next_pt[0]) - cx, float(next_pt[1]) - cy
+                li, lo = math.hypot(ix, iy), math.hypot(ox, oy)
+                if li < 0.75 or lo < 0.75 or (ix * ox + iy * oy) / (li * lo) <= _OFFSET_STRIP_REVERSAL_DOT:
+                    continue
+                best_d = cand_d
+                best_pt = np.round(np.array([cx, cy, cz], dtype=np.float64), 5)
+            if best_pt is not None:
+                simplified[i] = best_pt
     return simplified
 
 
@@ -601,10 +743,12 @@ def _needs_linear_spline(
     arr = np.asarray(pts, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[0] < 3:
         return False
+    if not np.all(np.isfinite(arr[:, : min(3, arr.shape[1])])):
+        return True
     deltas = np.diff(arr[:, :2], axis=0)
     lens = np.hypot(deltas[:, 0], deltas[:, 1])
-    if lens.size == 0:
-        return False
+    if lens.size == 0 or not np.all(np.isfinite(lens)):
+        return True
     if float(lens.min()) < min_seg_m:
         return True
     for i in range(lens.size - 1):
@@ -618,6 +762,88 @@ def _needs_linear_spline(
         if dot < 0.0:
             return True
     return False
+
+
+def _is_linear_only_material(material: str) -> bool:
+    """Return True for markings, wear overlays, or edge strips that should never use Catmull-Rom splines."""
+    mat = (material or "").strip()
+    return any(mat.startswith(pfx) for pfx in _LINEAR_ONLY_MATERIAL_PREFIXES)
+
+
+def sanitize_decal_road_object(
+    obj: dict[str, Any],
+    *,
+    max_bbox_span_m: float = MAX_SEGMENT_BBOX_SPAN_M,
+) -> dict[str, Any] | None:
+    """Final safety pass on an emitted ``DecalRoad`` dict before writing ``items.level.json``.
+
+    Guarantees:
+    - All node coordinates are finite ``[x, y, z, width]`` values;
+    - Near-duplicate consecutive XY nodes are collapsed (preserving real endpoints);
+    - Bounding-box span never exceeds ``max_bbox_span_m`` (drops degenerate overflows);
+    - ``overObjects=True`` bridge decals retain at least ``MIN_BRIDGE_NODES`` (3) nodes;
+    - ``improvedSpline`` is always explicitly set, and forced to ``False`` for bridges,
+      markings/edge/wear materials, and any polyline failing ``_needs_linear_spline``
+      (``max_ratio > 5.0``, ``min_seg < 1.0``, or sharp turns ``dot < 0.0``).
+    """
+    raw_nodes = obj.get("nodes")
+    if not isinstance(raw_nodes, list) or len(raw_nodes) < 2:
+        return None
+
+    finite_nodes: list[list[float]] = []
+    for n in raw_nodes:
+        if not isinstance(n, (list, tuple)) or len(n) < 4:
+            continue
+        vals = (float(n[0]), float(n[1]), float(n[2]), float(n[3]))
+        if not all(math.isfinite(v) for v in vals) or vals[3] <= 0.0:
+            continue
+        finite_nodes.append([vals[0], vals[1], vals[2], vals[3]])
+
+    is_bridge = bool(obj.get("overObjects", False))
+    min_nodes = MIN_BRIDGE_NODES if is_bridge else 2
+    if len(finite_nodes) < min_nodes:
+        return None
+
+    arr = np.asarray(finite_nodes, dtype=np.float64)
+    raw_arc = _polyline_arc_length_xy(arr[:, :3])
+    dup_tol = 0.01 if raw_arc < 1.0 else 0.05
+    keep_idx: list[int] = [0]
+    for i in range(1, len(finite_nodes)):
+        prev = finite_nodes[keep_idx[-1]]
+        curr = finite_nodes[i]
+        if math.hypot(curr[0] - prev[0], curr[1] - prev[1]) >= dup_tol:
+            keep_idx.append(i)
+        elif i == len(finite_nodes) - 1:
+            if len(keep_idx) >= 2:
+                keep_idx[-1] = i
+            else:
+                return None
+
+    if len(keep_idx) < min_nodes:
+        return None
+
+    clean_nodes = [finite_nodes[i] for i in keep_idx]
+    clean_arr = np.asarray(clean_nodes, dtype=np.float64)
+    if _bbox_span(clean_arr[:, :3]) > float(max_bbox_span_m):
+        return None
+
+    obj["nodes"] = clean_nodes
+    obj["position"] = clean_nodes[0][:3]
+
+    mat_name = str(obj.get("material") or obj.get("Material") or "")
+    if (
+        is_bridge
+        or _is_linear_only_material(mat_name)
+        or _needs_linear_spline(
+            clean_arr[:, :3],
+            max_adj_ratio=_SAFE_IMPROVED_SPLINE_MAX_RATIO,
+            min_seg_m=_SAFE_IMPROVED_SPLINE_MIN_SEG_M,
+        )
+    ):
+        obj["improvedSpline"] = False
+    else:
+        obj["improvedSpline"] = bool(obj.get("improvedSpline", True))
+    return obj
 
 
 def _sanitize_road_decal_points(
@@ -1250,7 +1476,7 @@ def road_to_decal_object(
     if segment_ir is not None:
         sync_decal_road_from_segment_ir(obj, segment_ir)
 
-    return obj
+    return sanitize_decal_road_object(obj, max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M)
 
 
 def road_to_decal_objects(
@@ -1304,17 +1530,44 @@ def road_to_decal_objects(
     if pts.shape[0] < 2:
         return []
 
+    bridge_total_len = _polyline_arc_length_xy(pts) if road.bridge else 0.0
+    # Leave >= 1.5 m headroom below MAX_BRIDGE_SEGMENT_LENGTH_M (120 m) only when
+    # multi-slicing so shifting internal cuts clear of 2.0 m deck seams never exceeds the cap.
+    needs_multi_slice = road.bridge and (bridge_total_len > eff_seg_len + 1e-6 or _bbox_span(pts) > eff_bbox_span + 1e-6)
+    split_seg_len = max(MIN_BRIDGE_SEGMENT_LENGTH_M + 2.0, eff_seg_len - 1.5) if (needs_multi_slice and eff_seg_len >= 12.0) else eff_seg_len
     slices = _split_points_by_span(
         pts,
-        eff_seg_len,
+        split_seg_len,
         eff_bbox_span,
         min_tail_m=MIN_BRIDGE_SEGMENT_LENGTH_M if road.bridge else 0.0,
         min_tail_nodes=MIN_BRIDGE_NODES if road.bridge else 2,
     )
     if not slices:
         return []
+    if road.bridge and len(slices) > 1:
+        slices, slice_starts = _shift_bridge_slice_cuts_off_seams(
+            pts,
+            slices,
+            eff_seg_len,
+            min_tail_m=MIN_BRIDGE_SEGMENT_LENGTH_M,
+        )
+    else:
+        slice_starts = []
+        acc_s = 0.0
+        for sl in slices:
+            slice_starts.append(acc_s)
+            acc_s += _polyline_arc_length_xy(sl)
+
     if len(slices) == 1:
-        sub_0 = _simplify_bridge_decal_points(slices[0]) if road.bridge else slices[0]
+        sub_0 = (
+            _simplify_bridge_decal_points(
+                slices[0],
+                slice_s0_m=slice_starts[0],
+                bridge_total_len_m=bridge_total_len,
+            )
+            if road.bridge
+            else slices[0]
+        )
         obj = road_to_decal_object(
             road,
             level_id,
@@ -1335,7 +1588,15 @@ def road_to_decal_objects(
             start_fade if seg_idx == 0 else 0.0,
             end_fade if seg_idx == last_idx else 0.0,
         )
-        use_pts = _simplify_bridge_decal_points(sub_pts) if road.bridge else sub_pts
+        use_pts = (
+            _simplify_bridge_decal_points(
+                sub_pts,
+                slice_s0_m=slice_starts[seg_idx],
+                bridge_total_len_m=bridge_total_len,
+            )
+            if road.bridge
+            else sub_pts
+        )
         obj = road_to_decal_object(
             road,
             level_id,
@@ -1814,7 +2075,9 @@ def _enforce_marking_slice_limits(
                 if extra_k in obj:
                     sub_obj[extra_k] = obj[extra_k]
             sub_obj["name"] = sub_key
-            result.append(sub_obj)
+            sanitized_sub = sanitize_decal_road_object(sub_obj, max_bbox_span_m=eff_bbox)
+            if sanitized_sub is not None:
+                result.append(sanitized_sub)
     return result
 
 
@@ -2242,8 +2505,7 @@ def generate_edge_decals(
                 edge_obj["decalBias"] = EDGE_GRASS_DECAL_BIAS
                 edge_obj["autoJunction"] = False
                 edge_obj["autoLanes"] = False
-                if _needs_linear_spline(clean_sub):
-                    edge_obj["improvedSpline"] = False
+                edge_obj["improvedSpline"] = False
                 edges.append(edge_obj)
 
     return edges
@@ -2988,11 +3250,12 @@ def _merge_contiguous_decals(
             if sig[0] == "edge":
                 arc_len = _polyline_arc_length_xy(comb)
                 chains[i]["startEndFade"] = list(_clamp_fade_for_length((0.5, 0.5), arc_len))
-                if _needs_linear_spline(comb):
-                    chains[i]["improvedSpline"] = False
+                chains[i]["improvedSpline"] = False
             elif sig[0] == "wear":
                 arc_len = _polyline_arc_length_xy(comb)
                 chains[i]["startEndFade"] = list(_clamp_fade_for_length(_WEAR_OVERLAY_START_END_FADE, arc_len))
+                chains[i]["improvedSpline"] = False
+            elif _needs_linear_spline(comb):
                 chains[i]["improvedSpline"] = False
             alive[best_j] = False
 
@@ -3236,16 +3499,24 @@ def add_network_to_scene(
                     nodes_list[node_idx][0] = best_pt[0]
                     nodes_list[node_idx][1] = best_pt[1]
                     objs[obj_idx]["autoJunction"] = True
+                    sanitize_decal_road_object(objs[obj_idx], max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M)
 
     for road, objs, is_start_junc, is_end_junc in pending_bases:
+        safe_objs: list[dict[str, object]] = []
         for obj in objs:
-            tree.add_object(group_path, obj)
+            clean_obj = sanitize_decal_road_object(obj, max_bbox_span_m=MAX_ALLOWED_BBOX_SPAN_M)
+            if clean_obj is None:
+                skipped += 1
+                continue
+            tree.add_object(group_path, clean_obj)
             exported += 1
-            nodes += len(obj["nodes"])  # type: ignore[arg-type]
+            nodes += len(clean_obj["nodes"])  # type: ignore[arg-type]
             points_by_osm_id.setdefault(road.osm_id, []).append(
-                np.asarray(obj["nodes"], dtype=np.float64)[:, :3]
+                np.asarray(clean_obj["nodes"], dtype=np.float64)[:, :3]
             )
-        exported_bases.append((road, objs, is_start_junc, is_end_junc))
+            safe_objs.append(clean_obj)
+        if safe_objs:
+            exported_bases.append((road, safe_objs, is_start_junc, is_end_junc))
 
     if not exported_bases:
         return {"exported": exported, "skipped": skipped, "nodes": nodes}
@@ -3444,9 +3715,13 @@ def add_network_to_scene(
             max_nodes=500,
         )
         for ov_obj in merged_overlays:
-            tree.add_object(group_path, ov_obj)
+            clean_ov = sanitize_decal_road_object(ov_obj, max_bbox_span_m=MAX_SEGMENT_BBOX_SPAN_M)
+            if clean_ov is None:
+                skipped += 1
+                continue
+            tree.add_object(group_path, clean_ov)
             exported += 1
-            nodes += len(ov_obj["nodes"])  # type: ignore[arg-type]
+            nodes += len(clean_ov["nodes"])  # type: ignore[arg-type]
 
     if active_ir is not None:
         from ivanovo2beam.roads.markings import generate_junction_gost_markings
@@ -3485,9 +3760,13 @@ def add_network_to_scene(
             parent=parent_name,
         )
         for jm in junc_markings:
-            tree.add_object(group_path, jm)
+            clean_jm = sanitize_decal_road_object(jm, max_bbox_span_m=MAX_SEGMENT_BBOX_SPAN_M)
+            if clean_jm is None:
+                skipped += 1
+                continue
+            tree.add_object(group_path, clean_jm)
             exported += 1
-            nodes += len(jm["nodes"])  # type: ignore[arg-type]
+            nodes += len(clean_jm["nodes"])  # type: ignore[arg-type]
 
     if include_props:
         from ivanovo2beam.roads.props import add_roadside_props_to_scene

@@ -1504,6 +1504,17 @@ def grade_corridors(
     per_material: dict[str, int] = {}
 
     idx_road_verge = material_index.get("RoadVerge")
+    idx_roadside_turf = material_index.get("RoadsideTurf")
+    suppressed_verge_mask = (
+        np.zeros((n, n), dtype=bool)
+        if (idx_roadside_turf is not None and policy == "hybrid_ribbon" and cell_size_m >= 2.0)
+        else None
+    )
+    turf_rim_mask = (
+        np.zeros((n, n), dtype=bool)
+        if (idx_roadside_turf is not None and cell_size_m >= 2.0)
+        else None
+    )
     tie_tol = np.float32(0.05)
     graded = 0
     for corridor in corridors:
@@ -1607,6 +1618,11 @@ def grade_corridors(
 
             if quad_hits_cw.any():
                 cw_quad_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= quad_hits_cw
+            if is_paved_surface and turf_rim_mask is not None:
+                rim_reach = half_width + max(0.8, 0.25 * cell_size_m)
+                rim_hits = dist <= rim_reach
+                if rim_hits.any():
+                    turf_rim_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= rim_hits
 
             if inside.any():
                 if blend_half <= eff_flat_floor:
@@ -1725,6 +1741,7 @@ def grade_corridors(
         per_material[corridor.key or f"road_{id(corridor)}"] = touched
 
     road_verge_cells = 0
+    roadside_turf_cells = 0
     carriageway_cells = 0
     road_verge_grass_bleed_area_m2 = 0.0
     road_verge_grass_bleed_pct = 0.0
@@ -1793,6 +1810,8 @@ def grade_corridors(
                     cov = bin(boundary_submasks.get((r_i, c_i), 0)).count("1") / 16.0
                     if (1.0 - cov) > float(verge_max_grass_fraction):
                         road_verge[r_i, c_i] = False
+                        if suppressed_verge_mask is not None:
+                            suppressed_verge_mask[r_i, c_i] = True
 
         if road_verge.any() and policy != "off" and idx_road_verge is not None:
             road_verge_cells = int(road_verge.sum())
@@ -1825,6 +1844,35 @@ def grade_corridors(
             layers[paint_sh] = owner_shoulder[paint_sh]
         else:
             layers[shoulder] = owner_shoulder[shoulder]
+
+        # On coarse grids (>= 2.0 m), suppress GroundCover grass tufts on both:
+        #   (a) hybrid_ribbon boundary quads where RoadVerge was suppressed, and
+        #   (b) a tight rim (half_width + max(0.8, 0.25 * cell_size_m)) outside paved edges,
+        # using RoadsideTurf (visual grass + GRASS physics, excluded from GroundCover)
+        # ONLY over existing grass/meadow/turf layers — never expanding RoadVerge.
+        if idx_roadside_turf is not None:
+            suppress_target = np.zeros((n, n), dtype=bool)
+            if suppressed_verge_mask is not None:
+                suppress_target |= suppressed_verge_mask
+            if turf_rim_mask is not None:
+                suppress_target |= turf_rim_mask
+            suppress_target &= ~carriageway & ~road_verge
+            if suppress_target.any():
+                grass_ids = [
+                    material_index[k]
+                    for k in ("Grass", "Meadow", "DryGrass", "Field", "ForestFloor", "UrbanTurf")
+                    if k in material_index
+                ]
+                if grass_ids:
+                    paint_rt = suppress_target & np.isin(layers, grass_ids)
+                    layers[paint_rt] = idx_roadside_turf
+                    roadside_turf_cells = int(paint_rt.sum())
+                else:
+                    roadside_turf_cells = 0
+            else:
+                roadside_turf_cells = 0
+        else:
+            roadside_turf_cells = 0
 
         # Relax artificial steep steps in road shoulders/skirts (never altering flat top
         # or cross-slope-clamped carriageway quad corners) on steep hillsides.
@@ -1888,6 +1936,7 @@ def grade_corridors(
         "cells_touched": int(blended.sum()),
         "carriageway_cells": carriageway_cells,
         "road_verge_cells": road_verge_cells,
+        "roadside_turf_cells": roadside_turf_cells,
         "road_verge_area_m2": round(road_verge_cells * float(cell_size_m * cell_size_m), 2),
         "road_verge_grass_bleed_area_m2": round(road_verge_grass_bleed_area_m2, 2),
         "road_verge_grass_bleed_pct": round(road_verge_grass_bleed_pct, 2),

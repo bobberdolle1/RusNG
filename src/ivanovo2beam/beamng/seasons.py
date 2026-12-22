@@ -319,6 +319,7 @@ SEASON_PROFILES: dict[str, SeasonProfile] = {
                 "UrbanTurf": "GRASS",
                 "RoadShoulder": "GRAVEL",
                 "RoadVerge": "ASPHALT",
+                "RoadsideTurf": "GRASS",
             },
             terrain_albedo_tint={
                 "Grass": (1.0, 1.0, 1.0),
@@ -375,6 +376,7 @@ SEASON_PROFILES: dict[str, SeasonProfile] = {
                 "UrbanTurf": "GRASS",
                 "RoadShoulder": "GRAVEL_WET",
                 "RoadVerge": "ASPHALT_WET",
+                "RoadsideTurf": "GRASS",
             },
             terrain_albedo_tint={
                 "Grass": (0.94, 0.86, 0.62),
@@ -431,6 +433,7 @@ SEASON_PROFILES: dict[str, SeasonProfile] = {
                 "UrbanTurf": "SNOW",
                 "RoadShoulder": "SNOWBANK",
                 "RoadVerge": "SNOW_PACKED",
+                "RoadsideTurf": "SNOW",
             },
             terrain_albedo_tint={
                 "Grass": (1.45, 1.48, 1.54),
@@ -487,6 +490,7 @@ SEASON_PROFILES: dict[str, SeasonProfile] = {
                 "UrbanTurf": "GRASS",
                 "RoadShoulder": "GRAVEL_WET",
                 "RoadVerge": "ASPHALT",
+                "RoadsideTurf": "GRASS",
             },
             terrain_albedo_tint={
                 "Grass": (0.92, 1.04, 0.80),

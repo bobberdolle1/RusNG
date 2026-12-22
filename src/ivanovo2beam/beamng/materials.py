@@ -562,6 +562,28 @@ MATERIAL_LIBRARY: dict[str, TerrainMaterialSpec] = {
             roughness_macro_strength=(0.20, 0.42),
             snow_anywhere_role="paved",
         ),
+        TerrainMaterialSpec(
+            key="RoadsideTurf",
+            title="Seamless mowed roadside grass suppressing GroundCover bleed with GRASS physics",
+            groundmodel="GRASS",
+            texture_set="grass/t_grass_01",
+            texture_prefix="t_grass_01",
+            macro_set="grass/macro_grass",
+            macro_prefix="t_macro_grass",
+            base_color=(76, 100, 50),
+            base_size=512,
+            detail_size=3,
+            macro_size=48,
+            detail_strength=(0.20, 0.12),
+            normal_detail_strength=(0.75, 0.14),
+            detail_distances=(0, 0, 45, 90),
+            macro_distances=(0, 0, 120, 3000),
+            osm_surface=(),
+            macro_strength=(0.26, 0.28),
+            normal_macro_strength=(0.20, 0.28),
+            roughness_macro_strength=(0.22, 0.44),
+            snow_anywhere_role="natural",
+        ),
     )
 }
 
@@ -586,6 +608,7 @@ SEASONAL_GROUNDMODEL_OVERRIDES: dict[str, dict[str, str]] = {
         "Dirt": "SNOW_PACKED",
         "Grass": "SNOW",
         "Meadow": "SNOW",
+        "RoadsideTurf": "SNOW",
         "DryGrass": "SNOW",
         "Field": "SNOW",
         "ForestFloor": "SNOW",
@@ -612,6 +635,7 @@ SEASONAL_BASE_COLOR_OVERRIDES: dict[str, dict[str, tuple[int, int, int]]] = {
         "ForestFloor": (88, 62, 36),
         "UrbanTurf": (94, 90, 54),
         "RoadVerge": (93, 92, 51),
+        "RoadsideTurf": (98, 93, 47),
     },
     "winter": {
         "Asphalt": (92, 95, 100),
@@ -627,6 +651,7 @@ SEASONAL_BASE_COLOR_OVERRIDES: dict[str, dict[str, tuple[int, int, int]]] = {
         "ForestFloor": (176, 180, 184),
         "UrbanTurf": (198, 204, 212),
         "RoadVerge": (196, 202, 210),
+        "RoadsideTurf": (214, 220, 228),
         "RiverbankSoil": (136, 144, 154),
         "Sand": (188, 192, 198),
     },
@@ -637,6 +662,7 @@ SEASONAL_BASE_COLOR_OVERRIDES: dict[str, dict[str, tuple[int, int, int]]] = {
         "ForestFloor": (68, 58, 38),
         "UrbanTurf": (82, 88, 56),
         "RoadVerge": (80, 92, 53),
+        "RoadsideTurf": (83, 97, 51),
     },
 }
 
@@ -664,6 +690,7 @@ DEFAULT_MATERIAL_ORDER: tuple[str, ...] = (
     "UrbanTurf",
     "RoadShoulder",
     "RoadVerge",
+    "RoadsideTurf",
 )
 
 

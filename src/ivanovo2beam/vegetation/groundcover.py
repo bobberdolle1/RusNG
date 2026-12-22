@@ -53,6 +53,7 @@ EXCLUDED_TERRAIN_LAYERS = frozenset(
         "RiverWater",
         "RoadShoulder",
         "RoadVerge",
+        "RoadsideTurf",
         "Rock",
         "Sand",
         "Sidewalk",

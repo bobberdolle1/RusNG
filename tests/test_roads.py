@@ -2125,6 +2125,138 @@ class TestZeroPokeThroughDecalBiasWearAndDensification:
         assert main_wears[0]["startEndFade"] == [12.0, 12.0]
 
 
+class TestDecalRoadRangeAndBridgeSeamRegressions:
+    """Regressions matching shuya_v2 packed-position overflow errors."""
+
+    def test_sanitize_decal_road_object_forces_linear_on_unsafe_ratios_and_markings(self) -> None:
+        from ivanovo2beam.roads.build import sanitize_decal_road_object
+
+        # Matches way113860541 (min_seg=0.5157, max_ratio=11.33, improvedSpline=True)
+        obj_1138 = {
+            "name": "way113860541",
+            "material": "road_asphalt_2lane",
+            "overObjects": False,
+            "improvedSpline": True,
+            "nodes": [
+                [0.0, 0.0, 100.0, 8.0],
+                [5.846, 0.0, 100.0, 8.0],
+                [6.3617, 0.0, 100.0, 8.0],
+            ],
+        }
+        out_1138 = sanitize_decal_road_object(obj_1138)
+        assert out_1138 is not None
+        assert out_1138["improvedSpline"] is False
+
+        # Matches way55675153_0_edge_right_p1 (ratio 69x) and any marking missing improvedSpline
+        edge_obj = {
+            "name": "way55675153_0_edge_right_p1",
+            "material": "m_road_asphalt_edge_grass",
+            "overObjects": False,
+            "nodes": [
+                [0.0, 0.0, 100.0, 2.0],
+                [47.784, 0.0, 100.0, 2.0],
+                [48.476, 0.0, 100.0, 2.0],
+            ],
+        }
+        out_edge = sanitize_decal_road_object(edge_obj)
+        assert out_edge is not None
+        assert out_edge["improvedSpline"] is False
+
+        mark_obj = {
+            "name": "way488516208_0_mark_1_2",
+            "material": "m_line_white_discontinue",
+            "overObjects": False,
+            "nodes": [
+                [0.0, 0.0, 100.0, 0.15],
+                [10.0, 0.0, 100.0, 0.15],
+                [20.0, 0.0, 100.0, 0.15],
+            ],
+        }
+        out_mark = sanitize_decal_road_object(mark_obj)
+        assert out_mark is not None
+        assert out_mark["improvedSpline"] is False
+
+        # Non-finite coordinates are stripped; < 2 valid nodes or > 800 m span dropped
+        bad_inf = {
+            "name": "bad_inf",
+            "material": "road_asphalt_2lane",
+            "overObjects": False,
+            "nodes": [[0.0, 0.0, 100.0, 8.0], [float("inf"), 0.0, 100.0, 8.0]],
+        }
+        assert sanitize_decal_road_object(bad_inf) is None
+
+        bad_span = {
+            "name": "bad_span",
+            "material": "road_asphalt_2lane",
+            "overObjects": False,
+            "nodes": [[0.0, 0.0, 100.0, 8.0], [950.0, 0.0, 100.0, 8.0]],
+        }
+        assert sanitize_decal_road_object(bad_span) is None
+
+    def test_bridge_slice_cuts_and_nodes_stay_clear_of_2m_deck_seams(self) -> None:
+        from ivanovo2beam.roads.build import road_to_decal_objects
+        from ivanovo2beam.roads.markings import _simplify_bridge_marking_points
+
+        # Matches way488516208: 360 m straight bridge (180 bays * 2.0 m)
+        xs = np.linspace(0.0, 360.0, 181)
+        ys = np.zeros_like(xs)
+        pts = np.column_stack((xs, ys))
+        bridge = Road(
+            osm_id=488516208,
+            points=pts,
+            highway="primary",
+            width_m=10.5,
+            lanes=4,
+            oneway=False,
+            bridge=True,
+            tunnel=False,
+            layer=1,
+            surface="asphalt",
+            name="Test Bridge",
+            maxspeed_kph=90.0,
+            priority=80,
+            drivable=True,
+            material_key="Asphalt",
+            decal_material="road_asphalt_2lane",
+        )
+        objs = road_to_decal_objects(bridge, "test_level", ground_z=np.full(181, 132.0))
+        assert len(objs) >= 3
+        for obj in objs:
+            assert obj["overObjects"] is True
+            assert obj["improvedSpline"] is False
+            nodes = obj["nodes"]
+            assert len(nodes) >= 3
+            # Check chord lengths stay capped and interior/cut vertices avoid 2.0 m seams
+            for i in range(len(nodes) - 1):
+                seg = math.hypot(nodes[i + 1][0] - nodes[i][0], nodes[i + 1][1] - nodes[i][1])
+                assert seg <= 32.0
+            for i, n in enumerate(nodes):
+                x = float(n[0])
+                if 0.5 < x < 359.5:
+                    dist_seam = abs(x - round(x / 2.0) * 2.0)
+                    assert dist_seam >= 0.25 - 1e-4, f"{obj['name']} node {i} at x={x:.4f} too close to 2m seam"
+
+        # Matches way488516208_0_mark_1_2 ending at parent slice boundary s = 120.0 (seam 60)
+        mark_pts = np.array(
+            [
+                [85.34, 0.0, 132.2],
+                [95.16, 0.0, 132.3],
+                [120.00, 0.0, 132.4],
+            ],
+            dtype=np.float64,
+        )
+        seams = np.arange(0.0, 362.0, 2.0)
+        safe = _simplify_bridge_marking_points(
+            mark_pts,
+            min_nodes=3,
+            slice_s0_m=85.34,
+            seam_positions_m=seams,
+        )
+        end_x = float(safe[-1, 0])
+        assert abs(end_x - round(end_x / 2.0) * 2.0) >= 0.25 - 1e-4
+
+
+
 
 
 

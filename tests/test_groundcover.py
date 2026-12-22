@@ -32,6 +32,7 @@ def test_groundcover_strictly_excludes_all_paved_layers() -> None:
         "AZS",
         "Parking",
         "RoadVerge",
+        "RoadsideTurf",
     }
     assert required_excluded.issubset(EXCLUDED_TERRAIN_LAYERS)
 

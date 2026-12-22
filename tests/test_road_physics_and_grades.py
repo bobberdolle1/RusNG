@@ -246,10 +246,96 @@ class TestRoadEdgePhysicsAndBoundedVerge:
         )
         # Rows 31 (124..128) and 32 (128..132) cover [124, 132] completely -> Asphalt
         assert (layers[31:33, 8:50] == mat_idx["Asphalt"]).all()
-        # Rows 30 (120..124) and 33 (132..136) have zero interior overlap -> Grass (NO RoadVerge!)
+        # Rows 30 (120..124) and 33 (132..136) have zero interior overlap -> NO RoadVerge!
+        # Row 33 sits directly on the y=132.0 asphalt edge so coarse-grid GroundCover
+        # suppression paints RoadsideTurf (GRASS physics, never RoadVerge/ASPHALT).
         assert (layers[30, 8:50] == mat_idx["Grass"]).all()
-        assert (layers[33, 8:50] == mat_idx["Grass"]).all()
+        assert (layers[33, 8:50] == mat_idx["RoadsideTurf"]).all()
+        assert (layers[33, 8:50] != mat_idx["RoadVerge"]).all()
+        assert (layers[34, 8:50] == mat_idx["Grass"]).all()
         assert stats["road_verge_grass_bleed_area_m2"] <= 32.0  # at most tiny end-cap quads
+
+    def test_roadside_turf_material_and_hybrid_ribbon_suppression(self) -> None:
+        """RoadsideTurf keeps GRASS physics, suppresses GroundCover on hybrid_ribbon
+        suppressed boundary quads and tight coarse-grid rims, and never expands RoadVerge."""
+        from ivanovo2beam.beamng.seasons import SEASON_PROFILES
+        from ivanovo2beam.vegetation.groundcover import EXCLUDED_TERRAIN_LAYERS
+
+        assert MATERIAL_LIBRARY["RoadsideTurf"].groundmodel == "GRASS"
+        assert "RoadsideTurf" in EXCLUDED_TERRAIN_LAYERS
+        assert SEASON_PROFILES["summer"].groundmodel_for("RoadsideTurf") == "GRASS"
+        assert SEASON_PROFILES["autumn"].groundmodel_for("RoadsideTurf") == "GRASS"
+        assert SEASON_PROFILES["spring"].groundmodel_for("RoadsideTurf") == "GRASS"
+        assert SEASON_PROFILES["winter"].groundmodel_for("RoadsideTurf") == "SNOW"
+
+        n, cell = 64, 4.0
+        elev_with = np.full((n, n), 100.0, dtype=np.float64)
+        elev_without = np.full((n, n), 100.0, dtype=np.float64)
+        mat_idx_with = {k: i for i, k in enumerate(DEFAULT_MATERIAL_ORDER)}
+        mat_idx_without = {k: i for k, i in mat_idx_with.items() if k != "RoadsideTurf"}
+        layers_with = np.full((n, n), mat_idx_with["Meadow"], dtype=np.uint8)
+        layers_without = np.full((n, n), mat_idx_with["Meadow"], dtype=np.uint8)
+
+        # Narrow street + wide rural highway (both on 4 m grid under hybrid_ribbon)
+        narrow = RoadCorridor(
+            points=np.array([[24.0, 61.7], [220.0, 61.7]], dtype=np.float64),
+            half_width_m=1.75,
+            corridor_half_width_m=12.0,
+            priority=45,
+            highway="residential",
+            surface_z=np.array([100.0, 100.0], dtype=np.float64),
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="narrow_street",
+        )
+        highway = RoadCorridor(
+            points=np.array([[24.0, 148.0], [220.0, 148.0]], dtype=np.float64),
+            half_width_m=4.0,
+            corridor_half_width_m=14.0,
+            priority=80,
+            highway="primary",
+            surface_z=np.array([100.0, 100.0], dtype=np.float64),
+            material_key="Asphalt",
+            shoulder_material_key="Grass",
+            key="rural_r152",
+        )
+        _, stats_with = grade_corridors(
+            elev_with,
+            layers_with,
+            mat_idx_with,
+            [narrow, highway],
+            origin_x=0.0,
+            origin_y=0.0,
+            cell_size_m=cell,
+            verge_policy="hybrid_ribbon",
+        )
+        _, stats_without = grade_corridors(
+            elev_without,
+            layers_without,
+            mat_idx_without,
+            [narrow, highway],
+            origin_x=0.0,
+            origin_y=0.0,
+            cell_size_m=cell,
+            verge_policy="hybrid_ribbon",
+        )
+        # RoadVerge must NOT expand or increase grass bleed when RoadsideTurf is enabled
+        assert stats_with["road_verge_cells"] == stats_without["road_verge_cells"]
+        assert stats_with["road_verge_grass_bleed_area_m2"] == stats_without["road_verge_grass_bleed_area_m2"]
+        assert stats_with["roadside_turf_cells"] > 0
+
+        # Tight rim along highway edge (y = 152.0 -> row 38) is RoadsideTurf, NOT Meadow/RoadVerge
+        assert (layers_with[38, 10:50] == mat_idx_with["RoadsideTurf"]).all()
+        assert (layers_with[38, 10:50] != mat_idx_with["RoadVerge"]).all()
+        # Beyond the rim (y = 156.0 -> row 39) remains lush Meadow
+        assert (layers_with[39, 10:50] == mat_idx_with["Meadow"]).all()
+
+        # Any suppressed narrow-street boundary quad became RoadsideTurf, NOT Meadow
+        idx_rt = mat_idx_with["RoadsideTurf"]
+        idx_rv = mat_idx_with["RoadVerge"]
+        narrow_band = layers_with[14:17, 10:50]
+        assert (narrow_band == idx_rt).any()
+        assert not (narrow_band == idx_rv).any()
 
     def test_hybrid_ribbon_policy_eliminates_high_grass_verge_and_exports_colmesh(self, tmp_path: Path) -> None:
         """On a 4 m grid, hybrid_ribbon suppresses RoadVerge on >50%-grass boundary quads

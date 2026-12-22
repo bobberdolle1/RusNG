@@ -588,6 +588,53 @@ def _simplify_bridge_marking_points(
             if best_pt is not None:
                 simplified[i] = best_pt
 
+        # Also pull start/end vertices slightly inward when an interior parent-slice cut
+        # (e.g. way488516208_0_mark_1_2 ending at s = 120.0 m / seam 60) lands within
+        # clearance of a predicted 2.0 m bridge deck seam.
+        max_seam = float(seams[-1])
+        simp_cum, simp_total = _polyline_cum_len_xy(simplified)
+        if simp_total >= 4.8 and orig_len > 1e-6:
+            # Check start endpoint
+            s_start_global = slice_s0_m + float(simp_cum[0])
+            if 0.5 < s_start_global < max_seam - 0.5 and _min_seam_distance(s_start_global, seams) < _BRIDGE_DECK_SEAM_CLEARANCE_M:
+                for delta in (0.45, 0.35, 0.60, 0.28):
+                    if delta >= float(simp_cum[1]) - 0.75:
+                        continue
+                    if _min_seam_distance(s_start_global + delta, seams) >= _BRIDGE_DECK_SEAM_CLEARANCE_M:
+                        simplified[0] = np.round(
+                            np.array(
+                                [
+                                    float(np.interp(delta, orig_cum, arr[:, 0])),
+                                    float(np.interp(delta, orig_cum, arr[:, 1])),
+                                    float(np.interp(delta, orig_cum, arr[:, 2])),
+                                ],
+                                dtype=np.float64,
+                            ),
+                            5,
+                        )
+                        break
+            # Check end endpoint
+            s_end_local = float(simp_cum[-1])
+            s_end_global = slice_s0_m + s_end_local
+            if 0.5 < s_end_global < max_seam - 0.5 and _min_seam_distance(s_end_global, seams) < _BRIDGE_DECK_SEAM_CLEARANCE_M:
+                for delta in (0.45, 0.35, 0.60, 0.28):
+                    cand_s = s_end_local - delta
+                    if cand_s <= float(simp_cum[-2]) + 0.75:
+                        continue
+                    if _min_seam_distance(slice_s0_m + cand_s, seams) >= _BRIDGE_DECK_SEAM_CLEARANCE_M:
+                        simplified[-1] = np.round(
+                            np.array(
+                                [
+                                    float(np.interp(cand_s, orig_cum, arr[:, 0])),
+                                    float(np.interp(cand_s, orig_cum, arr[:, 1])),
+                                    float(np.interp(cand_s, orig_cum, arr[:, 2])),
+                                ],
+                                dtype=np.float64,
+                            ),
+                            5,
+                        )
+                        break
+
     return np.round(simplified, 5)
 
 
