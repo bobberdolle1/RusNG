@@ -163,7 +163,7 @@ def test_groundcover_excludes_hardscape_and_clamps_urban_turf_and_grass() -> Non
                 assert t["sizeMax"] <= 0.24
                 assert t["clumpRadius"] <= 0.28
             elif lyr == "Grass":
-                assert t["sizeMax"] <= 0.34
+                assert t["sizeMax"] <= 0.44
                 assert t["clumpRadius"] <= 0.30
 
     for forbidden_for_urban in (

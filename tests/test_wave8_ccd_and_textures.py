@@ -328,7 +328,8 @@ def test_collect_hardscape_building_polygons_handles_building_footprint() -> Non
     out = _collect_hardscape_building_polygons([fp, raw_poly])
     assert len(out) == 2
     assert not isinstance(out[0], BuildingFootprint)
-    assert np.asarray(out[0]).shape == (5, 2)
+    assert isinstance(out[0], Polygon)
+    assert out[0].area > fp.area_m2
     assert isinstance(out[1], Polygon)
 
 

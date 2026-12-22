@@ -70,7 +70,7 @@ class TestConfigAndQualityPresets:
         assert cfg.weather_preset == "partly_cloudy"
         assert cfg.season == "summer"
         assert cfg.night_lighting_enabled is True
-        assert cfg.night_max_active_lights == 48
+        assert cfg.night_max_active_lights == 72
         assert cfg.railways_chunk_size_m == pytest.approx(800.0)
         assert cfg.enable_fuel_facilities is True
         assert cfg.enable_block_courtyards is True

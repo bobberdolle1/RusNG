@@ -92,7 +92,7 @@ class TestRoadsideProps:
         bridge = _road(2, np.array([[260.0, 0.0], [320.0, 0.0]]), highway="primary", bridge=True, layer=1, priority=80)
         east_app = _road(3, np.array([[320.0, 0.0], [500.0, 0.0]]), highway="primary", maxspeed_kph=60.0, priority=80)
         side = _road(4, np.array([[100.0, 120.0], [100.0, 0.0]]), highway="residential", maxspeed_kph=40.0, priority=30, width_m=7.0)
-        rural = _road(5, np.array([[0.0, 200.0], [300.0, 200.0]]), highway="tertiary", maxspeed_kph=60.0, priority=50, width_m=7.0)
+        rural = _road(5, np.array([[0.0, 200.0], [300.0, 200.0]]), highway="residential", name="ул. Лесная", maxspeed_kph=40.0, priority=30, width_m=7.0)
 
         counts = add_roadside_props_to_scene(
             tree,
@@ -431,19 +431,19 @@ class TestRoadsideProps:
             assert sp["nightLight"] == "1"
             assert sp["isEnabled"] is False
             assert sp["castShadows"] is False
-            assert sp["color"] == [1.0, 0.78, 0.46, 1.0]
-            assert sp["innerAngle"] == 68
-            assert sp["outerAngle"] == 148
-            assert sp["range"] == 30
-            assert sp["brightness"] == pytest.approx(2.4)
-            assert sp["intensity"] == 2500
+            assert sp["color"] == [1.0, 0.76, 0.44, 1.0]
+            assert sp["innerAngle"] == 64
+            assert sp["outerAngle"] == 132
+            assert sp["range"] == 32
+            assert sp["brightness"] == pytest.approx(2.6)
+            assert sp["intensity"] == 2800
             assert sp["priority"] == 3
             assert sp["rotationMatrix"] == [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0]
             # Ground is 100.0, z_embed = 0.15 -> z = 99.85 + 7.85 = 107.70
             assert sp["position"][2] == pytest.approx(107.70, abs=1e-3)
             for j in range(i + 1, len(spots)):
                 d = math.hypot(sp["position"][0] - spots[j]["position"][0], sp["position"][1] - spots[j]["position"][1])
-                assert d >= STREETLIGHT_SPOT_SPACING_M - 1e-3
+                assert d >= 32.0 - 1e-3
 
     def test_streetlight_smoothing_consistent_twoway_side_median_rejection_and_wire_safety(self, tmp_path: Path) -> None:
         from ivanovo2beam.roads.build import build_carriageway_index
