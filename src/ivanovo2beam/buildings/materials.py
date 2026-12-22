@@ -663,9 +663,9 @@ _PBR_ARCH_SPECS: tuple[ExternalPBRMaterialSpec, ...] = (
         ao_map="/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_ao.data.dds",
         tile_width_m=3.6,
         tile_height_m=3.2,
-        normal_strength=0.80,
+        normal_strength=0.95,
         roughness_factor=0.94,
-        base_color_factor=(0.74, 0.65, 0.46, 1.0),
+        base_color_factor=(0.68, 0.59, 0.42, 1.0),
     ),
     ExternalPBRMaterialSpec(
         key="bld_pbr_plaster_terracotta",
@@ -816,17 +816,17 @@ _PBR_ARCH_SPECS: tuple[ExternalPBRMaterialSpec, ...] = (
     # --- Roofs (Real Scanned PBR) ---
     ExternalPBRMaterialSpec(
         key="bld_pbr_roof_tar",
-        title="Built-up bitumen/gravel flat roof (apartment blocks & commercial)",
+        title="Weathered grey bitumen/gravel flat roof (apartment blocks & commercial)",
         ground_type="ASPHALT",
-        base_color_map="/assets/materials/tileable/roofing/asphalt_roof/t_asphalt_roof_b.color.dds",
+        base_color_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_b.color.dds",
         normal_map="/assets/materials/tileable/roofing/asphalt_roof/t_asphalt_roof_nm.normal.dds",
         roughness_map="/assets/materials/tileable/roofing/asphalt_roof/t_asphalt_roof_r.data.dds",
-        ao_map="/assets/materials/tileable/roofing/asphalt_roof/t_asphalt_roof_ao.data.dds",
-        tile_width_m=3.6,
-        tile_height_m=3.6,
-        normal_strength=0.90,
-        roughness_factor=0.96,
-        base_color_factor=(0.48, 0.48, 0.50, 1.0),
+        ao_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_ao.data.dds",
+        tile_width_m=4.2,
+        tile_height_m=4.2,
+        normal_strength=0.95,
+        roughness_factor=0.94,
+        base_color_factor=(0.56, 0.57, 0.58, 1.0),
     ),
     ExternalPBRMaterialSpec(
         key="bld_pbr_roof_metal",
@@ -3517,22 +3517,22 @@ def _synthesize_glass_interiors_atlas(
     xx = np.linspace(0.0, 1.0, cell, dtype=np.float32)[None, :]
 
     res_styles = (
-        ("dark", (24.0, 30.0, 38.0), (42.0, 48.0, 56.0)),          # 0 dark empty room
-        ("lit_curtain", (92.0, 74.0, 54.0), (146.0, 114.0, 72.0)), # 1 warm draped curtains (LIT)
-        ("blinds", (38.0, 44.0, 50.0), (118.0, 116.0, 110.0)),     # 2 half-lowered venetian blinds
-        ("dark_sheer", (34.0, 40.0, 46.0), (108.0, 108.0, 104.0)), # 3 unlit sheer tulle
-        ("dark_room", (22.0, 26.0, 34.0), (54.0, 50.0, 46.0)),     # 4 dark interior w/ hint of wall
-        ("curtain_cool", (34.0, 42.0, 50.0), (96.0, 106.0, 114.0)),# 5 unlit slate curtains
-        ("lit_blinds", (82.0, 68.0, 52.0), (138.0, 110.0, 74.0)),  # 6 warm behind half-blinds (LIT)
-        ("curtain_warm", (40.0, 36.0, 36.0), (104.0, 88.0, 74.0)), # 7 unlit beige drapes
-        ("dark_deep", (18.0, 22.0, 30.0), (40.0, 44.0, 52.0)),     # 8 deep dark glass reflection
-        ("balcony_door", (28.0, 34.0, 40.0), (92.0, 90.0, 84.0)),  # 9 muted curtain + plant hint
-        ("lit_cozy", (78.0, 62.0, 46.0), (134.0, 98.0, 58.0)),     # 10 cozy dim amber lamp (LIT)
-        ("blinds_full", (44.0, 48.0, 52.0), (116.0, 114.0, 108.0)),# 11 unlit office/room blinds
-        ("shop_warm", (42.0, 38.0, 34.0), (112.0, 92.0, 68.0)),    # 12 warm shop display (LIT)
-        ("shop_cafe", (36.0, 32.0, 30.0), (104.0, 84.0, 62.0)),    # 13 cafe display + pendant hints (LIT)
-        ("shop_dark", (20.0, 24.0, 30.0), (54.0, 56.0, 60.0)),     # 14 closed/dark storefront
-        ("shop_bright", (46.0, 44.0, 40.0), (120.0, 108.0, 86.0)), # 15 pharmacy/retail shelf display (LIT)
+        ("dark", (10.0, 13.0, 17.0), (20.0, 24.0, 30.0)),           # 0 dark deep room
+        ("lit_curtain", (54.0, 42.0, 30.0), (102.0, 82.0, 56.0)),   # 1 warm draped curtains (LIT)
+        ("blinds", (18.0, 21.0, 25.0), (54.0, 56.0, 58.0)),         # 2 dark half-lowered blinds
+        ("dark_sheer", (16.0, 19.0, 23.0), (48.0, 50.0, 52.0)),     # 3 muted unlit sheer tulle
+        ("dark_room", (9.0, 12.0, 16.0), (26.0, 26.0, 28.0)),       # 4 deep dark interior
+        ("curtain_cool", (14.0, 18.0, 23.0), (44.0, 50.0, 56.0)),   # 5 dark slate curtains
+        ("lit_blinds", (48.0, 38.0, 28.0), (96.0, 78.0, 54.0)),     # 6 warm behind half-blinds (LIT)
+        ("curtain_warm", (18.0, 16.0, 16.0), (52.0, 44.0, 38.0)),   # 7 dark warm drapes
+        ("dark_deep", (8.0, 10.0, 14.0), (18.0, 22.0, 28.0)),       # 8 pure deep reflective glass
+        ("balcony_door", (12.0, 15.0, 19.0), (46.0, 46.0, 44.0)),   # 9 dark glass + subtle drape
+        ("lit_cozy", (46.0, 36.0, 26.0), (92.0, 68.0, 42.0)),       # 10 cozy dim amber lamp (LIT)
+        ("blinds_full", (20.0, 23.0, 27.0), (58.0, 58.0, 56.0)),    # 11 muted dark room blinds
+        ("shop_warm", (12.0, 14.0, 16.0), (52.0, 42.0, 30.0)),      # 12 deep dark retail glass (LIT)
+        ("shop_cafe", (10.0, 12.0, 14.0), (48.0, 36.0, 26.0)),      # 13 dark cafe plate glass (LIT)
+        ("shop_dark", (7.0, 10.0, 13.0), (22.0, 24.0, 28.0)),       # 14 closed dark storefront
+        ("shop_bright", (14.0, 16.0, 18.0), (62.0, 52.0, 38.0)),    # 15 deep retail display (LIT)
     )
 
     for idx, (style, dark_rgb, acc_rgb) in enumerate(res_styles):
@@ -3543,52 +3543,52 @@ def _synthesize_glass_interiors_atlas(
         is_shop = idx >= GLASS_RESIDENTIAL_CELL_COUNT
         is_lit = idx in GLASS_INTERIOR_LIT_CELLS
 
-        # Subtle upper-sky tint & recessed reveal darkening near perimeter edges
-        sky_grad = np.clip(1.0 - yy * 0.72, 0.0, 1.0)
-        edge_ao = np.clip(np.minimum(np.minimum(xx, 1.0 - xx), np.minimum(yy, 1.0 - yy)) / 0.14, 0.0, 1.0)
-        ao = 0.56 + 0.44 * edge_ao
+        # Subtle upper-sky Fresnel tint & recessed reveal darkening near perimeter edges
+        sky_grad = np.clip(1.0 - yy * 0.80, 0.0, 1.0)
+        edge_ao = np.clip(np.minimum(np.minimum(xx, 1.0 - xx), np.minimum(yy, 1.0 - yy)) / 0.16, 0.0, 1.0)
+        ao = 0.48 + 0.52 * edge_ao
 
         c_alb = np.zeros((cell, cell, 3), dtype=np.float32)
         for ch in range(3):
-            c_alb[..., ch] = dark_rgb[ch] + noise * 7.0
-        # Subtle sky reflection tint on dark glass (slightly cool blue-grey upper half)
-        c_alb[..., 0] += sky_grad * 12.0
-        c_alb[..., 1] += sky_grad * 18.0
-        c_alb[..., 2] += sky_grad * 26.0
+            c_alb[..., ch] = dark_rgb[ch] + noise * 4.5
+        # Subtle cool blue-grey sky sheen on upper glass ONLY (keeps glass deep & dark, never frosted milky!)
+        c_alb[..., 0] += sky_grad * 5.0
+        c_alb[..., 1] += sky_grad * 8.0
+        c_alb[..., 2] += sky_grad * 12.0
 
         c_em = np.zeros((cell, cell, 3), dtype=np.float32)
-        c_r = np.full((cell, cell), 0.068 + rng.uniform(-0.008, 0.014), dtype=np.float32) + noise * 0.012
-        c_m = np.full((cell, cell), 0.18 if not is_shop else 0.14, dtype=np.float32)
+        c_r = np.full((cell, cell), 0.052 + rng.uniform(-0.006, 0.008), dtype=np.float32) + noise * 0.008
+        c_m = np.full((cell, cell), 0.08 if not is_shop else 0.06, dtype=np.float32)
 
         if not is_shop:
-            # Interior room depth features (curtains, blinds, sheer tulle)
+            # Subtle interior room depth features (muted curtains/blinds behind glossy dark glass)
             if "curtain" in style:
                 side_w = float(rng.uniform(0.18, 0.28))
-                fold = 0.78 + 0.22 * np.sin(xx * math.pi * 10.0 + float(rng.uniform(0.0, 3.0)))
-                mask_l = np.clip((side_w - xx) / 0.06, 0.0, 1.0)
-                mask_r = np.clip((xx - (1.0 - side_w)) / 0.06, 0.0, 1.0)
-                curt = np.maximum(mask_l, mask_r) * fold
+                fold = 0.72 + 0.28 * np.sin(xx * math.pi * 10.0 + float(rng.uniform(0.0, 3.0)))
+                mask_l = np.clip((side_w - xx) / 0.07, 0.0, 1.0)
+                mask_r = np.clip((xx - (1.0 - side_w)) / 0.07, 0.0, 1.0)
+                curt = np.maximum(mask_l, mask_r) * fold * 0.72
                 for ch in range(3):
-                    c_alb[..., ch] = c_alb[..., ch] * (1.0 - curt * 0.65) + acc_rgb[ch] * curt * 0.65
-                c_r = c_r + curt * 0.14
+                    c_alb[..., ch] = c_alb[..., ch] * (1.0 - curt) + acc_rgb[ch] * curt
+                c_r = c_r + curt * 0.06
             elif "blinds" in style:
-                b_frac = 0.92 if style == "blinds_full" else float(rng.uniform(0.32, 0.56))
-                slats = 0.52 + 0.48 * np.clip(np.sin(yy * math.pi * 28.0), 0.0, 1.0)
-                bm = (yy < b_frac).astype(np.float32) * slats * 0.68
+                b_frac = 0.78 if style == "blinds_full" else float(rng.uniform(0.28, 0.48))
+                slats = 0.45 + 0.55 * np.clip(np.sin(yy * math.pi * 24.0), 0.0, 1.0)
+                bm = (yy < b_frac).astype(np.float32) * slats * 0.45
                 for ch in range(3):
                     c_alb[..., ch] = c_alb[..., ch] * (1.0 - bm) + acc_rgb[ch] * bm
-                c_r = c_r + bm * 0.16
+                c_r = c_r + bm * 0.06
             elif "sheer" in style or "balcony" in style:
-                sheer = (0.45 + 0.35 * np.sin(xx * math.pi * 12.0)) * 0.42
+                sheer = (0.42 + 0.32 * np.sin(xx * math.pi * 12.0)) * 0.34
                 for ch in range(3):
                     c_alb[..., ch] = c_alb[..., ch] * (1.0 - sheer) + acc_rgb[ch] * sheer
-                c_r = c_r + sheer * 0.12
-            # Subtle interior horizon / ceiling band
-            room_band = np.clip((yy - 0.58) / 0.25, 0.0, 1.0) * 0.16
+                c_r = c_r + sheer * 0.05
+            # Deep interior floor/ceiling shadow band
+            room_band = np.clip((yy - 0.52) / 0.30, 0.0, 1.0) * 0.28
             c_alb *= (1.0 - room_band)[..., None]
 
             if is_lit:
-                # Soft warm tungsten glow ONLY on 3/12 residential cells (max ~148/255, zero #FFFFFF!)
+                # Soft warm tungsten glow ONLY on 3/12 residential cells (max ~152/255, zero #FFFFFF!)
                 falloff = (0.60 + 0.40 * np.sin(xx * math.pi)) * (0.68 + 0.32 * np.clip(1.0 - np.abs(yy - 0.46) * 1.4, 0.0, 1.0))
                 if style == "lit_curtain":
                     side = 0.24
@@ -3604,21 +3604,31 @@ def _synthesize_glass_interiors_atlas(
                 for ch in range(3):
                     c_em[..., ch] = em_col[ch] * falloff * edge_ao
         else:
-            # Ground-floor retail storefront interior (shelves, warm pendant spots, dark ceiling)
-            top_shadow = np.clip((yy - 0.04) / 0.16, 0.0, 1.0)
-            shelf1 = ((yy > 0.44) & (yy < 0.50)).astype(np.float32)
-            shelf2 = ((yy > 0.68) & (yy < 0.74)).astype(np.float32)
-            items = (np.sin(xx * math.pi * 16.0 + float(rng.uniform(0, 6))) > 0.15).astype(np.float32)
-            shelf_sil = (shelf1 + shelf2) * 0.55 + ((yy > 0.50) & (yy < 0.68)).astype(np.float32) * items * 0.28
+            # Ground-floor retail display plate glass: deep dark reflective glass with subtle organic
+            # interior depth (ZERO repetitive horizontal dashed white shelf bars!).
+            top_shadow = np.clip((yy - 0.02) / 0.26, 0.0, 1.0)
+            bot_fade = np.clip((1.0 - yy) / 0.28, 0.25, 1.0)
+            depth_col = np.exp(-(((xx - float(rng.uniform(0.28, 0.72))) ** 2) / 0.08)) * (0.35 + 0.65 * top_shadow)
+            pendant_x1 = float(rng.uniform(0.22, 0.36))
+            pendant_x2 = float(rng.uniform(0.64, 0.78))
+            pendant = (
+                np.exp(-(((xx - pendant_x1) ** 2 + (yy - 0.26) ** 2) / 0.014))
+                + np.exp(-(((xx - pendant_x2) ** 2 + (yy - 0.26) ** 2) / 0.014))
+            )
+            # Subtle vertical warm back-wall wash far inside shop (no horizontal stripes!)
+            back_wash = np.clip(depth_col * 0.42 + pendant * 0.48, 0.0, 1.0) * bot_fade
             for ch in range(3):
-                c_alb[..., ch] = (c_alb[..., ch] * (1.0 - 0.45 * top_shadow) + acc_rgb[ch] * 0.42 * (1.0 - shelf_sil)) * (0.45 + 0.55 * top_shadow)
-            # Subtle warm shop interior ceiling glow dots
-            pendant = np.exp(-(((xx - 0.30) ** 2 + (yy - 0.24) ** 2) / 0.012)) + np.exp(-(((xx - 0.70) ** 2 + (yy - 0.24) ** 2) / 0.012))
+                c_alb[..., ch] = c_alb[..., ch] * (1.0 - 0.35 * back_wash) + acc_rgb[ch] * 0.38 * back_wash
+            # Crisp subtle diagonal sky reflection band across plate glass
+            diag = np.exp(-((((xx * 0.7 + yy * 0.5) - float(rng.uniform(0.32, 0.68))) ** 2) / 0.018)) * 0.14
+            c_alb[..., 0] += diag * 18.0
+            c_alb[..., 1] += diag * 24.0
+            c_alb[..., 2] += diag * 32.0
             if is_lit:
-                em_base = (136.0, 108.0, 72.0) if style != "shop_bright" else (142.0, 126.0, 98.0)
-                shop_mask = np.clip((0.55 + 0.45 * pendant) * (1.0 - shelf_sil * 0.72) * top_shadow, 0.0, 1.0)
+                em_base = (138.0, 108.0, 70.0) if style != "shop_bright" else (144.0, 124.0, 92.0)
+                shop_mask = np.clip((0.35 * top_shadow + 0.55 * back_wash + 0.35 * pendant) * bot_fade, 0.0, 1.0)
                 for ch in range(3):
-                    c_em[..., ch] = em_base[ch] * shop_mask * (0.72 + 0.28 * edge_ao)
+                    c_em[..., ch] = em_base[ch] * shop_mask * (0.70 + 0.30 * edge_ao)
 
         c_alb *= ao[..., None]
         x0, x1 = col * cell, (col + 1) * cell
@@ -4063,8 +4073,8 @@ def build_building_materials_json(
                 stage["instanceEmissive"] = True
             stage.pop("instanceBaseColor", None)
             stage["clearCoatActive"] = True
-            stage["clearCoatFactor"] = 0.72
-            stage["clearCoatRoughnessFactor"] = 0.06
+            stage["clearCoatFactor"] = 0.62
+            stage["clearCoatRoughnessFactor"] = 0.05
         elif key in {"bld_atlas_facade", "bld_atlas_strips"}:
             em_map = f"{root}/{spec.texture_stem}_e.color.png"
             # Official BeamNG 0.41 single-layer Stages[0] instanceEmissive pattern:

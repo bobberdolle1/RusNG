@@ -3353,8 +3353,8 @@ def _build_procedural_body(
             ):
                 _emit_oriented_prism(
                     builder, origin, (tx, ty), (nx, ny),
-                    s0=-0.05, s1=elen + 0.05, d0=0.0, d1=0.26,
-                    z0=z_eave - 0.24, z1=z_eave + 0.05,
+                    s0=-0.05, s1=elen + 0.05, d0=0.0, d1=0.34,
+                    z0=z_eave - 0.28, z1=z_eave + 0.05,
                     material="bld_pbr_trim_concrete" if is_urban_pbr_3d else "bld_atlas_facade",
                     atlas_region=(None if is_urban_pbr_3d else "trim_concrete_cornice"),
                     tile_w=2.8, tile_h=1.0,
@@ -3474,7 +3474,9 @@ def _build_procedural_body(
                     parapet_cap = polygon.difference(inner_parapet)
                     for cap_poly in _iter_polygons(parapet_cap):
                         builder.add_roof_triangles(
-                            cap_poly, lambda _x, _y: pz1, material="bld_plinth_stone", up=True, tile_size_m=2.0,
+                            cap_poly, lambda _x, _y: pz1,
+                            material=("bld_pbr_trim_concrete" if is_urban_pbr_3d else "bld_plinth_stone"),
+                            up=True, tile_size_m=2.0,
                         )
         if lod == 0 and (
             grammar.has_rooftop_penthouse
