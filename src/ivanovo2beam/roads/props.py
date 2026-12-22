@@ -2395,7 +2395,19 @@ def add_roadside_props_to_scene(
             continue
         explicit_lit = ir_lit_by_way.get(road.osm_id)
         is_urban = ir_urban_by_way.get(road.osm_id, False)
+        road_speed_kph = float(getattr(road, "maxspeed_kph", 0.0) or 0.0)
         archetype = classify_street_archetype(road)
+        # On compact urban slices where the outer city boundary polygon lies outside the bbox
+        # (`settlements = 0`), detect urban avenues/streets universally from adjacent buildings
+        # or urban speed limits (<= 60 km/h on non-rural arterial/collector/secondary classes).
+        if not is_urban and (
+            _road_has_adjacent_buildings(road, res_idx)
+            or (
+                road.highway in {"primary", "secondary", "tertiary", "primary_link", "secondary_link", "tertiary_link"}
+                and 0.0 < road_speed_kph <= 60.0
+            )
+        ):
+            is_urban = True
         if is_urban and road.highway in {"primary", "secondary", "trunk"} and (
             getattr(road, "total_lanes", 2) >= 4 or road.width_m >= 12.0
         ):
@@ -2497,7 +2509,7 @@ def add_roadside_props_to_scene(
         if short_urban_lit:
             sample_ds = [total_len * 0.5]
         else:
-            edge_pad = min(14.0, total_len * 0.25) if (is_urban and is_lit) else 22.0
+            edge_pad = min(8.0, total_len * 0.20) if (is_urban and is_lit) else 22.0
             sample_ds = []
             _d = edge_pad
             while _d <= total_len - edge_pad:
