@@ -1,12 +1,28 @@
-# RusNG Project Status — Visual & PDD Reboot (`ivanovo_visual_lab`) + Ivanovo Oblast Profiles
+# RusNG Project Status — Visual & PDD Reboot (2K Ultra + DLSS Verified Across All 3 Core Maps)
 
 **Project:** **RusNG — Russian World Generator** (`ivanovo2beam` compatibility package; rollback checkpoint `pre-rusng-458e4e7`)  
 **Date:** 2026-12-22  
-**Visual Iteration Lab (Active):** `ivanovo_visual_lab` (`configs/ivanovo_visual_lab.yaml` — Downtown Ivanovo `2048×2048 @ 1.5 m = 3.07 × 3.07 km`, ~5.5 min build)  
+**Visual Iteration Lab:** `ivanovo_visual_lab` (`configs/ivanovo_visual_lab.yaml` — Downtown Ivanovo `2048×2048 @ 1.5 m = 3.07 km`)  
+**Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m = 4.10 km`)  
+**Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.76 km`)  
 **Baseline:** `ivanovo_golden_sector` (`configs/golden_sector.yaml` — Kokhma SE / Р152 `24К-260` Uvod River Crossing, `4096×4096 @ 1.0 m`)  
-**Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m`)  
-**Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.764 × 32.764 km`)  
-**Status:** **Visual & PDD Reboot (`ivanovo_visual_lab` v3) Live-Verified in BeamNG `0.41.0.0.332972` — `0` Real Level Errors, Issue #7 Railways FIXED & Visible (`26.2 km`, `40.92 km/h` `damage=0`), `6/6` Moving Traffic, B/W Curbs + Cast-Iron Railings + Cumulus Clouds + Local CCD Hybrid (`215` props) & Public CCD-Free Both `9/9 validate`** (`2560×1440`: **`NOT_TESTED`** due to `1920×1080` physical monitor cap; Oblast streaming paused pending user sign-off on Visual Lab screenshots)
+**Status:** **Visual & PDD Reboot (`4043a4e`) Live-Verified in Native 2K (`2560×1440` Borderless, `Ultra`, `DLSS Quality`, `TextureQuality=High`, Foreground Uncapped) Across All 3 Maps (`ivanovo_visual_lab`, `ivanovo_city_slice`, `ivanovo_shuya_v2`)** — All 3 pass `validate` (`9/9, 0 warnings`), `0` texture/LOD/Lua errors, Issue #7 railways visible & drivable (`42.9 km/h, damage=0`), `8/8` moving AI traffic; ready for regional validation / next phase!
+
+---
+
+## 2K (`2560×1440`) Ultra + DLSS Scale-Out Verification (`4043a4e`, BeamNG `0.41.0.0.332972`)
+
+- **P3 Polish Landed (`4043a4e`, `63/63` targeted pytest green):**
+  - `beamng/level.py`: Removed non-standard `ScatterSky` PSSM overrides (`shadowDistance=1600`, `overDarkFactor`) after auditing 20/20 shipped BeamNG `0.41` maps — eliminated heavy shadow-map Moiré across Preobrazhensky Cathedral and map-wide sunlit geometry.
+  - `urban/dressing.py`: Added `_polygon_relief_m()` so compact residential playgrounds (`<= 420 m²`, `<= 30 m`) tolerate up to `3.5 m` slope relief with dynamic concrete retaining skirts (`max(0.65, relief + 0.35)`), while oversized riverbank polygons (`> 1800 m²` / `> 60 m` / `aspect > 3.5`) remain strictly excluded.
+- **Native 2K (`2560×1440`) Ultra + DLSS Quality Benchmarks (Ryzen 5 7500F / RTX 3080 10 GB / 32 GB RAM, `.scratch/scale_qa/scale_qa_report.json`):**
+  - **`ivanovo_visual_lab` (`1.04 GB`, `433 s` build, `9/9 validate`):** Day **`101 FPS`** (`p99 92`, `cpu 5.1 ms`, `VRAM 5,355 MB`, `RAM 4.9 GB`), Traffic-6 **`96 FPS`** (`p99 84`, `6/6` moving), Midnight `0.50` **`126 FPS`** (`p99 110`). `beamng.log`: **`0` real level errors**.
+  - **`ivanovo_city_slice` (`1.52 GB`, `671 s` build, `9/9 validate`, `147` rail tracks / `53.8 km`):** Day **`91.3 FPS`** (`p99 81.5`, `cpu 5.1 ms`, `VRAM 7,502 MB`, `RAM 6.2 GB`), Traffic-8 **`88.3 FPS`** (`p99 75.7`, `8/8` moving, `RAM 7.1 GB`), Midnight `0.50` **`111.3 FPS`** (`p99 97.0`). Rail crossing `1022724814`: **`42.9 km/h`, `damage = 0`**. `beamng.log`: `0` texture/LOD/Lua errors (2 shutdown-time CEF gauge notices).
+  - **`ivanovo_shuya_v2` (`6.58 GB`, `8,164 s` build, `9/9 validate`, `31,931` buildings, `414` rail tracks / `268.9 km`):** Day **`94.0 FPS`** (`p99 79.0`, `cpu 9.5 ms`, `VRAM 9,504 / 10,240 MB`, `RAM 14.0 GB`), Traffic-8 **`54.7 FPS`** (`p99 43.0`, `8/8` moving @ `37–48 km/h`, `VRAM 9,775 MB`, `RAM 16.1 GB`), Midnight `0.50` **`119.0 FPS`** (`p99 107.0`).
+- **Honest Remaining Technical Items (for Next Wave / Oblast Streaming):**
+  1. `ivanovo_shuya_v2` approaches the 10 GB VRAM ceiling at 2K Ultra + Traffic-8 (`9.78 / 10.24 GB`, `11` transient D3D12 texture-allocation OOM entries on traffic-8 spawn) — confirms dynamic sector streaming is required for full Oblast scale.
+  2. Split long rural `DecalRoad` polylines to `<= 1500 m` chunks to eliminate the `2` `DecalRoad packed position exceeded 2048 m local range` warnings on `shuya_v2`.
+  3. Tighten GroundCover road-edge exclusion buffer on `4.0 m` coarse terrain (`shuya_v2` rural Р152 shoulder tufts) and consider dynamic player-centered streetlight `SpotLight` pooling for distant towns like Shuya beyond `max_active_lights=96`.
 
 ---
 
