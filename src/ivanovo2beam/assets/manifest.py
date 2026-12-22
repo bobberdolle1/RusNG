@@ -1014,6 +1014,52 @@ _ROAD_PROP_ROLE_OSM_FALLBACKS: dict[str, tuple[dict[str, str], ...]] = {
 _CARRIAGEWAY_EXEMPT_ROLES: frozenset[str] = frozenset({"speed_bump", "overhead_gantry"})
 
 
+_ROAD_GRID_CELL_M = 128.0
+_ROAD_GRID_CACHE: dict[tuple[int, int], tuple[Sequence[Any], dict[tuple[int, int], list[tuple[float, float, float, float, float, float, float]]]]] = {}
+
+
+def _get_road_spatial_grid(
+    roads: Sequence[Any],
+) -> dict[tuple[int, int], list[tuple[float, float, float, float, float, float, float]]]:
+    """Return a cached 128 m spatial grid of road segments ``(ax, ay, dx, dy, l2, inv_len, hw)``."""
+    cache_key = (id(roads), len(roads))
+    cached = _ROAD_GRID_CACHE.get(cache_key)
+    if cached is not None and cached[0] is roads:
+        return cached[1]
+    grid: dict[tuple[int, int], list[tuple[float, float, float, float, float, float, float]]] = {}
+    inv_cell = 1.0 / _ROAD_GRID_CELL_M
+    for road in roads:
+        pts = getattr(road, "points", None)
+        if pts is None or len(pts) < 2:
+            continue
+        hw_attr = getattr(road, "half_width_m", None)
+        if hw_attr is not None:
+            hw = float(hw_attr)
+        else:
+            w_attr = float(getattr(road, "width_m", 0.0) or 0.0)
+            hw = 0.5 * w_attr if w_attr > 0.0 else 3.5
+        pad = hw + 1.0
+        for k in range(len(pts) - 1):
+            ax, ay = float(pts[k, 0]), float(pts[k, 1])
+            bx, by = float(pts[k + 1, 0]), float(pts[k + 1, 1])
+            dx, dy = bx - ax, by - ay
+            l2 = dx * dx + dy * dy
+            if l2 <= 1e-12:
+                continue
+            seg = (ax, ay, dx, dy, l2, 1.0 / math.sqrt(l2), hw)
+            gx0 = math.floor((min(ax, bx) - pad) * inv_cell)
+            gx1 = math.floor((max(ax, bx) + pad) * inv_cell)
+            gy0 = math.floor((min(ay, by) - pad) * inv_cell)
+            gy1 = math.floor((max(ay, by) + pad) * inv_cell)
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    grid.setdefault((gx, gy), []).append(seg)
+    if len(_ROAD_GRID_CACHE) >= 4:
+        _ROAD_GRID_CACHE.clear()
+    _ROAD_GRID_CACHE[cache_key] = (roads, grid)
+    return grid
+
+
 def _nearest_road_info(
     x: float,
     y: float,
@@ -1022,7 +1068,7 @@ def _nearest_road_info(
     """Check carriageway clearance against ALL ``roads`` around ``(x, y)``.
 
     Returns ``(is_clear, best_dist_m, cx, cy, tx, ty, best_half_w)``.
-    ``is_clear`` is False if ``(x, y)`` falls within ``half_w + 0.5 m`` of any road.
+    ``is_clear`` is False if ``(x, y)`` falls within ``half_w + 0.6 m`` of any road.
     """
     best_dist = math.inf
     best_cx = x
@@ -1031,6 +1077,34 @@ def _nearest_road_info(
     best_ty = 0.0
     best_hw = 3.5
     is_clear = True
+    if not roads:
+        return is_clear, best_dist, best_cx, best_cy, best_tx, best_ty, best_hw
+
+    grid = _get_road_spatial_grid(roads)
+    gx = math.floor(x / _ROAD_GRID_CELL_M)
+    gy = math.floor(y / _ROAD_GRID_CELL_M)
+    checked_any = False
+    for ox in (-1, 0, 1):
+        for oy in (-1, 0, 1):
+            bucket = grid.get((gx + ox, gy + oy))
+            if not bucket:
+                continue
+            checked_any = True
+            for ax, ay, dx, dy, l2, inv_len, hw in bucket:
+                t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / l2))
+                cx, cy = ax + t * dx, ay + t * dy
+                dist = math.hypot(x - cx, y - cy)
+                if dist < hw + 0.6:
+                    is_clear = False
+                if dist < best_dist:
+                    best_dist = dist
+                    best_cx, best_cy = cx, cy
+                    best_tx, best_ty = dx * inv_len, dy * inv_len
+                    best_hw = hw
+    if checked_any and best_dist <= _ROAD_GRID_CELL_M:
+        return is_clear, best_dist, best_cx, best_cy, best_tx, best_ty, best_hw
+
+    # Fallback when point is > 128 m from every road (preserves exact nearest-road result).
     for road in roads:
         pts = getattr(road, "points", None)
         if pts is None or len(pts) < 2:
