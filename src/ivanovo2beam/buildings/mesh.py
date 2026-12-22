@@ -3474,7 +3474,9 @@ def _build_procedural_body(
                     parapet_cap = polygon.difference(inner_parapet)
                     for cap_poly in _iter_polygons(parapet_cap):
                         builder.add_roof_triangles(
-                            cap_poly, lambda _x, _y: pz1, material="bld_plinth_stone", up=True, tile_size_m=2.0,
+                            cap_poly, lambda _x, _y: pz1,
+                            material=("bld_pbr_trim_concrete" if is_urban_pbr_3d else "bld_plinth_stone"),
+                            up=True, tile_size_m=2.0,
                         )
         if lod == 0 and (
             grammar.has_rooftop_penthouse

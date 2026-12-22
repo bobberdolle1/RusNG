@@ -4073,8 +4073,8 @@ def build_building_materials_json(
                 stage["instanceEmissive"] = True
             stage.pop("instanceBaseColor", None)
             stage["clearCoatActive"] = True
-            stage["clearCoatFactor"] = 0.90
-            stage["clearCoatRoughnessFactor"] = 0.04
+            stage["clearCoatFactor"] = 0.62
+            stage["clearCoatRoughnessFactor"] = 0.05
         elif key in {"bld_atlas_facade", "bld_atlas_strips"}:
             em_map = f"{root}/{spec.texture_stem}_e.color.png"
             # Official BeamNG 0.41 single-layer Stages[0] instanceEmissive pattern:
