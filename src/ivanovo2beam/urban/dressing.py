@@ -139,6 +139,7 @@ _URBAN_SPECS: tuple[UrbanMaterialSpec, ...] = (
         tile_width_m=2.0,
         tile_height_m=0.5,
         normal_strength=0.52,
+        base_color_factor=(0.86, 0.85, 0.83, 1.0),
     ),
     UrbanMaterialSpec(
         key="urb_sidewalk_paving",
@@ -148,6 +149,7 @@ _URBAN_SPECS: tuple[UrbanMaterialSpec, ...] = (
         tile_width_m=2.5,
         tile_height_m=2.5,
         normal_strength=0.50,
+        base_color_factor=(0.82, 0.81, 0.79, 1.0),
     ),
     UrbanMaterialSpec(
         key="urb_tactile_pad",
@@ -299,12 +301,12 @@ def _synth_curb_concrete(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8
     fx = xx - np.floor(xx)
     joint = np.clip(np.minimum(fx, 1.0 - fx) / 0.032, 0.0, 1.0)
     # Subtle lower curb splash-back dirt & top weathering stain
-    dirt_band = np.clip(1.0 - yy / 0.28, 0.0, 1.0) * 0.22 + np.clip((yy - 0.80) / 0.20, 0.0, 1.0) * 0.16
-    val = (150.0 + coarse * 15.0 + grit * 12.0) * (0.56 + 0.44 * joint) * (1.0 - dirt_band)
-    albedo = np.stack((val + 3.0, val + 1.0, val - 4.0), axis=-1)
+    dirt_band = np.clip(1.0 - yy / 0.28, 0.0, 1.0) * 0.24 + np.clip((yy - 0.80) / 0.20, 0.0, 1.0) * 0.18
+    val = (112.0 + coarse * 12.0 + grit * 9.0) * (0.58 + 0.42 * joint) * (1.0 - dirt_band)
+    albedo = np.stack((val + 2.0, val + 1.0, val - 3.0), axis=-1)
     height = joint * 0.78 + grit * 0.22 + coarse * 0.10
     normal = _height_to_normal(height, strength=3.0)
-    rough = 0.84 + grit * 0.08 + dirt_band * 0.18
+    rough = 0.88 + grit * 0.06 + dirt_band * 0.12
     return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.65, 0.98) * 255.0)
 
 
@@ -328,13 +330,13 @@ def _synth_sidewalk_paving(size: int) -> tuple[NDArray[np.uint8], NDArray[np.uin
     grit = _periodic_fbm(size, size, ((32, 32, 0.5), (72, 72, 0.5)), rng)
     edge_grime = np.clip(1.0 - seam / 0.16, 0.0, 1.0) * 14.0
 
-    tile_col = 142.0 + tile_var + coarse * 12.0 + grit * 9.0 - edge_grime
-    joint_col = 78.0 + grit * 8.0
+    tile_col = 104.0 + tile_var * 0.75 + coarse * 10.0 + grit * 8.0 - edge_grime
+    joint_col = 62.0 + grit * 6.0
     val = tile_col * bevel + joint_col * (1.0 - bevel)
-    albedo = np.stack((val + 3.0 + tile_warm, val + 1.0 + tile_warm * 0.4, val - 4.0 - tile_warm * 0.5), axis=-1)
+    albedo = np.stack((val + 2.0 + tile_warm * 0.8, val + 1.0 + tile_warm * 0.3, val - 3.0 - tile_warm * 0.4), axis=-1)
     height = bevel * 0.84 + grit * 0.16 + coarse * 0.06
     normal = _height_to_normal(height, strength=3.1)
-    rough = np.where(bevel > 0.45, 0.82 + grit * 0.07 + edge_grime * 0.005, 0.96)
+    rough = np.where(bevel > 0.45, 0.88 + grit * 0.06 + edge_grime * 0.004, 0.96)
     return _clamp_u8(albedo), normal, _clamp_u8(np.clip(rough, 0.65, 0.98) * 255.0)
 
 

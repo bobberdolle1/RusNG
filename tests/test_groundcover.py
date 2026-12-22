@@ -44,3 +44,32 @@ def test_groundcover_strictly_excludes_all_paved_layers() -> None:
             lyr = t.get("layer", "")
             if lyr:
                 assert lyr not in required_excluded, f"{obj['name']} leaked onto paved layer {lyr}"
+
+
+def test_groundcover_multi_layer_noise_variation_and_tidy_urban_lawns() -> None:
+    layers = ["Grass", "UrbanTurf", "Meadow", "DryGrass", "Field", "Dirt", "ForestFloor"]
+    objs = build_groundcover_objects("ivanovo_visual_lab", terrain_materials=layers)
+    by_name = {o["name"]: o for o in objs}
+
+    close = by_name["gc_meadow_grass_close"]
+    urban_grass = [t for t in close["Types"] if t.get("layer") == "Grass"]
+    urban_turf = [t for t in close["Types"] if t.get("layer") == "UrbanTurf"]
+    assert len(urban_grass) >= 2
+    assert len(urban_turf) >= 2
+    # Urban lawns must have varied heights and tight clump radii with sizeExponent variation
+    assert max(t["sizeMax"] for t in urban_turf) <= 0.24
+    assert max(t["clumpRadius"] for t in urban_turf) <= 0.24
+    assert max(t["sizeMax"] for t in urban_grass) <= 0.34
+    assert max(t["clumpRadius"] for t in urban_grass) <= 0.28
+    assert len({t["clumpExponent"] for t in urban_grass}) >= 2
+    assert all("sizeExponent" in t for t in urban_grass + urban_turf)
+
+    # Rural meadows & wildflowers use larger varied clumpRadius + clumpExponent (non-uniform drifts)
+    distant = [t for t in by_name["gc_meadow_grass_distant"]["Types"] if t.get("layer") == "Meadow"]
+    flowers = [t for t in by_name["gc_wildflowers"]["Types"] if t.get("layer") == "Meadow"]
+    assert len(distant) >= 2
+    assert len(flowers) >= 2
+    assert max(t["clumpRadius"] for t in distant) > max(t["clumpRadius"] for t in urban_grass) * 3
+    assert len({t["clumpExponent"] for t in distant}) >= 2
+    assert all(t["clumpExponent"] >= 2.0 for t in flowers)
+    assert all(t["sizeMax"] > max(u["sizeMax"] for u in urban_grass) for t in distant)

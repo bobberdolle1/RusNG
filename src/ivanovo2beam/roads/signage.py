@@ -134,6 +134,11 @@ _COL_GALV = (198, 204, 210, 255)
 _COL_TRANSPARENT = (0, 0, 0, 0)
 
 _GALV_CELL = (7, 7)
+_DARK_WIRE_CELL = (6, 7)
+_POLE_CONCRETE_CELL = (5, 7)
+_SIGNAL_HEAD_CELL = (4, 7)
+_COL_DARK_WIRE = (36, 39, 43, 255)
+_COL_POLE_CONCRETE = (142, 145, 146, 255)
 
 _BLOCKED_SIGN_KINDS: tuple[str, ...] = (
     ReservationKind.CARRIAGEWAY.value,
@@ -811,6 +816,47 @@ def build_gost_p4_atlas_images() -> tuple[Image.Image, Image.Image, Image.Image]
         draw.line([(px, gy0), (px, gy1)], fill=(shade, shade + 4, shade + 8, 255), width=2)
     r_draw.rectangle((gx0, gy0, gx1, gy1), fill=164)  # ~0.64 matte galvanized roughness (prevents sun glare blowout)
     m_draw.rectangle((gx0, gy0, gx1, gy1), fill=122)  # ~0.48 metallic zinc steel
+
+    # Dark weathered steel cable / wire-span hanger / signal housing cell (6, 7)
+    wx0 = _DARK_WIRE_CELL[0] * GOST_ATLAS_CELL_PX
+    wy0 = _DARK_WIRE_CELL[1] * GOST_ATLAS_CELL_PX
+    wx1 = wx0 + GOST_ATLAS_CELL_PX
+    wy1 = wy0 + GOST_ATLAS_CELL_PX
+    draw.rectangle((wx0, wy0, wx1, wy1), fill=_COL_DARK_WIRE)
+    r_draw.rectangle((wx0, wy0, wx1, wy1), fill=186)  # ~0.73 matte dark steel wire
+    m_draw.rectangle((wx0, wy0, wx1, wy1), fill=130)  # ~0.51 steel
+
+    # Weathered matte concrete / painted urban wire-span pole cell (5, 7)
+    px0 = _POLE_CONCRETE_CELL[0] * GOST_ATLAS_CELL_PX
+    py0 = _POLE_CONCRETE_CELL[1] * GOST_ATLAS_CELL_PX
+    px1 = px0 + GOST_ATLAS_CELL_PX
+    py1 = py0 + GOST_ATLAS_CELL_PX
+    draw.rectangle((px0, py0, px1, py1), fill=_COL_POLE_CONCRETE)
+    for px in range(px0, px1, 6):
+        shade = 134 + ((px * 17) % 16)
+        draw.line([(px, py0), (px, py1)], fill=(shade, shade + 2, shade + 3, 255), width=2)
+    r_draw.rectangle((px0, py0, px1, py1), fill=214)  # ~0.84 matte concrete
+    m_draw.rectangle((px0, py0, px1, py1), fill=26)   # ~0.10 low metallic
+
+    # Compact horizontal 3-aspect traffic signal face for wire-span crosswalks cell (4, 7)
+    sx0 = _SIGNAL_HEAD_CELL[0] * GOST_ATLAS_CELL_PX
+    sy0 = _SIGNAL_HEAD_CELL[1] * GOST_ATLAS_CELL_PX
+    sx1 = sx0 + GOST_ATLAS_CELL_PX
+    sy1 = sy0 + GOST_ATLAS_CELL_PX
+    draw.rectangle((sx0, sy0, sx1, sy1), fill=(30, 32, 36, 255))
+    r_draw.rectangle((sx0, sy0, sx1, sy1), fill=160)
+    m_draw.rectangle((sx0, sy0, sx1, sy1), fill=60)
+    sc_y = (sy0 + sy1) * 0.5
+    lens_r = 28
+    for frac, lens_col in (
+        (0.22, (165, 42, 36, 255)),
+        (0.50, (176, 138, 38, 255)),
+        (0.78, (46, 148, 86, 255)),
+    ):
+        lcx = sx0 + (sx1 - sx0) * frac
+        draw.ellipse((lcx - lens_r - 5, sc_y - lens_r - 5, lcx + lens_r + 5, sc_y + lens_r + 5), fill=(18, 20, 22, 255))
+        draw.ellipse((lcx - lens_r, sc_y - lens_r, lcx + lens_r, sc_y + lens_r), fill=lens_col)
+        r_draw.ellipse((lcx - lens_r, sc_y - lens_r, lcx + lens_r, sc_y + lens_r), fill=70)
 
     return base, rough, metal
 
@@ -2313,7 +2359,7 @@ class OverheadSignMount:
 
 @dataclass(frozen=True, slots=True)
 class OverheadGantryPlan:
-    """Planned 3D overhead Г-cantilever or П-portal gantry."""
+    """Planned 3D overhead Г-cantilever, П-portal, or Russian wire span (растяжка)."""
 
     gantry_id: str
     kind: str  # "g_cantilever" | "p_portal" | "wire_span"
@@ -2325,6 +2371,11 @@ class OverheadGantryPlan:
     verge_margin_m: float
     clearance_z_m: float
     mounts: tuple[OverheadSignMount, ...]
+    has_signal: bool = False
+    reuse_left_pole: bool = False
+    reuse_right_pole: bool = False
+    left_pole_local_xy: tuple[float, float] | None = None
+    right_pole_local_xy: tuple[float, float] | None = None
 
     @property
     def right_column_local_x(self) -> float:
@@ -2356,6 +2407,18 @@ class OverheadGantryPlan:
             cols.append((cx + rx * self.left_column_local_x, cy + ry * self.left_column_local_x))
         return cols
 
+    def new_column_world_xy(self) -> list[tuple[float, float]]:
+        """Return world XY coordinates of support columns that must be newly emitted."""
+        tx, ty = self.travel_xy
+        rx, ry = ty, -tx
+        cx, cy = self.anchor_xy
+        cols: list[tuple[float, float]] = []
+        if not self.reuse_right_pole:
+            cols.append((cx + rx * self.right_column_local_x, cy + ry * self.right_column_local_x))
+        if self.kind in {"p_portal", "wire_span"} and not self.reuse_left_pole:
+            cols.append((cx + rx * self.left_column_local_x, cy + ry * self.left_column_local_x))
+        return cols
+
 
 @dataclass(frozen=True, slots=True)
 class PlacedOverheadGantry:
@@ -2372,6 +2435,250 @@ class PlacedOverheadGantry:
     clearance_m: float
     shape_name: str
     mount_codes: tuple[str, ...]
+
+
+def _append_wire_cable_span(
+    pos: list[tuple[float, float, float]],
+    nrm: list[tuple[float, float, float]],
+    uv: list[tuple[float, float]],
+    tri: list[tuple[int, int, int]],
+    p_start: tuple[float, float, float],
+    p_end: tuple[float, float, float],
+    sag_m: float,
+    half_width_m: float,
+    segments: int,
+    uv_rect: tuple[float, float, float, float],
+    *,
+    crossed: bool = True,
+) -> None:
+    """Append a thin sagging overhead steel cable using crossed ribbons (trolleybus pattern)."""
+    sx, sy, sz = p_start
+    ex, ey, ez = p_end
+    dx, dy, dz = ex - sx, ey - sy, ez - sz
+    horiz = math.hypot(dx, dy)
+    if horiz < 0.05:
+        return
+    # Horizontal perpendicular normal in XY
+    lx, ly = (-dy / horiz) * half_width_m, (dx / horiz) * half_width_m
+    u0, v0, u1, v1 = uv_rect
+    q_uvs = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+    n_seg = max(1, segments)
+    pts: list[tuple[float, float, float]] = [
+        (sx + dx * (i / n_seg), sy + dy * (i / n_seg), sz + dz * (i / n_seg) - 4.0 * sag_m * (i / n_seg) * (1.0 - i / n_seg))
+        for i in range(n_seg + 1)
+    ]
+    for i in range(n_seg):
+        a0, a1 = pts[i], pts[i + 1]
+        # Horizontal ribbon (top & bottom faces for overhead/underneath visibility)
+        h0 = (a0[0] - lx, a0[1] - ly, a0[2])
+        h1 = (a0[0] + lx, a0[1] + ly, a0[2])
+        h2 = (a1[0] + lx, a1[1] + ly, a1[2])
+        h3 = (a1[0] - lx, a1[1] - ly, a1[2])
+        _append_poly_fan(pos, nrm, uv, tri, [h0, h1, h2, h3], q_uvs, (0.0, 0.0, 1.0))
+        _append_poly_fan(pos, nrm, uv, tri, [h3, h2, h1, h0], q_uvs, (0.0, 0.0, -1.0))
+        if crossed:
+            # Vertical ribbon perpendicular to travel/span so thin 12-16mm cable reads from eye level
+            v_q0 = (a0[0], a0[1], a0[2] - half_width_m)
+            v_q1 = (a0[0], a0[1], a0[2] + half_width_m)
+            v_q2 = (a1[0], a1[1], a1[2] + half_width_m)
+            v_q3 = (a1[0], a1[1], a1[2] - half_width_m)
+            nx_v, ny_v = -dy / horiz, dx / horiz
+            _append_poly_fan(pos, nrm, uv, tri, [v_q0, v_q1, v_q2, v_q3], q_uvs, (nx_v, ny_v, 0.0))
+            _append_poly_fan(pos, nrm, uv, tri, [v_q3, v_q2, v_q1, v_q0], q_uvs, (-nx_v, -ny_v, 0.0))
+
+
+def _append_wire_span_geometry(
+    *,
+    plan: OverheadGantryPlan,
+    mounts_uv: Sequence[tuple[str, tuple[float, float, float, float], tuple[float, float, float, float]]],
+    l0_p: list[tuple[float, float, float]],
+    l0_n: list[tuple[float, float, float]],
+    l0_u: list[tuple[float, float]],
+    l0_t_by_mat: dict[str, list[tuple[int, int, int]]],
+    l1_p: list[tuple[float, float, float]],
+    l1_n: list[tuple[float, float, float]],
+    l1_u: list[tuple[float, float]],
+    l1_t_by_mat: dict[str, list[tuple[int, int, int]]],
+    c_p: list[tuple[float, float, float]],
+    c_n: list[tuple[float, float, float]],
+    c_u: list[tuple[float, float]],
+    c_t: list[tuple[int, int, int]],
+) -> None:
+    """Append an authentic Russian urban overhead wire span (тросовая растяжка).
+
+    Uses two thin dark steel cables (~16 mm upper messenger, ~12 mm lower stabilizer)
+    strung with a gentle parabolic sag between two slender 8-9 m concrete/steel poles
+    (reusing nearby streetlight/trolley poles when flagged on ``plan``).
+    """
+    bz = plan.beam_z_m
+    r_col_x = plan.right_column_local_x
+    l_col_x = plan.left_column_local_x
+    lp_xy = plan.left_pole_local_xy if plan.left_pole_local_xy is not None else (l_col_x, 0.0)
+    rp_xy = plan.right_pole_local_xy if plan.right_pole_local_xy is not None else (r_col_x, 0.0)
+    max_h = max((m.height_m for m in plan.mounts), default=0.85)
+    span_len = max(2.0, math.hypot(rp_xy[0] - lp_xy[0], rp_xy[1] - lp_xy[1]))
+    sag_m = min(0.32, max(0.14, 0.018 * span_len))
+    # Raise anchor slightly above the sign top so the lowest sagged point still respects clearance
+    cable_top_z = bz + max_h * 0.5 + 0.42 + sag_m * 0.85
+    cable_bot_z = bz - max_h * 0.5 - 0.10 + sag_m * 0.50
+    pole_top = max(8.2, min(9.0, cable_top_z + 0.55))
+    pole_bot = -0.35
+
+    wire_uv = _cell_uv_rect(*_DARK_WIRE_CELL)
+    pole_uv = _cell_uv_rect(*_POLE_CONCRETE_CELL)
+    sig_uv = _cell_uv_rect(*_SIGNAL_HEAD_CELL)
+    p4_l0 = l0_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
+    p4_l1 = l1_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
+
+    # 1. Slender 8-9 m weathered grey urban poles (skip any pole reused from nearby streetlight/trolley pole)
+    pole_specs: list[tuple[tuple[float, float], bool]] = [
+        (lp_xy, plan.reuse_left_pole),
+        (rp_xy, plan.reuse_right_pole),
+    ]
+    for (px_col, py_col), is_reused in pole_specs:
+        if is_reused:
+            # Tiny dark steel clamp ring only — actual mast already exists in the scene
+            continue
+        r_bot = 0.098
+        r_top = 0.062
+        b0 = len(l0_p)
+        _append_prism_pole(l0_p, l0_n, l0_u, p4_l0, pole_bot, pole_top, r_bot, 8, pole_uv)
+        # Taper upper shaft smoothly toward r_top and shift to (px_col, py_col)
+        for k in range(b0, len(l0_p)):
+            vx, vy, vz = l0_p[k]
+            t_h = max(0.0, min(1.0, (vz - pole_bot) / max(0.1, pole_top - pole_bot)))
+            scale_r = 1.0 + t_h * (r_top / r_bot - 1.0)
+            l0_p[k] = (px_col + vx * scale_r, py_col + vy * scale_r, vz)
+        # Slim ground sleeve collar (no chunky highway concrete pedestal box!)
+        _append_box(l0_p, l0_n, l0_u, p4_l0, px_col, py_col, pole_bot, 0.14, 0.125, 0.125, pole_uv)
+        # Dark steel anchor bands at messenger/stabilizer cable attachments
+        for az in (cable_top_z, cable_bot_z):
+            t_h = max(0.0, min(1.0, (az - pole_bot) / max(0.1, pole_top - pole_bot)))
+            ar = r_bot * (1.0 + t_h * (r_top / r_bot - 1.0)) + 0.015
+            _append_box(l0_p, l0_n, l0_u, p4_l0, px_col, py_col, az - 0.035, az + 0.035, ar, ar, wire_uv)
+        # Small weather cap at pole top
+        _append_box(l0_p, l0_n, l0_u, p4_l0, px_col, py_col, pole_top, pole_top + 0.03, r_top + 0.012, r_top + 0.012, wire_uv)
+
+        b1 = len(l1_p)
+        _append_prism_pole(l1_p, l1_n, l1_u, p4_l1, pole_bot, pole_top, 0.085, 4, pole_uv)
+        for k in range(b1, len(l1_p)):
+            vx, vy, vz = l1_p[k]
+            l1_p[k] = (px_col + vx, py_col + vy, vz)
+        _append_box(c_p, c_n, c_u, c_t, px_col, py_col, 0.0, pole_top, 0.095, 0.095, pole_uv)
+
+    # 2. Thin dark steel cables (~16 mm upper messenger, ~12 mm lower stabilizer) with gentle parabolic sag
+    _append_wire_cable_span(
+        l0_p, l0_n, l0_u, p4_l0,
+        (lp_xy[0], lp_xy[1], cable_top_z),
+        (rp_xy[0], rp_xy[1], cable_top_z),
+        sag_m, 0.008, 12, wire_uv, crossed=True,
+    )
+    _append_wire_cable_span(
+        l0_p, l0_n, l0_u, p4_l0,
+        (lp_xy[0], lp_xy[1], cable_bot_z),
+        (rp_xy[0], rp_xy[1], cable_bot_z),
+        sag_m * 0.65, 0.006, 12, wire_uv, crossed=True,
+    )
+    # Lightweight LOD1 cable ribbon (2 segments, dark wire UV)
+    _append_wire_cable_span(
+        l1_p, l1_n, l1_u, p4_l1,
+        (lp_xy[0], lp_xy[1], cable_top_z),
+        (rp_xy[0], rp_xy[1], cable_top_z),
+        sag_m, 0.012, 2, wire_uv, crossed=False,
+    )
+
+    def _wire_pt(t_param: float, z_base: float, sag_val: float) -> tuple[float, float, float]:
+        t_c = max(0.0, min(1.0, t_param))
+        return (
+            lp_xy[0] + (rp_xy[0] - lp_xy[0]) * t_c,
+            lp_xy[1] + (rp_xy[1] - lp_xy[1]) * t_c,
+            z_base - 4.0 * sag_val * t_c * (1.0 - t_c),
+        )
+
+    span_dx = rp_xy[0] - lp_xy[0]
+    if abs(span_dx) < 1e-3:
+        span_dx = 1.0
+
+    # 3. Mounted signs hanging from the sagging dark wire facing local -Y
+    for mount, (mat_name, f_uv, b_uv) in zip(plan.mounts, mounts_uv, strict=True):
+        hw = mount.width_m * 0.5
+        hh = mount.height_m * 0.5
+        mx = mount.lateral_x_m
+        tm = max(0.0, min(1.0, (mx - lp_xy[0]) / span_dx))
+        wx, wy, wz_top = _wire_pt(tm, cable_top_z, sag_m)
+        _, _, wz_bot = _wire_pt(tm, cable_bot_z, sag_m * 0.65)
+        sign_cy = wy
+        front_y = sign_cy - 0.025
+        back_y = sign_cy + 0.005
+        # Hang sign cleanly below the upper messenger cable
+        sign_cz = min(bz, wz_top - hh - 0.14)
+        sign_cz = max(sign_cz, plan.min_sign_bottom_z_m + hh - 0.05)
+
+        for rx_off in (-mount.width_m * 0.30, mount.width_m * 0.30):
+            tm_r = max(0.0, min(1.0, (mx + rx_off - lp_xy[0]) / span_dx))
+            _, _, wz_r_top = _wire_pt(tm_r, cable_top_z, sag_m)
+            # Slim dark steel drop-hanger rod
+            _append_box(
+                l0_p, l0_n, l0_u, p4_l0,
+                mx + rx_off, sign_cy,
+                sign_cz + hh * 0.85, wz_r_top,
+                0.007, 0.007, wire_uv,
+            )
+        # Lower stabilizer clip tie if lower wire sits close to sign bottom
+        if wz_bot < sign_cz - hh * 0.3:
+            _append_box(
+                l0_p, l0_n, l0_u, p4_l0,
+                mx, sign_cy,
+                min(wz_bot, sign_cz - hh * 0.9), max(wz_bot, sign_cz - hh * 0.9) + 0.03,
+                0.007, 0.007, wire_uv,
+            )
+
+        u0, v0, u1, v1 = f_uv
+        bsu0, bsv0, bsu1, bsv1 = b_uv
+        m_l0 = l0_t_by_mat.setdefault(mat_name, [])
+        m_l1 = l1_t_by_mat.setdefault(mat_name, [])
+        q_front = [(mx - hw, front_y, sign_cz - hh), (mx + hw, front_y, sign_cz - hh), (mx + hw, front_y, sign_cz + hh), (mx - hw, front_y, sign_cz + hh)]
+        q_back = [(mx - hw, back_y, sign_cz + hh), (mx + hw, back_y, sign_cz + hh), (mx + hw, back_y, sign_cz - hh), (mx - hw, back_y, sign_cz - hh)]
+        _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
+        _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
+        _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
+        _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
+
+    # 4. Optional compact horizontal 3-aspect traffic signal hanging beside crosswalk sign
+    if plan.has_signal:
+        ref_m = plan.mounts[0] if plan.mounts else None
+        ref_x = ref_m.lateral_x_m if ref_m is not None else 0.0
+        ref_hw = (ref_m.width_m * 0.5) if ref_m is not None else 0.5
+        sig_w, sig_h, sig_d = 0.88, 0.30, 0.24
+        # Place on the side closer to road center so it hangs clearly over the approach lane
+        dir_s = -1.0 if ref_x >= 0.0 else 1.0
+        sig_x = ref_x + dir_s * (ref_hw + 0.55 + sig_w * 0.5)
+        sig_x = max(lp_xy[0] + 1.4, min(rp_xy[0] - 1.4, sig_x))
+        tm_s = max(0.0, min(1.0, (sig_x - lp_xy[0]) / span_dx))
+        _, wy_s, wz_s_top = _wire_pt(tm_s, cable_top_z, sag_m)
+        sig_cz = max(plan.min_sign_bottom_z_m + sig_h * 0.5, min(bz, wz_s_top - sig_h * 0.5 - 0.18))
+        _append_box(
+            l0_p, l0_n, l0_u, p4_l0,
+            sig_x, wy_s,
+            sig_cz - sig_h * 0.5, sig_cz + sig_h * 0.5,
+            sig_w * 0.5, sig_d * 0.5, wire_uv,
+        )
+        for rx_s in (-sig_w * 0.30, sig_w * 0.30):
+            _append_box(
+                l0_p, l0_n, l0_u, p4_l0,
+                sig_x + rx_s, wy_s,
+                sig_cz + sig_h * 0.48, wz_s_top,
+                0.007, 0.007, wire_uv,
+            )
+        su0, sv0, su1, sv1 = sig_uv
+        sf_y = wy_s - sig_d * 0.5 - 0.005
+        q_sig = [
+            (sig_x - sig_w * 0.48, sf_y, sig_cz - sig_h * 0.46),
+            (sig_x + sig_w * 0.48, sf_y, sig_cz - sig_h * 0.46),
+            (sig_x + sig_w * 0.48, sf_y, sig_cz + sig_h * 0.46),
+            (sig_x - sig_w * 0.48, sf_y, sig_cz + sig_h * 0.46),
+        ]
+        _append_poly_fan(l0_p, l0_n, l0_u, p4_l0, q_sig, [(su0, sv0), (su1, sv0), (su1, sv1), (su0, sv1)], (0.0, -1.0, 0.0))
 
 
 def _append_overhead_gantry_geometry(
@@ -2394,141 +2701,27 @@ def _append_overhead_gantry_geometry(
     offset_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
     yaw_rad: float = 0.0,
 ) -> None:
-    """Append procedural galvanized steel Г-cantilever or П-portal geometry + mounted overhead signs."""
-    bz = plan.beam_z_m
-    r_col_x = plan.right_column_local_x
-    l_col_x = plan.left_column_local_x
-    pole_bot = -0.35
-    truss_h = 0.42 if plan.kind == "p_portal" else 0.28
-    pole_top = bz + truss_h * 0.5 + 0.18
-
+    """Append procedural galvanized steel Г-cantilever, П-portal, or Russian wire span geometry + mounted signs."""
     if plan.kind == "wire_span":
-        # Authentic Russian urban wire-hung overhead cable span (тросовая растяжка)
-        boom_x0 = l_col_x
-        boom_x1 = r_col_x
-        col_xs = (l_col_x, r_col_x)
-        truss_h = 0.24
-        pole_top = bz + 1.15
-    elif plan.kind == "p_portal":
-        boom_x0 = l_col_x
-        boom_x1 = r_col_x
-        col_xs = (l_col_x, r_col_x)
-    else:
-        min_mount_x = min((m.lateral_x_m - m.width_m * 0.5 for m in plan.mounts), default=-0.5)
-        boom_x0 = min(-0.6, min_mount_x - 0.35)
-        boom_x1 = r_col_x
-        col_xs = (r_col_x,)
-
-    l0_p: list[tuple[float, float, float]] = []
-    l0_n: list[tuple[float, float, float]] = []
-    l0_u: list[tuple[float, float]] = []
-    l0_t_by_mat: dict[str, list[tuple[int, int, int]]] = {}
-    l1_p: list[tuple[float, float, float]] = []
-    l1_n: list[tuple[float, float, float]] = []
-    l1_u: list[tuple[float, float]] = []
-    l1_t_by_mat: dict[str, list[tuple[int, int, int]]] = {}
-    c_p: list[tuple[float, float, float]] = []
-    c_n: list[tuple[float, float, float]] = []
-    c_u: list[tuple[float, float]] = []
-    c_t: list[tuple[int, int, int]] = []
-
-    steel_l0 = l0_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
-    steel_l1 = l1_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
-
-    # 1. Vertical galvanized tubular support column(s), concrete plinth bases, bolted collars & Colmesh-1
-    col_r = 0.16 if plan.kind == "p_portal" else 0.13
-    plinth_h = 0.44
-    for cx_col in col_xs:
-        b0 = len(l0_p)
-        _append_prism_pole(l0_p, l0_n, l0_u, steel_l0, pole_bot, pole_top, col_r, 8, steel_uv_rect)
-        for k in range(b0, len(l0_p)):
-            x, y, z = l0_p[k]
-            l0_p[k] = (x + cx_col, y, z)
-        # Stepped concrete plinth footing & bolted steel base flange plate at ground
-        _append_box(
-            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, pole_bot, plinth_h, col_r + 0.17, col_r + 0.17, steel_uv_rect
+        l0_p: list[tuple[float, float, float]] = []
+        l0_n: list[tuple[float, float, float]] = []
+        l0_u: list[tuple[float, float]] = []
+        l0_t_by_mat: dict[str, list[tuple[int, int, int]]] = {}
+        l1_p: list[tuple[float, float, float]] = []
+        l1_n: list[tuple[float, float, float]] = []
+        l1_u: list[tuple[float, float]] = []
+        l1_t_by_mat: dict[str, list[tuple[int, int, int]]] = {}
+        c_p: list[tuple[float, float, float]] = []
+        c_n: list[tuple[float, float, float]] = []
+        c_u: list[tuple[float, float]] = []
+        c_t: list[tuple[int, int, int]] = []
+        _append_wire_span_geometry(
+            plan=plan,
+            mounts_uv=mounts_uv,
+            l0_p=l0_p, l0_n=l0_n, l0_u=l0_u, l0_t_by_mat=l0_t_by_mat,
+            l1_p=l1_p, l1_n=l1_n, l1_u=l1_u, l1_t_by_mat=l1_t_by_mat,
+            c_p=c_p, c_n=c_n, c_u=c_u, c_t=c_t,
         )
-        _append_box(
-            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, plinth_h, plinth_h + 0.06, col_r + 0.12, col_r + 0.12, steel_uv_rect
-        )
-        # Bolted steel gusset collar where truss joins column + weather cap at top
-        _append_box(
-            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, bz - truss_h * 0.5 - 0.10, bz + truss_h * 0.5 + 0.10,
-            col_r + 0.06, col_r + 0.06, steel_uv_rect,
-        )
-        _append_box(
-            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, pole_top, pole_top + 0.05, col_r + 0.04, col_r + 0.04, steel_uv_rect
-        )
-
-        b1 = len(l1_p)
-        _append_prism_pole(l1_p, l1_n, l1_u, steel_l1, pole_bot, pole_top, col_r, 4, steel_uv_rect)
-        for k in range(b1, len(l1_p)):
-            x, y, z = l1_p[k]
-            l1_p[k] = (x + cx_col, y, z)
-        _append_box(
-            l1_p, l1_n, l1_u, steel_l1, cx_col, 0.0, pole_bot, plinth_h, col_r + 0.16, col_r + 0.16, steel_uv_rect
-        )
-
-        _append_box(c_p, c_n, c_u, c_t, cx_col, 0.0, 0.0, pole_top, col_r + 0.04, col_r + 0.04, steel_uv_rect)
-
-    # 2. Horizontal overhead boom: either catenary wire span OR galvanized lattice truss
-    if plan.kind == "wire_span":
-        max_h = max((m.height_m for m in plan.mounts), default=0.85)
-        cable_top_z = bz + max_h * 0.5 + 0.52
-        cable_bot_z = bz - max_h * 0.5 - 0.12
-        span_len = max(1.0, boom_x1 - boom_x0)
-        n_segs = 10
-        sag_m = min(0.16, 0.012 * span_len)
-        for wire_z_base, wire_r in ((cable_top_z, 0.018), (cable_bot_z, 0.012)):
-            for si in range(n_segs):
-                t0 = si / n_segs
-                t1 = (si + 1) / n_segs
-                x0 = boom_x0 + span_len * t0
-                x1 = boom_x0 + span_len * t1
-                z0 = wire_z_base - 4.0 * sag_m * t0 * (1.0 - t0)
-                z1 = wire_z_base - 4.0 * sag_m * t1 * (1.0 - t1)
-                _append_box(
-                    l0_p, l0_n, l0_u, steel_l0,
-                    0.5 * (x0 + x1), 0.0,
-                    min(z0, z1) - wire_r, max(z0, z1) + wire_r,
-                    0.5 * (x1 - x0) + 0.01, wire_r, steel_uv_rect,
-                )
-        # Drop-hanger rods connecting each sign plate to the upper catenary wire
-        for mount in plan.mounts:
-            mx = mount.lateral_x_m
-            tm = max(0.0, min(1.0, (mx - boom_x0) / span_len))
-            wz_at_m = cable_top_z - 4.0 * sag_m * tm * (1.0 - tm)
-            for rx_off in (-mount.width_m * 0.30, mount.width_m * 0.30):
-                _append_box(
-                    l0_p, l0_n, l0_u, steel_l0,
-                    mx + rx_off, 0.0,
-                    bz + mount.height_m * 0.45, wz_at_m,
-                    0.014, 0.014, steel_uv_rect,
-                )
-        # LOD1 thin horizontal wire bar
-        _append_box(
-            l1_p, l1_n, l1_u, steel_l1,
-            0.5 * (boom_x0 + boom_x1), 0.0,
-            cable_top_z - 0.06, cable_top_z + 0.04,
-            0.5 * span_len, 0.03, steel_uv_rect,
-        )
-        # Mounted signs hanging cleanly from the wire facing local -Y
-        front_y = -0.055
-        back_y = -0.025
-        for mount, (mat_name, f_uv, b_uv) in zip(plan.mounts, mounts_uv, strict=True):
-            hw = mount.width_m * 0.5
-            hh = mount.height_m * 0.5
-            mx = mount.lateral_x_m
-            u0, v0, u1, v1 = f_uv
-            bsu0, bsv0, bsu1, bsv1 = b_uv
-            m_l0 = l0_t_by_mat.setdefault(mat_name, [])
-            m_l1 = l1_t_by_mat.setdefault(mat_name, [])
-            q_front = [(mx - hw, front_y, bz - hh), (mx + hw, front_y, bz - hh), (mx + hw, front_y, bz + hh), (mx - hw, front_y, bz + hh)]
-            q_back = [(mx - hw, back_y, bz + hh), (mx + hw, back_y, bz + hh), (mx + hw, back_y, bz - hh), (mx - hw, back_y, bz - hh)]
-            _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
-            _append_poly_fan(l0_p, l0_n, l0_u, m_l0, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
-            _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_front, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], (0.0, -1.0, 0.0))
-            _append_poly_fan(l1_p, l1_n, l1_u, m_l1, q_back, [(bsu0, bsv1), (bsu1, bsv1), (bsu1, bsv0), (bsu0, bsv0)], (0.0, 1.0, 0.0))
         cos_y = math.cos(yaw_rad)
         sin_y = math.sin(yaw_rad)
         ox_t, oy_t, oz_t = offset_xyz
@@ -2569,6 +2762,75 @@ def _append_overhead_gantry_geometry(
         for a, b, c in c_t:
             col_tris.append((c_base + a, c_base + b, c_base + c))
         return
+
+    bz = plan.beam_z_m
+    r_col_x = plan.right_column_local_x
+    l_col_x = plan.left_column_local_x
+    pole_bot = -0.35
+    truss_h = 0.42 if plan.kind == "p_portal" else 0.28
+    pole_top = bz + truss_h * 0.5 + 0.18
+
+    if plan.kind == "p_portal":
+        boom_x0 = l_col_x
+        boom_x1 = r_col_x
+        col_xs = (l_col_x, r_col_x)
+    else:
+        min_mount_x = min((m.lateral_x_m - m.width_m * 0.5 for m in plan.mounts), default=-0.5)
+        boom_x0 = min(-0.6, min_mount_x - 0.35)
+        boom_x1 = r_col_x
+        col_xs = (r_col_x,)
+
+    l0_p = []
+    l0_n = []
+    l0_u = []
+    l0_t_by_mat = {}
+    l1_p = []
+    l1_n = []
+    l1_u = []
+    l1_t_by_mat = {}
+    c_p = []
+    c_n = []
+    c_u = []
+    c_t = []
+
+    steel_l0 = l0_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
+    steel_l1 = l1_t_by_mat.setdefault(GOST_P4_MATERIAL, [])
+
+    # 1. Vertical galvanized tubular support column(s), concrete plinth bases, bolted collars & Colmesh-1
+    col_r = 0.16 if plan.kind == "p_portal" else 0.13
+    plinth_h = 0.44
+    for cx_col in col_xs:
+        b0 = len(l0_p)
+        _append_prism_pole(l0_p, l0_n, l0_u, steel_l0, pole_bot, pole_top, col_r, 8, steel_uv_rect)
+        for k in range(b0, len(l0_p)):
+            x, y, z = l0_p[k]
+            l0_p[k] = (x + cx_col, y, z)
+        # Stepped concrete plinth footing & bolted steel base flange plate at ground
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, pole_bot, plinth_h, col_r + 0.17, col_r + 0.17, steel_uv_rect
+        )
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, plinth_h, plinth_h + 0.06, col_r + 0.12, col_r + 0.12, steel_uv_rect
+        )
+        # Bolted steel gusset collar where truss joins column + weather cap at top
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, bz - truss_h * 0.5 - 0.10, bz + truss_h * 0.5 + 0.10,
+            col_r + 0.06, col_r + 0.06, steel_uv_rect,
+        )
+        _append_box(
+            l0_p, l0_n, l0_u, steel_l0, cx_col, 0.0, pole_top, pole_top + 0.05, col_r + 0.04, col_r + 0.04, steel_uv_rect
+        )
+
+        b1 = len(l1_p)
+        _append_prism_pole(l1_p, l1_n, l1_u, steel_l1, pole_bot, pole_top, col_r, 4, steel_uv_rect)
+        for k in range(b1, len(l1_p)):
+            x, y, z = l1_p[k]
+            l1_p[k] = (x + cx_col, y, z)
+        _append_box(
+            l1_p, l1_n, l1_u, steel_l1, cx_col, 0.0, pole_bot, plinth_h, col_r + 0.16, col_r + 0.16, steel_uv_rect
+        )
+
+        _append_box(c_p, c_n, c_u, c_t, cx_col, 0.0, 0.0, pole_top, col_r + 0.04, col_r + 0.04, steel_uv_rect)
 
     # 2. Horizontal galvanized 3D lattice/tubular truss beam (upper & lower paired chords + vertical posts + diagonals)
     beam_cx = 0.5 * (boom_x0 + boom_x1)
@@ -2794,13 +3056,44 @@ def build_overhead_gantry_xml(
     )
 
 
+def _uses_heavy_truss_gantry(seg: RoadSegmentIR) -> bool:
+    """Reserve heavy steel truss gantries strictly for high-speed rural motorway/trunk approaches."""
+    hw = str(seg.highway or "").lower()
+    if hw not in {"motorway", "motorway_link", "trunk", "trunk_link"}:
+        return False
+    if seg.in_settlement:
+        return False
+    spd = float(seg.speed_limit_kph or 0.0)
+    if 0.0 < spd <= 60.0:
+        return False
+    return True
+
+
+def _uses_urban_wire_span(seg: RoadSegmentIR) -> bool:
+    """Use Russian overhead wire spans (растяжки) on urban avenues/arterials/collectors."""
+    if _uses_heavy_truss_gantry(seg):
+        return False
+    hw = str(seg.highway or "").lower()
+    urban_hw = {
+        "motorway", "motorway_link", "trunk", "trunk_link",
+        "primary", "primary_link", "secondary", "secondary_link",
+        "tertiary", "tertiary_link",
+    }
+    if hw not in urban_hw and seg.role not in {
+        RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value, RoadRole.HIGHWAY.value,
+    }:
+        return False
+    spd = float(seg.speed_limit_kph or 0.0)
+    return bool(seg.in_settlement or (0.0 < spd <= 60.0))
+
+
 def plan_overhead_gantries(
     network_ir: RoadNetworkIR,
     *,
     settlement_dists: dict[str, dict[int, float]] | None = None,
     enable_overhead_gantries: bool = True,
 ) -> list[OverheadGantryPlan]:
-    """Plan overhead Г-cantilevers (2-3 lanes / crosswalks) and П-portals (4+ lane arterials)."""
+    """Plan heavy truss gantries (rural motorway/trunk) and wire spans (urban avenues)."""
     if not enable_overhead_gantries:
         return []
     s_dists = settlement_dists if settlement_dists is not None else compute_settlement_distances(network_ir)
@@ -2812,7 +3105,7 @@ def plan_overhead_gantries(
     plans: list[OverheadGantryPlan] = []
     seq = 0
 
-    # 1. Overhead 5.19.1/5.19.2 yellow-green crosswalk Г-cantilevers on multi-lane urban roads
+    # 1. Overhead 5.19.1 yellow-green crosswalk signs (wire span in cities, truss cantilever on rural trunk/motorway)
     for cw in network_ir.crosswalks:
         if not (cw.has_zebra or cw.has_signals):
             continue
@@ -2823,12 +3116,14 @@ def plan_overhead_gantries(
             continue
         if not (seg.in_settlement or seg.role in {RoadRole.ARTERIAL.value, RoadRole.COLLECTOR.value, RoadRole.HIGHWAY.value}):
             continue
+        if _uses_heavy_truss_gantry(seg):
+            g_kind = "g_cantilever"
+        elif _uses_urban_wire_span(seg):
+            g_kind = "wire_span"
+        else:
+            continue
         tx, ty = cw.heading_xy
         seq += 1
-        # Mount overhead fluorescent yellow-green 5.19.1 over incoming lanes
-        # Urban primary/secondary avenues & arterials use authentic Russian wire-hung cable spans!
-        is_urban_wire = seg.in_settlement and seg.highway in {"primary", "secondary", "trunk"} and seg.total_lanes >= 2
-        g_kind = "wire_span" if is_urban_wire else "g_cantilever"
         mount_x = 0.0 if seg.oneway else max(0.5, seg.half_width_m * 0.45)
         plans.append(
             OverheadGantryPlan(
@@ -2851,6 +3146,7 @@ def plan_overhead_gantries(
                         is_fluorescent_yg=True,
                     ),
                 ),
+                has_signal=bool(cw.has_signals and g_kind == "wire_span"),
             )
         )
 
@@ -2863,6 +3159,10 @@ def plan_overhead_gantries(
                 continue
             seg = network_ir.get_segment(app.segment_id)
             if seg is None or seg.bridge or seg.tunnel or not _is_major_signed_role(seg.role):
+                continue
+            heavy_ok = _uses_heavy_truss_gantry(seg)
+            wire_ok = _uses_urban_wire_span(seg)
+            if not (heavy_ok or wire_ok):
                 continue
             cum = seg_cum.get(seg.segment_id)
             if cum is None or float(cum[-1]) < 28.0:
@@ -2888,9 +3188,9 @@ def plan_overhead_gantries(
                 for _, x_right, b in per_lane
             ]
 
-            # Add 6.10.1 highway direction guide board on П-portals when real OSM destination exists
+            # Add 6.10.1 highway direction guide board on heavy П-portals ONLY on rural motorway/trunk
             cat = "lane_direction"
-            if is_portal and seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value}:
+            if heavy_ok and is_portal and seg.role in {RoadRole.HIGHWAY.value, RoadRole.ARTERIAL.value}:
                 dir_board = _build_junction_directional_board(junc, app, seg, network_ir, s_dists)
                 if dir_board is not None and dir_board.gost_code == "6.10.1":
                     seq += 1
@@ -2921,17 +3221,18 @@ def plan_overhead_gantries(
                         )
                     )
 
+            lane_kind = ("p_portal" if is_portal else "g_cantilever") if heavy_ok else "wire_span"
             seq += 1
             plans.append(
                 OverheadGantryPlan(
                     gantry_id=f"gantry_lane_{seq}",
-                    kind=("p_portal" if is_portal else "g_cantilever"),
+                    kind=lane_kind,
                     segment_id=seg.segment_id,
                     category=cat,
                     anchor_xy=(gx, gy),
                     travel_xy=(tx, ty),
                     road_half_width_m=seg.half_width_m,
-                    verge_margin_m=(1.40 if is_portal else 1.25),
+                    verge_margin_m=(1.40 if (heavy_ok and is_portal) else 1.25),
                     clearance_z_m=OVERHEAD_MIN_CLEARANCE_M + 0.25,
                     mounts=tuple(mounts),
                 )
@@ -4358,6 +4659,7 @@ def place_gost_signage_for_network(
     chunk_size_m: float = DEFAULT_SIGNAGE_CHUNK_SIZE_M,
     batch_chunks: bool | None = None,
     enable_overhead_gantries: bool | None = None,
+    existing_pole_positions: Sequence[tuple[float, float]] | None = None,
     config: Any = None,
 ) -> tuple[list[PlacedSign], dict[str, Any]]:
     """Plan, bake atlases/DAEs, reserve footprints, and emit ``TSStatic`` signs & overhead gantries.
@@ -4602,21 +4904,71 @@ def place_gost_signage_for_network(
             )
         )
 
-    # Place overhead gantries (Г-cantilevers & П-portals) checking column clearance & >= 5.2 m vertical clearance
+    # Place overhead gantries (Г-cantilevers, П-portals & urban wire spans) checking clearance >= 5.2 m
     placed_gantries: list[PlacedOverheadGantry] = []
     placed_gantry_xy: list[tuple[float, float]] = []
+    ext_poles = list(existing_pole_positions or ())
+
+    def _find_reusable_pole_local(
+        ax_w: float,
+        ay_w: float,
+        tx_w: float,
+        ty_w: float,
+        nom_lx: float,
+        max_dist_m: float = 4.5,
+    ) -> tuple[float, float] | None:
+        if not ext_poles:
+            return None
+        rx_w, ry_w = ty_w, -tx_w
+        nom_wx = ax_w + rx_w * nom_lx
+        nom_wy = ay_w + ry_w * nom_lx
+        best_d2 = max_dist_m * max_dist_m
+        best_local: tuple[float, float] | None = None
+        for ex, ey in ext_poles:
+            d2 = (ex - nom_wx) ** 2 + (ey - nom_wy) ** 2
+            if d2 <= best_d2:
+                dlx = (ex - ax_w) * rx_w + (ey - ay_w) * ry_w
+                dly = (ex - ax_w) * tx_w + (ey - ay_w) * ty_w
+                # Keep pole on same side of carriageway and reasonably aligned with the span
+                if (dlx * nom_lx > 0.0) and abs(dlx - nom_lx) <= 3.0 and abs(dly) <= 3.5:
+                    best_d2 = d2
+                    best_local = (round(dlx, 3), round(dly, 3))
+        return best_local
+
     for gp in gantry_plans:
         ax, ay = gp.anchor_xy
         if not _in_terrain_bounds(ax, ay, build):
             continue
         if any((ax - gx) ** 2 + (ay - gy) ** 2 < 18.0 * 18.0 for gx, gy in placed_gantry_xy):
             continue
-        col_pts = gp.column_world_xy()
-        if any(not _in_terrain_bounds(cx_c, cy_c, build) for cx_c, cy_c in col_pts):
+        tx_g, ty_g = gp.travel_xy
+        rx_g, ry_g = ty_g, -tx_g
+        reuse_l = False
+        reuse_r = False
+        lp_local: tuple[float, float] | None = None
+        rp_local: tuple[float, float] | None = None
+        if gp.kind == "wire_span" and ext_poles:
+            lp_cand = _find_reusable_pole_local(ax, ay, tx_g, ty_g, gp.left_column_local_x)
+            if lp_cand is not None:
+                reuse_l = True
+                lp_local = lp_cand
+            rp_cand = _find_reusable_pole_local(ax, ay, tx_g, ty_g, gp.right_column_local_x)
+            if rp_cand is not None:
+                reuse_r = True
+                rp_local = rp_cand
+
+        # Check clearance & reserve only newly created support columns
+        col_pts_new: list[tuple[float, float]] = []
+        if not reuse_r:
+            col_pts_new.append((ax + rx_g * gp.right_column_local_x, ay + ry_g * gp.right_column_local_x))
+        if gp.kind in {"p_portal", "wire_span"} and not reuse_l:
+            col_pts_new.append((ax + rx_g * gp.left_column_local_x, ay + ry_g * gp.left_column_local_x))
+        col_pts = col_pts_new if col_pts_new else gp.column_world_xy()
+
+        if any(not _in_terrain_bounds(cx_c, cy_c, build) for cx_c, cy_c in col_pts_new):
             continue
-        if any(not _carriageway_clear(cx_c, cy_c, carriageway_index, min_dist_from_edge_m=0.65, network_ir=network_ir) for cx_c, cy_c in col_pts):
+        if any(not _carriageway_clear(cx_c, cy_c, carriageway_index, min_dist_from_edge_m=0.65, network_ir=network_ir) for cx_c, cy_c in col_pts_new):
             continue
-        # Reserve every vertical column footprint cleanly against blocked infrastructure
         col_blocked = (
             ReservationKind.CARRIAGEWAY.value,
             ReservationKind.BRIDGE.value,
@@ -4628,15 +4980,13 @@ def place_gost_signage_for_network(
         )
         if not all(
             res_idx.is_clear(cx_c, cy_c, 0.70, kinds=col_blocked)
-            for cx_c, cy_c in col_pts
+            for cx_c, cy_c in col_pts_new
         ):
             continue
-        for c_i, (cx_c, cy_c) in enumerate(col_pts):
+        for c_i, (cx_c, cy_c) in enumerate(col_pts_new):
             res_idx.reserve_circle(f"gantry_{gp.gantry_id}_c{c_i}", ReservationKind.GANTRY.value, cx_c, cy_c, 0.45, owner_id=gp.segment_id)
 
         # Compute max road Z beneath the gantry so vertical clearance stays strictly >= OVERHEAD_MIN_CLEARANCE_M
-        tx_g, ty_g = gp.travel_xy
-        rx_g, ry_g = ty_g, -tx_g
         road_samples = [
             (ax, ay),
             (ax + rx_g * gp.road_half_width_m * 0.85, ay + ry_g * gp.road_half_width_m * 0.85),
@@ -4657,6 +5007,11 @@ def place_gost_signage_for_network(
             verge_margin_m=gp.verge_margin_m,
             clearance_z_m=max(gp.clearance_z_m, OVERHEAD_MIN_CLEARANCE_M + 0.15) + crown_delta,
             mounts=gp.mounts,
+            has_signal=gp.has_signal,
+            reuse_left_pole=reuse_l,
+            reuse_right_pole=reuse_r,
+            left_pole_local_xy=lp_local,
+            right_pole_local_xy=rp_local,
         )
         actual_clearance = eff_plan.min_sign_bottom_z_m + col_min_z - max_road_z
         yaw_g = _sign_yaw_for_travel(tx_g, ty_g)

@@ -373,7 +373,7 @@ class TestMarkingsReadabilityMaterialsAndWear:
         # Wide clear center gap (~40% of width) stays transparent AND dark-asphalt colored in RGB
         gap_cols = slice(int(w * 0.34), int(w * 0.66))
         assert dbl_o[:, gap_cols].mean() < 2.0
-        assert dbl_b[:, gap_cols, :3].mean() < 85.0  # dark asphalt gap prevents white mipmap collapse!
+        assert dbl_b[:, gap_cols, :3].mean() < 120.0  # medium-grey asphalt gap prevents white mipmap collapse!
         # Left & right white thermoplastic bands are bright and crisp
         assert dbl_o[:, int(w * 0.10) : int(w * 0.26)].mean() > 180.0
         assert dbl_o[:, int(w * 0.74) : int(w * 0.90)].mean() > 180.0
@@ -463,6 +463,7 @@ class TestGostSignageOverheadGantriesAndChevrons:
             width_m=14.0,
             highway="trunk",
             role=RoadRole.HIGHWAY.value,
+            speed_kph=90.0,
             in_settlement=False,
             settlement_name="",
             turn_fwd=(("left", "through"), ("through", "right")),
@@ -1242,15 +1243,15 @@ class TestRusNGRebootPddAndStreetlights:
         road_mats = build_road_materials_json("pbr_test")
         asph_stage = road_mats["road_asphalt_2lane"]["Stages"][0]
         r, g, b, _ = asph_stage["baseColorFactor"]
-        assert 0.35 <= r <= 0.50 and 0.35 <= g <= 0.50 and 0.35 <= b <= 0.50
-        assert 0.76 <= asph_stage["roughnessFactor"] <= 0.88
+        assert 0.72 <= r <= 0.88 and 0.72 <= g <= 0.88 and 0.70 <= b <= 0.86
+        assert 0.78 <= asph_stage["roughnessFactor"] <= 0.90
 
         conc_stage = road_mats["road1_concrete"]["Stages"][0]
         cr, cg, cb, _ = conc_stage["baseColorFactor"]
-        assert 0.50 <= cr <= 0.66 and 0.50 <= cg <= 0.66 and 0.50 <= cb <= 0.66
+        assert 0.50 <= cr <= 0.68 and 0.50 <= cg <= 0.68 and 0.50 <= cb <= 0.68
 
-        assert MATERIAL_LIBRARY["Asphalt"].base_color[0] <= 75
-        assert MATERIAL_LIBRARY["Asphalt_worn"].base_color[0] <= 85
+        assert 100 <= MATERIAL_LIBRARY["Asphalt"].base_color[0] <= 135
+        assert 110 <= MATERIAL_LIBRARY["Asphalt_worn"].base_color[0] <= 145
         assert 100 <= MATERIAL_LIBRARY["Concrete"].base_color[0] <= 130
 
     def test_phase2b_live_pipeline_wiring(self, tmp_path: Path) -> None:

@@ -28,6 +28,7 @@ import numpy as np
 from ivanovo2beam.beamng.level import build_road_object
 from ivanovo2beam.roads.semantics import (
     ConfidenceLevel,
+    ControlType,
     IslandIR,
     LaneDirection,
     LaneSpec,
@@ -97,6 +98,9 @@ BRIDGE_DECAL_Z_OFFSET_M = 0.50
 _MIN_NODE_DIST_M = 0.15
 _OFFSET_STRIP_REVERSAL_DOT = -0.65
 _EDGE_LINE_INSET_M = 0.30
+_CROSSWALK_EDGE_CLEARANCE_M = _EDGE_LINE_INSET_M + 0.05
+_STOP_LINE_CROSSWALK_GAP_M = 1.0
+_CROSSING_ROAD_MARGIN_M = 0.35
 # Bridge marking resampling step chosen non-commensurate with bridges.py DECK_STEP_M (2.0 m)
 # so resampled nodes and 45 m slice boundaries never phase-lock onto bridge deck cross-section seams.
 _BRIDGE_MARKING_RESAMPLE_STEP_M = 2.37
@@ -1728,6 +1732,134 @@ def _sample_transverse_ribbon(
     return np.column_stack((xy, zs))
 
 
+def _effective_carriageway_half_width(
+    segment_ir: RoadSegmentIR | None,
+    carriageway_width_m: float | None = None,
+) -> float:
+    """Return rendered carriageway half-width, clamping inferred 3.75 m/lane widths to 3.50 m/lane."""
+    if carriageway_width_m is not None and math.isfinite(carriageway_width_m) and carriageway_width_m > 0.0:
+        return 0.5 * float(carriageway_width_m)
+    if segment_ir is None:
+        return 3.5
+    width_m = float(segment_ir.width_m)
+    n_lanes = max(1, int(segment_ir.total_lanes))
+    prov = segment_ir.provenance or {}
+    w_prov = prov.get("width_m") if isinstance(prov, dict) else None
+    is_explicit_w = w_prov is not None and w_prov.confidence in {
+        ConfidenceLevel.EXPLICIT,
+        ConfidenceLevel.MANUAL_OVERRIDE,
+    }
+    if not is_explicit_w and n_lanes >= 2:
+        # semantics.py uses _HIGHWAY_LANE_WIDTH_M = 3.75 while network.py renders 3.50 m/lane;
+        # clamp inferred highway lane widths so crosswalks never spill over the asphalt edge.
+        net_w = max(4.5, n_lanes * 3.50)
+        if net_w < width_m <= n_lanes * 3.85:
+            width_m = net_w
+    return max(1.0, 0.5 * width_m)
+
+
+def _local_tangent_on_segment(
+    segment_ir: RoadSegmentIR | None,
+    xy: tuple[float, float],
+    fallback_heading_xy: tuple[float, float],
+    *,
+    window_m: float = 1.5,
+) -> tuple[float, float, float, float]:
+    """Project ``xy`` onto ``segment_ir`` and return ``(cx, cy, tx, ty)`` with local tangent.
+
+    Preserves the sign of ``fallback_heading_xy`` so directional markings (e.g. ``1.13``
+    yield-triangle tips pointing at approaching drivers) keep their approach orientation.
+    """
+    fx, fy = float(fallback_heading_xy[0]), float(fallback_heading_xy[1])
+    fl = math.hypot(fx, fy)
+    if fl > 1e-9:
+        fx, fy = fx / fl, fy / fl
+    else:
+        fx, fy = 1.0, 0.0
+    px0, py0 = float(xy[0]), float(xy[1])
+
+    if segment_ir is None:
+        return px0, py0, fx, fy
+    pts = np.asarray(segment_ir.points_xy, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] < 2:
+        return px0, py0, fx, fy
+
+    cum, total_len = _polyline_cum_len_xy(pts)
+    if total_len < 1e-6:
+        return px0, py0, fx, fy
+
+    s_hit, d_hit = _project_xy_arc_length(pts, px0, py0)
+    snap_lim = max(float(segment_ir.width_m) + 3.0, 12.0)
+    if d_hit > snap_lim:
+        return px0, py0, fx, fy
+
+    def _pt_at_s(s_val: float) -> tuple[float, float]:
+        sc = max(0.0, min(total_len, float(s_val)))
+        idx = int(np.searchsorted(cum, sc, side="right")) - 1
+        idx = max(0, min(pts.shape[0] - 2, idx))
+        s0, s1 = float(cum[idx]), float(cum[idx + 1])
+        denom = s1 - s0
+        t = 0.0 if denom <= 1e-9 else (sc - s0) / denom
+        return (
+            float(pts[idx, 0] + t * (pts[idx + 1, 0] - pts[idx, 0])),
+            float(pts[idx, 1] + t * (pts[idx + 1, 1] - pts[idx, 1])),
+        )
+
+    cx, cy = _pt_at_s(s_hit)
+    w = min(float(window_m), max(0.5, total_len * 0.5))
+    ax, ay = _pt_at_s(s_hit - w)
+    bx, by = _pt_at_s(s_hit + w)
+    tx, ty = bx - ax, by - ay
+    tl = math.hypot(tx, ty)
+    if tl <= 1e-6:
+        return cx, cy, fx, fy
+    tx, ty = tx / tl, ty / tl
+    if tx * fx + ty * fy < 0.0:
+        tx, ty = -tx, -ty
+    return cx, cy, tx, ty
+
+
+def _point_inside_crossing_road(
+    px: float,
+    py: float,
+    heading_xy: tuple[float, float],
+    owner_osm_way_id: int,
+    other_segments: Sequence[RoadSegmentIR],
+    *,
+    margin_m: float = _CROSSING_ROAD_MARGIN_M,
+) -> bool:
+    """Return ``True`` if ``(px, py)`` sits inside a non-collinear crossing road carriageway."""
+    hx, hy = float(heading_xy[0]), float(heading_xy[1])
+    hl = math.hypot(hx, hy) or 1.0
+    hx, hy = hx / hl, hy / hl
+    for other in other_segments:
+        if other.osm_way_id == owner_osm_way_id or _is_suppressed_segment(other):
+            continue
+        pts = np.asarray(other.points_xy, dtype=np.float64)
+        if pts.ndim != 2 or pts.shape[0] < 2:
+            continue
+        o_hw = _effective_carriageway_half_width(other)
+        for i in range(pts.shape[0] - 1):
+            ax, ay = float(pts[i, 0]), float(pts[i, 1])
+            bx, by = float(pts[i + 1, 0]), float(pts[i + 1, 1])
+            dx, dy = bx - ax, by - ay
+            len2 = dx * dx + dy * dy
+            if len2 <= 1e-6:
+                continue
+            raw_t = ((px - ax) * dx + (py - ay) * dy) / len2
+            if raw_t < -0.05 or raw_t > 1.05:
+                continue
+            t = max(0.0, min(1.0, raw_t))
+            qx, qy = ax + t * dx, ay + t * dy
+            dist = math.hypot(px - qx, py - qy)
+            if dist < o_hw + margin_m:
+                sl = math.sqrt(len2)
+                otx, oty = dx / sl, dy / sl
+                if abs(hx * otx + hy * oty) < 0.85:
+                    return True
+    return False
+
+
 def generate_stop_line_decal(
     stop_line: StopLineIR,
     segment_ir: RoadSegmentIR | None,
@@ -1737,6 +1869,7 @@ def generate_stop_line_decal(
     default_z: float = 0.0,
     parent: str = "road_network",
     bridge_override: bool | None = None,
+    carriageway_width_m: float | None = None,
 ) -> dict[str, Any] | None:
     """Emit a GOST ``1.12`` stop line or ``1.13`` yield-triangle line DecalRoad."""
     if segment_ir is not None and _is_suppressed_segment(segment_ir):
@@ -1745,21 +1878,30 @@ def generate_stop_line_decal(
 
     is_bridge = bool(bridge_override) if bridge_override is not None else (bool(segment_ir.bridge) if segment_ir is not None else False)
     if segment_ir is not None:
+        _, _, local_hx, local_hy = _local_tangent_on_segment(
+            segment_ir,
+            stop_line.xy,
+            stop_line.heading_xy,
+        )
+        eff_heading = (local_hx, local_hy)
         # Always project onto incoming approach lanes ONLY (never bleeding across the centerline
         # into oncoming traffic, even when StopLineIR.xy lies on the road centerline).
         (bar_cx, bar_cy), bar_span_w = compute_incoming_stop_line_geometry(
             segment_ir,
             stop_line.xy,
-            stop_line.heading_xy,
+            eff_heading,
         )
-        half_span = max(0.55, bar_span_w * 0.5)
+        eff_hw = _effective_carriageway_half_width(segment_ir, carriageway_width_m)
+        max_half_span = max(0.55, eff_hw - 0.15)
+        half_span = min(max_half_span, max(0.55, bar_span_w * 0.5))
     else:
+        eff_heading = stop_line.heading_xy
         bar_cx, bar_cy = float(stop_line.xy[0]), float(stop_line.xy[1])
         half_span = max(1.1, float(stop_line.width_m) * 0.5 - 0.12)
     pts = _sample_transverse_ribbon(
         bar_cx,
         bar_cy,
-        stop_line.heading_xy,
+        eff_heading,
         half_span,
         bridge=is_bridge,
         z_sampler=z_sampler,
@@ -1798,6 +1940,7 @@ def generate_crosswalk_decal(
     default_z: float = 0.0,
     parent: str = "road_network",
     bridge_override: bool | None = None,
+    carriageway_width_m: float | None = None,
 ) -> dict[str, Any] | None:
     """Emit a GOST ``1.14.1`` / ``1.14.2`` zebra crosswalk DecalRoad."""
     if not crossing.has_zebra:
@@ -1807,12 +1950,17 @@ def generate_crosswalk_decal(
     from ivanovo2beam.roads.build import finalize_decal_nodes_3d
 
     is_bridge = bool(bridge_override) if bridge_override is not None else (bool(segment_ir.bridge) if segment_ir is not None else False)
-    road_half_w = segment_ir.half_width_m if segment_ir is not None else 3.5
-    half_span = max(1.5, road_half_w - 0.15)
-    pts = _sample_transverse_ribbon(
-        float(crossing.xy[0]),
-        float(crossing.xy[1]),
+    cw_cx, cw_cy, cw_hx, cw_hy = _local_tangent_on_segment(
+        segment_ir,
+        crossing.xy,
         crossing.heading_xy,
+    )
+    eff_hw = _effective_carriageway_half_width(segment_ir, carriageway_width_m)
+    half_span = max(1.0, eff_hw - _CROSSWALK_EDGE_CLEARANCE_M)
+    pts = _sample_transverse_ribbon(
+        cw_cx,
+        cw_cy,
+        (cw_hx, cw_hy),
         half_span,
         bridge=is_bridge,
         z_sampler=z_sampler,
@@ -2070,6 +2218,7 @@ def generate_junction_gost_markings(
     exported_osm_ids: set[int] | frozenset[int] | None = None,
     z_sampler: Callable[[np.ndarray], np.ndarray] | None = None,
     parent: str = "road_network",
+    carriageway_widths_by_osm_id: dict[int, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Emit stop/yield lines, zebra crosswalks, and gore islands for ``network_ir``."""
     out: list[dict[str, Any]] = []
@@ -2088,6 +2237,91 @@ def generate_junction_gost_markings(
             return False
         return not _is_suppressed_segment(seg)
 
+    def _cw_width_for(seg: RoadSegmentIR | None) -> float | None:
+        if seg is None or carriageway_widths_by_osm_id is None:
+            return None
+        return carriageway_widths_by_osm_id.get(seg.osm_way_id)
+
+    # Emit crosswalks first (deduplicated) so stop/yield lines enforce >= 1.0 m clearance.
+    emitted_crosswalks: list[tuple[float, float, float, float]] = []
+    emitted_cw_meta: list[tuple[float, float, float, float, float, float, int]] = []
+    cw_objects: list[dict[str, Any]] = []
+    for cw in network_ir.crosswalks:
+        seg = network_ir.get_segment(cw.segment_id)
+        if not _seg_exported(seg):
+            continue
+        cw_cx, cw_cy, hx, hy = _local_tangent_on_segment(seg, cw.xy, cw.heading_xy)
+        # Deduplicate overlapping crosswalk decals mapped to adjacent OSM ways / dual nodes
+        is_dup = False
+        for ex, ey, ehx, ehy in emitted_crosswalks:
+            if math.hypot(cw_cx - ex, cw_cy - ey) < 6.0 and abs(hx * ehx + hy * ehy) >= 0.70:
+                is_dup = True
+                break
+        if is_dup:
+            continue
+        cw_on_bridge = False
+        if seg is not None and seg.bridge:
+            cw_on_bridge = _points_on_bridge_deck(
+                np.array([[cw_cx, cw_cy]], dtype=np.float64),
+                bridge_decks,
+            )
+        obj = generate_crosswalk_decal(
+            cw,
+            seg,
+            level_id,
+            z_sampler=z_sampler,
+            parent=parent,
+            bridge_override=cw_on_bridge,
+            carriageway_width_m=_cw_width_for(seg),
+        )
+        if obj is not None and obj["name"] not in emitted_keys:
+            emitted_keys.add(str(obj["name"]))
+            emitted_crosswalks.append((cw_cx, cw_cy, hx, hy))
+            nds = obj["nodes"]
+            cw_len = float(nds[0][3]) if nds else max(4.0, float(cw.width_m))
+            eff_hw = _effective_carriageway_half_width(seg, _cw_width_for(seg))
+            emitted_cw_meta.append(
+                (cw_cx, cw_cy, hx, hy, cw_len * 0.5, max(1.0, eff_hw - _CROSSWALK_EDGE_CLEARANCE_M), seg.osm_way_id if seg is not None else -1)
+            )
+            cw_objects.append(obj)
+
+    def _sl_blocked(
+        bar_cx: float,
+        bar_cy: float,
+        hx: float,
+        hy: float,
+        half_span: float,
+        seg: RoadSegmentIR,
+        other_segs: Sequence[RoadSegmentIR],
+    ) -> bool:
+        lnx, lny = -hy, hx
+        check_pts = (
+            (bar_cx, bar_cy),
+            (bar_cx - half_span * lnx, bar_cy - half_span * lny),
+            (bar_cx + half_span * lnx, bar_cy + half_span * lny),
+        )
+        for px, py in check_pts:
+            if _point_inside_crossing_road(px, py, (hx, hy), seg.osm_way_id, other_segs):
+                return True
+        for cw_cx, cw_cy, cw_hx, cw_hy, cw_half_len, cw_half_w, cw_way_id in emitted_cw_meta:
+            if cw_way_id != seg.osm_way_id and abs(hx * cw_hx + hy * cw_hy) < 0.70:
+                continue
+            if math.hypot(bar_cx - cw_cx, bar_cy - cw_cy) > cw_half_len + cw_half_w + 4.0:
+                continue
+            along = abs((bar_cx - cw_cx) * cw_hx + (bar_cy - cw_cy) * cw_hy)
+            across = abs((bar_cx - cw_cx) * (-cw_hy) + (bar_cy - cw_cy) * cw_hx)
+            if along < cw_half_len + _STOP_LINE_CROSSWALK_GAP_M and across < cw_half_w + half_span * 0.5:
+                return True
+        return False
+
+    # Spatial bucket for fast crossing-road lookup around junctions
+    seg_by_bbox: list[tuple[float, float, float, float, RoadSegmentIR]] = []
+    for s in network_ir.segments:
+        if _is_suppressed_segment(s) or s.points_xy.shape[0] < 2:
+            continue
+        pts = np.asarray(s.points_xy, dtype=np.float64)
+        seg_by_bbox.append((float(pts[:, 0].min()), float(pts[:, 0].max()), float(pts[:, 1].min()), float(pts[:, 1].max()), s))
+
     for junc in network_ir.junctions:
         j_any_exported = any(
             _seg_exported(network_ir.get_segment(a.segment_id))
@@ -2096,24 +2330,83 @@ def generate_junction_gost_markings(
         if not j_any_exported:
             continue
 
+        app_by_seg_id = {a.segment_id: a for a in junc.approaches}
+        jx, jy = float(junc.xy[0]), float(junc.xy[1])
+        pad = 25.0
+        nearby_segs: list[RoadSegmentIR] = [
+            s for x0, x1, y0, y1, s in seg_by_bbox
+            if x0 <= jx + pad and x1 >= jx - pad and y0 <= jy + pad and y1 >= jy - pad
+        ]
+
         for sl in junc.stop_lines:
             seg = network_ir.get_segment(sl.segment_id)
             if not _seg_exported(seg):
                 continue
+            app = app_by_seg_id.get(sl.segment_id)
+            # GOST 1.13 yield triangles belong strictly on yield-controlled minor approaches.
+            if sl.gost_code == "1.13" and app is not None and app.control == ControlType.MAIN.value:
+                continue
+
+            eff_sl = sl
+            if seg is not None and seg.points_xy.shape[0] >= 2:
+                pts_xy = np.asarray(seg.points_xy, dtype=np.float64)
+                cum, seg_len = _polyline_cum_len_xy(pts_xy)
+                _, _, local_hx, local_hy = _local_tangent_on_segment(seg, sl.xy, sl.heading_xy)
+                (bar_cx, bar_cy), bar_span_w = compute_incoming_stop_line_geometry(seg, sl.xy, (local_hx, local_hy))
+                eff_hw = _effective_carriageway_half_width(seg, _cw_width_for(seg))
+                sl_half_span = min(max(0.55, eff_hw - _EDGE_LINE_INSET_M), max(0.55, bar_span_w * 0.5))
+
+                if _sl_blocked(bar_cx, bar_cy, local_hx, local_hy, sl_half_span, seg, nearby_segs):
+                    # Try pushing the stop/yield line upstream along the approach away from the junction.
+                    if app is None:
+                        continue
+                    s_cur, _ = _project_xy_arc_length(pts_xy, float(sl.xy[0]), float(sl.xy[1]))
+                    step_sign = -1.0 if app.at_end else 1.0
+                    found_sl: StopLineIR | None = None
+                    for shift_m in (1.5, 3.0, 4.5, 6.0, 8.0, 10.0, 12.0, 15.0):
+                        s_try = s_cur + step_sign * shift_m
+                        if s_try < 1.5 or s_try > seg_len - 1.5:
+                            break
+                        idx = max(0, min(pts_xy.shape[0] - 2, int(np.searchsorted(cum, s_try, side="right")) - 1))
+                        ds = float(cum[idx + 1] - cum[idx])
+                        frac = 0.0 if ds <= 1e-9 else (s_try - float(cum[idx])) / ds
+                        tx_pt = float(pts_xy[idx, 0] + frac * (pts_xy[idx + 1, 0] - pts_xy[idx, 0]))
+                        ty_pt = float(pts_xy[idx, 1] + frac * (pts_xy[idx + 1, 1] - pts_xy[idx, 1]))
+                        _, _, t_hx, t_hy = _local_tangent_on_segment(seg, (tx_pt, ty_pt), (local_hx, local_hy))
+                        (try_cx, try_cy), try_span_w = compute_incoming_stop_line_geometry(seg, (tx_pt, ty_pt), (t_hx, t_hy))
+                        try_half = min(max(0.55, eff_hw - _EDGE_LINE_INSET_M), max(0.55, try_span_w * 0.5))
+                        if not _sl_blocked(try_cx, try_cy, t_hx, t_hy, try_half, seg, nearby_segs):
+                            found_sl = StopLineIR(
+                                stop_line_id=sl.stop_line_id,
+                                segment_id=sl.segment_id,
+                                xy=(try_cx, try_cy),
+                                heading_xy=(t_hx, t_hy),
+                                width_m=try_span_w,
+                                gost_code=sl.gost_code,
+                                offset_from_junction_m=float(sl.offset_from_junction_m) + shift_m,
+                                provenance=sl.provenance,
+                            )
+                            break
+                    if found_sl is None:
+                        # Short stub inside crossing carriageway / overlapping crosswalk: suppress instead of bleeding.
+                        continue
+                    eff_sl = found_sl
+
             sl_on_bridge = False
             if seg is not None and seg.bridge:
                 sl_on_bridge = _points_on_bridge_deck(
-                    np.array([[float(sl.xy[0]), float(sl.xy[1])]], dtype=np.float64),
+                    np.array([[float(eff_sl.xy[0]), float(eff_sl.xy[1])]], dtype=np.float64),
                     bridge_decks,
                 )
             obj = generate_stop_line_decal(
-                sl,
+                eff_sl,
                 seg,
                 level_id,
                 z_sampler=z_sampler,
                 default_z=junc.z,
                 parent=parent,
                 bridge_override=sl_on_bridge,
+                carriageway_width_m=_cw_width_for(seg),
             )
             if obj is not None and obj["name"] not in emitted_keys:
                 emitted_keys.add(str(obj["name"]))
@@ -2216,40 +2509,5 @@ def generate_junction_gost_markings(
                             )
                         )
 
-    emitted_crosswalks: list[tuple[float, float, float, float]] = []
-    for cw in network_ir.crosswalks:
-        seg = network_ir.get_segment(cw.segment_id)
-        if not _seg_exported(seg):
-            continue
-        cwx, cwy = float(cw.xy[0]), float(cw.xy[1])
-        hx, hy = float(cw.heading_xy[0]), float(cw.heading_xy[1])
-        hl = math.hypot(hx, hy) or 1.0
-        hx, hy = hx / hl, hy / hl
-        # Deduplicate overlapping crosswalk decals mapped to adjacent OSM ways / dual nodes
-        is_dup = False
-        for ex, ey, ehx, ehy in emitted_crosswalks:
-            if math.hypot(cwx - ex, cwy - ey) < 6.0 and abs(hx * ehx + hy * ehy) >= 0.70:
-                is_dup = True
-                break
-        if is_dup:
-            continue
-        cw_on_bridge = False
-        if seg is not None and seg.bridge:
-            cw_on_bridge = _points_on_bridge_deck(
-                np.array([[cwx, cwy]], dtype=np.float64),
-                bridge_decks,
-            )
-        obj = generate_crosswalk_decal(
-            cw,
-            seg,
-            level_id,
-            z_sampler=z_sampler,
-            parent=parent,
-            bridge_override=cw_on_bridge,
-        )
-        if obj is not None and obj["name"] not in emitted_keys:
-            emitted_keys.add(str(obj["name"]))
-            emitted_crosswalks.append((cwx, cwy, hx, hy))
-            out.append(obj)
-
+    out.extend(cw_objects)
     return out

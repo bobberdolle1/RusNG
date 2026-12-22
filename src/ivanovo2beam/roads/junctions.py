@@ -108,6 +108,7 @@ __all__ = [
     "build_intersection_models",
     "build_signal_controller_plan",
     "build_signal_mesh",
+    "compute_junction_apron_polygon",
     "emit_signal_assets",
     "emit_signal_materials",
     "emit_signal_textures",
@@ -684,6 +685,210 @@ def _ensure_islands_for_junction(
     return tuple(islands)
 
 
+def _local_segment_heading_at_offset(
+    seg: RoadSegmentIR | None,
+    at_end: bool,
+    offset_m: float,
+    fallback_dir_xy: tuple[float, float],
+    *,
+    window_m: float = 1.5,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Return ``((cx, cy), (tx, ty))`` at ``offset_m`` from junction end, pointing towards junction."""
+    fx, fy = float(fallback_dir_xy[0]), float(fallback_dir_xy[1])
+    fl = math.hypot(fx, fy)
+    fx, fy = (fx / fl, fy / fl) if fl > 1e-9 else (1.0, 0.0)
+    if seg is None:
+        return (0.0, 0.0), (-fx, -fy)
+    pts = np.asarray(seg.points_xy, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] < 2:
+        return (0.0, 0.0), (-fx, -fy)
+    deltas = np.diff(pts, axis=0)
+    seg_lens = np.hypot(deltas[:, 0], deltas[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(seg_lens)))
+    total_len = float(cum[-1])
+    if total_len < 1e-6:
+        return (float(pts[0, 0]), float(pts[0, 1])), (-fx, -fy)
+
+    def _sample(s_val: float) -> tuple[float, float]:
+        sc = max(0.0, min(total_len, float(s_val)))
+        idx = max(0, min(pts.shape[0] - 2, int(np.searchsorted(cum, sc, side="right")) - 1))
+        ds = float(cum[idx + 1] - cum[idx])
+        t = 0.0 if ds <= 1e-9 else (sc - float(cum[idx])) / ds
+        return (
+            float(pts[idx, 0] + t * (pts[idx + 1, 0] - pts[idx, 0])),
+            float(pts[idx, 1] + t * (pts[idx + 1, 1] - pts[idx, 1])),
+        )
+
+    s_pos = (total_len - offset_m) if at_end else offset_m
+    cx, cy = _sample(s_pos)
+    w = min(float(window_m), max(0.5, total_len * 0.5))
+    ax, ay = _sample(s_pos - w)
+    bx, by = _sample(s_pos + w)
+    tx, ty = bx - ax, by - ay
+    tl = math.hypot(tx, ty)
+    if tl <= 1e-6:
+        return (cx, cy), (-fx, -fy)
+    tx, ty = tx / tl, ty / tl
+    # Point travel direction towards junction (forward if at_end, backward if at start).
+    if not at_end:
+        tx, ty = -tx, -ty
+    return (cx, cy), (tx, ty)
+
+
+def _normalize_crosswalk_heading(
+    cw: PedestrianCrossingIR,
+    seg: RoadSegmentIR | None,
+) -> tuple[float, float]:
+    """Align crosswalk heading to the local road tangent at ``cw.xy`` (preserving sign)."""
+    hx, hy = float(cw.heading_xy[0]), float(cw.heading_xy[1])
+    hl = math.hypot(hx, hy)
+    hx, hy = (hx / hl, hy / hl) if hl > 1e-9 else (1.0, 0.0)
+    if seg is None:
+        return (hx, hy)
+    pts = np.asarray(seg.points_xy, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] < 2:
+        return (hx, hy)
+    deltas = np.diff(pts, axis=0)
+    seg_lens = np.hypot(deltas[:, 0], deltas[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(seg_lens)))
+    total_len = float(cum[-1])
+    if total_len < 1e-6:
+        return (hx, hy)
+
+    best_d = float("inf")
+    best_s = 0.0
+    px, py = float(cw.xy[0]), float(cw.xy[1])
+    for i in range(pts.shape[0] - 1):
+        ax, ay = float(pts[i, 0]), float(pts[i, 1])
+        dx, dy = float(deltas[i, 0]), float(deltas[i, 1])
+        sl = float(seg_lens[i])
+        if sl <= 1e-9:
+            continue
+        t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (sl * sl)))
+        qx, qy = ax + t * dx, ay + t * dy
+        d = math.hypot(px - qx, py - qy)
+        if d < best_d:
+            best_d = d
+            best_s = float(cum[i]) + t * sl
+    if best_d > max(float(seg.width_m) + 3.0, 12.0):
+        return (hx, hy)
+
+    def _sample(s_val: float) -> tuple[float, float]:
+        sc = max(0.0, min(total_len, float(s_val)))
+        idx = max(0, min(pts.shape[0] - 2, int(np.searchsorted(cum, sc, side="right")) - 1))
+        ds = float(cum[idx + 1] - cum[idx])
+        t = 0.0 if ds <= 1e-9 else (sc - float(cum[idx])) / ds
+        return (
+            float(pts[idx, 0] + t * (pts[idx + 1, 0] - pts[idx, 0])),
+            float(pts[idx, 1] + t * (pts[idx + 1, 1] - pts[idx, 1])),
+        )
+
+    w = min(1.5, max(0.5, total_len * 0.5))
+    ax, ay = _sample(best_s - w)
+    bx, by = _sample(best_s + w)
+    tx, ty = bx - ax, by - ay
+    tl = math.hypot(tx, ty)
+    if tl <= 1e-6:
+        return (hx, hy)
+    tx, ty = tx / tl, ty / tl
+    if tx * hx + ty * hy < 0.0:
+        tx, ty = -tx, -ty
+    return (round(tx, 6), round(ty, 6))
+
+
+def compute_junction_apron_polygon(
+    junc: JunctionIR,
+    network: RoadNetworkIR,
+    approaches: Sequence[ApproachControlIR | JunctionApproachIR],
+    *,
+    curb_return_radius_m: float | None = None,
+    arc_steps: int = 5,
+) -> tuple[tuple[float, float], ...]:
+    """Build a smooth filleted curb-return apron polygon for a T/4-way/multilane junction.
+
+    Replaces abrupt 90-degree rectangular stubs at junction mouths with tangent-matched
+    circular curb-return arcs between every pair of adjacent arms (clamped cleanly so
+    arcs never overshoot short arm stubs).
+    """
+    if len(approaches) < 3:
+        return ()
+    jx, jy = float(junc.xy[0]), float(junc.xy[1])
+    sorted_apps = sorted(approaches, key=lambda a: float(a.bearing_deg))
+
+    arm_data: list[tuple[float, float, float, float]] = []
+    for a in sorted_apps:
+        ux, uy = float(a.dir_xy[0]), float(a.dir_xy[1])
+        ul = math.hypot(ux, uy) or 1.0
+        ux, uy = ux / ul, uy / ul
+        seg = network.get_segment(a.segment_id)
+        hw = max(2.0, float(a.width_m) * 0.5)
+        arm_len = float(seg.length_m) if seg is not None else 20.0
+        arm_data.append((ux, uy, hw, arm_len))
+
+    n = len(arm_data)
+    pts_out: list[tuple[float, float]] = []
+    for i in range(n):
+        ux1, uy1, hw1, len1 = arm_data[i]
+        ux2, uy2, hw2, len2 = arm_data[(i + 1) % n]
+        # Right edge of arm i (CW from bearing_deg), left edge of arm i+1 (CCW from bearing_deg)
+        # Arm dir (ux, uy) points away from junction; CW/right normal is (uy, -ux), CCW/left is (-uy, ux).
+        n1x, n1y = uy1, -ux1
+        n2x, n2y = -uy2, ux2
+
+        dot = max(-0.99, min(0.99, ux1 * ux2 + uy1 * uy2))
+        interior = math.acos(dot)
+        max_role_r = 6.0
+        for a in (sorted_apps[i], sorted_apps[(i + 1) % n]):
+            if a.road_role in {"highway", "arterial"}:
+                max_role_r = max(max_role_r, 9.0)
+            elif a.road_role == "collector":
+                max_role_r = max(max_role_r, 7.5)
+        r_req = float(curb_return_radius_m) if curb_return_radius_m is not None else max_role_r
+
+        # Intersect the two offset edge lines: P1(t) = J + hw1*n1 + t*u1, P2(s) = J + hw2*n2 + s*u2
+        denom = ux1 * (-uy2) - uy1 * (-ux2)
+        if abs(denom) < 0.08 or interior < math.radians(20.0):
+            # Nearly collinear (straight-through side of a T-junction) or razor-sharp fork: single midpoint transition
+            d_join = max(hw1, hw2) + 0.5
+            pts_out.append((round(jx + ux1 * d_join + n1x * hw1, 3), round(jy + uy1 * d_join + n1y * hw1, 3)))
+            pts_out.append((round(jx + ux2 * d_join + n2x * hw2, 3), round(jy + uy2 * d_join + n2y * hw2, 3)))
+            continue
+
+        dx0 = hw2 * n2x - hw1 * n1x
+        dy0 = hw2 * n2y - hw1 * n1y
+        t_int = (dx0 * (-uy2) - dy0 * (-ux2)) / denom
+        s_int = (ux1 * dy0 - uy1 * dx0) / denom
+        cx_i = jx + hw1 * n1x + t_int * ux1
+        cy_i = jy + hw1 * n1y + t_int * uy1
+
+        # Clamp fillet tangent distance so it stays strictly inside both arms
+        half_ang = max(0.15, min(math.pi * 0.49, 0.5 * interior))
+        tan_len = r_req / math.tan(half_ang)
+        max_t1 = max(1.0, min(len1 * 0.45, max(1.0, t_int + 12.0)))
+        max_t2 = max(1.0, min(len2 * 0.45, max(1.0, s_int + 12.0)))
+        tan_len = min(tan_len, max_t1, max_t2, 12.0)
+
+        p_start = (cx_i + ux1 * tan_len, cy_i + uy1 * tan_len)
+        p_end = (cx_i + ux2 * tan_len, cy_i + uy2 * tan_len)
+        # Quadratic Bezier curb-return curve from p_start -> (cx_i, cy_i) -> p_end
+        steps = max(2, int(arc_steps))
+        for k in range(steps + 1):
+            u = k / float(steps)
+            om = 1.0 - u
+            px = om * om * p_start[0] + 2.0 * om * u * cx_i + u * u * p_end[0]
+            py = om * om * p_start[1] + 2.0 * om * u * cy_i + u * u * p_end[1]
+            pts_out.append((round(px, 3), round(py, 3)))
+
+    # Remove near-duplicate consecutive vertices
+    cleaned: list[tuple[float, float]] = []
+    for pt in pts_out:
+        if not cleaned or math.hypot(pt[0] - cleaned[-1][0], pt[1] - cleaned[-1][1]) >= 0.25:
+            cleaned.append(pt)
+    if len(cleaned) >= 2 and math.hypot(cleaned[-1][0] - cleaned[0][0], cleaned[-1][1] - cleaned[0][1]) < 0.25:
+        cleaned.pop()
+    return tuple(cleaned) if len(cleaned) >= 3 else ()
+
+
 def _refine_stop_line_for_approach(
     junc: JunctionIR,
     app: JunctionApproachIR,
@@ -691,7 +896,7 @@ def _refine_stop_line_for_approach(
     existing_sl: StopLineIR | None,
     arm_crosswalks: Sequence[PedestrianCrossingIR],
 ) -> tuple[StopLineIR | None, tuple[float, float] | None]:
-    """Ensure 1.12 / 1.13 stop line clears crosswalks by >= 1.0 m and compute AI stop pos."""
+    """Ensure 1.12 / 1.13 stop line clears crosswalks by >= 1.0 m and crossing roads cleanly."""
     if app.lanes_in <= 0:
         return existing_sl, None
     seg_len = seg.length_m if seg is not None else 50.0
@@ -719,6 +924,17 @@ def _refine_stop_line_for_approach(
     if min_offset <= 0.0:
         return None, None
 
+    # Clear widest crossing arm's carriageway half-width + 0.75 m so minor-arm 1.13 yield lines
+    # never land inside a main multi-lane road parallel to its lane dividers.
+    other_hws = [
+        float(other.width_m) * 0.5
+        for other in junc.approaches
+        if other.osm_way_id != app.osm_way_id
+        and abs(other.dir_xy[0] * app.dir_xy[0] + other.dir_xy[1] * app.dir_xy[1]) < 0.85
+    ]
+    if other_hws:
+        min_offset = max(min_offset, max(other_hws) + 0.75)
+
     # Push stop line upstream of any crosswalk on this arm by >= MIN_CROSSWALK_MARGIN_M + half crosswalk width
     for cw in arm_crosswalks:
         if cw.segment_id == app.segment_id:
@@ -729,16 +945,23 @@ def _refine_stop_line_for_approach(
         if min_offset < needed:
             min_offset = needed
 
-    eff_offset = min(min_offset, max(2.0, seg_len * 0.45))
-    ux, uy = app.dir_xy
-    sx = round(p0[0] + ux * eff_offset, 3)
-    sy = round(p0[1] + uy * eff_offset, 3)
-    heading_xy = (-ux, -uy)
+    # Suppress stop/yield lines on short stubs that cannot clear the crossing carriageway / crosswalk
+    # instead of clamping them back inside the intersection or on top of the zebra.
+    max_usable = seg_len - 1.5
+    if min_offset > max_usable:
+        return None, None
+    eff_offset = min_offset
+
     if seg is not None:
+        (sx, sy), heading_xy = _local_segment_heading_at_offset(seg, app.at_end, eff_offset, app.dir_xy)
         inc_xy, inc_width = compute_incoming_stop_line_geometry(seg, (sx, sy), heading_xy)
         sl_xy = (round(inc_xy[0], 3), round(inc_xy[1], 3))
         sl_width = round(inc_width, 3)
     else:
+        ux, uy = app.dir_xy
+        sx = round(p0[0] + ux * eff_offset, 3)
+        sy = round(p0[1] + uy * eff_offset, 3)
+        heading_xy = (-ux, -uy)
         sl_xy = (sx, sy)
         sl_width = round(existing_sl.width_m if existing_sl is not None else app.width_m * 0.5, 3)
     gost_sl = "1.13" if app.control == ControlType.YIELD.value else "1.12"
@@ -746,20 +969,20 @@ def _refine_stop_line_for_approach(
         stop_line_id=(existing_sl.stop_line_id if existing_sl is not None else f"sl_{junc.node_id}_{app.segment_id}"),
         segment_id=app.segment_id,
         xy=sl_xy,
-        heading_xy=heading_xy,
+        heading_xy=(round(heading_xy[0], 6), round(heading_xy[1], 6)),
         width_m=sl_width,
         gost_code=gost_sl,
         offset_from_junction_m=round(eff_offset, 3),
         provenance=(existing_sl.provenance if existing_sl is not None else app.provenance),
     )
     ai_off = min(eff_offset + DEFAULT_PLANNER_STOP_CLEARANCE_M, max(eff_offset, seg_len * 0.65))
-    ai_cx = p0[0] + ux * ai_off
-    ai_cy = p0[1] + uy * ai_off
     if seg is not None:
-        ai_inc_xy, _ = compute_incoming_stop_line_geometry(seg, (ai_cx, ai_cy), heading_xy)
+        (ai_cx, ai_cy), ai_h = _local_segment_heading_at_offset(seg, app.at_end, ai_off, app.dir_xy)
+        ai_inc_xy, _ = compute_incoming_stop_line_geometry(seg, (ai_cx, ai_cy), ai_h)
         ai_xy = (round(ai_inc_xy[0], 3), round(ai_inc_xy[1], 3))
     else:
-        ai_xy = (round(ai_cx, 3), round(ai_cy, 3))
+        ux, uy = app.dir_xy
+        ai_xy = (round(p0[0] + ux * ai_off, 3), round(p0[1] + uy * ai_off, 3))
     return sl, ai_xy
 
 
@@ -826,11 +1049,13 @@ def build_intersection_models(network: RoadNetworkIR) -> tuple[IntersectionModel
                 clearance = None
                 if sl is not None:
                     clearance = round(sl.offset_from_junction_m - (dist_cw + cw.width_m * 0.5), 3)
+                cw_seg = network.get_segment(cw.segment_id) or seg
+                cw_heading = _normalize_crosswalk_heading(cw, cw_seg)
                 cw_ir = CrosswalkGeometryIR(
                     crossing_id=cw.crossing_id,
                     segment_id=cw.segment_id,
                     xy=cw.xy,
-                    heading_xy=cw.heading_xy,
+                    heading_xy=cw_heading,
                     width_m=cw.width_m,
                     polygon_xy=cw.polygon_xy,
                     gost_code=cw.gost_code,
@@ -878,12 +1103,14 @@ def build_intersection_models(network: RoadNetworkIR) -> tuple[IntersectionModel
         for cw in junc_cws:
             if cw.crossing_id not in seen_cw_ids:
                 seen_cw_ids.add(cw.crossing_id)
+                cw_seg = network.get_segment(cw.segment_id)
+                cw_heading = _normalize_crosswalk_heading(cw, cw_seg)
                 enriched_cws.append(
                     CrosswalkGeometryIR(
                         crossing_id=cw.crossing_id,
                         segment_id=cw.segment_id,
                         xy=cw.xy,
-                        heading_xy=cw.heading_xy,
+                        heading_xy=cw_heading,
                         width_m=cw.width_m,
                         polygon_xy=cw.polygon_xy,
                         gost_code=cw.gost_code,
@@ -968,6 +1195,11 @@ def build_intersection_models(network: RoadNetworkIR) -> tuple[IntersectionModel
             prio_conf = ConfidenceLevel.INFERRED
 
         islands = _ensure_islands_for_junction(junc, network, approaches_ctrl)
+        apron_poly = (
+            junc.polygon_xy
+            if len(junc.polygon_xy) >= 3
+            else compute_junction_apron_polygon(junc, network, approaches_ctrl)
+        )
 
         models.append(
             IntersectionModelIR(
@@ -993,7 +1225,7 @@ def build_intersection_models(network: RoadNetworkIR) -> tuple[IntersectionModel
                 islands=islands,
                 stop_lines=tuple(refined_stop_lines),
                 crosswalks=tuple(enriched_cws),
-                polygon_xy=junc.polygon_xy,
+                polygon_xy=apron_poly,
             )
         )
 

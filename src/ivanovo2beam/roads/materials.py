@@ -50,18 +50,19 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "persistentId": stable_uuid(level_id, "Material", "road_asphalt_2lane"),
             "Stages": [
                 {
-                    # Solid opaque weathered Russian charcoal/dark-slate asphalt for crisp GOST marking contrast
+                    # Weathered medium-grey Russian asphalt matching Sheremetevsky Prospekt (sRGB ~150-160 sunlit)
+                    # and BeamNG west_coast_usa m_asphalt_02 (baseColorFactor ~0.837).
                     "ambientOcclusionMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt1_ao.data.dds",
-                    "baseColorFactor": [0.42, 0.43, 0.45, 1.0],
+                    "baseColorFactor": [0.80, 0.79, 0.76, 1.0],
                     "baseColorMap": "/assets/materials/decalroad/asphalt/road_rubber_sticky/t_road_asphalt1_b.color.dds",
                     "detailMap": "/assets/materials/tileable/road/road_asphalt_light/asphalt1_detail.data.dds",
                     "detailNormalMap": "/assets/materials/tileable/road/road_asphalt/t_asphalt_track_nm.normal.dds",
-                    "detailNormalMapStrength": 1.15,
+                    "detailNormalMapStrength": 0.90,
                     "detailScale": [5, 5],
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt1_nm.normal.dds",
                     "opacityMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt2_o.data.dds",
-                    "roughnessFactor": 0.82,
+                    "roughnessFactor": 0.86,
                     "roughnessMap": "/assets/materials/decalroad/asphalt/m_asphalt_02/t_asphalt1_r.data.dds",
                 },
                 {
@@ -90,7 +91,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/concrete/decalroad_concrete/t_highway_concrete_ao.data.dds",
-                    "baseColorFactor": [0.58, 0.59, 0.61, 1.0],
+                    "baseColorFactor": [0.62, 0.61, 0.59, 1.0],
                     "baseColorMap": "/assets/materials/decalroad/concrete/decalroad_concrete/t_highway_concrete_b.color.dds",
                     "normalMap": "/assets/materials/decalroad/concrete/decalroad_concrete/t_highway_concrete_nm.normal.dds",
                     "opacityMap": "/assets/materials/tileable/road/road_asphalt_light/t_road_asphalt2_o.data.dds",
@@ -385,7 +386,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_ao.data.dds",
-                    "baseColorFactor": [0.58, 0.58, 0.57, 0.74],
+                    "baseColorFactor": [0.66, 0.65, 0.63, 0.55],
                     "baseColorMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/treadmark/m_gm_trackwear/t_asphalt_trackwear_nm.normal.dds",
@@ -417,7 +418,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_ao.data.dds",
-                    "baseColorFactor": [0.46, 0.46, 0.45, 0.80],
+                    "baseColorFactor": [0.55, 0.54, 0.52, 0.70],
                     "baseColorMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/asphalt/m_asphalt_cracks/t_asphalt_cracks_02_nm.normal.dds",
@@ -449,7 +450,7 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [
                 {
                     "ambientOcclusionMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_ao.data.dds",
-                    "baseColorFactor": [0.50, 0.50, 0.49, 0.84],
+                    "baseColorFactor": [0.62, 0.61, 0.59, 0.75],
                     "baseColorMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_b.color.dds",
                     "metallicFactor": 0.0,
                     "normalMap": "/assets/materials/decalroad/asphalt/AsphaltRoad_joint_01/t_asphalt_repair_joint_01_nm.normal.dds",
@@ -560,9 +561,9 @@ def build_road_materials_json(level_id: str) -> dict[str, Any]:
     return materials
 
 
-_GOST_WHITE_RGB = (212, 209, 200)  # Realistic weathered matte thermoplastic off-white
+_GOST_WHITE_RGB = (214, 211, 204)  # Realistic weathered matte thermoplastic off-white
 _GOST_YELLOW_RGB = (206, 158, 54)  # Desaturated weathered Russian ochre-yellow road paint
-_GOST_ASPHALT_GAP_RGB = (58, 60, 64)  # Dark asphalt RGB in unpainted transparent regions prevents mipmap white-bleed
+_GOST_ASPHALT_GAP_RGB = (102, 100, 96)  # Medium weathered grey asphalt RGB in unpainted gaps prevents dark/white mip bleed
 
 _GOST_MARKING_SPECS: tuple[tuple[str, str, str], ...] = (
     ("m_line_white_double", "t_gost_1_3_double", "SOLID_LINE"),

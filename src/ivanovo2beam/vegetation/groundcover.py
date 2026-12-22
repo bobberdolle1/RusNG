@@ -409,6 +409,7 @@ def _make_billboard_type(
     wind_scale: float,
     max_slope: float = 42.0,
     clump_exponent: float | None = None,
+    size_exponent: float | None = None,
 ) -> dict[str, Any]:
     """Build a single GroundCover billboard Type entry."""
     entry: dict[str, Any] = {
@@ -425,6 +426,8 @@ def _make_billboard_type(
     }
     if clump_exponent is not None:
         entry["clumpExponent"] = clump_exponent
+    if size_exponent is not None:
+        entry["sizeExponent"] = size_exponent
     return entry
 
 
@@ -441,6 +444,7 @@ def _make_shape_type(
     wind_scale: float,
     max_slope: float = 40.0,
     clump_exponent: float | None = None,
+    size_exponent: float | None = None,
 ) -> dict[str, Any]:
     """Build a 3D mesh GroundCover Type entry."""
     entry: dict[str, Any] = {
@@ -458,6 +462,8 @@ def _make_shape_type(
     }
     if clump_exponent is not None:
         entry["clumpExponent"] = clump_exponent
+    if size_exponent is not None:
+        entry["sizeExponent"] = size_exponent
     return entry
 
 
@@ -569,10 +575,11 @@ def build_groundcover_objects(
 
     objects: list[dict[str, Any]] = []
 
-    # 1. Close turf & meadow grass: keep clumpRadius tight (<= 0.28 m on Grass, <= 0.22 m on UrbanTurf)
-    #    with high clumpExponent so blades stay strictly inside lawn pixels and NEVER bleed onto
-    #    adjacent asphalt or sidewalks, while matching east_coast_usa height/density (18-40 cm tufts)
-    #    so roadside lawns look lush and three-dimensional from driver eye level.
+    # 1. Close turf & meadow grass:
+    #    - Urban lawns (`UrbanTurf` and `Grass` when rural meadow layers exist) stay shorter and
+    #      tidier with tight clumpRadius (<= 0.24 m) so blades NEVER bleed onto sidewalks or curbs.
+    #    - Rural `Meadow` layers mix short dense base grass with clustered taller tufts using
+    #      varied clumpRadius / clumpExponent / sizeExponent for organic low-frequency patchiness.
     if profile.enable_green_turf:
         close_grass_types: list[dict[str, Any]] = []
         for lyr in grass_layers[:2]:
@@ -582,28 +589,30 @@ def build_groundcover_objects(
                     _make_billboard_type(
                         lyr,
                         (0.0, 0.0078125, 1.0, 0.464844),
-                        size_min=_sz(0.22 if is_urban_turf else 0.30),
-                        size_max=_sz(0.40 if is_urban_turf else 0.56),
-                        min_clump=3 if is_urban_turf else 3,
+                        size_min=_sz(0.14 if is_urban_turf else 0.24),
+                        size_max=_sz(0.26 if is_urban_turf else 0.44),
+                        min_clump=3,
                         max_clump=6 if is_urban_turf else 8,
-                        clump_radius=0.20 if is_urban_turf else 0.58,
-                        probability=0.92 if is_urban_turf else 0.96,
-                        wind_scale=0.14 if is_urban_turf else 0.16,
+                        clump_radius=0.19 if is_urban_turf else 0.72,
+                        probability=0.90 if is_urban_turf else 0.96,
+                        wind_scale=0.13 if is_urban_turf else 0.16,
                         max_slope=36.0 if is_urban_turf else 42.0,
-                        clump_exponent=1.9 if is_urban_turf else 1.45,
+                        clump_exponent=1.9 if is_urban_turf else 0.85,
+                        size_exponent=1.4 if is_urban_turf else 1.25,
                     ),
                     _make_billboard_type(
                         lyr,
                         (0.0, 0.505125, 1.0, 0.472656),
-                        size_min=_sz(0.24 if is_urban_turf else 0.32),
-                        size_max=_sz(0.42 if is_urban_turf else 0.60),
-                        min_clump=3 if is_urban_turf else 3,
-                        max_clump=6 if is_urban_turf else 8,
-                        clump_radius=0.20 if is_urban_turf else 0.56,
-                        probability=0.86 if is_urban_turf else 0.88,
-                        wind_scale=0.16 if is_urban_turf else 0.17,
+                        size_min=_sz(0.19 if is_urban_turf else 0.36),
+                        size_max=_sz(0.33 if is_urban_turf else 0.64),
+                        min_clump=2 if is_urban_turf else 3,
+                        max_clump=5 if is_urban_turf else 8,
+                        clump_radius=0.22 if is_urban_turf else 0.98,
+                        probability=0.52 if is_urban_turf else 0.72,
+                        wind_scale=0.15 if is_urban_turf else 0.19,
                         max_slope=36.0 if is_urban_turf else 42.0,
-                        clump_exponent=1.85 if is_urban_turf else 1.45,
+                        clump_exponent=2.2 if is_urban_turf else 1.95,
+                        size_exponent=1.8 if is_urban_turf else 1.55,
                     ),
                 ]
             )
@@ -612,15 +621,16 @@ def build_groundcover_objects(
                 _make_billboard_type(
                     "UrbanTurf",
                     (0.0, 0.0078125, 1.0, 0.464844),
-                    size_min=_sz(0.12),
-                    size_max=_sz(0.22),
-                    min_clump=2,
-                    max_clump=5,
+                    size_min=_sz(0.10),
+                    size_max=_sz(0.19),
+                    min_clump=3,
+                    max_clump=6,
                     clump_radius=0.16,
-                    probability=0.72,
-                    wind_scale=0.11,
+                    probability=0.78,
+                    wind_scale=0.10,
                     max_slope=30.0,
                     clump_exponent=2.0,
+                    size_exponent=1.4,
                 )
             )
             close_grass_types.append(
@@ -630,12 +640,13 @@ def build_groundcover_objects(
                     size_min=_sz(0.13),
                     size_max=_sz(0.22),
                     min_clump=2,
-                    max_clump=5,
+                    max_clump=4,
                     clump_radius=0.16,
-                    probability=0.60,
+                    probability=0.42,
                     wind_scale=0.12,
                     max_slope=30.0,
-                    clump_exponent=2.0,
+                    clump_exponent=2.4,
+                    size_exponent=1.9,
                 )
             )
         close_grass_types = _filter_allowed_types(close_grass_types, allowed_layers)
@@ -650,14 +661,14 @@ def build_groundcover_objects(
                     radius=95.0,
                     dissolve_radius=64.0,
                     shape_cull_radius=95.0,
-                    grid_size=9,
+                    grid_size=8,
                     max_elements=_max_el(380000),
                     seed=11,
                     parent=parent,
                 )
             )
 
-    # 2. Medium/distant meadow & lawn grass (includes urban Grass with tight clumpRadius for horizon continuity)
+    # 2. Medium/distant meadow & lawn grass (low-frequency clumping drifts for horizon continuity)
     if profile.enable_green_turf:
         distant_source_layers = [
             lyr for lyr in ("Meadow", "DryGrass") if lyr in allowed_layers
@@ -671,28 +682,30 @@ def build_groundcover_objects(
                     _make_billboard_type(
                         lyr,
                         (0.0, 0.0, 1.0, 0.491806),
-                        size_min=_sz(0.30),
-                        size_max=_sz(0.58),
+                        size_min=_sz(0.28),
+                        size_max=_sz(0.56),
                         min_clump=3,
-                        max_clump=6,
-                        clump_radius=0.64,
-                        probability=0.92,
+                        max_clump=7,
+                        clump_radius=1.15,
+                        probability=0.90,
                         wind_scale=0.18,
                         max_slope=40.0,
-                        clump_exponent=1.5,
+                        clump_exponent=0.90,
+                        size_exponent=1.35,
                     ),
                     _make_billboard_type(
                         lyr,
                         (0.0, 0.511718, 1.0, 0.488282),
-                        size_min=_sz(0.34),
-                        size_max=_sz(0.64),
+                        size_min=_sz(0.36),
+                        size_max=_sz(0.66),
                         min_clump=3,
-                        max_clump=6,
-                        clump_radius=0.66,
-                        probability=0.78,
+                        max_clump=8,
+                        clump_radius=1.55,
+                        probability=0.68,
                         wind_scale=0.20,
                         max_slope=40.0,
-                        clump_exponent=1.5,
+                        clump_exponent=2.05,
+                        size_exponent=1.6,
                     ),
                 ]
             )
@@ -705,17 +718,17 @@ def build_groundcover_objects(
                     position=center_pos,
                     material="m_grass_green_long_01",
                     types=distant_grass_types,
-                    radius=105.0,
-                    dissolve_radius=68.0,
-                    shape_cull_radius=88.0,
+                    radius=115.0,
+                    dissolve_radius=74.0,
+                    shape_cull_radius=92.0,
                     grid_size=9,
-                    max_elements=_max_el(260000),
+                    max_elements=_max_el(190000),
                     seed=17,
                     parent=parent,
                 )
             )
 
-    # 3. Tall seeded rural meadow & field plumes (never on urban Grass or RiverbankSoil)
+    # 3. Tall seeded rural meadow & field plumes (patchy natural tufts, never on urban Grass)
     tall_grass_types: list[dict[str, Any]] = []
     tall_meadow_layers = [lyr for lyr in ("Meadow",) if lyr in allowed_layers]
     if not tall_meadow_layers and not rural_meadow_layers and grass_layers and profile.enable_green_turf:
@@ -730,12 +743,13 @@ def build_groundcover_objects(
                         size_min=_sz(0.42),
                         size_max=_sz(0.76),
                         min_clump=3,
-                        max_clump=6,
-                        clump_radius=0.58,
-                        probability=0.65,
+                        max_clump=7,
+                        clump_radius=1.20,
+                        probability=0.62,
                         wind_scale=0.25,
                         max_slope=36.0,
-                        clump_exponent=1.55,
+                        clump_exponent=2.15,
+                        size_exponent=1.55,
                     ),
                     _make_billboard_type(
                         lyr,
@@ -743,12 +757,13 @@ def build_groundcover_objects(
                         size_min=_sz(0.38),
                         size_max=_sz(0.70),
                         min_clump=2,
-                        max_clump=5,
-                        clump_radius=0.56,
-                        probability=0.50,
+                        max_clump=6,
+                        clump_radius=1.45,
+                        probability=0.45,
                         wind_scale=0.25,
                         max_slope=36.0,
-                        clump_exponent=1.55,
+                        clump_exponent=2.4,
+                        size_exponent=1.7,
                     ),
                 ]
             )
@@ -760,12 +775,13 @@ def build_groundcover_objects(
                 size_min=_sz(0.42),
                 size_max=_sz(0.78),
                 min_clump=2,
-                max_clump=5,
-                clump_radius=0.60,
-                probability=0.62,
+                max_clump=6,
+                clump_radius=1.30,
+                probability=0.58,
                 wind_scale=0.28,
                 max_slope=36.0,
-                clump_exponent=1.55,
+                clump_exponent=2.2,
+                size_exponent=1.5,
             )
         )
     tall_grass_types = _filter_allowed_types(tall_grass_types, allowed_layers)
@@ -780,7 +796,7 @@ def build_groundcover_objects(
                 radius=95.0,
                 dissolve_radius=64.0,
                 shape_cull_radius=82.0,
-                grid_size=9,
+                grid_size=8,
                 max_elements=_max_el(260000),
                 seed=23,
                 parent=parent,
@@ -798,12 +814,13 @@ def build_groundcover_objects(
                     size_min=_sz(0.24),
                     size_max=_sz(0.52),
                     min_clump=3,
-                    max_clump=6,
-                    clump_radius=0.62,
-                    probability=0.86,
+                    max_clump=7,
+                    clump_radius=1.05,
+                    probability=0.82,
                     wind_scale=0.20,
                     max_slope=38.0,
-                    clump_exponent=1.55,
+                    clump_exponent=1.25,
+                    size_exponent=1.4,
                 ),
                 _make_billboard_type(
                     field_lyr,
@@ -811,12 +828,13 @@ def build_groundcover_objects(
                     size_min=_sz(0.28),
                     size_max=_sz(0.56),
                     min_clump=2,
-                    max_clump=5,
-                    clump_radius=0.58,
-                    probability=0.66,
+                    max_clump=6,
+                    clump_radius=1.25,
+                    probability=0.58,
                     wind_scale=0.22,
                     max_slope=38.0,
-                    clump_exponent=1.55,
+                    clump_exponent=2.1,
+                    size_exponent=1.6,
                 ),
             ]
         )
@@ -829,11 +847,12 @@ def build_groundcover_objects(
                 size_max=_sz(0.32),
                 min_clump=1,
                 max_clump=3,
-                clump_radius=0.24,
-                probability=0.22,
+                clump_radius=0.32,
+                probability=0.20,
                 wind_scale=0.14,
                 max_slope=30.0,
-                clump_exponent=1.8,
+                clump_exponent=2.1,
+                size_exponent=1.6,
             )
         )
     field_dry_types = _filter_allowed_types(field_dry_types, allowed_layers)
@@ -845,17 +864,17 @@ def build_groundcover_objects(
                 position=center_pos,
                 material="m_grass_dry_01",
                 types=field_dry_types,
-                radius=85.0,
-                dissolve_radius=56.0,
-                shape_cull_radius=72.0,
+                radius=90.0,
+                dissolve_radius=58.0,
+                shape_cull_radius=74.0,
                 grid_size=8,
-                max_elements=_max_el(130000),
+                max_elements=_max_el(95000),
                 seed=29,
                 parent=parent,
             )
         )
 
-    # 5. Wildflowers strictly in rural meadows & fields (disabled in winter)
+    # 5. Sparse clustered wildflowers strictly in rural meadows & fields (disabled in winter)
     if profile.enable_wildflowers and profile.flower_scale > 0.0:
         flower_types: list[dict[str, Any]] = []
         flower_uvs = (
@@ -872,20 +891,21 @@ def build_groundcover_objects(
         if flower_source_layers:
             primary_flower_lyr = flower_source_layers[0]
             for idx, uvs in enumerate(flower_uvs):
-                base_prob = 0.80 if idx < 2 else 0.58
+                base_prob = 0.62 if idx < 2 else 0.38
                 flower_types.append(
                     _make_billboard_type(
                         primary_flower_lyr,
                         uvs,
-                        size_min=_sz(0.22),
+                        size_min=_sz(0.20),
                         size_max=_sz(0.38),
                         min_clump=3,
-                        max_clump=6,
-                        clump_radius=0.38 if primary_flower_lyr != "Grass" else 0.18,
+                        max_clump=8 if primary_flower_lyr != "Grass" else 5,
+                        clump_radius=1.35 if primary_flower_lyr != "Grass" else 0.20,
                         probability=round(base_prob * profile.flower_scale, 4),
                         wind_scale=0.15,
                         max_slope=34.0,
-                        clump_exponent=1.6 if primary_flower_lyr != "Grass" else 1.95,
+                        clump_exponent=2.45 if primary_flower_lyr != "Grass" else 2.2,
+                        size_exponent=1.5,
                     )
                 )
             for sec_lyr in flower_source_layers[1:3]:
@@ -893,15 +913,16 @@ def build_groundcover_objects(
                     _make_billboard_type(
                         sec_lyr,
                         flower_uvs[0],
-                        size_min=_sz(0.20),
+                        size_min=_sz(0.19),
                         size_max=_sz(0.34),
                         min_clump=3,
-                        max_clump=5,
-                        clump_radius=0.40,
-                        probability=round(0.52 * profile.flower_scale, 4),
+                        max_clump=7,
+                        clump_radius=1.40,
+                        probability=round(0.36 * profile.flower_scale, 4),
                         wind_scale=0.15,
                         max_slope=34.0,
-                        clump_exponent=1.6,
+                        clump_exponent=2.55,
+                        size_exponent=1.5,
                     )
                 )
         flower_types = _filter_allowed_types(flower_types, allowed_layers)
@@ -913,11 +934,11 @@ def build_groundcover_objects(
                     position=center_pos,
                     material="m_flowers_01",
                     types=flower_types,
-                    radius=60.0,
-                    dissolve_radius=40.0,
-                    shape_cull_radius=54.0,
+                    radius=65.0,
+                    dissolve_radius=44.0,
+                    shape_cull_radius=58.0,
                     grid_size=6,
-                    max_elements=_max_el(80000),
+                    max_elements=_max_el(65000),
                     seed=31,
                     parent=parent,
                 )
@@ -1032,11 +1053,11 @@ def build_groundcover_objects(
                     position=center_pos,
                     material="Groundcover_spring",
                     types=forest_gc_types,
-                    radius=80.0,
-                    dissolve_radius=52.0,
-                    shape_cull_radius=68.0,
+                    radius=85.0,
+                    dissolve_radius=56.0,
+                    shape_cull_radius=72.0,
                     grid_size=8,
-                    max_elements=_max_el(120000),
+                    max_elements=_max_el(75000),
                     seed=37,
                     parent=parent,
                 )
@@ -1100,11 +1121,11 @@ def build_groundcover_objects(
                 position=center_pos,
                 material="italy_bushes_bb",
                 types=scrub_types,
-                radius=88.0,
-                dissolve_radius=58.0,
-                shape_cull_radius=74.0,
+                radius=90.0,
+                dissolve_radius=60.0,
+                shape_cull_radius=76.0,
                 grid_size=8,
-                max_elements=_max_el(45000),
+                max_elements=_max_el(30000),
                 seed=41,
                 parent=parent,
                 max_billboard_tilt_angle=55.0,
@@ -1125,15 +1146,16 @@ def build_groundcover_objects(
                 _make_shape_type(
                     urban_safe_layer,
                     linked_shapes["s_grass_green_short_01"],
-                    size_min=_sz(0.16 if is_urban_turf else 0.35),
-                    size_max=_sz(0.30 if is_urban_turf else 0.60),
+                    size_min=_sz(0.14 if is_urban_turf else 0.30),
+                    size_max=_sz(0.26 if is_urban_turf else 0.56),
                     min_clump=2,
-                    max_clump=4 if is_urban_turf else 5,
-                    clump_radius=0.18 if is_urban_turf else 0.58,
-                    probability=0.65 if is_urban_turf else 0.62,
-                    wind_scale=0.14 if is_urban_turf else 0.20,
+                    max_clump=4 if is_urban_turf else 6,
+                    clump_radius=0.18 if is_urban_turf else 0.85,
+                    probability=0.68 if is_urban_turf else 0.65,
+                    wind_scale=0.13 if is_urban_turf else 0.20,
                     max_slope=34.0 if is_urban_turf else 38.0,
-                    clump_exponent=1.95 if is_urban_turf else 1.45,
+                    clump_exponent=1.95 if is_urban_turf else 1.25,
+                    size_exponent=1.45,
                 )
             )
         if "UrbanTurf" in allowed_layers and "s_grass_green_short_01" in linked_shapes:
@@ -1141,15 +1163,16 @@ def build_groundcover_objects(
                 _make_shape_type(
                     "UrbanTurf",
                     linked_shapes["s_grass_green_short_01"],
-                    size_min=_sz(0.11),
-                    size_max=_sz(0.20),
+                    size_min=_sz(0.10),
+                    size_max=_sz(0.19),
                     min_clump=2,
                     max_clump=4,
                     clump_radius=0.16,
-                    probability=0.38,
+                    probability=0.42,
                     wind_scale=0.10,
                     max_slope=30.0,
                     clump_exponent=2.1,
+                    size_exponent=1.5,
                 )
             )
         if rural_tall_layer and "s_grass_green_long_01" in linked_shapes:
@@ -1157,15 +1180,16 @@ def build_groundcover_objects(
                 _make_shape_type(
                     rural_tall_layer,
                     linked_shapes["s_grass_green_long_01"],
-                    size_min=_sz(0.40),
-                    size_max=_sz(0.70),
+                    size_min=_sz(0.38),
+                    size_max=_sz(0.68),
                     min_clump=2,
-                    max_clump=4,
-                    clump_radius=0.58,
-                    probability=0.45,
+                    max_clump=5,
+                    clump_radius=1.10,
+                    probability=0.48,
                     wind_scale=0.25,
                     max_slope=38.0,
-                    clump_exponent=1.5,
+                    clump_exponent=2.05,
+                    size_exponent=1.6,
                 )
             )
         if urban_safe_layer and "clover_closetop" in linked_shapes:
@@ -1174,15 +1198,16 @@ def build_groundcover_objects(
                 _make_shape_type(
                     urban_safe_layer,
                     linked_shapes["clover_closetop"],
-                    size_min=_sz(0.14 if is_urban_turf else 0.35),
-                    size_max=_sz(0.26 if is_urban_turf else 0.55),
+                    size_min=_sz(0.12 if is_urban_turf else 0.30),
+                    size_max=_sz(0.24 if is_urban_turf else 0.52),
                     min_clump=2,
-                    max_clump=4,
-                    clump_radius=0.18 if is_urban_turf else 0.54,
-                    probability=0.42 if is_urban_turf else 0.38,
+                    max_clump=4 if is_urban_turf else 6,
+                    clump_radius=0.18 if is_urban_turf else 0.95,
+                    probability=0.34 if is_urban_turf else 0.36,
                     wind_scale=0.11,
                     max_slope=32.0 if is_urban_turf else 38.0,
-                    clump_exponent=1.95 if is_urban_turf else 1.5,
+                    clump_exponent=2.3 if is_urban_turf else 2.15,
+                    size_exponent=1.5,
                 )
             )
         if (
@@ -1195,15 +1220,16 @@ def build_groundcover_objects(
                 _make_shape_type(
                     rural_tall_layer,
                     linked_shapes["daisies_closetop"],
-                    size_min=_sz(0.26),
-                    size_max=_sz(0.44),
+                    size_min=_sz(0.24),
+                    size_max=_sz(0.42),
                     min_clump=2,
-                    max_clump=4,
-                    clump_radius=0.40,
-                    probability=round(0.28 * profile.flower_scale, 4),
+                    max_clump=5,
+                    clump_radius=1.15,
+                    probability=round(0.24 * profile.flower_scale, 4),
                     wind_scale=0.12,
                     max_slope=36.0,
-                    clump_exponent=1.6,
+                    clump_exponent=2.55,
+                    size_exponent=1.5,
                 )
             )
         if (
@@ -1219,11 +1245,12 @@ def build_groundcover_objects(
                     size_max=_sz(0.80),
                     min_clump=2,
                     max_clump=5,
-                    clump_radius=0.76,
+                    clump_radius=0.95,
                     probability=0.55,
                     wind_scale=0.22,
                     max_slope=44.0,
-                    clump_exponent=1.45,
+                    clump_exponent=1.85,
+                    size_exponent=1.45,
                 )
             )
         shape_types = _filter_allowed_types(shape_types, allowed_layers)
@@ -1235,9 +1262,9 @@ def build_groundcover_objects(
                     position=center_pos,
                     material=None,
                     types=shape_types,
-                    radius=40.0,
-                    dissolve_radius=26.0,
-                    shape_cull_radius=40.0,
+                    radius=45.0,
+                    dissolve_radius=30.0,
+                    shape_cull_radius=45.0,
                     grid_size=6,
                     max_elements=_max_el(75000),
                     seed=43,

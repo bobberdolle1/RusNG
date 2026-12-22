@@ -113,12 +113,15 @@ _BOULEVARD_CURB_CLEARANCE_M = 2.6
 #: Minimum clearance (m) from road curb edge for urban shrubs/hedges in medians (>=1.8m, clears 4m medians).
 _BOULEVARD_BUSH_CURB_CLEARANCE_M = 2.05
 #: Minimum clearance (m) from road curb edge for courtyard/verge edge bushes (outside hardscape & medians).
-_COURTYARD_BUSH_CURB_CLEARANCE_M = 1.6
+_COURTYARD_BUSH_CURB_CLEARANCE_M = 1.8
 #: Minimum clearance (m) from building walls for urban trees and bushes.
 _URBAN_TREE_BLD_MARGIN_M = 3.2
 _URBAN_BUSH_BLD_MARGIN_M = 2.0
 #: Minimum clearance (m) from road curb edge for explicit OSM natural=tree / tree_row.
 _EXPLICIT_TREE_CURB_CLEARANCE_M = 1.8
+#: Minimum clearance (m) from pedestrian fences and poles/masts for trees and shrubs.
+_URBAN_FENCE_CLEARANCE_M = 1.8
+_URBAN_POLE_CLEARANCE_M = 1.8
 #: Nominal spacing (m) between trees along an OSM natural=tree_row polyline.
 _TREE_ROW_SPACING_M = 8.0
 #: Default minimum share of max_trees reserved for urban greenery + roadside belts before rural fill.
@@ -523,6 +526,24 @@ LINKED_SPECIES_DATA: dict[str, dict[str, Any]] = {
         "lodReflectScalar": 0.0,
         "category": "beech",
     },
+    "tree_beech_small_d": {
+        "class": "TSForestItemData",
+        "sourceShape": "levels/east_coast_usa/art/shapes/trees/trees_beech/tree_beech_small_d.dae",
+        "radius": 0.32,
+        "mass": 14.0,
+        "windScale": 0.4,
+        "lodReflectScalar": 0.0,
+        "category": "beech",
+    },
+    "tree_aspen_small_d": {
+        "class": "TSForestItemData",
+        "sourceShape": "levels/east_coast_usa/art/shapes/trees/trees_aspen/tree_aspen_small_d.dae",
+        "radius": 0.24,
+        "mass": 10.0,
+        "windScale": 0.4,
+        "lodReflectScalar": 0.0,
+        "category": "birch",
+    },
     "tree_beech_forest_group": {
         "class": "TSForestItemData",
         "sourceShape": "levels/east_coast_usa/art/shapes/trees/trees_beech/tree_beech_forest_group.dae",
@@ -726,46 +747,104 @@ FERN_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
     ("lush_ferns_02_a", 0.45),
 ]
 
-#: Private-sector yard & orchard greenery (палисадники / огороды).
+#: Old/thick gnarled forest specimens forbidden in built-up urban streets, parks,
+#: courtyards, and yards (reserved for rural forests & highway shelterbelts).
+#: Measured DBH / root flare in east_coast_usa.zip:
+#:   tree_oak_large_a: DBH 1.54m, root flare 2.59m
+#:   tree_beech_large_b: DBH 2.10m, root flare 3.03m
+#:   tree_oak_forest_a: 15.9m tall, root flare 0.86m
+#:   tree_beech_forest_a: 20.2m tall, root flare 0.72m
+URBAN_FORBIDDEN_FOREST_SPECIES: frozenset[str] = frozenset(
+    {
+        "tree_oak_large_a",
+        "tree_oak_forest_a",
+        "tree_beech_forest_a",
+        "tree_beech_large_b",
+        "tree_beech_forest_group",
+        "tree_aspen_forest_group",
+        "tree_douglasfir_large_a",
+        "tree_douglasfir_large_b",
+        "tree_douglasfir_group",
+        "scots_pine_tree",
+    }
+)
+
+#: Per-species measured trunk diameter at ~1.4m (east_coast_usa.zip) for urban canopy trees.
+URBAN_SPECIES_TRUNK_DIAMETER_M: dict[str, float] = {
+    "tree_beech_small_b": 0.43,
+    "tree_beech_small_c": 0.36,
+    "tree_beech_small_d": 0.50,
+    "tree_oak_sml_a": 0.55,
+    "tree_oak_sml_b": 0.47,
+    "tree_aspen_large_a": 0.32,
+    "tree_aspen_large_b": 0.25,
+    "tree_aspen_forest_a": 0.34,
+    "tree_aspen_forest_b": 0.36,
+    "tree_aspen_small_b": 0.24,
+    "tree_aspen_small_d": 0.18,
+}
+
+#: Urban scale caps keeping street/courtyard trunk diameters within ~0.25-0.45 m
+#: (young slender birch saplings down to ~0.18 m) and natural 6-11 m heights.
+URBAN_SPECIES_SCALE_LIMITS: dict[str, tuple[float, float]] = {
+    "tree_beech_small_b": (0.70, 0.96),   # DBH 0.30-0.41m, h 8.0-10.9m
+    "tree_beech_small_c": (0.78, 1.08),   # DBH 0.28-0.39m, h 7.7-10.7m
+    "tree_beech_small_d": (0.64, 0.88),   # DBH 0.32-0.44m, h 7.8-10.7m
+    "tree_oak_sml_a": (0.66, 0.82),       # DBH 0.36-0.45m, h 5.6-7.0m
+    "tree_oak_sml_b": (0.70, 0.94),       # DBH 0.33-0.44m, h 6.7-8.9m
+    "tree_aspen_large_a": (0.80, 1.12),   # DBH 0.26-0.36m, h 8.0-11.2m
+    "tree_aspen_large_b": (0.86, 1.16),   # DBH 0.22-0.29m, h 8.6-11.6m
+    "tree_aspen_forest_a": (0.68, 0.88),  # DBH 0.23-0.30m (offline/park fallback)
+    "tree_aspen_forest_b": (0.64, 0.82),  # DBH 0.23-0.30m (offline fallback)
+    "tree_aspen_small_a": (0.72, 0.92),   # compact young birch/aspen
+    "tree_aspen_small_b": (0.95, 1.20),   # DBH 0.23-0.29m, h 5.7-7.2m
+    "tree_aspen_small_d": (0.95, 1.22),   # DBH 0.17-0.22m, h 7.5-9.6m
+    "tree_douglasfir_small_a": (0.72, 1.00),
+    "tree_douglasfir_small_b": (0.72, 1.00),
+    "tree_douglasfir_small_c": (0.72, 1.00),
+}
+
+#: Private-sector yard & orchard greenery (палисадники / огороды): slender urban specimens + shrubs.
 PRIVATE_YARD_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
-    ("tree_oak_forest_a", 0.09),
-    ("tree_oak_sml_a", 0.13),
-    ("tree_oak_sml_b", 0.07),
-    ("tree_beech_forest_a", 0.08),
-    ("tree_beech_small_b", 0.13),
-    ("tree_beech_small_c", 0.08),
-    ("tree_aspen_large_a", 0.07),
+    ("tree_oak_sml_a", 0.15),
+    ("tree_oak_sml_b", 0.10),
+    ("tree_beech_small_b", 0.15),
+    ("tree_beech_small_c", 0.10),
+    ("tree_aspen_large_a", 0.08),
+    ("tree_aspen_small_b", 0.07),
     ("tree_beech_bush_a", 0.13),
     ("tree_beech_bush_b", 0.07),
     ("tree_oak_bush_a", 0.09),
     ("tree_aspen_bush_a", 0.06),
 ]
 
-#: Urban boulevard avenue trees (аллеи): ~70% broad dense canopies (oak/beech),
-#: ~20% tall accent birch/aspen, ~10% understory boulevard shrubs in wide verges.
+#: Urban boulevard avenue trees (аллеи): slender Russian street-tree analogs (linden/maple/birch/poplar)
+#: — 70% broad-leaf beech/young-oak canopy, 20% slender birch/aspen, 10% understory boulevard shrubs.
+#: Never uses gnarled giant forest oak/beech specimens.
 URBAN_BOULEVARD_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
-    ("tree_oak_forest_a", 0.18),
-    ("tree_oak_large_a", 0.08),
+    ("tree_beech_small_b", 0.20),
+    ("tree_beech_small_c", 0.16),
+    ("tree_beech_small_d", 0.12),
     ("tree_oak_sml_a", 0.12),
-    ("tree_beech_forest_a", 0.16),
-    ("tree_beech_small_b", 0.10),
-    ("tree_beech_small_c", 0.06),
-    ("tree_aspen_large_a", 0.12),
-    ("tree_aspen_forest_a", 0.08),
+    ("tree_oak_sml_b", 0.10),
+    ("tree_aspen_large_a", 0.08),
+    ("tree_aspen_large_b", 0.06),
+    ("tree_aspen_small_b", 0.03),
+    ("tree_aspen_small_d", 0.03),
     ("tree_beech_bush_a", 0.05),
     ("tree_oak_bush_a", 0.05),
 ]
 
-#: Urban courtyard & pocket-park clusters (дворы / скверы): ~60% broad leafy trees +
-#: ~40% dense eye-level shrubs & courtyard hedges.
+#: Urban courtyard & pocket-park clusters (дворы / скверы): ~60% slender leafy trees +
+#: ~40% dense eye-level shrubs & courtyard hedges (zero gnarled forest specimens).
 COURTYARD_SPECIES_DISTRIBUTION: list[tuple[str, float]] = [
-    ("tree_oak_forest_a", 0.12),
-    ("tree_oak_large_a", 0.05),
-    ("tree_oak_sml_a", 0.11),
-    ("tree_beech_forest_a", 0.10),
-    ("tree_beech_small_b", 0.09),
-    ("tree_beech_small_c", 0.05),
-    ("tree_aspen_large_a", 0.08),
+    ("tree_beech_small_b", 0.14),
+    ("tree_beech_small_c", 0.12),
+    ("tree_beech_small_d", 0.07),
+    ("tree_oak_sml_a", 0.09),
+    ("tree_oak_sml_b", 0.07),
+    ("tree_aspen_large_a", 0.06),
+    ("tree_aspen_large_b", 0.05),
     ("tree_beech_bush_a", 0.16),
     ("tree_beech_bush_b", 0.07),
     ("tree_oak_bush_a", 0.11),
@@ -2700,6 +2779,29 @@ def _is_mask_clear(
     return not bool(mask[row, col])
 
 
+def _clamp_urban_scale_range(
+    sp_key: str,
+    scale_range: tuple[float, float],
+) -> tuple[float, float]:
+    """Clamp urban tree scale ranges so trunk diameters remain slender (~0.25-0.45 m)."""
+    lim = URBAN_SPECIES_SCALE_LIMITS.get(sp_key)
+    if lim is None:
+        return scale_range
+    lo = max(scale_range[0], lim[0])
+    hi = min(scale_range[1], lim[1])
+    if lo > hi:
+        return lim
+    return (lo, hi)
+
+
+def _clamp_urban_scale(sp_key: str, scale: float) -> float:
+    """Clamp a single urban tree instance scale to its species trunk-diameter limit."""
+    lim = URBAN_SPECIES_SCALE_LIMITS.get(sp_key)
+    if lim is None:
+        return scale
+    return max(lim[0], min(lim[1], scale))
+
+
 def _emit_tree_instance(
     cx_f: float,
     cy_f: float,
@@ -2716,6 +2818,7 @@ def _emit_tree_instance(
     min_spacing_m: float,
     trees_by_type: dict[str, list[dict[str, Any]]],
     explicit_scale: float | None = None,
+    urban_mode: bool = False,
 ) -> None:
     """Append one deterministic tree instance and register it in ``spacing_cells``."""
     if elevations is not None:
@@ -2725,15 +2828,16 @@ def _emit_tree_instance(
     else:
         gz = 0.0
 
-    s_min, s_max = scale_range
+    eff_range = _clamp_urban_scale_range(sp_key, scale_range) if urban_mode else scale_range
+    s_min, s_max = eff_range
     yaw = float(rng.uniform(0.0, 2 * math.pi))
     cos_y = math.cos(yaw)
     sin_y = math.sin(yaw)
-    scale = (
-        float(round(explicit_scale, 4))
-        if explicit_scale is not None
-        else float(round(rng.uniform(s_min, s_max), 4))
-    )
+    if explicit_scale is not None:
+        raw_scale = float(explicit_scale)
+        scale = float(round(_clamp_urban_scale(sp_key, raw_scale) if urban_mode else raw_scale, 4))
+    else:
+        scale = float(round(rng.uniform(s_min, s_max), 4))
 
     rot_mat = [
         round(cos_y, 6),
@@ -2873,6 +2977,62 @@ def _build_junction_sightline_geoms(
     return sight_geoms
 
 
+def _collect_obstacle_geoms(items: Sequence[Any] | None) -> list[Any]:
+    """Normalize pedestrian fence / pole / obstacle specs into Shapely geometries.
+
+    Accepts Shapely geometries, polylines/rings, ``(x, y)`` tuples/lists, or
+    objects exposing ``.geometry``, ``.ring``, ``.points``, ``.points_xy``,
+    ``.xy``, ``.pos``, or ``.position``.
+    """
+    if not items:
+        return []
+    out: list[Any] = []
+    for item in items:
+        if item is None:
+            continue
+        geom_attr = getattr(item, "geom_type", None)
+        if geom_attr is not None:
+            if not getattr(item, "is_empty", True):
+                out.append(item)
+            continue
+        sub_geom = getattr(item, "geometry", None)
+        if sub_geom is not None and getattr(sub_geom, "geom_type", None) is not None:
+            if not getattr(sub_geom, "is_empty", True):
+                out.append(sub_geom)
+            continue
+        ring = getattr(item, "ring", None)
+        if ring is not None and len(ring) >= 3:
+            poly = Polygon([(float(p[0]), float(p[1])) for p in ring])
+            if not poly.is_valid:
+                poly = make_valid(poly)
+            out.extend(_geom_to_polygons(poly))
+            continue
+        pts = getattr(item, "points_xy", None)
+        if pts is None:
+            pts = getattr(item, "points", None)
+        if pts is not None and len(pts) >= 2:
+            line = LineString([(float(p[0]), float(p[1])) for p in pts])
+            if not line.is_empty and line.length > 0.0:
+                out.append(line)
+            continue
+        xy = getattr(item, "xy", None)
+        if xy is None:
+            xy = getattr(item, "pos", None)
+        if xy is None:
+            xy = getattr(item, "position", None)
+        if xy is not None and len(xy) >= 2:
+            out.append(Point(float(xy[0]), float(xy[1])))
+            continue
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            if isinstance(item[0], (int, float)) and isinstance(item[1], (int, float)):
+                out.append(Point(float(item[0]), float(item[1])))
+            else:
+                line = LineString([(float(p[0]), float(p[1])) for p in item])
+                if not line.is_empty and line.length > 0.0:
+                    out.append(line)
+    return out
+
+
 class _KeepoutContext:
     """Exact geometric, flooded-bank elevation, and terrain-layer keepout validator."""
 
@@ -2891,6 +3051,10 @@ class _KeepoutContext:
         crosswalks: Sequence[tuple[float, float]] | None = None,
         urban_hardscape_geoms: Sequence[Any] | None = None,
         exclusion_polygons: Sequence[Any] | None = None,
+        fences: Sequence[Any] | None = None,
+        poles: Sequence[Any] | None = None,
+        fence_clearance_m: float = _URBAN_FENCE_CLEARANCE_M,
+        pole_clearance_m: float = _URBAN_POLE_CLEARANCE_M,
         exclusion_margin_m: float = _DEFAULT_EXCLUSION_MARGIN_M,
         water_bank_margin_m: float = DEFAULT_WATER_BANK_MARGIN_M,
         flood_margin_m: float = DEFAULT_FLOOD_MARGIN_M,
@@ -2905,6 +3069,8 @@ class _KeepoutContext:
         self.water_bank_margin_m = max(0.0, float(water_bank_margin_m))
         self.flood_margin_m = float(flood_margin_m)
         self.exclusion_margin_m = max(0.0, float(exclusion_margin_m))
+        self.fence_clearance_m = max(_URBAN_FENCE_CLEARANCE_M, float(fence_clearance_m))
+        self.pole_clearance_m = max(_URBAN_POLE_CLEARANCE_M, float(pole_clearance_m))
 
         self.elevations: Any = getattr(build, "elevations", None) if build is not None else None
         self.g_sz, self.g_ox, self.g_oy, self.g_cell = _resolve_grid_params(build)
@@ -3031,6 +3197,12 @@ class _KeepoutContext:
 
         exclusion_polys = _collect_exclusion_polygons(exclusion_polygons, margin_m=0.0)
         self.exclusion_tree = STRtree(exclusion_polys) if exclusion_polys else None
+
+        fence_geoms = _collect_obstacle_geoms(fences)
+        self.fence_tree = STRtree(fence_geoms) if fence_geoms else None
+
+        pole_geoms = _collect_obstacle_geoms(poles)
+        self.pole_tree = STRtree(pole_geoms) if pole_geoms else None
 
     def _sample_min_elev(self, x: float, y: float) -> float:
         """Return minimum of nearest-cell and bilinear terrain Z to catch sagging shoreline DEMs."""
@@ -3199,6 +3371,20 @@ class _KeepoutContext:
                     self.stats.skipped_exclusion += 1
                 return False
 
+        if self.fence_tree is not None:
+            fn_d = max(0.0, self.fence_clearance_m - 1e-9)
+            if len(self.fence_tree.query(pt, predicate="dwithin", distance=fn_d)) > 0:
+                if count_rejection:
+                    self.stats.skipped_exclusion += 1
+                return False
+
+        if self.pole_tree is not None:
+            pl_d = max(0.0, self.pole_clearance_m - 1e-9)
+            if len(self.pole_tree.query(pt, predicate="dwithin", distance=pl_d)) > 0:
+                if count_rejection:
+                    self.stats.skipped_exclusion += 1
+                return False
+
         if self.bld_tree is not None:
             bld_d = max(0.0, float(bld_margin_m) - 1e-9)
             if len(self.bld_tree.query(pt, predicate="dwithin", distance=bld_d)) > 0:
@@ -3334,6 +3520,26 @@ class _KeepoutContext:
                 idx_cur = np.flatnonzero(keep)
                 pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
 
+        if self.fence_tree is not None and idx_cur.size > 0:
+            fn_d = max(0.0, self.fence_clearance_m - 1e-9)
+            hits = self.fence_tree.query(pts, predicate="dwithin", distance=fn_d)
+            if hits.shape[1] > 0:
+                bad_local = np.unique(hits[0])
+                self.stats.skipped_exclusion += int(bad_local.size)
+                keep[idx_cur[bad_local]] = False
+                idx_cur = np.flatnonzero(keep)
+                pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+
+        if self.pole_tree is not None and idx_cur.size > 0:
+            pl_d = max(0.0, self.pole_clearance_m - 1e-9)
+            hits = self.pole_tree.query(pts, predicate="dwithin", distance=pl_d)
+            if hits.shape[1] > 0:
+                bad_local = np.unique(hits[0])
+                self.stats.skipped_exclusion += int(bad_local.size)
+                keep[idx_cur[bad_local]] = False
+                idx_cur = np.flatnonzero(keep)
+                pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+
         if self.bld_tree is not None and idx_cur.size > 0:
             bld_d = max(0.0, float(bld_margin_m) - 1e-9)
             hits = self.bld_tree.query(pts, predicate="dwithin", distance=bld_d)
@@ -3421,6 +3627,26 @@ class _KeepoutContext:
             pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
             ex_d = max(0.0, self.exclusion_margin_m - 1e-9)
             hits = self.exclusion_tree.query(pts, predicate="dwithin", distance=ex_d)
+            if hits.shape[1] > 0:
+                bad = np.unique(hits[0])
+                self.stats.skipped_exclusion += int(bad.size)
+                keep[idx_cur[bad]] = False
+                idx_cur = np.flatnonzero(keep)
+
+        if self.fence_tree is not None and idx_cur.size > 0:
+            pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+            fn_d = max(0.0, self.fence_clearance_m - 1e-9)
+            hits = self.fence_tree.query(pts, predicate="dwithin", distance=fn_d)
+            if hits.shape[1] > 0:
+                bad = np.unique(hits[0])
+                self.stats.skipped_exclusion += int(bad.size)
+                keep[idx_cur[bad]] = False
+                idx_cur = np.flatnonzero(keep)
+
+        if self.pole_tree is not None and idx_cur.size > 0:
+            pts = shapely_points(cand_xs[idx_cur], cand_ys[idx_cur])
+            pl_d = max(0.0, self.pole_clearance_m - 1e-9)
+            hits = self.pole_tree.query(pts, predicate="dwithin", distance=pl_d)
             if hits.shape[1] > 0:
                 bad = np.unique(hits[0])
                 self.stats.skipped_exclusion += int(bad.size)
@@ -3713,6 +3939,7 @@ def _populate_polygon(
                 min_spacing_m=min_spacing_m,
                 trees_by_type=trees_by_type,
                 explicit_scale=natural_scale,
+                urban_mode=urban_exact_mode,
             )
             placed += 1
             if placed >= n_target:
@@ -4275,15 +4502,29 @@ def _select_urban_tree_mix(
     leaf_type: str | None,
     active_species: dict[str, dict[str, Any]],
 ) -> tuple[list[str], np.ndarray]:
-    """Select real canopy/avenue tree species (no bushes) for OSM trees, rows, avenues & parks."""
-    has_conifers = any(k in active_species for k in ("tree_douglasfir_large_a", "scots_pine_tree"))
+    """Select slender canopy/avenue tree species (no bushes or gnarled forest oaks/beeches)."""
     lt = (leaf_type or "").strip().lower()
-    if has_conifers and lt == "needleleaved":
-        return _normalize_distribution(FOREST_NEEDLE_DISTRIBUTION, active_species)
+    if lt == "needleleaved":
+        slender_conifers = [
+            (k, w)
+            for k, w in FOREST_NEEDLE_DISTRIBUTION
+            if not _is_bush_species(k) and k not in URBAN_FORBIDDEN_FOREST_SPECIES
+        ]
+        keys, weights = _normalize_distribution(slender_conifers, active_species)
+        if keys:
+            return keys, weights
     canopy_only = [
+        (k, w)
+        for k, w in URBAN_BOULEVARD_SPECIES_DISTRIBUTION
+        if not _is_bush_species(k) and k not in URBAN_FORBIDDEN_FOREST_SPECIES
+    ]
+    keys, weights = _normalize_distribution(canopy_only, active_species)
+    if keys:
+        return keys, weights
+    fallback = [
         (k, w) for k, w in URBAN_BOULEVARD_SPECIES_DISTRIBUTION if not _is_bush_species(k)
     ]
-    return _normalize_distribution(canopy_only, active_species)
+    return _normalize_distribution(fallback, active_species)
 
 
 def _place_osm_tree_points(
@@ -4351,11 +4592,12 @@ def _place_osm_tree_points(
             g_ox=g_ox,
             g_oy=g_oy,
             g_cell=g_cell,
-            scale_range=(0.84, 1.18),
+            scale_range=(0.80, 1.08),
             spacing_cells=woody_cells,
             min_spacing_m=_MIN_TREE_SPACING_M,
             trees_by_type=trees_by_type,
             explicit_scale=explicit_scale,
+            urban_mode=(explicit_scale is None),
         )
         placed += 1
         keepout_ctx.stats.osm_tree_points_placed += 1
@@ -4469,10 +4711,11 @@ def _place_osm_tree_rows(
                 g_ox=g_ox,
                 g_oy=g_oy,
                 g_cell=g_cell,
-                scale_range=(0.84, 1.18),
+                scale_range=(0.80, 1.08),
                 spacing_cells=woody_cells,
                 min_spacing_m=_MIN_TREE_SPACING_M,
                 trees_by_type=trees_by_type,
+                urban_mode=True,
             )
             placed += 1
             keepout_ctx.stats.tree_row_trees_placed += 1
@@ -4724,10 +4967,11 @@ def _place_private_yard_greenery(
                 g_ox=g_ox,
                 g_oy=g_oy,
                 g_cell=g_cell,
-                scale_range=((0.74, 1.12) if is_bush else (0.76, 1.14)),
+                scale_range=((0.74, 1.12) if is_bush else (0.76, 1.06)),
                 spacing_cells=woody_cells,
                 min_spacing_m=_MIN_TREE_SPACING_M,
                 trees_by_type=trees_by_type,
+                urban_mode=not is_bush,
             )
             local_placed += 1
             placed += 1
@@ -4940,10 +5184,11 @@ def _place_urban_boulevard_and_courtyard_trees(
                                     g_ox=g_ox,
                                     g_oy=g_oy,
                                     g_cell=g_cell,
-                                    scale_range=(0.84, 1.24),
+                                    scale_range=(0.76, 1.08),
                                     spacing_cells=woody_cells,
                                     min_spacing_m=_MIN_TREE_SPACING_M,
                                     trees_by_type=trees_by_type,
+                                    urban_mode=True,
                                 )
                                 placed += 1
                                 keepout_ctx.stats.urban_trees_placed += 1
@@ -5101,10 +5346,11 @@ def _place_urban_boulevard_and_courtyard_trees(
                     g_ox=g_ox,
                     g_oy=g_oy,
                     g_cell=g_cell,
-                    scale_range=((0.78, 1.18) if is_bush else (0.82, 1.22)),
+                    scale_range=((0.78, 1.18) if is_bush else (0.76, 1.08)),
                     spacing_cells=woody_cells,
                     min_spacing_m=_MIN_TREE_SPACING_M,
                     trees_by_type=trees_by_type,
+                    urban_mode=not is_bush,
                 )
                 local_placed += 1
                 placed += 1
@@ -5378,7 +5624,7 @@ def _place_urban_sightline_infill(
                     sc_range = (0.78, 1.18)
                 else:
                     sp_key = str(rng.choice(t_keys, p=t_weights))
-                    sc_range = (0.84, 1.24)
+                    sc_range = (0.76, 1.08)
 
                 _emit_tree_instance(
                     px,
@@ -5394,6 +5640,7 @@ def _place_urban_sightline_infill(
                     spacing_cells=woody_cells,
                     min_spacing_m=_MIN_TREE_SPACING_M,
                     trees_by_type=trees_by_type,
+                    urban_mode=not is_bush,
                 )
                 cell_placed += 1
                 placed += 1
@@ -5639,6 +5886,10 @@ def export_vegetation(
     waterbodies: Sequence[Any] | None = None,
     urban_hardscape_geoms: Sequence[Any] | None = None,
     exclusion_polygons: Sequence[Any] | None = None,
+    fences: Sequence[Any] | None = None,
+    poles: Sequence[Any] | None = None,
+    fence_clearance_m: float = _URBAN_FENCE_CLEARANCE_M,
+    pole_clearance_m: float = _URBAN_POLE_CLEARANCE_M,
     exclusion_margin_m: float = _DEFAULT_EXCLUSION_MARGIN_M,
     water_bank_margin_m: float = DEFAULT_WATER_BANK_MARGIN_M,
     flood_margin_m: float = DEFAULT_FLOOD_MARGIN_M,
@@ -5757,6 +6008,10 @@ def export_vegetation(
         crosswalks=eff_crosswalks,
         urban_hardscape_geoms=urban_hardscape_geoms,
         exclusion_polygons=exclusion_polygons,
+        fences=fences,
+        poles=poles,
+        fence_clearance_m=fence_clearance_m,
+        pole_clearance_m=pole_clearance_m,
         exclusion_margin_m=exclusion_margin_m,
         water_bank_margin_m=water_bank_margin_m,
         flood_margin_m=flood_margin_m,

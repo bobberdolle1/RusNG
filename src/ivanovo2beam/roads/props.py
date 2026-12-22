@@ -1114,8 +1114,9 @@ def emit_rusng_pole_assets(level_dir: Path, level_id: str) -> Path:
         "persistentId": stable_uuid(level_id, "Material", RUSNG_CURB_WHITE_MATERIAL),
         "Stages": [
             {
-                "baseColorFactor": [0.91, 0.91, 0.886, 1.0],
-                "roughnessFactor": 0.78,
+                # Softened weathered grey-white concrete (~sRGB 179/179/173), no harsh pure-white stripe
+                "baseColorFactor": [0.70, 0.70, 0.68, 1.0],
+                "roughnessFactor": 0.86,
                 "metallicFactor": 0.0,
             },
             {},
@@ -1131,8 +1132,9 @@ def emit_rusng_pole_assets(level_dir: Path, level_id: str) -> Path:
         "persistentId": stable_uuid(level_id, "Material", RUSNG_CURB_BLACK_MATERIAL),
         "Stages": [
             {
-                "baseColorFactor": [0.125, 0.137, 0.157, 1.0],
-                "roughnessFactor": 0.80,
+                # Softened weathered dark-grey concrete (~sRGB 78/80/84), no harsh near-black stripe
+                "baseColorFactor": [0.306, 0.314, 0.329, 1.0],
+                "roughnessFactor": 0.88,
                 "metallicFactor": 0.0,
             },
             {},
@@ -1148,9 +1150,10 @@ def emit_rusng_pole_assets(level_dir: Path, level_id: str) -> Path:
         "persistentId": stable_uuid(level_id, "Material", RUSNG_RAILING_MATERIAL),
         "Stages": [
             {
-                "baseColorFactor": [0.149, 0.165, 0.188, 1.0],
-                "roughnessFactor": 0.55,
-                "metallicFactor": 0.72,
+                # Weathered graphite-grey painted steel (~sRGB 78/82/88), matches urban railings
+                "baseColorFactor": [0.306, 0.322, 0.345, 1.0],
+                "roughnessFactor": 0.62,
+                "metallicFactor": 0.45,
             },
             {},
             {},
@@ -2718,6 +2721,7 @@ def add_roadside_props_to_scene(
             drivable_roads,
             network_ir,
             carriageway_index=idx,
+            reservation_index=res_idx,
         )
         if curb_segs or rail_segs:
             emit_rusng_pole_assets(level_dir, tree.level_id)
@@ -2775,7 +2779,7 @@ def carriageway_index_clear(x: float, y: float, owner_road: Road, idx: Carriagew
 
 @dataclass(frozen=True, slots=True)
 class AvenueCurbSegment:
-    """One 0.5 m alternating black/white painted Russian avenue curb block."""
+    """One 0.5 m weathered concrete curb block along an urban avenue/arterial."""
 
     segment_id: str
     xy: tuple[float, float]
@@ -2784,13 +2788,13 @@ class AvenueCurbSegment:
     width_m: float = 0.18
     height_m: float = 0.15
     is_white: bool = True
-    color_hex: str = "#ECECE8"
+    color_hex: str = "#B6B6B1"
     road_prop_role: str = "russian_curb_bw"
 
 
 @dataclass(frozen=True, slots=True)
 class CastIronRailingSegment:
-    """One 2.0 m open-frame dark-graphite Russian cast-iron pedestrian railing section."""
+    """One 2.0 m open-frame weathered graphite-grey Russian pedestrian railing section."""
 
     segment_id: str
     xy: tuple[float, float]
@@ -2799,8 +2803,110 @@ class CastIronRailingSegment:
     height_m: float = 0.85
     bar_count: int = 9
     rail_style: str = "open_frame_graphite"
-    color_hex: str = "#26292E"
+    color_hex: str = "#4E5258"
     road_prop_role: str = "pedestrian_railing"
+
+
+def _point_in_poly_xy(x: float, y: float, poly: Sequence[tuple[float, float]]) -> bool:
+    n = len(poly)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _find_matching_ir_segment(road: Road, segs_by_way: dict[int, list[Any]]) -> Any | None:
+    cands = segs_by_way.get(int(road.osm_id))
+    if not cands:
+        return None
+    if len(cands) == 1 or road.points.shape[0] < 1:
+        return cands[0]
+    mid = road.points[road.points.shape[0] // 2]
+    mx, my = float(mid[0]), float(mid[1])
+    best = cands[0]
+    best_d2 = float("inf")
+    for s in cands:
+        spts = s.points_xy
+        if spts.shape[0] == 0:
+            continue
+        sm = spts[spts.shape[0] // 2]
+        d2 = (float(sm[0]) - mx) ** 2 + (float(sm[1]) - my) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best = s
+    return best
+
+
+def _road_has_adjacent_buildings(
+    road: Road,
+    res_idx: SpatialReservationIndex | None,
+    *,
+    radius_m: float = 38.0,
+) -> bool:
+    if res_idx is None or road.points.shape[0] < 2:
+        return False
+    pts = road.points
+    n = pts.shape[0]
+    sample_indices = sorted({0, n // 4, n // 2, (3 * n) // 4, n - 1})
+    bldg_kinds = (ReservationKind.BUILDING.value,)
+    for si in sample_indices:
+        px, py = float(pts[si, 0]), float(pts[si, 1])
+        if not res_idx.is_clear(px, py, radius_m, kinds=bldg_kinds):
+            return True
+    return False
+
+
+def _is_eligible_urban_curb_road(
+    road: Road,
+    seg_ir: Any | None,
+    network_ir: RoadNetworkIR | None,
+    res_idx: SpatialReservationIndex | None,
+) -> bool:
+    """Return True only for urban/suburban avenues & arterials — never rural highways."""
+    if road.bridge or road.tunnel:
+        return False
+    hw = str(road.highway or "").lower()
+    if hw in {"motorway", "motorway_link"}:
+        return False
+
+    speed_kph = float(getattr(seg_ir, "speed_limit_kph", 0.0) or road.maxspeed_kph or 0.0)
+    if speed_kph > 60.0:
+        return False
+
+    if seg_ir is not None:
+        archetype = classify_street_archetype(seg_ir)
+        if archetype not in {"avenue", "arterial"}:
+            return False
+        role = str(getattr(seg_ir, "role", "") or "").lower()
+        in_settlement = bool(getattr(seg_ir, "in_settlement", False))
+        # Rural corridors (outside built-up area, or classified as highway outside settlement) never get urban curbs/railings
+        if not in_settlement:
+            if not _road_has_adjacent_buildings(road, res_idx):
+                return False
+            if role == "highway" or hw in {"trunk", "trunk_link"}:
+                return False
+        return True
+
+    # Fallback when RoadSegmentIR is absent (e.g. standalone calls / lightweight fixtures)
+    if getattr(road, "in_settlement", None) is False:
+        return False
+    archetype = classify_street_archetype(road)
+    if archetype not in {"avenue", "arterial"}:
+        return False
+    if network_ir is not None and network_ir.settlements:
+        mid = road.points[road.points.shape[0] // 2]
+        mx, my = float(mid[0]), float(mid[1])
+        inside_any = any(_point_in_poly_xy(mx, my, s.polygon_xy) for s in network_ir.settlements if s.polygon_xy)
+        if not inside_any and not _road_has_adjacent_buildings(road, res_idx):
+            return False
+    return True
 
 
 def build_avenue_curbs_and_railings(
@@ -2808,22 +2914,28 @@ def build_avenue_curbs_and_railings(
     network_ir: RoadNetworkIR | None,
     *,
     carriageway_index: CarriagewayIndex | None = None,
+    reservation_index: SpatialReservationIndex | None = None,
     approach_start_m: float = 6.0,
     approach_end_m: float = 55.0,
     curb_offset_m: float = 0.25,
     railing_setback_m: float = 0.35,
     crosswalk_gap_m: float = 4.5,
 ) -> tuple[list[AvenueCurbSegment], list[CastIronRailingSegment]]:
-    """Build black-and-white curbs and 0.85 m open-frame cast-iron railings along avenues/arterials.
+    """Build weathered urban curbs and 0.85 m open-frame railings along urban avenues/arterials.
 
-    Places kerb blocks (`0.5 m` alternating dark-charcoal / white) and open-frame
-    cast-iron pedestrian railings (`2.0 m` sections, `0.85 m` tall) along both
-    sidewalks on approach stretches (`6..55 m`) to intersections/crossings,
-    leaving crosswalk mouths and driveway/junction openings cleanly open and
-    verifying every piece clears ALL road carriageways via
-    :func:`_is_prop_clear_of_all_roads`.
+    Never places urban curbs or pedestrian railings on rural roads, highways
+    outside built-up areas, or segments with ``maxspeed > 60``. Keeps crosswalk
+    mouths cleanly open and verifies every piece clears ALL road carriageways.
     """
     idx = carriageway_index if carriageway_index is not None else build_carriageway_index(roads)
+    res_idx = reservation_index
+    if res_idx is None and network_ir is not None and getattr(network_ir, "urban", None) is not None:
+        res_idx = network_ir.urban.reservation_index
+    segs_by_way: dict[int, list[Any]] = {}
+    if network_ir is not None:
+        for s_ir in network_ir.segments:
+            segs_by_way.setdefault(int(s_ir.osm_way_id), []).append(s_ir)
+
     curbs: list[AvenueCurbSegment] = []
     railings: list[CastIronRailingSegment] = []
 
@@ -2839,13 +2951,11 @@ def build_avenue_curbs_and_railings(
         return False
 
     for road in roads:
-        if road.bridge or road.tunnel:
-            continue
-        archetype = classify_street_archetype(road)
-        if archetype not in {"avenue", "arterial"}:
-            continue
         pts = road.points
         if pts.shape[0] < 2:
+            continue
+        seg_ir = _find_matching_ir_segment(road, segs_by_way)
+        if not _is_eligible_urban_curb_road(road, seg_ir, network_ir, res_idx):
             continue
         _, cum = _polyline_cum_len(pts)
         total_len = float(cum[-1])
@@ -2867,7 +2977,7 @@ def build_avenue_curbs_and_railings(
 
         for w_idx, (ws, we) in enumerate(windows):
             for side_sign in (-1.0, 1.0):
-                # 1. Alternating 0.5 m black-and-white painted curb blocks
+                # 1. Softened weathered alternating concrete curb blocks
                 step_c = 0.50
                 s = ws
                 c_seq = 0
@@ -2884,7 +2994,7 @@ def build_avenue_curbs_and_railings(
                                 xy=(round(cx, 3), round(cy, 3)),
                                 yaw_rad=round(math.atan2(ty, tx), 5),
                                 is_white=is_white,
-                                color_hex="#ECECE8" if is_white else "#1E2024",
+                                color_hex="#B6B6B1" if is_white else "#4E5054",
                             )
                         )
                     c_seq += 1
