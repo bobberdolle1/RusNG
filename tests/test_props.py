@@ -670,4 +670,58 @@ class TestRoadsideProps:
         assert max(abs(a - b) for a, b in zip(w_rgb, b_rgb, strict=True)) <= 0.08
         assert all(0.25 <= v <= 0.38 for v in r_rgb), f"Expected weathered graphite railing, got {r_rgb}"
 
+    def test_short_divided_oneway_urban_avenues_emit_pooled_streetlamps_without_settlement_poly(
+        self, tmp_path: Path
+    ) -> None:
+        """Compact urban micro-slices (settlements=0) still emit regular ~28-32 m avenue streetlamps."""
+        from dataclasses import replace as dc_replace
+        from ivanovo2beam.roads.semantics import (
+            ConfidenceLevel,
+            RoadNetworkIR,
+            RoadRole,
+            RoadSegmentIR,
+            RuleProvenance,
+            SpatialReservationIndex,
+            UrbanExportIR,
+        )
+
+        prov = RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test")
+        segs_roads = []
+        segs_ir = []
+        # 4 chained short oneway dual-carriageway segments (52-64 m, maxspeed=60, in_settlement=False)
+        for i, (oid, x0, x1) in enumerate([(101, 0.0, 52.0), (102, 52.0, 108.0), (103, 108.0, 172.0), (104, 172.0, 232.0)]):
+            pts = np.array([[x0, 0.0], [x1, 0.0]], dtype=np.float64)
+            segs_roads.append(
+                dc_replace(_road(oid, pts, highway="primary", width_m=10.5), oneway=True, maxspeed_kph=60.0)
+            )
+            segs_ir.append(
+                RoadSegmentIR(
+                    f"seg_{oid}", oid, i + 1, i + 2, (i + 1, i + 2), pts, None, x1 - x0,
+                    "primary", RoadRole.ARTERIAL.value, "asphalt", True, True, False, False, 0,
+                    True, False, False, 10.5, 3, 0, (), 60.0, (), (),
+                    False, "", "", "", "Шереметевский проспект", 80, lit=None,
+                )
+            )
+        ir = RoadNetworkIR(
+            segments=tuple(segs_ir), junctions=(), crosswalks=(), bus_stops=(),
+            level_crossings=(), settlements=(), rules=(), turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=12.0)
+        tree = SceneTree(level_id="micro_lamp_lvl")
+        pooled: list[list[float | int]] = []
+        counts = add_roadside_props_to_scene(
+            tree,
+            segs_roads,
+            build,
+            level_dir=tmp_path,
+            network_ir=ir,
+            reservation_index=ir.urban.reservation_index,
+            batch_chunks=True,
+            pooled_lights_out=pooled,
+        )
+        assert counts["poles"] >= 6, f"Expected >= 6 avenue poles on 232 m divided corridor, got {counts}"
+        assert len(pooled) >= 6, f"Expected >= 6 pooled_lights, got {len(pooled)}"
+
 
