@@ -175,6 +175,10 @@ def map_atlas_uv_safe(region_key: str, u: float, v: float) -> tuple[float, float
 def material_tile_size(material_key: str) -> tuple[float, float]:
     """Return ``(tile_width_m, tile_height_m)`` for a free-tiling wall/roof material."""
     if _bld_materials is not None:
+        pbr_cat = getattr(_bld_materials, "PBR_ARCH_MATERIALS", None)
+        if pbr_cat is not None and material_key in pbr_cat:
+            pspec = pbr_cat[material_key]
+            return (float(pspec.tile_width_m), float(pspec.tile_height_m))
         catalog = getattr(_bld_materials, "ALL_BUILDING_MATERIALS", None) or getattr(
             _bld_materials, "BUILDING_MATERIALS", None
         )
@@ -185,6 +189,42 @@ def material_tile_size(material_key: str) -> tuple[float, float]:
                 th = float(getattr(spec, "tile_height_m", 2.4) if not isinstance(spec, dict) else spec.get("tile_height_m", 2.4))
                 return (tw, th)
     return _FALLBACK_TILE_SIZES.get(material_key, (3.2, 2.4))
+
+
+def _glass_uv_quad(cell_idx: int) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]:
+    """Return OpenGL-convention quad UVs for cell ``cell_idx`` in ``bld_glass_interiors``."""
+    if _bld_materials is not None and hasattr(_bld_materials, "glass_interior_uv_rect"):
+        u0, v0, u1, v1 = _bld_materials.glass_interior_uv_rect(cell_idx)
+    else:
+        idx = int(cell_idx) % 16
+        c, r = idx % 4, idx // 4
+        u0, u1 = c * 0.25 + 0.012, (c + 1) * 0.25 - 0.012
+        v1, v0 = 1.0 - r * 0.25 - 0.012, 1.0 - (r + 1) * 0.25 + 0.012
+    return ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+
+
+def _plaque_uv_quad(cell_idx: int) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]:
+    """Return OpenGL-convention quad UVs for plaque ``cell_idx`` in ``bld_plaque_atlas``."""
+    if _bld_materials is not None and hasattr(_bld_materials, "plaque_atlas_uv_rect"):
+        u0, v0, u1, v1 = _bld_materials.plaque_atlas_uv_rect(cell_idx)
+    else:
+        idx = int(cell_idx) % 16
+        c, r = idx % 2, idx // 2
+        u0, u1 = c * 0.5 + 0.008, (c + 1) * 0.5 - 0.008
+        v1, v0 = 1.0 - r * 0.125 - 0.006, 1.0 - (r + 1) * 0.125 + 0.006
+    return ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+
+
+def _shop_sign_v2_uv_quad(cell_idx: int) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]]:
+    """Return OpenGL-convention quad UVs for sign ``cell_idx`` in ``bld_shop_signs_v2``."""
+    if _bld_materials is not None and hasattr(_bld_materials, "shop_sign_v2_uv_rect"):
+        u0, v0, u1, v1 = _bld_materials.shop_sign_v2_uv_rect(cell_idx)
+    else:
+        idx = int(cell_idx) % 16
+        c, r = idx % 2, idx // 2
+        u0, u1 = c * 0.5 + 0.006, (c + 1) * 0.5 - 0.006
+        v1, v0 = 1.0 - r * 0.125 - 0.006, 1.0 - (r + 1) * 0.125 + 0.006
+    return ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
 
 #: Fixed timestamp written into every generated DAE, so output is reproducible.
 _FIXED_TIMESTAMP = "2026-01-01T00:00:00"
@@ -940,6 +980,183 @@ def _emit_oriented_prism(
     builder.add_quad(p010, p110, p100, p000, uvs=uv_cap, material=mat)
 
 
+def _emit_3d_recessed_window_bay(
+    builder: MeshBuilder,
+    origin: tuple[float, float],
+    tangent: tuple[float, float],
+    normal: tuple[float, float],
+    *,
+    s_edge_offset: float,
+    s0: float,
+    s1: float,
+    z0: float,
+    z1: float,
+    min_base_z: float,
+    open_w: float,
+    open_h: float,
+    sill_offset_z: float,
+    recess_m: float,
+    wall_material: str,
+    tile_w: float,
+    tile_h: float,
+    frame_material: str = "bld_pbr_frame_white",
+    reveal_material: str = "bld_pbr_trim_concrete",
+    sill_material: str = "bld_pbr_frame_dark",
+    glass_cell_idx: int = 0,
+    panes_x: int = 2,
+    has_transom: bool = False,
+    emit_lintel_cap: bool = False,
+    edge_blocked: bool = False,
+) -> tuple[float, float, float, float]:
+    """Emit a watertight PBR wall bay with TRUE 3D recessed window/storefront depth.
+
+    Geometry emitted:
+    - Outer wall piers, spandrel & lintel at ``d = 0`` with continuous world-space PBR UVs.
+    - Shadowed 3D inner reveal jambs, lintel soffit & sill bed inset by ``recess_m`` (0.20-0.28m).
+    - Reflective dark/tinted glass pane (``bld_glass_interiors``) with deterministic room/curtain cell.
+    - Crisp 3D outer window frame, vertical mullions & optional horizontal transom bar.
+    - Protruding exterior sill (``отлив``) casting crisp daylight shadows below every window.
+    """
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def wpt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
+    def wuv(s: float, z: float) -> tuple[float, float]:
+        return ((s_edge_offset + s) / tile_w, (z - min_base_z) / tile_h)
+
+    mid_s = 0.5 * (s0 + s1)
+    hw = min(0.5 * open_w, max(0.18, 0.5 * (s1 - s0) - 0.14))
+    os0 = mid_s - hw
+    os1 = mid_s + hw
+    oz0 = max(z0 + 0.04, z0 + sill_offset_z)
+    oz1 = min(z1 - 0.14, oz0 + open_h)
+    if oz1 <= oz0 + 0.30 or os1 <= os0 + 0.30:
+        builder.add_quad(
+            wpt(s0, 0.0, z0), wpt(s1, 0.0, z0), wpt(s1, 0.0, z1), wpt(s0, 0.0, z1),
+            uvs=(wuv(s0, z0), wuv(s1, z0), wuv(s1, z1), wuv(s0, z1)),
+            material=wall_material,
+        )
+        return (mid_s, mid_s, z0, z0)
+
+    # 1. Outer PBR wall surround (left pier, right pier, spandrel, lintel)
+    if os0 > s0 + 1e-4:
+        builder.add_quad(
+            wpt(s0, 0.0, z0), wpt(os0, 0.0, z0), wpt(os0, 0.0, z1), wpt(s0, 0.0, z1),
+            uvs=(wuv(s0, z0), wuv(os0, z0), wuv(os0, z1), wuv(s0, z1)),
+            material=wall_material,
+        )
+    if s1 > os1 + 1e-4:
+        builder.add_quad(
+            wpt(os1, 0.0, z0), wpt(s1, 0.0, z0), wpt(s1, 0.0, z1), wpt(os1, 0.0, z1),
+            uvs=(wuv(os1, z0), wuv(s1, z0), wuv(s1, z1), wuv(os1, z1)),
+            material=wall_material,
+        )
+    if oz0 > z0 + 1e-4:
+        builder.add_quad(
+            wpt(os0, 0.0, z0), wpt(os1, 0.0, z0), wpt(os1, 0.0, oz0), wpt(os0, 0.0, oz0),
+            uvs=(wuv(os0, z0), wuv(os1, z0), wuv(os1, oz0), wuv(os0, oz0)),
+            material=wall_material,
+        )
+    if z1 > oz1 + 1e-4:
+        builder.add_quad(
+            wpt(os0, 0.0, oz1), wpt(os1, 0.0, oz1), wpt(os1, 0.0, z1), wpt(os0, 0.0, z1),
+            uvs=(wuv(os0, oz1), wuv(os1, oz1), wuv(os1, z1), wuv(os0, z1)),
+            material=wall_material,
+        )
+
+    # 2. Inner shadowed 3D recess jambs, sill bed & lintel soffit
+    d = -max(0.16, abs(recess_m))
+    oh = oz1 - oz0
+    builder.add_quad(
+        wpt(os0, d, oz0), wpt(os0, 0.0, oz0), wpt(os0, 0.0, oz1), wpt(os0, d, oz1),
+        uvs=((0.0, 0.0), (0.18, 0.0), (0.18, oh / 2.0), (0.0, oh / 2.0)),
+        material=reveal_material,
+    )
+    builder.add_quad(
+        wpt(os1, 0.0, oz0), wpt(os1, d, oz0), wpt(os1, d, oz1), wpt(os1, 0.0, oz1),
+        uvs=((0.0, 0.0), (0.18, 0.0), (0.18, oh / 2.0), (0.0, oh / 2.0)),
+        material=reveal_material,
+    )
+    builder.add_quad(
+        wpt(os0, d, oz1), wpt(os1, d, oz1), wpt(os1, 0.0, oz1), wpt(os0, 0.0, oz1),
+        uvs=((0.0, 0.0), ((os1 - os0) / 2.0, 0.0), ((os1 - os0) / 2.0, 0.18), (0.0, 0.18)),
+        material=reveal_material,
+    )
+    # 3. Reflective glass pane with varied interior curtain/blind/room cell
+    d_glass = d + 0.025
+    builder.add_quad(
+        wpt(os0, d_glass, oz0), wpt(os1, d_glass, oz0), wpt(os1, d_glass, oz1), wpt(os0, d_glass, oz1),
+        uvs=_glass_uv_quad(glass_cell_idx),
+        material="bld_glass_interiors",
+    )
+
+    # 4. Crisp 3D outer window frame + vertical mullions + optional transom (sits proud of glass)
+    d_f0 = d_glass + 0.008
+    d_f1 = d_f0 + 0.055
+    fw = min(0.075, max(0.045, (os1 - os0) * 0.045))
+    # Left, right, top, bottom frame bars
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os0, s1=os0 + fw, d0=d_f0, d1=d_f1, z0=oz0, z1=oz1,
+        material=frame_material, tile_w=1.5, tile_h=1.5,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os1 - fw, s1=os1, d0=d_f0, d1=d_f1, z0=oz0, z1=oz1,
+        material=frame_material, tile_w=1.5, tile_h=1.5,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os0 + fw, s1=os1 - fw, d0=d_f0, d1=d_f1, z0=oz1 - fw, z1=oz1,
+        material=frame_material, tile_w=1.5, tile_h=1.5,
+    )
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os0 + fw, s1=os1 - fw, d0=d_f0, d1=d_f1, z0=oz0, z1=oz0 + fw,
+        material=frame_material, tile_w=1.5, tile_h=1.5,
+    )
+    inner_w = (os1 - os0) - 2.0 * fw
+    if panes_x >= 2 and inner_w > 0.45:
+        mw = fw * 0.72
+        for k in range(1, panes_x):
+            ms = os0 + fw + inner_w * (k / panes_x)
+            _emit_oriented_prism(
+                builder, origin, tangent, normal,
+                s0=ms - 0.5 * mw, s1=ms + 0.5 * mw, d0=d_f0, d1=d_f1, z0=oz0 + fw, z1=oz1 - fw,
+                material=frame_material, tile_w=1.5, tile_h=1.5,
+            )
+    if has_transom and oh >= 1.15:
+        tz = oz1 - oh * 0.30
+        th = fw * 0.72
+        _emit_oriented_prism(
+            builder, origin, tangent, normal,
+            s0=os0 + fw, s1=os1 - fw, d0=d_f0, d1=d_f1, z0=tz - 0.5 * th, z1=tz + 0.5 * th,
+            material=frame_material, tile_w=1.5, tile_h=1.5,
+        )
+
+    # 5. Protruding exterior metal/concrete window sill (отлив) — strictly flush when edge_blocked
+    sill_d1 = 0.0 if edge_blocked else 0.075
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=os0 - 0.04, s1=os1 + 0.04, d0=d, d1=sill_d1,
+        z0=oz0 - 0.05, z1=oz0 + 0.008,
+        material=sill_material, tile_w=1.8, tile_h=1.0,
+    )
+
+    # 6. Optional protruding lintel header cap on brick / stalinka / civic facades
+    if emit_lintel_cap and not edge_blocked:
+        _emit_oriented_prism(
+            builder, origin, tangent, normal,
+            s0=os0 - 0.08, s1=os1 + 0.08, d0=0.0, d1=0.065, z0=oz1 + 0.0, z1=oz1 + 0.11,
+            material=reveal_material, tile_w=2.0, tile_h=1.0,
+        )
+
+    return (os0, os1, oz0, oz1)
+
+
 def _emit_bay_recessed_opening(
     builder: MeshBuilder,
     origin: tuple[float, float],
@@ -1272,8 +1489,11 @@ def _emit_shop_fascia_and_awning(
     z_ground: float,
     z_top: float,
     primary_sign_region: str,
+    sign_slot_idx: int = 0,
+    secondary_sign_slot_idx: int | None = None,
+    use_v2_signs: bool = True,
 ) -> None:
-    """Emit crisp Cyrillic shop fascia signboard(s) + subtle projecting awning over ground-floor storefronts."""
+    """Emit crisp modern 2020s Russian retail fascia signboard(s) + subtle projecting awning."""
     if edge_len < 4.0 or (z_top - z_ground) < 2.2:
         return
     ox, oy = origin
@@ -1284,7 +1504,7 @@ def _emit_shop_fascia_and_awning(
         return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
 
     # Position fascia cleanly at the top of the ground storey (just under the 2nd-floor slab)
-    sign_h = min(0.74, max(0.50, (z_top - z_ground) * 0.24))
+    sign_h = min(0.72, max(0.48, (z_top - z_ground) * 0.22))
     z_sign_top = z_top - 0.05
     z_sign_bot = z_sign_top - sign_h
     if z_sign_bot < z_ground + 1.85:
@@ -1296,8 +1516,8 @@ def _emit_shop_fascia_and_awning(
     # Subtle continuous upper storefront cornice trim across the frontage
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=0.25, s1=edge_len - 0.25, d0=0.0, d1=0.07, z0=z_sign_top - 0.06, z1=z_sign_top + 0.04,
-        material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
+        s0=0.15, s1=edge_len - 0.15, d0=0.0, d1=0.09, z0=z_sign_top - 0.04, z1=z_sign_top + 0.06,
+        material="bld_pbr_trim_concrete", tile_w=2.4, tile_h=1.0,
     )
 
     # Emit 1 signboard on compact fronts, or 2 varied Russian shop signs on long street facades (>= 18 m)
@@ -1307,34 +1527,34 @@ def _emit_shop_fascia_and_awning(
         except ValueError:
             p_idx = 0
         second_sign = _SHOP_SIGN_CYCLE[(p_idx + 3) % len(_SHOP_SIGN_CYCLE)]
+        slot2_v2 = (sign_slot_idx + 5) % 16 if secondary_sign_slot_idx is None else secondary_sign_slot_idx
         sign_w = min(4.2, max(2.6, edge_len * 0.20))
         slots = [
-            (edge_len * 0.28 - 0.5 * sign_w, edge_len * 0.28 + 0.5 * sign_w, primary_sign_region),
-            (edge_len * 0.72 - 0.5 * sign_w, edge_len * 0.72 + 0.5 * sign_w, second_sign),
+            (edge_len * 0.28 - 0.5 * sign_w, edge_len * 0.28 + 0.5 * sign_w, primary_sign_region, sign_slot_idx),
+            (edge_len * 0.72 - 0.5 * sign_w, edge_len * 0.72 + 0.5 * sign_w, second_sign, slot2_v2),
         ]
     else:
         sign_w = min(3.8, max(2.2, edge_len * 0.48))
-        slots = [(0.5 * (edge_len - sign_w), 0.5 * (edge_len + sign_w), primary_sign_region)]
+        slots = [(0.5 * (edge_len - sign_w), 0.5 * (edge_len + sign_w), primary_sign_region, sign_slot_idx)]
 
-    for s0_raw, s1_raw, reg_key in slots:
+    for s0_raw, s1_raw, reg_key, v2_idx in slots:
         s0 = max(0.35, s0_raw)
         s1 = min(edge_len - 0.35, s1_raw)
         if s1 - s0 < 1.8:
             continue
-        # Signboard backing box (sits +0.12 m proud of wall)
-        d_sign = 0.12
-        uv_front = (
-            map_atlas_uv_safe(reg_key, 0.0, 0.0),
-            map_atlas_uv_safe(reg_key, 1.0, 0.0),
-            map_atlas_uv_safe(reg_key, 1.0, 1.0),
-            map_atlas_uv_safe(reg_key, 0.0, 1.0),
-        )
-        uv_trim = (
-            map_atlas_uv_safe("trim_metal_canopy", 0.0, 0.0),
-            map_atlas_uv_safe("trim_metal_canopy", 1.0, 0.0),
-            map_atlas_uv_safe("trim_metal_canopy", 1.0, 1.0),
-            map_atlas_uv_safe("trim_metal_canopy", 0.0, 1.0),
-        )
+        # Signboard backing box (sits +0.13 m proud of wall)
+        d_sign = 0.13
+        if use_v2_signs:
+            uv_front = _shop_sign_v2_uv_quad(v2_idx)
+            sign_mat = "bld_shop_signs_v2"
+        else:
+            uv_front = (
+                map_atlas_uv_safe(reg_key, 0.0, 0.0),
+                map_atlas_uv_safe(reg_key, 1.0, 0.0),
+                map_atlas_uv_safe(reg_key, 1.0, 1.0),
+                map_atlas_uv_safe(reg_key, 0.0, 1.0),
+            )
+            sign_mat = "bld_atlas_facade"
         # Front Cyrillic signboard face
         builder.add_quad(
             pt(s0, d_sign, z_sign_bot),
@@ -1342,30 +1562,22 @@ def _emit_shop_fascia_and_awning(
             pt(s1, d_sign, z_sign_top),
             pt(s0, d_sign, z_sign_top),
             uvs=uv_front,
-            material="bld_atlas_facade",
+            material=sign_mat,
         )
-        # Compact side/top/bottom casing of signboard box
-        builder.add_quad(pt(s1, d_sign, z_sign_bot), pt(s1, 0.0, z_sign_bot), pt(s1, 0.0, z_sign_top), pt(s1, d_sign, z_sign_top), uvs=uv_trim, material="bld_atlas_facade")
-        builder.add_quad(pt(s0, 0.0, z_sign_bot), pt(s0, d_sign, z_sign_bot), pt(s0, d_sign, z_sign_top), pt(s0, 0.0, z_sign_top), uvs=uv_trim, material="bld_atlas_facade")
-        builder.add_quad(pt(s0, 0.0, z_sign_top), pt(s1, 0.0, z_sign_top), pt(s1, d_sign, z_sign_top), pt(s0, d_sign, z_sign_top), uvs=uv_trim, material="bld_atlas_facade")
+        # Sleek dark aluminum side/top/bottom casing of signboard box
+        builder.add_quad(pt(s1, d_sign, z_sign_bot), pt(s1, 0.0, z_sign_bot), pt(s1, 0.0, z_sign_top), pt(s1, d_sign, z_sign_top), material="bld_pbr_frame_dark")
+        builder.add_quad(pt(s0, 0.0, z_sign_bot), pt(s0, d_sign, z_sign_bot), pt(s0, d_sign, z_sign_top), pt(s0, 0.0, z_sign_top), material="bld_pbr_frame_dark")
+        builder.add_quad(pt(s0, 0.0, z_sign_top), pt(s1, 0.0, z_sign_top), pt(s1, d_sign, z_sign_top), pt(s0, d_sign, z_sign_top), material="bld_pbr_frame_dark")
 
-        # Subtle sloped projecting shop awning directly below the signboard
-        aw_d = 0.58
+        # Sleek sloped dark-aluminum projecting shop awning directly below the signboard
+        aw_d = 0.56
         aw_z_wall = z_sign_bot - 0.02
-        aw_z_lip = aw_z_wall - 0.18
-        aw_s0 = max(0.25, s0 - 0.25)
-        aw_s1 = min(edge_len - 0.25, s1 + 0.25)
-        span_aw = max(0.5, (aw_s1 - aw_s0) / 2.0)
-        uv_aw = (
-            map_atlas_uv_safe("trim_metal_canopy", 0.0, 0.0),
-            map_atlas_uv_safe("trim_metal_canopy", span_aw, 0.0),
-            map_atlas_uv_safe("trim_metal_canopy", span_aw, 1.0),
-            map_atlas_uv_safe("trim_metal_canopy", 0.0, 1.0),
-        )
-        # Sloped upper awning deck + front valance lip + underside
-        builder.add_quad(pt(aw_s0, aw_d, aw_z_lip), pt(aw_s1, aw_d, aw_z_lip), pt(aw_s1, 0.0, aw_z_wall), pt(aw_s0, 0.0, aw_z_wall), uvs=uv_aw, material="bld_atlas_facade")
-        builder.add_quad(pt(aw_s0, 0.0, aw_z_wall - 0.05), pt(aw_s1, 0.0, aw_z_wall - 0.05), pt(aw_s1, aw_d, aw_z_lip - 0.06), pt(aw_s0, aw_d, aw_z_lip - 0.06), uvs=uv_aw, material="bld_atlas_facade")
-        builder.add_quad(pt(aw_s0, aw_d, aw_z_lip - 0.08), pt(aw_s1, aw_d, aw_z_lip - 0.08), pt(aw_s1, aw_d, aw_z_lip), pt(aw_s0, aw_d, aw_z_lip), uvs=uv_aw, material="bld_atlas_facade")
+        aw_z_lip = aw_z_wall - 0.16
+        aw_s0 = max(0.25, s0 - 0.22)
+        aw_s1 = min(edge_len - 0.25, s1 + 0.22)
+        builder.add_quad(pt(aw_s0, aw_d, aw_z_lip), pt(aw_s1, aw_d, aw_z_lip), pt(aw_s1, 0.0, aw_z_wall), pt(aw_s0, 0.0, aw_z_wall), material="bld_pbr_frame_dark")
+        builder.add_quad(pt(aw_s0, 0.0, aw_z_wall - 0.05), pt(aw_s1, 0.0, aw_z_wall - 0.05), pt(aw_s1, aw_d, aw_z_lip - 0.05), pt(aw_s0, aw_d, aw_z_lip - 0.05), material="bld_pbr_frame_dark")
+        builder.add_quad(pt(aw_s0, aw_d, aw_z_lip - 0.07), pt(aw_s1, aw_d, aw_z_lip - 0.07), pt(aw_s1, aw_d, aw_z_lip), pt(aw_s0, aw_d, aw_z_lip), material="bld_pbr_frame_dark")
 
 
 def _emit_balcony(
@@ -1380,21 +1592,23 @@ def _emit_balcony(
     storey_h: float = 2.8,
     balcony_region: str = "balcony_panel_concrete",
     variant: int = 0,
-    wall_mat: str = "bld_plinth_stone",
+    wall_mat: str = "bld_pbr_trim_concrete",
+    glass_cell_idx: int = 0,
 ) -> None:
-    """Emit a real 3D balcony/loggia: slab, side walls, parapet, door behind & glazing variety.
+    """Emit a real 3D varied Russian balcony/loggia matching real Ivanovo streetscapes.
 
-    Variants (deterministic per bay/floor):
-      0 = open Soviet balcony (concrete parapet + top handrail + door/window behind)
-      1 = half-glazed balcony (side piers + top frame + recessed glass + awning cap)
-      2 = full enclosed Soviet glazed balcony/loggia (enclosed side walls + glass + roof slab)
+    Variants (deterministic per apartment):
+      0 = open Soviet balcony (cutout wrought-iron railing + handrail + recessed door)
+      1 = white PVC glazed loggia (corrugated lower cladding + crisp white mullions + reflective glass)
+      2 = dark-framed enclosed balcony (modern aluminum frame + dark cladding + reflective glass)
+      3 = solid plaster parapet balcony (Constructivist/Stalinka style + concrete coping rail)
     """
     bw = s1 - s0
     if bw < 1.2:
         return
     bs0 = s0 + bw * 0.14
     bs1 = s1 - bw * 0.14
-    depth = 0.90
+    depth = 0.92
     ox, oy = origin
     tx, ty = tangent
     nx, ny = normal
@@ -1404,71 +1618,86 @@ def _emit_balcony(
 
     z_slab = z_floor + 0.08
     z_bot = z_floor - 0.06
-    z_top = z_floor + 1.02
+    z_top = z_floor + 1.04
     z_ceil = z_floor + max(2.25, storey_h - 0.12)
-    uv_b = (
-        map_atlas_uv_safe(balcony_region, 0.0, 0.0),
-        map_atlas_uv_safe(balcony_region, 1.0, 0.0),
-        map_atlas_uv_safe(balcony_region, 1.0, 1.0),
-        map_atlas_uv_safe(balcony_region, 0.0, 1.0),
+    span_w = bs1 - bs0
+
+    # 1. Thick concrete floor slab (never paper thin)
+    _emit_oriented_prism(
+        builder, origin, tangent, normal,
+        s0=bs0, s1=bs1, d0=0.0, d1=depth, z0=z_bot, z1=z_slab,
+        material="bld_pbr_trim_concrete", tile_w=2.0, tile_h=1.0,
     )
 
-    # 1. Floor slab (top, bottom, front & side rims — never paper thin)
-    builder.add_quad(pt(bs0, 0.0, z_slab), pt(bs1, 0.0, z_slab), pt(bs1, depth, z_slab), pt(bs0, depth, z_slab), material="bld_plinth_stone")
-    builder.add_quad(pt(bs0, depth, z_bot), pt(bs1, depth, z_bot), pt(bs1, 0.0, z_bot), pt(bs0, 0.0, z_bot), material="bld_plinth_stone")
-    builder.add_quad(pt(bs0, depth, z_bot), pt(bs1, depth, z_bot), pt(bs1, depth, z_slab), pt(bs0, depth, z_slab), material="bld_plinth_stone")
-    builder.add_quad(pt(bs0, 0.0, z_bot), pt(bs0, depth, z_bot), pt(bs0, depth, z_slab), pt(bs0, 0.0, z_slab), material="bld_plinth_stone")
-    builder.add_quad(pt(bs1, depth, z_bot), pt(bs1, 0.0, z_bot), pt(bs1, 0.0, z_slab), pt(bs1, depth, z_slab), material="bld_plinth_stone")
-
-    # 2. Front parapet panel (outward & inward)
-    builder.add_quad(pt(bs0, depth, z_slab), pt(bs1, depth, z_slab), pt(bs1, depth, z_top), pt(bs0, depth, z_top), uvs=uv_b, material="bld_atlas_facade")
-    builder.add_quad(pt(bs1, depth, z_slab), pt(bs0, depth, z_slab), pt(bs0, depth, z_top), pt(bs1, depth, z_top), uvs=uv_b, material="bld_atlas_facade")
-
-    # 3. Side parapet walls (eliminates floating bare slab look!)
-    uv_side = (
-        map_atlas_uv_safe(balcony_region, 0.0, 0.0),
-        map_atlas_uv_safe(balcony_region, 0.35, 0.0),
-        map_atlas_uv_safe(balcony_region, 0.35, 1.0),
-        map_atlas_uv_safe(balcony_region, 0.0, 1.0),
-    )
-    builder.add_quad(pt(bs0, 0.0, z_slab), pt(bs0, depth, z_slab), pt(bs0, depth, z_top), pt(bs0, 0.0, z_top), uvs=uv_side, material="bld_atlas_facade")
-    builder.add_quad(pt(bs0, depth, z_slab), pt(bs0, 0.0, z_slab), pt(bs0, 0.0, z_top), pt(bs0, depth, z_top), uvs=uv_side, material="bld_atlas_facade")
-    builder.add_quad(pt(bs1, depth, z_slab), pt(bs1, 0.0, z_slab), pt(bs1, 0.0, z_top), pt(bs1, depth, z_top), uvs=uv_side, material="bld_atlas_facade")
-    builder.add_quad(pt(bs1, 0.0, z_slab), pt(bs1, depth, z_slab), pt(bs1, depth, z_top), pt(bs1, 0.0, z_top), uvs=uv_side, material="bld_atlas_facade")
-
-    # 4. Balcony door/window backing on facade wall behind the slab
-    dm = 0.5 * (bs0 + bs1)
-    dw = min(0.82, (bs1 - bs0) * 0.48)
-    uv_door = (
-        map_atlas_uv_safe("win_apt_white_2pane", 0.0, 0.0),
-        map_atlas_uv_safe("win_apt_white_2pane", 1.0, 0.0),
-        map_atlas_uv_safe("win_apt_white_2pane", 1.0, 1.0),
-        map_atlas_uv_safe("win_apt_white_2pane", 0.0, 1.0),
-    )
-    builder.add_quad(pt(dm - dw * 0.5, 0.04, z_slab), pt(dm + dw * 0.5, 0.04, z_slab), pt(dm + dw * 0.5, 0.04, min(z_ceil - 0.15, z_floor + 2.15)), pt(dm - dw * 0.5, 0.04, min(z_ceil - 0.15, z_floor + 2.15)), uvs=uv_door, material="bld_atlas_facade")
-
-    # 5. Glazing / awning variety (Soviet enclosed balconies vs open rail balconies)
-    v_mode = variant % 3
-    if v_mode >= 1:
-        glz_top = z_ceil - 0.08 if v_mode == 2 else z_top + 1.15
-        uv_glz = (
-            map_atlas_uv_safe("win_apt_white_2pane", 0.0, 0.0),
-            map_atlas_uv_safe("win_apt_white_2pane", 1.0, 0.0),
-            map_atlas_uv_safe("win_apt_white_2pane", 1.0, 1.0),
-            map_atlas_uv_safe("win_apt_white_2pane", 0.0, 1.0),
+    v_mode = variant % 4
+    if v_mode == 0:
+        # Open Soviet balcony with real see-through wrought-iron railing + top steel handrail
+        u_rail = max(0.5, span_w / 1.2)
+        u_side = max(0.3, depth / 1.2)
+        builder.add_quad(
+            pt(bs0, depth - 0.03, z_slab), pt(bs1, depth - 0.03, z_slab),
+            pt(bs1, depth - 0.03, z_top), pt(bs0, depth - 0.03, z_top),
+            uvs=((0.0, 0.0), (u_rail, 0.0), (u_rail, 1.0), (0.0, 1.0)),
+            material="bld_pbr_balcony_rail",
         )
-        # Front glazing panel
-        builder.add_quad(pt(bs0, depth - 0.02, z_top), pt(bs1, depth - 0.02, z_top), pt(bs1, depth - 0.02, glz_top), pt(bs0, depth - 0.02, glz_top), uvs=uv_glz, material="bld_atlas_facade")
-        if v_mode == 2:
-            # Enclosed side walls + slim awning/roof cap
-            builder.add_quad(pt(bs0, 0.0, z_top), pt(bs0, depth, z_top), pt(bs0, depth, glz_top), pt(bs0, 0.0, glz_top), material=wall_mat)
-            builder.add_quad(pt(bs1, depth, z_top), pt(bs1, 0.0, z_top), pt(bs1, 0.0, glz_top), pt(bs1, depth, glz_top), material=wall_mat)
-        # Protective upper awning/visor slab
+        builder.add_quad(
+            pt(bs0 + 0.03, 0.0, z_slab), pt(bs0 + 0.03, depth - 0.03, z_slab),
+            pt(bs0 + 0.03, depth - 0.03, z_top), pt(bs0 + 0.03, 0.0, z_top),
+            uvs=((0.0, 0.0), (u_side, 0.0), (u_side, 1.0), (0.0, 1.0)),
+            material="bld_pbr_balcony_rail",
+        )
+        builder.add_quad(
+            pt(bs1 - 0.03, depth - 0.03, z_slab), pt(bs1 - 0.03, 0.0, z_slab),
+            pt(bs1 - 0.03, 0.0, z_top), pt(bs1 - 0.03, depth - 0.03, z_top),
+            uvs=((0.0, 0.0), (u_side, 0.0), (u_side, 1.0), (0.0, 1.0)),
+            material="bld_pbr_balcony_rail",
+        )
+        # Top steel handrail bar + corner posts
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs1, d0=depth - 0.06, d1=depth, z0=z_top, z1=z_top + 0.045, material="bld_pbr_frame_dark")
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs0 + 0.05, d0=depth - 0.06, d1=depth, z0=z_slab, z1=z_top, material="bld_pbr_frame_dark")
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs1 - 0.05, s1=bs1, d0=depth - 0.06, d1=depth, z0=z_slab, z1=z_top, material="bld_pbr_frame_dark")
+    else:
+        # Lower solid/corrugated parapet cladding (front + side return walls)
+        clad_mat = "bld_pbr_balcony_cladding" if v_mode in {1, 2} else wall_mat
+        if v_mode == 3:
+            clad_mat = wall_mat
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs1, d0=depth - 0.09, d1=depth, z0=z_slab, z1=z_top, material=clad_mat, tile_w=1.4, tile_h=1.2)
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs0 + 0.09, d0=0.0, d1=depth - 0.09, z0=z_slab, z1=z_top, material=clad_mat, tile_w=1.4, tile_h=1.2)
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs1 - 0.09, s1=bs1, d0=0.0, d1=depth - 0.09, z0=z_slab, z1=z_top, material=clad_mat, tile_w=1.4, tile_h=1.2)
+        # Coping rail along top of parapet
+        coping_mat = "bld_pbr_frame_white" if v_mode == 1 else ("bld_pbr_frame_dark" if v_mode == 2 else "bld_pbr_trim_concrete")
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0 - 0.02, s1=bs1 + 0.02, d0=depth - 0.11, d1=depth + 0.03, z0=z_top, z1=z_top + 0.05, material=coping_mat)
+
+    # Glazed loggia / enclosed balcony upper enclosure (variants 1 & 2)
+    if v_mode in {1, 2}:
+        frame_mat = "bld_pbr_frame_white" if v_mode == 1 else "bld_pbr_frame_dark"
+        glz_bot = z_top + 0.05
+        glz_top = z_ceil - 0.08
+        # Front reflective glass pane
+        builder.add_quad(
+            pt(bs0 + 0.05, depth - 0.06, glz_bot), pt(bs1 - 0.05, depth - 0.06, glz_bot),
+            pt(bs1 - 0.05, depth - 0.06, glz_top), pt(bs0 + 0.05, depth - 0.06, glz_top),
+            uvs=_glass_uv_quad(glass_cell_idx),
+            material="bld_glass_interiors",
+        )
+        # Crisp vertical frame mullions + top/bottom bars
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs1, d0=depth - 0.08, d1=depth - 0.01, z0=glz_top - 0.05, z1=glz_top, material=frame_mat)
+        for k in range(4):
+            ms = bs0 + span_w * (k / 3.0)
+            _emit_oriented_prism(
+                builder, origin, tangent, normal,
+                s0=max(bs0, ms - 0.025), s1=min(bs1, ms + 0.025), d0=depth - 0.08, d1=depth - 0.01, z0=glz_bot, z1=glz_top,
+                material=frame_mat,
+            )
+        # Enclosed side panels
+        side_mat = wall_mat if v_mode == 2 else "bld_pbr_frame_white"
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs0 + 0.06, d0=0.0, d1=depth - 0.06, z0=glz_bot, z1=glz_top, material=side_mat)
+        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs1 - 0.06, s1=bs1, d0=0.0, d1=depth - 0.06, z0=glz_bot, z1=glz_top, material=side_mat)
+        # Projecting upper metal visor / roof cap
         _emit_oriented_prism(
             builder, origin, tangent, normal,
-            s0=bs0 - 0.03, s1=bs1 + 0.03, d0=0.0, d1=depth + 0.08,
-            z0=glz_top, z1=glz_top + 0.09,
-            material="bld_atlas_facade", atlas_region="trim_metal_canopy", tile_w=2.0,
+            s0=bs0 - 0.04, s1=bs1 + 0.04, d0=0.0, d1=depth + 0.10, z0=glz_top, z1=glz_top + 0.09,
+            material="bld_pbr_frame_dark",
         )
 
 
@@ -1481,12 +1710,27 @@ def _emit_ac_unit(
     s_center: float,
     z_base: float,
 ) -> None:
-    """Emit a lean 3D wall-mounted AC compressor box (12 tris)."""
+    """Emit a crisp 3D wall-mounted AC compressor unit with dark fan grille & brackets."""
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def pt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=s_center - 0.36, s1=s_center + 0.36, d0=0.0, d1=0.30,
+        s0=s_center - 0.36, s1=s_center + 0.36, d0=0.04, d1=0.32,
         z0=z_base, z1=z_base + 0.52,
-        material="bld_plinth_stone", tile_w=1.2, tile_h=1.2,
+        material="bld_pbr_frame_white", tile_w=1.2, tile_h=1.2,
+    )
+    # Recessed dark front fan grille face
+    builder.add_quad(
+        pt(s_center - 0.28, 0.326, z_base + 0.08),
+        pt(s_center + 0.08, 0.326, z_base + 0.08),
+        pt(s_center + 0.08, 0.326, z_base + 0.44),
+        pt(s_center - 0.28, 0.326, z_base + 0.44),
+        material="bld_pbr_frame_dark",
     )
 
 
@@ -1503,9 +1747,9 @@ def _emit_downspout(
     """Emit a slim vertical galvanized corner rainwater downspout (водосточная труба)."""
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=s_pos - 0.06, s1=s_pos + 0.06, d0=0.0, d1=0.11,
+        s0=s_pos - 0.06, s1=s_pos + 0.06, d0=0.02, d1=0.12,
         z0=z0, z1=z1,
-        material="bld_roof_metal", tile_w=1.0, tile_h=2.0,
+        material="bld_pbr_roof_metal", tile_w=1.0, tile_h=2.0,
     )
 
 
@@ -1517,13 +1761,30 @@ def _emit_house_plaque(
     *,
     s_pos: float,
     z_base: float,
+    plaque_idx: int = 0,
 ) -> None:
-    """Emit a subtle Russian blue-white enamel corner address plaque."""
+    """Emit a crisp Russian blue-white enamel corner street address plaque (from OSM addr:*)."""
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def pt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
+    pw, ph = 0.88, 0.28
     _emit_oriented_prism(
         builder, origin, tangent, normal,
-        s0=s_pos, s1=s_pos + 0.58, d0=0.0, d1=0.05,
-        z0=z_base, z1=z_base + 0.24,
-        material="bld_dome_blue", tile_w=1.0, tile_h=1.0,
+        s0=s_pos, s1=s_pos + pw, d0=0.0, d1=0.045,
+        z0=z_base, z1=z_base + ph,
+        material="bld_pbr_frame_dark", tile_w=1.0, tile_h=1.0,
+    )
+    builder.add_quad(
+        pt(s_pos + 0.015, 0.050, z_base + 0.015),
+        pt(s_pos + pw - 0.015, 0.050, z_base + 0.015),
+        pt(s_pos + pw - 0.015, 0.050, z_base + ph - 0.015),
+        pt(s_pos + 0.015, 0.050, z_base + ph - 0.015),
+        uvs=_plaque_uv_quad(plaque_idx),
+        material="bld_plaque_atlas",
     )
 
 
@@ -2440,6 +2701,8 @@ def build_procedural_building_mesh(
     blocked_edges: set[int] | None = None,
     entrance_points_local: Sequence[tuple[float, float, str]] = (),
     ground_z_fn: Callable[[float, float], float] | None = None,
+    plaque_slot_idx: int | None = None,
+    shop_sign_slot_idx: int | None = None,
 ) -> Mesh:
     """Build an expressive procedural Russian building mesh for ``lod`` in ``{0, 1, 2}``.
 
@@ -2540,6 +2803,8 @@ def build_procedural_building_mesh(
         entrance_edges=entrance_edges,
         ground_z_fn=aligned_ground_z,
         building_seed=building_seed,
+        plaque_slot_idx=plaque_slot_idx,
+        shop_sign_slot_idx=shop_sign_slot_idx,
     )
     mesh = builder.build()
 
@@ -2574,19 +2839,25 @@ def _build_procedural_body(
     entrance_edges: set[int],
     ground_z_fn: Callable[[float, float], float] | None = None,
     building_seed: int = 0,
+    plaque_slot_idx: int | None = None,
+    shop_sign_slot_idx: int | None = None,
 ) -> None:
     """Build LOD0/LOD1/LOD2 Russian architectural geometry in the ridge-aligned frame."""
     # Collapse material diversity on LOD1 and LOD2 so chunks stay <= 20 draw batches
     if lod >= 2:
         wall_mat = "bld_plaster_civic"
         roof_mat = "bld_plaster_civic"
+        plinth_mat = grammar.plinth_material
     elif lod == 1:
         wall_mat = "bld_plaster_civic"
         roof_mat = "bld_roof_tar"
+        plinth_mat = grammar.plinth_material
     else:
-        wall_mat = grammar.wall_material
-        roof_mat = grammar.roof_material
-    plinth_mat = grammar.plinth_material
+        pbr_w = getattr(grammar, "pbr_wall_material", None)
+        pbr_r = getattr(grammar, "pbr_roof_material", None)
+        wall_mat = pbr_w if pbr_w else grammar.wall_material
+        roof_mat = pbr_r if pbr_r else grammar.roof_material
+        plinth_mat = "bld_pbr_plinth_dark" if pbr_w else grammar.plinth_material
     tile_w, tile_h = material_tile_size(wall_mat)
     roof_tw, _ = material_tile_size(roof_mat)
 
@@ -2665,12 +2936,14 @@ def _build_procedural_body(
     # 1. Ground-anchored plinth/skirt strip (underground -3m floor cap omitted cleanly)
     is_house = grammar.typology in {"izba_wood", "house_brick"}
     is_garage = grammar.typology == "garage"
-    use_strip_walls = (
+    is_urban_pbr_3d = (
         (lod == 0)
         and (not is_house)
         and (not is_garage)
-        and (grammar.typology not in {"industrial_mill", "church", "place_of_worship_other"})
+        and (grammar.typology not in {"church", "place_of_worship_other", "shed"})
+        and bool(getattr(grammar, "pbr_wall_material", None))
     )
+    use_strip_walls = False
     if lod == 1:
         pass  # LOD1 emits single strip-textured wall directly from z_skirt to z_eave below
     elif z_plinth > z_skirt + 1e-4:
@@ -2711,7 +2984,7 @@ def _build_procedural_body(
                 building_seed=building_seed,
             )
     else:
-        # LOD0: Expressive yet lean Russian architecture (~8-12x fewer tris than cut-out jambs)
+        # LOD0: TRUE 3D recessed windows + reflective glass + BeamNG 2K scanned PBR walls!
         n_ext = ring.shape[0] - 1
         levels_0 = (
             1
@@ -2722,11 +2995,16 @@ def _build_procedural_body(
         s_edge_accum = 0.0
         is_apt = grammar.typology in {"khrushchevka_brick", "khrushchevka_panel", "stalinka", "brezhnevka_panel", "modern_residential"}
         is_house = grammar.typology in {"izba_wood", "house_brick"}
-        use_strip_walls = (
-            not is_house
-            and not is_garage
-            and grammar.typology not in {"industrial_mill", "church", "place_of_worship_other"}
-        )
+        is_brick_wall = "brick" in wall_mat
+        frame_style = getattr(grammar, "pbr_frame_style", "white")
+        frame_mat_default = {
+            "dark": "bld_pbr_frame_dark",
+            "wood": "bld_pbr_frame_wood",
+        }.get(frame_style, "bld_pbr_frame_white")
+        reveal_mat = "bld_pbr_trim_concrete"
+        eff_plaque_idx = (building_seed % 16) if plaque_slot_idx is None else (plaque_slot_idx % 16)
+        eff_sign_idx = (building_seed % 16) if shop_sign_slot_idx is None else (shop_sign_slot_idx % 16)
+        use_strip_walls = False
 
         for i in range(n_ext):
             x0, y0 = float(ring[i, 0]), float(ring[i, 1])
@@ -2741,63 +3019,32 @@ def _build_procedural_body(
             is_ground_volume = min_height_m <= 0.5
             is_ent_edge = is_ground_volume and (i in entrance_edges)
 
-            # Emit continuous base wall quad(s) first (zero wall-splitting bloat!)
-            if use_strip_walls and elen >= 2.2 and upper_h >= 1.9:
-                u0 = s_edge_accum / 12.0
-                u1 = (s_edge_accum + elen) / 12.0
-                gf_strip = getattr(grammar, "ground_strip_region", None) or "strip_commercial_shop"
-                u_phases = _strip_floor_u_phases(building_seed, i, levels_0)
-                # On steep downhill facades where local ground drops > 1.25 m below z_plinth, emit a
-                # walk-out цоколь (lower-storey strip) above a clean 0.55 m concrete plinth instead of a blank cliff.
-                if ground_z_fn is not None and is_ground_volume:
-                    e_gz_min = min(
-                        float(ground_z_fn(x0, y0)),
-                        float(ground_z_fn(0.5 * (x0 + x1), 0.5 * (y0 + y1))),
-                        float(ground_z_fn(x1, y1)),
-                    )
-                    if z_plinth - e_gz_min > 1.25:
-                        z_wo_bot = max(z_skirt + 0.15, e_gz_min + 0.55)
-                        if z_plinth - z_wo_bot >= 0.70:
-                            wo_reg = (
-                                gf_strip
-                                if (grammar.ground_window_region or grammar.typology == "commercial_retail")
-                                else grammar.strip_region
-                            )
-                            wo_v0 = max(0.0, 1.0 - (z_plinth - z_wo_bot) / max(2.2, sh_0))
-                            wo_shift = (_det_mix32(building_seed, i, 999) & 3) * 0.25
-                            wo_uv00 = map_atlas_uv_safe(wo_reg, u0 + wo_shift, wo_v0)
-                            wo_uv10 = map_atlas_uv_safe(wo_reg, u1 + wo_shift, wo_v0)
-                            wo_uv11 = map_atlas_uv_safe(wo_reg, u1 + wo_shift, 1.0)
-                            wo_uv01 = map_atlas_uv_safe(wo_reg, u0 + wo_shift, 1.0)
-                            off_wo = 0.008
-                            builder.add_quad(
-                                (x0 + nx * off_wo, y0 + ny * off_wo, z_wo_bot),
-                                (x1 + nx * off_wo, y1 + ny * off_wo, z_wo_bot),
-                                (x1 + nx * off_wo, y1 + ny * off_wo, z_plinth),
-                                (x0 + nx * off_wo, y0 + ny * off_wo, z_plinth),
-                                uvs=(wo_uv00, wo_uv10, wo_uv11, wo_uv01),
-                                material="bld_atlas_strips",
-                            )
-                for s_idx in range(levels_0):
-                    zb = z_plinth + s_idx * sh_0
-                    zt = z_plinth + (s_idx + 1) * sh_0
-                    s_reg = (
-                        gf_strip
-                        if (s_idx == 0 and (grammar.ground_window_region or grammar.typology == "commercial_retail"))
-                        else grammar.strip_region
-                    )
-                    u_shift = u_phases[s_idx]
-                    uv00 = map_atlas_uv_safe(s_reg, u0 + u_shift, 0.0)
-                    uv10 = map_atlas_uv_safe(s_reg, u1 + u_shift, 0.0)
-                    uv11 = map_atlas_uv_safe(s_reg, u1 + u_shift, 1.0)
-                    uv01 = map_atlas_uv_safe(s_reg, u0 + u_shift, 1.0)
-                    builder.add_quad(
-                        (x0, y0, zb), (x1, y1, zb), (x1, y1, zt), (x0, y0, zt),
-                        uvs=(uv00, uv10, uv11, uv01),
-                        material="bld_atlas_strips",
-                    )
-            else:
-                short_mat = "bld_plaster_civic" if use_strip_walls else wall_mat
+            # On steep downhill facades where local ground drops > 1.25 m below z_plinth,
+            # extend dark grounded plinth + walk-out storefront strip down cleanly.
+            if is_urban_pbr_3d and ground_z_fn is not None and is_ground_volume and elen >= 2.2:
+                e_gz_min = min(
+                    float(ground_z_fn(x0, y0)),
+                    float(ground_z_fn(0.5 * (x0 + x1), 0.5 * (y0 + y1))),
+                    float(ground_z_fn(x1, y1)),
+                )
+                if z_plinth - e_gz_min > 1.25:
+                    z_wo_bot = max(z_skirt + 0.15, e_gz_min + 0.55)
+                    if z_plinth - z_wo_bot >= 0.70:
+                        u0 = s_edge_accum / tile_w
+                        u1 = (s_edge_accum + elen) / tile_w
+                        off_wo = 0.008
+                        builder.add_quad(
+                            (x0 + nx * off_wo, y0 + ny * off_wo, z_wo_bot),
+                            (x1 + nx * off_wo, y1 + ny * off_wo, z_wo_bot),
+                            (x1 + nx * off_wo, y1 + ny * off_wo, z_plinth),
+                            (x0 + nx * off_wo, y0 + ny * off_wo, z_plinth),
+                            uvs=((u0, 0.0), (u1, 0.0), (u1, (z_plinth - z_wo_bot) / 2.2), (u0, (z_plinth - z_wo_bot) / 2.2)),
+                            material="bld_pbr_plinth_dark",
+                        )
+
+            # Non-3D-recessed buildings (izbas, wooden houses, garages, sheds, Orthodox churches)
+            # emit their continuous PBR/atlas wall quad first.
+            if not is_urban_pbr_3d:
                 u0 = s_edge_accum / tile_w
                 u1 = (s_edge_accum + elen) / tile_w
                 v0 = (z_plinth - z_skirt) / tile_h
@@ -2805,7 +3052,7 @@ def _build_procedural_body(
                 builder.add_quad(
                     (x0, y0, z_plinth), (x1, y1, z_plinth), (x1, y1, wall_top_z), (x0, y0, wall_top_z),
                     uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
-                    material=short_mat,
+                    material=wall_mat,
                 )
 
             if is_garage:
@@ -2829,6 +3076,16 @@ def _build_procedural_body(
                 continue
 
             if elen < (5.0 if is_ortho_church else 2.2) or upper_h < 1.9:
+                if is_urban_pbr_3d:
+                    u0 = s_edge_accum / tile_w
+                    u1 = (s_edge_accum + elen) / tile_w
+                    v0 = (z_plinth - z_skirt) / tile_h
+                    v1 = (wall_top_z - z_skirt) / tile_h
+                    builder.add_quad(
+                        (x0, y0, z_plinth), (x1, y1, z_plinth), (x1, y1, wall_top_z), (x0, y0, wall_top_z),
+                        uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
+                        material=wall_mat,
+                    )
                 s_edge_accum += elen
                 continue
 
@@ -2836,7 +3093,7 @@ def _build_procedural_body(
                 max_bays = 3
                 eff_bay_w = max(4.8, float(grammar.bay_width_m))
             else:
-                max_bays = 4 if is_house else (6 if grammar.typology == "industrial_mill" else 10)
+                max_bays = 4 if is_house else (10 if grammar.typology == "industrial_mill" else 16)
                 eff_bay_w = float(grammar.bay_width_m)
             n_bays = max(1, min(max_bays, int(elen / eff_bay_w)))
             bw = elen / n_bays
@@ -2852,13 +3109,139 @@ def _build_procedural_body(
             for s_idx in range(levels_0):
                 zb = z_plinth + s_idx * sh_0
                 zt = z_plinth + (s_idx + 1) * sh_0
+                is_storefront_row = (
+                    s_idx == 0
+                    and is_ground_volume
+                    and bool(grammar.ground_window_region or grammar.typology == "commercial_retail")
+                )
+                row_wall_mat = (
+                    "bld_pbr_plinth_dark"
+                    if (is_urban_pbr_3d and is_storefront_row and not edge_blocked)
+                    else wall_mat
+                )
+                row_tw, row_th = material_tile_size(row_wall_mat)
                 for b_idx in range(n_bays):
                     bs0 = b_idx * bw
                     bs1 = (b_idx + 1) * bw
+                    if is_urban_pbr_3d:
+                        # Compute deterministic varied apartment/storefront cell in bld_glass_interiors
+                        g_hash = _det_mix32(building_seed, i * 17 + s_idx, b_idx * 13 + 7)
+                        if is_storefront_row:
+                            glass_cell = 12 + (g_hash & 3)
+                            open_w = min(bw - 0.42, max(1.85, bw * 0.78))
+                            open_h = min(zt - zb - 0.65, max(1.80, (zt - zb) * 0.72))
+                            sill_off = 0.28
+                            win_recess = 0.28
+                            win_frame = "bld_pbr_frame_dark"
+                            win_panes = 3 if open_w >= 2.1 else 2
+                            win_transom = open_h >= 2.1
+                        else:
+                            glass_cell = g_hash % 12
+                            open_w = min(bw - 0.56, max(1.10, float(grammar.window_width_m)))
+                            open_h = min(zt - zb - 0.56, max(1.15, float(grammar.window_height_m)))
+                            sill_off = max(0.55, min(0.95, float(grammar.window_sill_m)))
+                            win_recess = 0.22
+                            win_frame = frame_mat_default
+                            win_panes = 3 if (grammar.typology in {"stalinka", "industrial_mill", "civic_soviet"} and open_w >= 1.55) else 2
+                            win_transom = grammar.typology in {"stalinka", "khrushchevka_brick", "civic_soviet", "industrial_mill"}
+
+                        if s_idx == 0 and b_idx in ent_bays:
+                            # Ground-floor entrance door recessed in PBR wall + grounded canopy/steps
+                            ent_dw = min(1.38 if is_apt or grammar.typology in {"commercial_retail", "civic_soviet"} else 1.15, bw - 0.45)
+                            ent_dh = min(2.25, (zt - zb) - 0.35)
+                            os0, os1, oz0, oz1 = _emit_3d_recessed_window_bay(
+                                builder, origin, (tx, ty), (nx, ny),
+                                s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt,
+                                min_base_z=z_skirt, open_w=ent_dw, open_h=ent_dh,
+                                sill_offset_z=0.05, recess_m=0.28,
+                                wall_material=row_wall_mat, tile_w=row_tw, tile_h=row_th,
+                                frame_material="bld_pbr_frame_dark", reveal_material=reveal_mat,
+                                sill_material="bld_pbr_plinth_dark",
+                                glass_cell_idx=12 if is_storefront_row else 8,
+                                panes_x=2, has_transom=True, emit_lintel_cap=False,
+                                edge_blocked=edge_blocked,
+                            )
+                            if not edge_blocked and os1 > os0:
+                                s_mid = 0.5 * (bs0 + bs1)
+                                ent_x = x0 + tx * s_mid
+                                ent_y = y0 + ty * s_mid
+                                if ground_z_fn is not None and min_height_m <= 0.1:
+                                    sampled_gz = float(ground_z_fn(ent_x, ent_y))
+                                    clamped_gz = max(z_skirt + 0.30, min(z_eave - 2.60, sampled_gz))
+                                    door_floor_z = clamped_gz + 0.14
+                                    porch_ground_base = min(clamped_gz - 0.75, z_skirt)
+                                    z_door_top_canopy = door_floor_z + 2.25
+                                else:
+                                    door_floor_z = min_height_m + min(plinth_h, 0.20)
+                                    porch_ground_base = z_skirt
+                                    z_door_top_canopy = max(door_floor_z + 2.05, oz1)
+                                if grammar.has_canopy:
+                                    _emit_canopy_kozyrek(
+                                        builder, origin, (tx, ty), (nx, ny),
+                                        os0=os0, os1=os1, z_floor=door_floor_z,
+                                        z_door_top=z_door_top_canopy,
+                                        z_ground_base=porch_ground_base,
+                                    )
+                        elif s_idx >= 1 and b_idx in ent_bays and is_apt and not edge_blocked:
+                            # Tall stairwell landing window shifted slightly for Soviet pod'ezd rhythm
+                            _emit_3d_recessed_window_bay(
+                                builder, origin, (tx, ty), (nx, ny),
+                                s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt,
+                                min_base_z=z_skirt, open_w=min(1.15, bw - 0.45),
+                                open_h=min(zt - zb - 0.40, grammar.window_height_m * 1.18),
+                                sill_offset_z=0.35, recess_m=0.22,
+                                wall_material=row_wall_mat, tile_w=row_tw, tile_h=row_th,
+                                frame_material="bld_pbr_frame_dark", reveal_material=reveal_mat,
+                                sill_material="bld_pbr_frame_dark",
+                                glass_cell_idx=2 if (s_idx % 2 == 0) else 8,  # stairwell usually dark/blinds
+                                panes_x=2, has_transom=True, emit_lintel_cap=is_brick_wall,
+                            )
+                        else:
+                            # Standard TRUE 3D recessed window / ground-floor retail display window
+                            _emit_3d_recessed_window_bay(
+                                builder, origin, (tx, ty), (nx, ny),
+                                s_edge_offset=s_edge_accum, s0=bs0, s1=bs1, z0=zb, z1=zt,
+                                min_base_z=z_skirt, open_w=open_w, open_h=open_h,
+                                sill_offset_z=sill_off, recess_m=win_recess,
+                                wall_material=row_wall_mat, tile_w=row_tw, tile_h=row_th,
+                                frame_material=win_frame, reveal_material=reveal_mat,
+                                sill_material="bld_pbr_frame_dark",
+                                glass_cell_idx=glass_cell,
+                                panes_x=win_panes, has_transom=win_transom,
+                                emit_lintel_cap=(is_brick_wall or grammar.typology in {"stalinka", "civic_soviet"}) and not is_storefront_row,
+                                edge_blocked=edge_blocked,
+                            )
+
+                        # Real varied 3D balconies on upper residential floors (skip corner/entrance bays)
+                        if grammar.has_balconies and 1 <= s_idx <= min(12, levels_0 - 1) and not edge_blocked and elen >= 6.5 and b_idx not in ent_bays:
+                            emit_bal = (
+                                ((b_idx + s_idx) % 2 == 0)
+                                if grammar.balcony_pattern == "alternating"
+                                else (b_idx % 3 != 0)
+                            )
+                            if emit_bal:
+                                bal_hash = _det_mix32(building_seed, i * 29 + s_idx, b_idx * 19 + 3)
+                                bal_var = 3 if grammar.typology == "stalinka" else (bal_hash % 3)
+                                _emit_balcony(
+                                    builder, origin, (tx, ty), (nx, ny),
+                                    s0=bs0, s1=bs1, z_floor=zb, storey_h=sh_0,
+                                    balcony_region=grammar.balcony_region,
+                                    variant=bal_var,
+                                    wall_mat=wall_mat,
+                                    glass_cell_idx=bal_hash % 12,
+                                )
+                            elif getattr(grammar, "has_ac_units", False) and ((b_idx * 7 + s_idx * 3 + i) % 7 == 0):
+                                _emit_ac_unit(
+                                    builder, origin, (tx, ty), (nx, ny),
+                                    s_center=0.5 * (bs0 + bs1) + bw * 0.28,
+                                    z_base=zb + 0.55,
+                                )
+                        continue
+
+                    # Legacy proud-box path (wooden izbas, brick cottages, Orthodox churches)
                     if s_idx == 0 and b_idx in ent_bays:
                         dw = min(2.6 if grammar.typology == "garage" else (1.30 if is_apt else 1.05), bw - 0.30)
                         dh = min(2.25, (zt - zb) - 0.18)
-                        # Sample local ground Z at the entrance edge midpoint so porches/canopies NEVER float!
                         s_mid = 0.5 * (bs0 + bs1)
                         ent_x = x0 + tx * s_mid
                         ent_y = y0 + ty * s_mid
@@ -2870,7 +3253,6 @@ def _build_procedural_body(
                             dh = min(dh, max(1.90, z_eave - door_floor_z - 0.25))
                             porch_ground_base = min(clamped_gz - 0.75, z_skirt)
                         else:
-                            # Anchor threshold near footprint ground level and ground step pedestal all the way to z_skirt
                             step_rise = min(plinth_h, 0.32 if grammar.has_porch else 0.18)
                             door_floor_z = min_height_m + step_rise
                             porch_ground_base = z_skirt
@@ -2902,7 +3284,7 @@ def _build_procedural_body(
                             open_w=min(1.15, bw - 0.35), open_h=min(zt - zb - 0.25, grammar.window_height_m * 1.2),
                             sill_offset_z=0.30, opening_region=grammar.stairwell_region, has_nalichniki=False,
                         )
-                    elif not use_strip_walls and bw >= (min(0.85, grammar.window_width_m) if is_ortho_church else grammar.window_width_m) + 0.30 and (zt - zb) >= grammar.window_height_m + 0.30:
+                    elif bw >= (min(0.85, grammar.window_width_m) if is_ortho_church else grammar.window_width_m) + 0.30 and (zt - zb) >= grammar.window_height_m + 0.30:
                         win_reg = (
                             grammar.ground_window_region
                             if (s_idx == 0 and grammar.ground_window_region)
@@ -2917,27 +3299,6 @@ def _build_procedural_body(
                             has_nalichniki=(grammar.has_nalichniki and not edge_blocked),
                             trim_region=grammar.trim_region,
                         )
-                    elif grammar.has_balconies and 1 <= s_idx <= min(12, levels_0 - 1) and not edge_blocked and elen >= 6.5:
-                        emit_bal = (
-                            ((b_idx + s_idx) % 2 == 0)
-                            if grammar.balcony_pattern == "alternating"
-                            else (b_idx % 3 != 0)
-                        )
-                        if emit_bal:
-                            bal_var = (b_idx * 3 + s_idx * 5 + i) % 3
-                            _emit_balcony(
-                                builder, origin, (tx, ty), (nx, ny),
-                                s0=bs0, s1=bs1, z_floor=zb, storey_h=sh_0,
-                                balcony_region=grammar.balcony_region,
-                                variant=bal_var,
-                                wall_mat=wall_mat,
-                            )
-                        elif getattr(grammar, "has_ac_units", False) and ((b_idx * 7 + s_idx * 3 + i) % 7 == 0):
-                            _emit_ac_unit(
-                                builder, origin, (tx, ty), (nx, ny),
-                                s_center=0.5 * (bs0 + bs1) + bw * 0.24,
-                                z_base=zb + 0.55,
-                            )
 
             # Vertical corner downspouts (водосточные трубы) on multi-storey urban blocks
             if getattr(grammar, "has_downspouts", False) and not edge_blocked and elen >= 6.0 and is_ground_volume:
@@ -2945,11 +3306,12 @@ def _build_procedural_body(
                     builder, origin, (tx, ty), (nx, ny),
                     s_pos=0.22, z0=z_plinth, z1=wall_top_z,
                 )
-            # Subtle blue/white Russian enamel house/street address plaque beside entrance facade corner
+            # Crisp blue/white Russian enamel house/street address plaque beside entrance corner
             if getattr(grammar, "has_street_plaque", False) and is_ent_edge and not edge_blocked and elen >= 6.0:
                 _emit_house_plaque(
                     builder, origin, (tx, ty), (nx, ny),
                     s_pos=0.45, z_base=min(wall_top_z - 0.5, z_plinth + 2.35),
+                    plaque_idx=eff_plaque_idx,
                 )
 
             # Protruding dark plinth/tsokol coping collar for crisp base shadow line
@@ -2960,7 +3322,22 @@ def _build_procedural_body(
                     builder, origin, (tx, ty), (nx, ny),
                     s0=0.0, s1=elen, d0=0.0, d1=0.09,
                     z0=max(z_skirt, z_plinth - 0.14), z1=z_plinth + 0.02,
-                    material="bld_plinth_stone", tile_w=2.4, tile_h=1.0,
+                    material=plinth_mat, tile_w=2.4, tile_h=1.0,
+                )
+
+            # Projecting horizontal belt course separating ground storey from upper floors
+            if (
+                is_urban_pbr_3d
+                and is_ground_volume
+                and not edge_blocked
+                and levels_0 >= 3
+                and elen >= 5.0
+            ):
+                _emit_oriented_prism(
+                    builder, origin, (tx, ty), (nx, ny),
+                    s0=-0.03, s1=elen + 0.03, d0=0.0, d1=0.14,
+                    z0=z_plinth + sh_0 - 0.10, z1=z_plinth + sh_0 + 0.06,
+                    material="bld_pbr_trim_concrete", tile_w=2.6, tile_h=1.0,
                 )
 
             # Projecting roofline cornice band (карниз) under flat-roof parapet
@@ -2976,29 +3353,30 @@ def _build_procedural_body(
             ):
                 _emit_oriented_prism(
                     builder, origin, (tx, ty), (nx, ny),
-                    s0=-0.04, s1=elen + 0.04, d0=0.0, d1=0.22,
-                    z0=z_eave - 0.24, z1=z_eave + 0.04,
-                    material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
+                    s0=-0.05, s1=elen + 0.05, d0=0.0, d1=0.26,
+                    z0=z_eave - 0.24, z1=z_eave + 0.05,
+                    material="bld_pbr_trim_concrete" if is_urban_pbr_3d else "bld_atlas_facade",
+                    atlas_region=(None if is_urban_pbr_3d else "trim_concrete_cornice"),
+                    tile_w=2.8, tile_h=1.0,
                 )
 
             # Vertical pilasters on Ivanovo red-brick textile mills, stalinkas, civic & Orthodox churches
             if grammar.has_pilasters and not edge_blocked and n_bays >= 2 and elen >= 8.0:
+                pil_mat = "bld_pbr_trim_concrete" if (is_urban_pbr_3d and grammar.typology in {"stalinka", "civic_soviet"}) else wall_mat
                 for b_idx in range(1, n_bays):
                     ps = b_idx * bw
                     _emit_oriented_prism(
                         builder, origin, (tx, ty), (nx, ny),
-                        s0=ps - 0.16, s1=ps + 0.16, d0=0.0, d1=0.12, z0=z_plinth, z1=wall_top_z,
-                        material=wall_mat, tile_w=tile_w, tile_h=tile_h,
+                        s0=ps - 0.16, s1=ps + 0.16, d0=0.0, d1=0.14, z0=z_plinth, z1=wall_top_z,
+                        material=pil_mat, tile_w=tile_w, tile_h=tile_h,
                     )
-            # Ground-floor commercial storefronts: colorful Cyrillic fascia signboard(s) + projecting awning
+            # Ground-floor commercial storefronts: crisp modern 2020s Russian fascia signboard(s) + dark awning
             if is_ground_volume and (grammar.has_fascia or (grammar.ground_window_region and levels_0 >= 2)) and not edge_blocked and elen >= 4.0:
                 f_z_ground = z_plinth
                 fz1 = min(z_eave, z_plinth + sh_0)
-                if ground_z_fn is not None:
+                if ground_z_fn is not None and not is_urban_pbr_3d:
                     e_mid_gz = float(ground_z_fn(0.5 * (x0 + x1), 0.5 * (y0 + y1)))
                     e_mid_gz = max(z_skirt + 0.30, min(z_eave - 2.70, e_mid_gz))
-                    # Align signboard & awning with local doorway/ground level (never floating 3 m above downhill door
-                    # and never sunk below uphill ground!)
                     if e_mid_gz < z_plinth - 0.55:
                         f_z_ground = max(z_skirt + 0.35, e_mid_gz + 0.25)
                         fz1 = min(fz1, max(f_z_ground + 2.65, e_mid_gz + 3.15))
@@ -3007,7 +3385,6 @@ def _build_procedural_body(
                         fz1 = min(z_eave - 0.08, max(fz1, f_z_ground + 2.85))
                 sign_reg = getattr(grammar, "shop_sign_region", None)
                 if sign_reg and (is_ent_edge or grammar.typology == "commercial_retail" or elen >= 10.0):
-                    # Vary sign index slightly per long facade edge on large commercial/apartment blocks
                     if not is_ent_edge and sign_reg in _SHOP_SIGN_CYCLE:
                         s_i = (_SHOP_SIGN_CYCLE.index(sign_reg) + i) % len(_SHOP_SIGN_CYCLE)
                         edge_sign = _SHOP_SIGN_CYCLE[s_i]
@@ -3022,12 +3399,16 @@ def _build_procedural_body(
                         z_ground=f_z_ground,
                         z_top=fz1,
                         primary_sign_region=edge_sign,
+                        sign_slot_idx=(eff_sign_idx if is_ent_edge else (eff_sign_idx + i) % 16),
+                        use_v2_signs=True,
                     )
                 else:
                     _emit_oriented_prism(
                         builder, origin, (tx, ty), (nx, ny),
-                        s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.08, z0=max(f_z_ground + 1.8, fz1 - 0.40), z1=fz1,
-                        material="bld_atlas_facade", atlas_region="trim_concrete_cornice", tile_w=3.2,
+                        s0=0.2, s1=elen - 0.2, d0=0.0, d1=0.09, z0=max(f_z_ground + 1.8, fz1 - 0.40), z1=fz1,
+                        material="bld_pbr_trim_concrete" if is_urban_pbr_3d else "bld_atlas_facade",
+                        atlas_region=(None if is_urban_pbr_3d else "trim_concrete_cornice"),
+                        tile_w=2.8, tile_h=1.0,
                     )
             s_edge_accum += elen
 

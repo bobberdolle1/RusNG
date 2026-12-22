@@ -286,6 +286,12 @@ class BuildingGrammar:
     has_ac_units: bool = False
     has_downspouts: bool = False
     has_street_plaque: bool = False
+    pbr_wall_material: str | None = None
+    pbr_roof_material: str | None = None
+    pbr_frame_style: str = "white"
+    addr_street: str = ""
+    addr_housenumber: str = ""
+    shop_label: str = ""
     sources: dict[str, str] = field(default_factory=dict)
 
 
@@ -883,6 +889,99 @@ def classify_building_grammar(
     has_downspouts = (is_apartment or typology in {"commercial_retail", "civic_soviet", "industrial_mill", "church"}) and not footprint.part
     has_street_plaque = (is_apartment or typology in {"commercial_retail", "civic_soviet"}) and not footprint.part
 
+    # Real BeamNG 0.41 scanned Photo-PBR wall/roof/frame selection (100% universal & OSM-driven)
+    arch_hint = (footprint.tags.get("building:architecture") or "").strip().lower()
+    if typology == "industrial_mill":
+        pbr_wall_material = "bld_pbr_brick_old" if deterministic_unit(oid, 211) < 0.65 else "bld_pbr_brick_red"
+        pbr_frame_style = "dark"
+    elif typology == "industrial_warehouse":
+        pbr_wall_material = "bld_pbr_panel_grey" if wall_mat == "bld_concrete_panel" else "bld_pbr_brick_red"
+        pbr_frame_style = "dark"
+    elif arch_hint in {"constructivism", "constructivist", "avant-garde"} or (
+        typology in {"civic_soviet", "commercial_retail"}
+        and (footprint.tags.get("heritage") or "").strip() != ""
+        and levels_int >= 4
+    ):
+        # Iconic Central Russian Constructivist palette (cool blue-grey or warm ochre stucco + dark frames)
+        pbr_wall_material = "bld_pbr_plaster_grey" if (oid % 2 == 0 or wall_rgb is None) else "bld_pbr_plaster_ochre"
+        if wall_rgb is not None:
+            r_c, g_c, b_c = wall_rgb
+            if r_c > b_c + 0.12 and g_c > b_c + 0.06:
+                pbr_wall_material = "bld_pbr_plaster_ochre"
+            elif r_c > g_c + 0.10:
+                pbr_wall_material = "bld_pbr_plaster_terracotta"
+            elif abs(r_c - g_c) < 0.08 and b_c >= r_c - 0.04:
+                pbr_wall_material = "bld_pbr_plaster_grey"
+        pbr_frame_style = "dark"
+    elif typology == "khrushchevka_brick":
+        pbr_wall_material = {
+            "strip_khrushchevka_brick": "bld_pbr_brick_ochre",
+            "strip_khrushchevka_silicate": "bld_pbr_brick_silicate",
+            "strip_stalinka_ochre": "bld_pbr_plaster_ochre",
+            "strip_plaster_terracotta": "bld_pbr_plaster_terracotta",
+        }.get(strip_region, "bld_pbr_brick_silicate")
+        pbr_frame_style = "white" if deterministic_unit(oid, 223) < 0.65 else "dark"
+    elif typology in {"khrushchevka_panel", "brezhnevka_panel", "modern_residential"}:
+        pbr_wall_material = {
+            "strip_brezhnevka_panel": "bld_pbr_panel_grey",
+            "strip_brezhnevka_cream": "bld_pbr_panel_cream",
+            "strip_plaster_sage": "bld_pbr_plaster_sage",
+            "strip_khrushchevka_silicate": "bld_pbr_brick_silicate",
+        }.get(strip_region, "bld_pbr_panel_grey")
+        pbr_frame_style = "white" if deterministic_unit(oid, 227) < 0.72 else "dark"
+    elif typology == "stalinka":
+        pbr_wall_material = {
+            "strip_stalinka_ochre": "bld_pbr_plaster_ochre",
+            "strip_plaster_terracotta": "bld_pbr_plaster_terracotta",
+            "strip_civic_plaster": "bld_pbr_plaster_cream",
+        }.get(strip_region, "bld_pbr_plaster_ochre")
+        pbr_frame_style = "wood" if deterministic_unit(oid, 229) < 0.55 else "white"
+    elif typology == "commercial_retail":
+        pbr_wall_material = {
+            "strip_khrushchevka_brick": "bld_pbr_brick_red",
+            "strip_khrushchevka_silicate": "bld_pbr_brick_silicate",
+            "strip_stalinka_ochre": "bld_pbr_plaster_ochre",
+            "strip_plaster_sage": "bld_pbr_plaster_sage",
+            "strip_plaster_terracotta": "bld_pbr_plaster_terracotta",
+        }.get(strip_region, "bld_pbr_plaster_grey")
+        pbr_frame_style = "dark"
+    elif typology == "civic_soviet":
+        if mat_hint in {"brick", "red_brick"}:
+            pbr_wall_material = "bld_pbr_brick_red"
+        else:
+            pbr_wall_material = {
+                "strip_stalinka_ochre": "bld_pbr_plaster_ochre",
+                "strip_plaster_sage": "bld_pbr_plaster_sage",
+                "strip_khrushchevka_silicate": "bld_pbr_brick_silicate",
+            }.get(strip_region, "bld_pbr_plaster_cream")
+        pbr_frame_style = "dark" if deterministic_unit(oid, 233) < 0.55 else "wood"
+    elif typology == "house_brick":
+        pbr_wall_material = "bld_pbr_brick_red" if wall_mat == "bld_brick_residential" else "bld_pbr_plaster_cream"
+        pbr_frame_style = "white"
+    elif typology == "izba_wood":
+        pbr_wall_material = wall_mat
+        pbr_frame_style = "wood"
+    elif typology == "church":
+        pbr_wall_material = None  # keep dedicated smooth Orthodox lime-plaster whitewash
+        pbr_frame_style = "wood"
+    else:
+        pbr_wall_material = None
+        pbr_frame_style = "dark"
+
+    if roof_mat == "bld_roof_tar":
+        pbr_roof_material: str | None = "bld_pbr_roof_tar"
+    elif roof_mat == "bld_roof_slate":
+        pbr_roof_material = "bld_pbr_roof_slate"
+    elif roof_mat == "bld_roof_metal":
+        pbr_roof_material = "bld_pbr_roof_metal"
+    else:
+        pbr_roof_material = None
+
+    addr_street = (footprint.tags.get("addr:street") or "").strip()
+    addr_housenumber = (footprint.tags.get("addr:housenumber") or "").strip()
+    raw_name = (footprint.name or footprint.tags.get("name") or "").strip()
+    shop_label = raw_name if (has_ground_storefront and raw_name and len(raw_name) <= 22) else ""
+
     # Private-sector yard & fence assignment
     is_private_house = typology in {"izba_wood", "house_brick"} and not footprint.part and footprint.area_m2 <= 420.0
     if is_private_house:
@@ -953,6 +1052,12 @@ def classify_building_grammar(
         has_ac_units=has_ac_units,
         has_downspouts=has_downspouts,
         has_street_plaque=has_street_plaque,
+        pbr_wall_material=pbr_wall_material,
+        pbr_roof_material=pbr_roof_material,
+        pbr_frame_style=pbr_frame_style,
+        addr_street=addr_street,
+        addr_housenumber=addr_housenumber,
+        shop_label=shop_label,
         sources=sources,
     )
     if overrides:
@@ -976,6 +1081,10 @@ def classify_building_grammar(
             new_sources = dict(grammar.sources)
             for k in patch:
                 new_sources[k] = "local_override"
+            if "wall_material" in patch and "pbr_wall_material" not in overrides:
+                patch["pbr_wall_material"] = None
+            if "roof_material" in patch and "pbr_roof_material" not in overrides:
+                patch["pbr_roof_material"] = None
             grammar = replace(grammar, sources=new_sources, **patch)
     return grammar
 

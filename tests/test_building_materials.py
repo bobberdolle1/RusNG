@@ -476,3 +476,121 @@ class TestMaterialsJsonAndTextureSynthesis:
             assert mean_sat < 0.45, f"{rkey} too saturated: {mean_sat:.3f}"
             mean_rgb = np.mean(alb, axis=(0, 1))
             assert 45.0 <= float(np.mean(mean_rgb)) <= 120.0, f"{rkey} unexpected luminance: {mean_rgb}"
+
+
+class TestPhotoPBR3DWindowsAndRetail:
+    def test_pbr_arch_materials_v15_and_beamng_vfs_paths_exist(self, tmp_path: Path) -> None:
+        import zipfile
+        from ivanovo2beam.buildings.materials import PBR_ARCH_MATERIALS
+
+        doc = build_building_materials_json("vs_test")
+        assert len(PBR_ARCH_MATERIALS) >= 18
+
+        # Collect VFS paths from BeamNG 0.41 content/assets/materials/*.zip if installed
+        vfs_root = Path(r"F:\SteamLibrary\steamapps\common\BeamNG.drive\content\assets\materials")
+        known_vfs: set[str] | None = None
+        if vfs_root.is_dir():
+            known_vfs = set()
+            for zname in ("tileable.zip", "trim.zip", "atlas.zip"):
+                zp = vfs_root / zname
+                if zp.is_file():
+                    with zipfile.ZipFile(zp, "r") as zf:
+                        for name in zf.namelist():
+                            known_vfs.add("/" + name.replace("\\", "/"))
+
+        for key, spec in PBR_ARCH_MATERIALS.items():
+            assert key in doc, f"missing {key} in main.materials.json"
+            entry = doc[key]
+            assert entry["version"] == 1.5
+            s0 = entry["Stages"][0]
+            # Physically calibrated sRGB wall albedo (never blown-out 0.95+ pure white)
+            bcf = s0["baseColorFactor"]
+            assert max(bcf[:3]) <= 0.82, f"{key} too bright: {bcf}"
+            if known_vfs is not None:
+                for slot in ("baseColorMap", "normalMap", "roughnessMap", "ambientOcclusionMap", "metallicMap", "opacityMap"):
+                    if slot in s0:
+                        assert s0[slot] in known_vfs, f"{key}.{slot} missing in BeamNG zips: {s0[slot]}"
+
+    def test_glass_interiors_reflective_and_soft_night_glow_no_whiteout(self, tmp_path: Path) -> None:
+        from ivanovo2beam.buildings.materials import GLASS_INTERIOR_LIT_CELLS, GLASS_RESIDENTIAL_CELL_COUNT
+
+        shapes = tmp_path / "art" / "shapes" / "buildings"
+        mat_path = shapes / "main.materials.json"
+        write_building_materials(mat_path, "vs_glass", tex_size=64, atlas_size=256)
+        doc = json.loads(mat_path.read_text(encoding="utf-8"))
+
+        entry = doc["bld_glass_interiors"]
+        assert entry["dynamicCubemap"] is True
+        s0 = entry["Stages"][0]
+        assert s0["emissive"] is True
+        assert s0["instanceEmissive"] is True
+        assert "instanceBaseColor" not in s0
+        assert s0["emissiveIntensityNits"] <= 150.0  # NEVER blinding 950-nit Minecraft sea lanterns!
+
+        # Only 18-28% of residential apartments lit (3 / 12 = 25%)
+        res_lit = [i for i in GLASS_INTERIOR_LIT_CELLS if i < GLASS_RESIDENTIAL_CELL_COUNT]
+        assert 0.18 <= (len(res_lit) / GLASS_RESIDENTIAL_CELL_COUNT) <= 0.28
+
+        rgh = _decode_png(shapes / "t_bld_glass_interiors_r.data.png").astype(np.float32) / 255.0
+        assert float(np.median(rgh)) < 0.12, "glass must be reflective (low roughness)"
+
+        em = _decode_png(shapes / "t_bld_glass_interiors_e.color.png")
+        assert int(np.min(em)) == 0
+        assert 90 <= int(np.max(em)) <= 175, f"glass emissive must be soft warm glow, got max={int(np.max(em))}"
+
+    def test_lod0_constructivist_has_3d_recessed_windows_plaque_and_storefronts(self, tmp_path: Path) -> None:
+        from ivanovo2beam.buildings.footprints import BuildingFootprint
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.materials import write_address_plaque_atlas, write_shop_signs_v2_atlas
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh
+
+        ring = np.array(
+            [[-15.0, -7.0], [15.0, -7.0], [15.0, 7.0], [-15.0, 7.0], [-15.0, -7.0]],
+            dtype=np.float64,
+        )
+        fp = BuildingFootprint(
+            88559633,
+            ring,
+            "commercial",
+            18.0,
+            6.0,
+            "Огонёк",
+            420.0,
+            "levels",
+            tags={
+                "building:architecture": "constructivism",
+                "addr:street": "Шереметевский проспект",
+                "addr:housenumber": "1",
+                "heritage": "6",
+                "amenity": "restaurant",
+            },
+        )
+        gram = classify_building_grammar(fp)
+        assert gram.pbr_wall_material == "bld_pbr_plaster_grey"
+        assert gram.pbr_frame_style == "dark"
+        assert gram.addr_street == "Шереметевский проспект"
+        assert gram.addr_housenumber == "1"
+
+        mesh = build_procedural_building_mesh(ring, grammar=gram, height_m=18.0, lod=0, plaque_slot_idx=0, shop_sign_slot_idx=0)
+        mats = set(mesh.unique_materials())
+        assert "bld_pbr_plaster_grey" in mats
+        assert "bld_pbr_plinth_dark" in mats
+        assert "bld_pbr_frame_dark" in mats
+        assert "bld_glass_interiors" in mats
+        assert "bld_shop_signs_v2" in mats
+        assert "bld_plaque_atlas" in mats
+
+        # Verify glass panes are ACTUALLY 3D recessed >= 0.18 m behind outer wall plane (y = -7.0 / +7.0)
+        glass_ys = [
+            abs(mesh.positions[vi][1])
+            for tri, mat in zip(mesh.triangles, mesh.triangle_materials)
+            if mat == "bld_glass_interiors"
+            for vi, _ni in tri
+        ]
+        assert glass_ys and max(glass_ys) <= 7.0 - 0.18, f"Expected >=0.18m recessed glass, got max |y|={max(glass_ys):.3f}"
+
+        # Dynamic OSM enamel plaque & modern retail fascia sign atlases render cleanly
+        p_files = write_address_plaque_atlas(tmp_path, [("Шереметевский проспект", "1")], atlas_size=512)
+        s_files = write_shop_signs_v2_atlas(tmp_path, ["ОГОНЁК", "КОФЕЙНЯ"], atlas_size=512)
+        assert len(p_files) == 4 and all(p.is_file() for p in p_files)
+        assert len(s_files) == 4 and all(p.is_file() for p in s_files)

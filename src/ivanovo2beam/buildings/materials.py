@@ -143,6 +143,37 @@ class BuildingMaterialSpec:
         return paths
 
 
+@dataclass(frozen=True, slots=True)
+class ExternalPBRMaterialSpec:
+    """BeamNG Material v1.5 spec backed directly by official ``/assets/materials/*.dds`` PBR maps."""
+
+    key: str
+    title: str
+    ground_type: str
+    base_color_map: str
+    normal_map: str
+    roughness_map: str
+    ao_map: str | None = None
+    metallic_map: str | None = None
+    opacity_map: str | None = None
+    tile_width_m: float = 2.8
+    tile_height_m: float = 2.8
+    normal_strength: float = 0.85
+    roughness_factor: float = 1.0
+    metallic_factor: float = 0.0
+    base_color_factor: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    alpha_test: bool = False
+    alpha_ref: int = 0
+    double_sided: bool = False
+    dynamic_cubemap: bool = False
+    clear_coat: float = 0.0
+    clear_coat_roughness: float = 0.08
+
+    def persistent_id(self) -> str:
+        """Deterministic UUIDv5 matching building material ID conventions."""
+        return str(uuid.uuid5(_BUILDING_MATERIAL_NS, self.key))
+
+
 #: Alias for concise external imports.
 MaterialSpec = BuildingMaterialSpec
 
@@ -518,12 +549,387 @@ EXTENDED_ARCHITECTURAL_MATERIALS: dict[str, BuildingMaterialSpec] = {
     m.key: m for m in _EXTENDED_ARCHITECTURAL_SPECS
 }
 
-#: Combined catalog of core 20 building materials plus Orthodox dome, extended roof & architectural materials.
+#: Official BeamNG 0.41 shared 2K/1K scanned Photo-PBR architectural materials.
+#: Every VFS path below is verified inside BeamNG 0.41 content/assets/materials/*.zip
+#: (100% public, zero CCD dependencies, zero WarningMaterial).
+_PBR_ARCH_SPECS: tuple[ExternalPBRMaterialSpec, ...] = (
+    # --- Brick Walls (real scanned masonry) ---
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_brick_red",
+        title="Scanned red brick masonry (Ivanovo mills & brick blocks)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/brick/brick_plain/t_bricks_red_01_b.color.dds",
+        normal_map="/assets/materials/tileable/brick/brick_plain/t_bricks_red_01_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/brick/brick_plain/t_bricks_red_01_r.data.dds",
+        ao_map="/assets/materials/tileable/brick/brick_plain/t_bricks_red_01_ao.data.dds",
+        tile_width_m=2.2,
+        tile_height_m=1.8,
+        normal_strength=1.20,
+        roughness_factor=0.95,
+        base_color_factor=(0.76, 0.70, 0.66, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_brick_silicate",
+        title="Soviet warm cream silicate brick (Khrushchevkas & Sheremetevsky Ave)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/brick/t_brick_white_paint_01/t_brick_white_paint_01_b.color.dds",
+        normal_map="/assets/materials/tileable/brick/t_brick_white_paint_01/t_brick_white_paint_01_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/brick/t_brick_white_paint_01/t_brick_white_paint_01_r.data.dds",
+        ao_map="/assets/materials/tileable/brick/t_brick_white_paint_01/t_brick_white_paint_01_ao.data.dds",
+        tile_width_m=2.2,
+        tile_height_m=1.8,
+        normal_strength=1.15,
+        roughness_factor=0.94,
+        base_color_factor=(0.70, 0.67, 0.61, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_brick_old",
+        title="Weathered historic dark-red brick (Ivanovo textile mills & heritage)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/brick/t_italy_bld_old_bricks/t_italy_bld_old_bricks_b.color.dds",
+        normal_map="/assets/materials/tileable/brick/t_italy_bld_old_bricks/t_italy_bld_old_bricks_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/brick/t_italy_bld_old_bricks/t_italy_bld_old_bricks_r.data.dds",
+        tile_width_m=2.4,
+        tile_height_m=2.0,
+        normal_strength=1.20,
+        roughness_factor=0.96,
+        base_color_factor=(0.72, 0.65, 0.60, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_brick_ochre",
+        title="Warm ochre-tan Soviet brick (Khrushchevkas & residential blocks)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/brick/m_bricks_01/t_bricks_01_b.color.dds",
+        normal_map="/assets/materials/tileable/brick/m_bricks_01/t_bricks_01_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/brick/m_bricks_01/t_bricks_01_r.data.dds",
+        ao_map="/assets/materials/tileable/brick/m_bricks_01/t_bricks_01_ao.data.dds",
+        tile_width_m=2.2,
+        tile_height_m=1.8,
+        normal_strength=1.15,
+        roughness_factor=0.94,
+        base_color_factor=(0.78, 0.72, 0.62, 1.0),
+    ),
+    # --- Precast Concrete Panels (Brezhnevkas & modern blocks) ---
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_panel_grey",
+        title="Soviet precast concrete panel (cool weathered grey)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast_01_b.color.dds",
+        normal_map="/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast_01_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast_01_r.data.dds",
+        ao_map="/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast_01_ao.data.dds",
+        tile_width_m=3.2,
+        tile_height_m=2.8,
+        normal_strength=0.90,
+        roughness_factor=0.92,
+        base_color_factor=(0.58, 0.60, 0.62, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_panel_cream",
+        title="Brutalist/Soviet precast concrete slabs (warm muted beige-grey)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/concrete/slabs_brutalist/t_slabs_brutalist_b.color.dds",
+        normal_map="/assets/materials/tileable/concrete/slabs_brutalist/t_slabs_brutalist_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/concrete/slabs_brutalist/t_slabs_brutalist_r.data.dds",
+        ao_map="/assets/materials/tileable/concrete/slabs_brutalist/t_slabs_brutalist_ao.data.dds",
+        tile_width_m=3.2,
+        tile_height_m=2.8,
+        normal_strength=0.90,
+        roughness_factor=0.92,
+        base_color_factor=(0.66, 0.63, 0.56, 1.0),
+    ),
+    # --- Stucco / Plaster (Constructivist, Stalinka & Civic landmarks) ---
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_plaster_grey",
+        title="Constructivist cool blue-grey stucco (matches Hotel Tsentralnaya / Sheremetevsky #1)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_b.color.dds",
+        normal_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_r.data.dds",
+        ao_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_ao.data.dds",
+        tile_width_m=3.6,
+        tile_height_m=3.2,
+        normal_strength=0.75,
+        roughness_factor=0.93,
+        base_color_factor=(0.56, 0.60, 0.64, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_plaster_ochre",
+        title="Warm weathered ochre stucco (Ivanovo Constructivist & Stalinist facades)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_b.color.dds",
+        normal_map="/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_r.data.dds",
+        ao_map="/assets/materials/tileable/plaster/m_worn_brushed_plaster/t_worn_brushed_plaster_ao.data.dds",
+        tile_width_m=3.6,
+        tile_height_m=3.2,
+        normal_strength=0.80,
+        roughness_factor=0.94,
+        base_color_factor=(0.74, 0.65, 0.46, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_plaster_terracotta",
+        title="Muted pale terracotta plaster (Stalinka & Constructivist accent bays)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/plaster/m_plaster_worn_01/t_plaster_worn_01_b.color.dds",
+        normal_map="/assets/materials/tileable/plaster/m_plaster_worn_01/t_plaster_worn_01_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/plaster/m_plaster_worn_01/t_plaster_worn_01_r.data.dds",
+        ao_map="/assets/materials/tileable/plaster/m_plaster_worn_01/t_plaster_worn_01_ao.data.dds",
+        tile_width_m=3.6,
+        tile_height_m=3.2,
+        normal_strength=0.80,
+        roughness_factor=0.94,
+        base_color_factor=(0.68, 0.44, 0.36, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_plaster_sage",
+        title="Muted sage-green plaster (civic & residential blocks)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_b.color.dds",
+        normal_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_r.data.dds",
+        ao_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_ao.data.dds",
+        tile_width_m=3.6,
+        tile_height_m=3.2,
+        normal_strength=0.72,
+        roughness_factor=0.94,
+        base_color_factor=(0.50, 0.57, 0.52, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_plaster_cream",
+        title="Weathered warm cream-stone stucco (never blown-out white)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_b.color.dds",
+        normal_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_r.data.dds",
+        ao_map="/assets/materials/tileable/plaster/m_stucco_white/t_stucco_white_ao.data.dds",
+        tile_width_m=3.6,
+        tile_height_m=3.2,
+        normal_strength=0.72,
+        roughness_factor=0.93,
+        base_color_factor=(0.68, 0.65, 0.58, 1.0),
+    ),
+    # --- Grounding Plinths, Architectural Trim, Frames & Railings ---
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_plinth_dark",
+        title="Dark charcoal-grey concrete/stone tsokol plinth grounding buildings on sidewalks",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_b.color.dds",
+        normal_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_r.data.dds",
+        ao_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_ao.data.dds",
+        tile_width_m=2.6,
+        tile_height_m=2.0,
+        normal_strength=0.90,
+        roughness_factor=0.92,
+        base_color_factor=(0.36, 0.38, 0.40, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_trim_concrete",
+        title="Weathered architectural concrete for reveals, sills, cornices & pilasters",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_b.color.dds",
+        normal_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_r.data.dds",
+        ao_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_ao.data.dds",
+        tile_width_m=2.4,
+        tile_height_m=2.4,
+        normal_strength=0.72,
+        roughness_factor=0.90,
+        base_color_factor=(0.64, 0.63, 0.60, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_frame_white",
+        title="Crisp off-white PVC window frames, mullions & glazed loggias",
+        ground_type="PLASTIC",
+        base_color_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_b.color.dds",
+        normal_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_r.data.dds",
+        tile_width_m=1.5,
+        tile_height_m=1.5,
+        normal_strength=0.18,
+        roughness_factor=0.42,
+        base_color_factor=(0.76, 0.76, 0.74, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_frame_dark",
+        title="Dark charcoal aluminum window/storefront frames, sills & canopies",
+        ground_type="METAL",
+        base_color_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_b.color.dds",
+        normal_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_r.data.dds",
+        tile_width_m=1.5,
+        tile_height_m=1.5,
+        normal_strength=0.15,
+        roughness_factor=0.38,
+        metallic_factor=0.52,
+        base_color_factor=(0.17, 0.19, 0.21, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_frame_wood",
+        title="Weathered dark-brown painted wood frames (Stalinka & heritage windows)",
+        ground_type="WOOD",
+        base_color_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_b.color.dds",
+        normal_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_r.data.dds",
+        tile_width_m=1.5,
+        tile_height_m=1.5,
+        normal_strength=0.22,
+        roughness_factor=0.62,
+        base_color_factor=(0.30, 0.22, 0.17, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_balcony_cladding",
+        title="Muted corrugated cladding for Soviet/modern renovated balconies",
+        ground_type="METAL",
+        base_color_map="/assets/materials/tileable/metal/corrugated_modern/t_metal_corrugated_01_b.color.dds",
+        normal_map="/assets/materials/tileable/metal/corrugated_modern/t_metal_corrugated_01_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/metal/corrugated_modern/t_metal_corrugated_01_r.data.dds",
+        ao_map="/assets/materials/tileable/metal/corrugated_modern/t_metal_corrugated_01_ao.data.dds",
+        metallic_map="/assets/materials/tileable/metal/corrugated_modern/t_metal_corrugated_01_m.data.dds",
+        tile_width_m=1.4,
+        tile_height_m=1.2,
+        normal_strength=0.85,
+        roughness_factor=0.72,
+        metallic_factor=0.35,
+        base_color_factor=(0.56, 0.58, 0.60, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_balcony_rail",
+        title="Cutout wrought-iron/steel balcony railing (open Soviet balconies)",
+        ground_type="METAL",
+        base_color_map="/assets/materials/trim/metal/railings/t_railings_01_b.color.dds",
+        normal_map="/assets/materials/trim/metal/railings/t_railings_01_nm.normal.dds",
+        roughness_map="/assets/materials/trim/metal/railings/t_railings_01_r.data.dds",
+        ao_map="/assets/materials/trim/metal/railings/t_railings_01_ao.data.dds",
+        opacity_map="/assets/materials/trim/metal/railings/t_railings_01_o.data.dds",
+        tile_width_m=1.2,
+        tile_height_m=1.0,
+        normal_strength=0.75,
+        roughness_factor=0.65,
+        metallic_factor=0.60,
+        base_color_factor=(0.24, 0.26, 0.28, 1.0),
+        alpha_test=True,
+        alpha_ref=120,
+        double_sided=True,
+    ),
+    # --- Roofs (Real Scanned PBR) ---
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_roof_tar",
+        title="Built-up bitumen/gravel flat roof (apartment blocks & commercial)",
+        ground_type="ASPHALT",
+        base_color_map="/assets/materials/tileable/roofing/asphalt_roof/t_asphalt_roof_b.color.dds",
+        normal_map="/assets/materials/tileable/roofing/asphalt_roof/t_asphalt_roof_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/roofing/asphalt_roof/t_asphalt_roof_r.data.dds",
+        ao_map="/assets/materials/tileable/roofing/asphalt_roof/t_asphalt_roof_ao.data.dds",
+        tile_width_m=3.6,
+        tile_height_m=3.6,
+        normal_strength=0.90,
+        roughness_factor=0.96,
+        base_color_factor=(0.48, 0.48, 0.50, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_roof_metal",
+        title="Standing-seam weathered galvanized steel roof & downspouts",
+        ground_type="METAL",
+        base_color_map="/assets/materials/tileable/metal/m_si_metal_roof/t_si_metal_roof_b.color.dds",
+        normal_map="/assets/materials/tileable/metal/m_si_metal_roof/t_si_metal_roof_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/metal/m_si_metal_roof/t_si_metal_roof_r.data.dds",
+        ao_map="/assets/materials/tileable/metal/m_si_metal_roof/t_si_metal_roof_ao.data.dds",
+        metallic_map="/assets/materials/tileable/metal/m_si_metal_roof/t_si_metal_roof_m.data.dds",
+        tile_width_m=2.0,
+        tile_height_m=2.0,
+        normal_strength=0.80,
+        roughness_factor=0.72,
+        metallic_factor=0.68,
+        base_color_factor=(0.56, 0.59, 0.62, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_roof_slate",
+        title="Weathered grey wavy slate roof (shifer)",
+        ground_type="CONCRETE",
+        base_color_map="/assets/materials/tileable/roofing/t_slate_rooftiles_01/t_slate_rooftiles_01_b.color.dds",
+        normal_map="/assets/materials/tileable/roofing/t_slate_rooftiles_01/t_slate_rooftiles_01_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/roofing/t_slate_rooftiles_01/t_slate_rooftiles_01_r.data.dds",
+        tile_width_m=2.2,
+        tile_height_m=2.2,
+        normal_strength=0.90,
+        roughness_factor=0.94,
+        base_color_factor=(0.60, 0.61, 0.63, 1.0),
+    ),
+    ExternalPBRMaterialSpec(
+        key="bld_pbr_wood_clapboard",
+        title="Weathered timber weatherboards (Russian wooden houses)",
+        ground_type="WOOD",
+        base_color_map="/assets/materials/tileable/wood/weatherboards/t_weatherboards_b.color.dds",
+        normal_map="/assets/materials/tileable/wood/weatherboards/t_weatherboards_nm.normal.dds",
+        roughness_map="/assets/materials/tileable/wood/weatherboards/t_weatherboards_r.data.dds",
+        ao_map="/assets/materials/tileable/wood/weatherboards/t_weatherboards_ao.data.dds",
+        tile_width_m=2.8,
+        tile_height_m=2.2,
+        normal_strength=0.90,
+        roughness_factor=0.92,
+        base_color_factor=(0.62, 0.54, 0.44, 1.0),
+    ),
+)
+
+#: Official BeamNG 0.41 Photo-PBR building materials keyed by name.
+PBR_ARCH_MATERIALS: dict[str, ExternalPBRMaterialSpec] = {m.key: m for m in _PBR_ARCH_SPECS}
+
+#: Additional dedicated architectural materials (local high-res glass interiors,
+#: enamel address plaques & modern 2020s Russian retail fascia signboards).
+_SPECIAL_ARCH_SPECS: tuple[BuildingMaterialSpec, ...] = (
+    BuildingMaterialSpec(
+        key="bld_glass_interiors",
+        title="Reflective architectural glass with 16 varied room/curtain/storefront interiors & soft warm night glow",
+        ground_type="METAL",
+        texture_stem="t_bld_glass_interiors",
+        tile_width_m=1.0,
+        tile_height_m=1.0,
+        normal_strength=0.22,
+        roughness_factor=1.0,
+        metallic_factor=1.0,
+        has_metallic=True,
+        is_atlas=True,
+    ),
+    BuildingMaterialSpec(
+        key="bld_plaque_atlas",
+        title="Crisp blue/white Russian enamel street address plaques (from OSM addr:* tags)",
+        ground_type="METAL",
+        texture_stem="t_bld_plaque_atlas",
+        tile_width_m=1.0,
+        tile_height_m=1.0,
+        normal_strength=0.35,
+        roughness_factor=1.0,
+        metallic_factor=1.0,
+        has_metallic=True,
+        is_atlas=True,
+    ),
+    BuildingMaterialSpec(
+        key="bld_shop_signs_v2",
+        title="Modern 2020s Russian retail fascia signboard atlas (OSM name=* + authentic defaults)",
+        ground_type="PLASTIC",
+        texture_stem="t_bld_shop_signs_v2",
+        tile_width_m=1.0,
+        tile_height_m=1.0,
+        normal_strength=0.35,
+        roughness_factor=1.0,
+        metallic_factor=1.0,
+        has_metallic=True,
+        is_atlas=True,
+    ),
+)
+
+SPECIAL_ARCH_MATERIALS: dict[str, BuildingMaterialSpec] = {m.key: m for m in _SPECIAL_ARCH_SPECS}
+
+#: Combined catalog of core 20 building materials plus Orthodox dome, extended roof,
+#: architectural whitewash, and specialized glass/plaque/retail-sign atlases.
 ALL_BUILDING_MATERIALS: dict[str, BuildingMaterialSpec] = {
     **BUILDING_MATERIALS,
     **DOME_MATERIALS,
     **EXTENDED_ROOF_MATERIALS,
     **EXTENDED_ARCHITECTURAL_MATERIALS,
+    **SPECIAL_ARCH_MATERIALS,
 }
 
 
@@ -2719,15 +3125,19 @@ _NIGHT_WINDOW_PALETTE: tuple[tuple[float, float, float], ...] = (
 
 
 def _sample_window_intensity(rng: np.random.Generator, *, storefront: bool) -> float:
-    """Sample realistic per-pane brightness: dim cozy, warm tungsten, or rare bright."""
+    """Sample realistic per-pane brightness: dim cozy, warm tungsten, or modest bright.
+
+    Capped well below 1.0 so BeamNG 0.41 HDR tonemapping never clips lit windows to
+    blinding solid-white (#FFFFFF) sea-lantern rectangles.
+    """
     if storefront:
-        return float(rng.uniform(0.58, 0.88))
+        return float(rng.uniform(0.32, 0.56))
     roll = float(rng.random())
     if roll < 0.42:
-        return float(rng.uniform(0.22, 0.45))  # dim cozy room
-    if roll < 0.90:
-        return float(rng.uniform(0.55, 0.80))  # warm tungsten living room
-    return float(rng.uniform(0.86, 0.94))      # rare bright room (~0.92)
+        return float(rng.uniform(0.20, 0.38))  # dim cozy room
+    if roll < 0.88:
+        return float(rng.uniform(0.42, 0.66))  # warm tungsten living room
+    return float(rng.uniform(0.72, 0.84))      # rare brighter room
 
 
 def _render_emissive_window_mask(
@@ -2862,7 +3272,7 @@ def _synthesize_facade_emissive(
         (0, 1, "em_win_nal_white", 2, True, False, False, True, 0.44, _NIGHT_WINDOW_PALETTE[:5]),
         (1, 1, "em_win_nal_blue", 2, True, False, False, True, 0.42, _NIGHT_WINDOW_PALETTE[:5]),
         (2, 1, "em_win_nal_wood", 2, True, False, False, True, 0.38, _NIGHT_WINDOW_PALETTE[:5]),
-        (3, 1, "em_win_storefront", 3, False, False, True, False, 0.55, ((255.0, 222.0, 172.0), (226.0, 238.0, 255.0))),
+        (3, 1, "em_win_storefront", 3, False, False, True, False, 0.48, ((235.0, 190.0, 132.0), (218.0, 198.0, 168.0))),
     )
     for col, row, skey, px, trans, arch, sf, is_nal, lp, pal in specs:
         t_em, t_op = _render_emissive_window_mask(
@@ -2933,7 +3343,7 @@ def _synthesize_strips_emissive(
             wx0 = bay * bay_w + (bay_w - win_w) // 2
             rng = _seeded_rng(f"em_{sname}_bay{bay}")
             if is_sf:
-                pal = ((255.0, 222.0, 172.0), (226.0, 238.0, 255.0))
+                pal = ((235.0, 190.0, 132.0), (218.0, 198.0, 168.0))
                 w_em, w_op = _render_emissive_window_mask(
                     win_w, height_px=win_h, panes_x=3, storefront=True, rng=rng, lit_prob=lit_prob, palette=pal
                 )
@@ -2989,6 +3399,449 @@ def _synthesize_strips_emissive(
         _place_band_into_atlas(op, band_op, y0, bh_dst, gutter)
 
     return em, op
+
+
+# ---------------------------------------------------------------------------
+# Dedicated High-Res Reflective Glass Interiors, Address Plaques & Modern Shop Signs
+# ---------------------------------------------------------------------------
+
+#: Default 16 modern 2020s Russian retail fascia signboards (generic, authentic, non-neon).
+DEFAULT_SHOP_SIGNS_V2: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]], ...] = (
+    ("АПТЕКА", (22.0, 74.0, 56.0), (228.0, 232.0, 226.0), (96.0, 186.0, 118.0)),
+    ("ПРОДУКТЫ", (128.0, 40.0, 38.0), (232.0, 228.0, 218.0), (206.0, 166.0, 92.0)),
+    ("КОФЕЙНЯ", (46.0, 38.0, 34.0), (226.0, 214.0, 194.0), (178.0, 128.0, 78.0)),
+    ("ПЕКАРНЯ", (96.0, 62.0, 38.0), (234.0, 224.0, 204.0), (198.0, 152.0, 86.0)),
+    ("ОПТИКА", (32.0, 54.0, 82.0), (226.0, 232.0, 236.0), (120.0, 168.0, 202.0)),
+    ("ЦВЕТЫ", (38.0, 66.0, 50.0), (232.0, 224.0, 212.0), (198.0, 128.0, 134.0)),
+    ("ПУНКТ ВЫДАЧИ", (58.0, 44.0, 88.0), (232.0, 230.0, 238.0), (172.0, 132.0, 206.0)),
+    ("ПАРИКМАХЕРСКАЯ", (44.0, 48.0, 54.0), (228.0, 226.0, 220.0), (186.0, 158.0, 102.0)),
+    ("ЮВЕЛИРНЫЙ", (74.0, 28.0, 36.0), (232.0, 216.0, 178.0), (196.0, 162.0, 96.0)),
+    ("КНИГИ", (42.0, 62.0, 68.0), (230.0, 224.0, 210.0), (188.0, 134.0, 84.0)),
+    ("КАФЕ", (58.0, 42.0, 36.0), (232.0, 222.0, 204.0), (196.0, 140.0, 82.0)),
+    ("ОДЕЖДА", (50.0, 52.0, 58.0), (226.0, 226.0, 224.0), (164.0, 166.0, 172.0)),
+    ("ХОЗТОВАРЫ", (48.0, 64.0, 84.0), (228.0, 228.0, 222.0), (188.0, 156.0, 88.0)),
+    ("БАНК", (26.0, 60.0, 48.0), (228.0, 232.0, 226.0), (182.0, 166.0, 96.0)),
+    ("ПОЧТА", (28.0, 56.0, 104.0), (232.0, 234.0, 238.0), (188.0, 198.0, 214.0)),
+    ("АТЕЛЬЕ", (68.0, 46.0, 56.0), (230.0, 224.0, 216.0), (186.0, 148.0, 118.0)),
+)
+
+#: Default authentic Central Russian address plaques (fallback when OSM addr:* absent).
+DEFAULT_ADDRESS_PLAQUES: tuple[tuple[str, str], ...] = (
+    ("ПР. ШЕРЕМЕТЕВСКИЙ", "1"),
+    ("ПР. ШЕРЕМЕТЕВСКИЙ", "3"),
+    ("ПР. ШЕРЕМЕТЕВСКИЙ", "5"),
+    ("ПР. ШЕРЕМЕТЕВСКИЙ", "7"),
+    ("ПР. ШЕРЕМЕТЕВСКИЙ", "8"),
+    ("ПР. ШЕРЕМЕТЕВСКИЙ", "11"),
+    ("УЛ. СОВЕТСКАЯ", "6"),
+    ("УЛ. СОВЕТСКАЯ", "9"),
+    ("УЛ. СОВЕТСКАЯ", "10"),
+    ("УЛ. СОВЕТСКАЯ", "14"),
+    ("УЛ. СОВЕТСКАЯ", "22"),
+    ("УЛ. 10 АВГУСТА", "18"),
+    ("УЛ. 10 АВГУСТА", "20А"),
+    ("УЛ. 10 АВГУСТА", "29"),
+    ("УЛ. ПУШКИНА", "20"),
+    ("ПР. ЛЕНИНА", "18"),
+)
+
+#: Which of the 16 cells in ``bld_glass_interiors`` are softly lit at night (4x4 grid).
+#: Residential rows 0-2: 3 of 12 lit = 25%! Storefront row 3: 3 of 4 lit.
+GLASS_INTERIOR_LIT_CELLS: frozenset[int] = frozenset({1, 6, 10, 12, 13, 15})
+#: First 12 cells are residential apartments; last 4 cells (12..15) are ground-floor storefronts.
+GLASS_RESIDENTIAL_CELL_COUNT: int = 12
+GLASS_STOREFRONT_CELL_INDICES: tuple[int, ...] = (12, 13, 14, 15)
+
+
+def glass_interior_uv_rect(cell_idx: int) -> tuple[float, float, float, float]:
+    """Return ``(u0, v0, u1, v1)`` (OpenGL bottom-origin V) for cell ``0..15`` in ``bld_glass_interiors``."""
+    idx = int(cell_idx) % 16
+    col = idx % 4
+    row_top = idx // 4  # 0 = top row
+    pad = 0.012
+    u0 = col * 0.25 + pad
+    u1 = (col + 1) * 0.25 - pad
+    v1 = 1.0 - row_top * 0.25 - pad
+    v0 = 1.0 - (row_top + 1) * 0.25 + pad
+    return (u0, v0, u1, v1)
+
+
+def plaque_atlas_uv_rect(cell_idx: int) -> tuple[float, float, float, float]:
+    """Return ``(u0, v0, u1, v1)`` (OpenGL bottom-origin V) for plaque ``0..15`` in ``bld_plaque_atlas``."""
+    idx = int(cell_idx) % 16
+    col = idx % 2
+    row_top = idx // 2  # 2 cols x 8 rows for wide enamel street plaques
+    pad_u, pad_v = 0.008, 0.006
+    u0 = col * 0.5 + pad_u
+    u1 = (col + 1) * 0.5 - pad_u
+    v1 = 1.0 - row_top * 0.125 - pad_v
+    v0 = 1.0 - (row_top + 1) * 0.125 + pad_v
+    return (u0, v0, u1, v1)
+
+
+def shop_sign_v2_uv_rect(cell_idx: int) -> tuple[float, float, float, float]:
+    """Return ``(u0, v0, u1, v1)`` (OpenGL bottom-origin V) for sign ``0..15`` in ``bld_shop_signs_v2``."""
+    idx = int(cell_idx) % 16
+    col = idx % 2
+    row_top = idx // 2  # 2 cols x 8 rows for wide crisp retail fascia signs
+    pad_u, pad_v = 0.006, 0.006
+    u0 = col * 0.5 + pad_u
+    u1 = (col + 1) * 0.5 - pad_u
+    v1 = 1.0 - row_top * 0.125 - pad_v
+    v0 = 1.0 - (row_top + 1) * 0.125 + pad_v
+    return (u0, v0, u1, v1)
+
+
+def _synthesize_glass_interiors_atlas(
+    size: int = 1024,
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    """Synthesize reflective architectural glass + 16 varied room/curtain/storefront interiors.
+
+    Returns ``(albedo, normal, roughness, metallic, emissive)`` at ``size x size``:
+    - Low roughness (0.05-0.11) + subtle metallic/Fresnel sheen (0.14-0.22) + dynamicCubemap
+      produce crisp sky-reflective dark-tinted glass by day!
+    - 12 residential apartment cells with distinct dark interiors, draped curtains, venetian
+      blinds, sheer tulle, and occasional warm room silhouettes. ONLY 3 of 12 (25%) emit soft
+      warm tungsten glow at night (max RGB ~148/255, zero blinding #FFFFFF!).
+    - 4 ground-floor retail storefront cells with dark interior depth, display shelves, and
+      soft warm commercial glow at night (3 of 4 lit, max RGB ~135/255).
+    """
+    albedo = np.zeros((size, size, 3), dtype=np.uint8)
+    height = np.full((size, size), 0.50, dtype=np.float32)
+    rough = np.full((size, size), 0.075, dtype=np.float32)
+    metal = np.full((size, size), 0.16, dtype=np.float32)
+    emissive = np.zeros((size, size, 3), dtype=np.uint8)
+
+    cell = size // 4
+    yy = np.linspace(0.0, 1.0, cell, dtype=np.float32)[:, None]
+    xx = np.linspace(0.0, 1.0, cell, dtype=np.float32)[None, :]
+
+    res_styles = (
+        ("dark", (24.0, 30.0, 38.0), (42.0, 48.0, 56.0)),          # 0 dark empty room
+        ("lit_curtain", (92.0, 74.0, 54.0), (146.0, 114.0, 72.0)), # 1 warm draped curtains (LIT)
+        ("blinds", (38.0, 44.0, 50.0), (118.0, 116.0, 110.0)),     # 2 half-lowered venetian blinds
+        ("dark_sheer", (34.0, 40.0, 46.0), (108.0, 108.0, 104.0)), # 3 unlit sheer tulle
+        ("dark_room", (22.0, 26.0, 34.0), (54.0, 50.0, 46.0)),     # 4 dark interior w/ hint of wall
+        ("curtain_cool", (34.0, 42.0, 50.0), (96.0, 106.0, 114.0)),# 5 unlit slate curtains
+        ("lit_blinds", (82.0, 68.0, 52.0), (138.0, 110.0, 74.0)),  # 6 warm behind half-blinds (LIT)
+        ("curtain_warm", (40.0, 36.0, 36.0), (104.0, 88.0, 74.0)), # 7 unlit beige drapes
+        ("dark_deep", (18.0, 22.0, 30.0), (40.0, 44.0, 52.0)),     # 8 deep dark glass reflection
+        ("balcony_door", (28.0, 34.0, 40.0), (92.0, 90.0, 84.0)),  # 9 muted curtain + plant hint
+        ("lit_cozy", (78.0, 62.0, 46.0), (134.0, 98.0, 58.0)),     # 10 cozy dim amber lamp (LIT)
+        ("blinds_full", (44.0, 48.0, 52.0), (116.0, 114.0, 108.0)),# 11 unlit office/room blinds
+        ("shop_warm", (42.0, 38.0, 34.0), (112.0, 92.0, 68.0)),    # 12 warm shop display (LIT)
+        ("shop_cafe", (36.0, 32.0, 30.0), (104.0, 84.0, 62.0)),    # 13 cafe display + pendant hints (LIT)
+        ("shop_dark", (20.0, 24.0, 30.0), (54.0, 56.0, 60.0)),     # 14 closed/dark storefront
+        ("shop_bright", (46.0, 44.0, 40.0), (120.0, 108.0, 86.0)), # 15 pharmacy/retail shelf display (LIT)
+    )
+
+    for idx, (style, dark_rgb, acc_rgb) in enumerate(res_styles):
+        col = idx % 4
+        row = idx // 4
+        rng = _seeded_rng(f"glass_int_{idx}_{style}")
+        noise = _periodic_fbm(cell, cell, ((3, 3, 0.55), (8, 8, 0.45)), rng)
+        is_shop = idx >= GLASS_RESIDENTIAL_CELL_COUNT
+        is_lit = idx in GLASS_INTERIOR_LIT_CELLS
+
+        # Subtle upper-sky tint & recessed reveal darkening near perimeter edges
+        sky_grad = np.clip(1.0 - yy * 0.72, 0.0, 1.0)
+        edge_ao = np.clip(np.minimum(np.minimum(xx, 1.0 - xx), np.minimum(yy, 1.0 - yy)) / 0.14, 0.0, 1.0)
+        ao = 0.56 + 0.44 * edge_ao
+
+        c_alb = np.zeros((cell, cell, 3), dtype=np.float32)
+        for ch in range(3):
+            c_alb[..., ch] = dark_rgb[ch] + noise * 7.0
+        # Subtle sky reflection tint on dark glass (slightly cool blue-grey upper half)
+        c_alb[..., 0] += sky_grad * 12.0
+        c_alb[..., 1] += sky_grad * 18.0
+        c_alb[..., 2] += sky_grad * 26.0
+
+        c_em = np.zeros((cell, cell, 3), dtype=np.float32)
+        c_r = np.full((cell, cell), 0.068 + rng.uniform(-0.008, 0.014), dtype=np.float32) + noise * 0.012
+        c_m = np.full((cell, cell), 0.18 if not is_shop else 0.14, dtype=np.float32)
+
+        if not is_shop:
+            # Interior room depth features (curtains, blinds, sheer tulle)
+            if "curtain" in style:
+                side_w = float(rng.uniform(0.18, 0.28))
+                fold = 0.78 + 0.22 * np.sin(xx * math.pi * 10.0 + float(rng.uniform(0.0, 3.0)))
+                mask_l = np.clip((side_w - xx) / 0.06, 0.0, 1.0)
+                mask_r = np.clip((xx - (1.0 - side_w)) / 0.06, 0.0, 1.0)
+                curt = np.maximum(mask_l, mask_r) * fold
+                for ch in range(3):
+                    c_alb[..., ch] = c_alb[..., ch] * (1.0 - curt * 0.65) + acc_rgb[ch] * curt * 0.65
+                c_r = c_r + curt * 0.14
+            elif "blinds" in style:
+                b_frac = 0.92 if style == "blinds_full" else float(rng.uniform(0.32, 0.56))
+                slats = 0.52 + 0.48 * np.clip(np.sin(yy * math.pi * 28.0), 0.0, 1.0)
+                bm = (yy < b_frac).astype(np.float32) * slats * 0.68
+                for ch in range(3):
+                    c_alb[..., ch] = c_alb[..., ch] * (1.0 - bm) + acc_rgb[ch] * bm
+                c_r = c_r + bm * 0.16
+            elif "sheer" in style or "balcony" in style:
+                sheer = (0.45 + 0.35 * np.sin(xx * math.pi * 12.0)) * 0.42
+                for ch in range(3):
+                    c_alb[..., ch] = c_alb[..., ch] * (1.0 - sheer) + acc_rgb[ch] * sheer
+                c_r = c_r + sheer * 0.12
+            # Subtle interior horizon / ceiling band
+            room_band = np.clip((yy - 0.58) / 0.25, 0.0, 1.0) * 0.16
+            c_alb *= (1.0 - room_band)[..., None]
+
+            if is_lit:
+                # Soft warm tungsten glow ONLY on 3/12 residential cells (max ~148/255, zero #FFFFFF!)
+                falloff = (0.60 + 0.40 * np.sin(xx * math.pi)) * (0.68 + 0.32 * np.clip(1.0 - np.abs(yy - 0.46) * 1.4, 0.0, 1.0))
+                if style == "lit_curtain":
+                    side = 0.24
+                    curt = np.maximum(np.clip((side - xx) / 0.08, 0.0, 1.0), np.clip((xx - (1.0 - side)) / 0.08, 0.0, 1.0))
+                    falloff = falloff * (1.0 - curt * 0.72)
+                    em_col = (152.0, 114.0, 66.0)
+                elif style == "lit_blinds":
+                    slats = 0.35 + 0.65 * (np.sin(yy * math.pi * 24.0) > 0.0).astype(np.float32)
+                    falloff = falloff * np.where(yy < 0.45, 0.45 * slats, 1.0)
+                    em_col = (146.0, 112.0, 68.0)
+                else:
+                    em_col = (138.0, 94.0, 52.0)
+                for ch in range(3):
+                    c_em[..., ch] = em_col[ch] * falloff * edge_ao
+        else:
+            # Ground-floor retail storefront interior (shelves, warm pendant spots, dark ceiling)
+            top_shadow = np.clip((yy - 0.04) / 0.16, 0.0, 1.0)
+            shelf1 = ((yy > 0.44) & (yy < 0.50)).astype(np.float32)
+            shelf2 = ((yy > 0.68) & (yy < 0.74)).astype(np.float32)
+            items = (np.sin(xx * math.pi * 16.0 + float(rng.uniform(0, 6))) > 0.15).astype(np.float32)
+            shelf_sil = (shelf1 + shelf2) * 0.55 + ((yy > 0.50) & (yy < 0.68)).astype(np.float32) * items * 0.28
+            for ch in range(3):
+                c_alb[..., ch] = (c_alb[..., ch] * (1.0 - 0.45 * top_shadow) + acc_rgb[ch] * 0.42 * (1.0 - shelf_sil)) * (0.45 + 0.55 * top_shadow)
+            # Subtle warm shop interior ceiling glow dots
+            pendant = np.exp(-(((xx - 0.30) ** 2 + (yy - 0.24) ** 2) / 0.012)) + np.exp(-(((xx - 0.70) ** 2 + (yy - 0.24) ** 2) / 0.012))
+            if is_lit:
+                em_base = (136.0, 108.0, 72.0) if style != "shop_bright" else (142.0, 126.0, 98.0)
+                shop_mask = np.clip((0.55 + 0.45 * pendant) * (1.0 - shelf_sil * 0.72) * top_shadow, 0.0, 1.0)
+                for ch in range(3):
+                    c_em[..., ch] = em_base[ch] * shop_mask * (0.72 + 0.28 * edge_ao)
+
+        c_alb *= ao[..., None]
+        x0, x1 = col * cell, (col + 1) * cell
+        y0, y1 = row * cell, (row + 1) * cell
+        albedo[y0:y1, x0:x1] = _clamp_u8(c_alb)
+        rough[y0:y1, x0:x1] = np.clip(c_r, 0.045, 0.42)
+        metal[y0:y1, x0:x1] = c_m
+        emissive[y0:y1, x0:x1] = _clamp_u8(c_em)
+        # Subtle waviness in large glass panes so reflections feel subtly realistic
+        height[y0:y1, x0:x1] = 0.5 + noise * 0.012
+
+    normal = _height_to_normal(height, strength=0.65, wrap_x=False, wrap_y=False)
+    return albedo, normal, _clamp_u8(rough * 255.0), _clamp_u8(metal * 255.0), emissive
+
+
+def _render_plaque_cell(
+    width: int,
+    height_px: int,
+    street: str,
+    number: str,
+) -> tuple[NDArray[np.uint8], NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+    """Render one crisp Russian blue/white enamel street address plaque."""
+    from ivanovo2beam.roads._raster import Image, ImageDraw
+
+    w = max(256, width)
+    h = max(64, height_px)
+    bg = (22, 62, 118)
+    fg = (232, 234, 236)
+    img = Image.new("RGB", (w, h), bg)
+    draw = ImageDraw.Draw(img)
+
+    # Crisp enamel white double border
+    bw = max(3, h // 18)
+    draw.rectangle((bw, bw, w - bw - 1, h - bw - 1), outline=fg, width=max(2, h // 24))
+    # Subtle divider separating street name (left) and bold house number (right)
+    div_x = int(w * 0.72)
+    draw.line((div_x, bw + 4, div_x, h - bw - 4), fill=(168, 186, 212), width=max(1, h // 40))
+
+    st_txt = (street or "УЛ. СОВЕТСКАЯ").strip().upper()
+    if len(st_txt) > 22:
+        st_txt = st_txt[:21] + "."
+    num_txt = (number or "1").strip().upper()
+    if len(num_txt) > 6:
+        num_txt = num_txt[:6]
+
+    max_sw = div_x - bw - 18
+    f_sz = max(12, int(h * 0.34))
+    s_font = _load_cyrillic_font(f_sz, bold=True)
+    while f_sz > 10:
+        bb = draw.textbbox((0, 0), st_txt, font=s_font)
+        if (bb[2] - bb[0]) <= max_sw:
+            break
+        f_sz = max(10, int(f_sz * 0.86))
+        s_font = _load_cyrillic_font(f_sz, bold=True)
+    bb = draw.textbbox((0, 0), st_txt, font=s_font)
+    st_x = bw + (div_x - bw - (bb[2] - bb[0])) * 0.5 - bb[0]
+    st_y = h * 0.5 - (bb[3] - bb[1]) * 0.5 - bb[1]
+    draw.text((st_x, st_y), st_txt, font=s_font, fill=fg)
+
+    max_nw = w - div_x - bw - 14
+    n_sz = max(16, int(h * 0.56))
+    n_font = _load_cyrillic_font(n_sz, bold=True)
+    while n_sz > 12:
+        bb = draw.textbbox((0, 0), num_txt, font=n_font)
+        if (bb[2] - bb[0]) <= max_nw:
+            break
+        n_sz = max(12, int(n_sz * 0.86))
+        n_font = _load_cyrillic_font(n_sz, bold=True)
+    bb = draw.textbbox((0, 0), num_txt, font=n_font)
+    nx = div_x + (w - div_x - bw - (bb[2] - bb[0])) * 0.5 - bb[0]
+    ny = h * 0.5 - (bb[3] - bb[1]) * 0.5 - bb[1]
+    draw.text((nx, ny), num_txt, font=n_font, fill=fg)
+
+    alb = np.asarray(img, dtype=np.uint8)
+    h_arr = np.full((h, w), 0.72, dtype=np.float32)
+    r_arr = np.full((h, w), 0.30, dtype=np.float32)
+    m_arr = np.full((h, w), 0.25, dtype=np.float32)
+    return alb, h_arr, r_arr, m_arr
+
+
+def _synthesize_plaque_atlas(
+    labels: Sequence[tuple[str, str]] = (),
+    atlas_size: int = 1024,
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    """Synthesize a 2x8 (16-slot) crisp blue/white Russian enamel address plaque atlas."""
+    items = list(labels)[:16]
+    while len(items) < 16:
+        items.append(DEFAULT_ADDRESS_PLAQUES[len(items) % len(DEFAULT_ADDRESS_PLAQUES)])
+
+    alb = np.zeros((atlas_size, atlas_size, 3), dtype=np.uint8)
+    h_arr = np.full((atlas_size, atlas_size), 0.72, dtype=np.float32)
+    r_arr = np.full((atlas_size, atlas_size), 0.32, dtype=np.float32)
+    m_arr = np.full((atlas_size, atlas_size), 0.22, dtype=np.float32)
+    cw = atlas_size // 2
+    ch = atlas_size // 8
+    for idx, (street, number) in enumerate(items[:16]):
+        col = idx % 2
+        row = idx // 2
+        ta, th, tr, tm = _render_plaque_cell(cw, ch, street, number)
+        if ta.shape[0] != ch or ta.shape[1] != cw:
+            ta = _resize_bilinear(ta.astype(np.float32), ch, cw).astype(np.uint8)
+            th = _resize_bilinear(th, ch, cw)
+            tr = _resize_bilinear(tr, ch, cw)
+            tm = _resize_bilinear(tm, ch, cw)
+        x0, y0 = col * cw, row * ch
+        alb[y0 : y0 + ch, x0 : x0 + cw] = ta
+        h_arr[y0 : y0 + ch, x0 : x0 + cw] = th
+        r_arr[y0 : y0 + ch, x0 : x0 + cw] = tr
+        m_arr[y0 : y0 + ch, x0 : x0 + cw] = tm
+    nm = _height_to_normal(h_arr, strength=1.2, wrap_x=False, wrap_y=False)
+    return alb, nm, _clamp_u8(r_arr * 255.0), _clamp_u8(m_arr * 255.0)
+
+
+def _synthesize_shop_signs_v2_atlas(
+    custom_labels: Sequence[str] = (),
+    atlas_size: int = 1024,
+) -> tuple[NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8], NDArray[np.uint8]]:
+    """Synthesize a 2x8 (16-slot) modern 2020s Russian retail fascia signboard atlas.
+
+    Uses real OSM ``name=*`` labels when provided (first slots) and fills remaining slots
+    with authentic varied Russian retail signs (АПТЕКА, ПРОДУКТЫ, КОФЕЙНЯ, ПЕКАРНЯ, ...).
+    """
+    specs: list[tuple[str, tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]] = []
+    # Reserve first slots for unique sanitized OSM retail names (up to 6) with refined palettes
+    custom_palettes = (
+        ((34.0, 44.0, 56.0), (230.0, 226.0, 218.0), (192.0, 152.0, 92.0)),
+        ((64.0, 34.0, 38.0), (232.0, 226.0, 214.0), (196.0, 148.0, 86.0)),
+        ((28.0, 62.0, 52.0), (230.0, 230.0, 224.0), (112.0, 178.0, 126.0)),
+        ((46.0, 40.0, 36.0), (232.0, 222.0, 206.0), (186.0, 136.0, 84.0)),
+    )
+    seen_labels: set[str] = set()
+    for raw in custom_labels:
+        clean = (raw or "").strip().upper()
+        if not clean or len(clean) < 2 or len(clean) > 20 or clean in seen_labels:
+            continue
+        seen_labels.add(clean)
+        bg, fg, acc = custom_palettes[(len(specs)) % len(custom_palettes)]
+        specs.append((clean, bg, fg, acc))
+        if len(specs) >= 6:
+            break
+    for item in DEFAULT_SHOP_SIGNS_V2:
+        if len(specs) >= 16:
+            break
+        if item[0] in seen_labels:
+            continue
+        specs.append(item)
+        seen_labels.add(item[0])
+    while len(specs) < 16:
+        specs.append(DEFAULT_SHOP_SIGNS_V2[len(specs) % len(DEFAULT_SHOP_SIGNS_V2)])
+
+    alb = np.zeros((atlas_size, atlas_size, 3), dtype=np.uint8)
+    h_arr = np.full((atlas_size, atlas_size), 0.78, dtype=np.float32)
+    r_arr = np.full((atlas_size, atlas_size), 0.34, dtype=np.float32)
+    m_arr = np.full((atlas_size, atlas_size), 0.08, dtype=np.float32)
+    cw = atlas_size // 2
+    ch = atlas_size // 8
+    for idx, (label, bg_rgb, fg_rgb, acc_rgb) in enumerate(specs[:16]):
+        col = idx % 2
+        row = idx // 2
+        sa, sh, sr, sm = _render_shop_sign_tile(
+            cw, ch, seed_key=f"shop_v2_{idx}_{label}",
+            label=label, bg_rgb=bg_rgb, fg_rgb=fg_rgb, accent_rgb=acc_rgb,
+        )
+        if sa.shape[0] != ch or sa.shape[1] != cw:
+            sa = _resize_bilinear(sa.astype(np.float32), ch, cw).astype(np.uint8)
+            sh = _resize_bilinear(sh, ch, cw)
+            sr = _resize_bilinear(sr, ch, cw)
+            sm = _resize_bilinear(sm, ch, cw)
+        x0, y0 = col * cw, row * ch
+        alb[y0 : y0 + ch, x0 : x0 + cw] = sa
+        h_arr[y0 : y0 + ch, x0 : x0 + cw] = sh
+        r_arr[y0 : y0 + ch, x0 : x0 + cw] = sr
+        m_arr[y0 : y0 + ch, x0 : x0 + cw] = sm
+    nm = _height_to_normal(h_arr, strength=2.2, wrap_x=False, wrap_y=False)
+    return alb, nm, _clamp_u8(r_arr * 255.0), _clamp_u8(m_arr * 255.0)
+
+
+def write_address_plaque_atlas(
+    shapes_dir: Path,
+    labels: Sequence[tuple[str, str]] = (),
+    *,
+    atlas_size: int = 1024,
+) -> list[Path]:
+    """Write ``t_bld_plaque_atlas_*.png`` populated with real OSM ``addr:*`` plaques."""
+    shapes_dir = Path(shapes_dir)
+    shapes_dir.mkdir(parents=True, exist_ok=True)
+    p_alb, p_nm, p_r, p_m = _synthesize_plaque_atlas(labels, atlas_size=atlas_size)
+    outs = [
+        ("t_bld_plaque_atlas_b.color.png", p_alb),
+        ("t_bld_plaque_atlas_nm.normal.png", p_nm),
+        ("t_bld_plaque_atlas_r.data.png", p_r),
+        ("t_bld_plaque_atlas_m.data.png", p_m),
+    ]
+    paths: list[Path] = []
+    for name, arr in outs:
+        p = shapes_dir / name
+        p.write_bytes(_encode_png(arr))
+        paths.append(p)
+    return paths
+
+
+def write_shop_signs_v2_atlas(
+    shapes_dir: Path,
+    custom_labels: Sequence[str] = (),
+    *,
+    atlas_size: int = 1024,
+) -> list[Path]:
+    """Write ``t_bld_shop_signs_v2_*.png`` populated with OSM ``name=*`` + modern retail defaults."""
+    shapes_dir = Path(shapes_dir)
+    shapes_dir.mkdir(parents=True, exist_ok=True)
+    s_alb, s_nm, s_r, s_m = _synthesize_shop_signs_v2_atlas(custom_labels, atlas_size=atlas_size)
+    outs = [
+        ("t_bld_shop_signs_v2_b.color.png", s_alb),
+        ("t_bld_shop_signs_v2_nm.normal.png", s_nm),
+        ("t_bld_shop_signs_v2_r.data.png", s_r),
+        ("t_bld_shop_signs_v2_m.data.png", s_m),
+    ]
+    paths: list[Path] = []
+    for name, arr in outs:
+        p = shapes_dir / name
+        p.write_bytes(_encode_png(arr))
+        paths.append(p)
+    return paths
 
 
 # ---------------------------------------------------------------------------
@@ -3135,6 +3988,31 @@ def write_building_textures(
         _emit("t_bld_atlas_fence_m.data.png", fe_m)
         _emit("t_bld_atlas_fence_o.data.png", fe_op)
 
+    if "bld_glass_interiors" in selected_set:
+        g_size = min(1024, max(256, atlas_size // 2)) if atlas_size < 1024 else 1024
+        g_alb, g_nm, g_r, g_m, g_em = _synthesize_glass_interiors_atlas(g_size)
+        _emit("t_bld_glass_interiors_b.color.png", g_alb)
+        _emit("t_bld_glass_interiors_nm.normal.png", g_nm)
+        _emit("t_bld_glass_interiors_r.data.png", g_r)
+        _emit("t_bld_glass_interiors_m.data.png", g_m)
+        _emit("t_bld_glass_interiors_e.color.png", g_em)
+
+    if "bld_plaque_atlas" in selected_set:
+        p_size = min(1024, max(256, atlas_size // 2)) if atlas_size < 1024 else 1024
+        p_alb, p_nm, p_r, p_m = _synthesize_plaque_atlas(atlas_size=p_size)
+        _emit("t_bld_plaque_atlas_b.color.png", p_alb)
+        _emit("t_bld_plaque_atlas_nm.normal.png", p_nm)
+        _emit("t_bld_plaque_atlas_r.data.png", p_r)
+        _emit("t_bld_plaque_atlas_m.data.png", p_m)
+
+    if "bld_shop_signs_v2" in selected_set:
+        sv_size = min(1024, max(256, atlas_size // 2)) if atlas_size < 1024 else 1024
+        sv_alb, sv_nm, sv_r, sv_m = _synthesize_shop_signs_v2_atlas(atlas_size=sv_size)
+        _emit("t_bld_shop_signs_v2_b.color.png", sv_alb)
+        _emit("t_bld_shop_signs_v2_nm.normal.png", sv_nm)
+        _emit("t_bld_shop_signs_v2_r.data.png", sv_r)
+        _emit("t_bld_shop_signs_v2_m.data.png", sv_m)
+
     return written
 
 
@@ -3167,7 +4045,27 @@ def build_building_materials_json(
             stage["opacityMap"] = paths["opacityMap"]
 
         stage1: dict[str, Any] = {}
-        if key in {"bld_atlas_facade", "bld_atlas_strips"}:
+        if key == "bld_glass_interiors":
+            em_map = f"{root}/{spec.texture_stem}_e.color.png"
+            # Realistic soft warm night window glow (110 nits — NEVER blinding #FFFFFF sea lanterns!)
+            if _apply_s0 is not None:
+                _apply_s0(
+                    stage,
+                    emissive_map=em_map,
+                    emissive_factor=(1.0, 0.84, 0.62),
+                    emissive_intensity_nits=110.0,
+                )
+            else:
+                stage["emissive"] = True
+                stage["emissiveMap"] = em_map
+                stage["emissiveFactor"] = [1.0, 0.84, 0.62]
+                stage["emissiveIntensityNits"] = 110.0
+                stage["instanceEmissive"] = True
+            stage.pop("instanceBaseColor", None)
+            stage["clearCoatActive"] = True
+            stage["clearCoatFactor"] = 0.72
+            stage["clearCoatRoughnessFactor"] = 0.06
+        elif key in {"bld_atlas_facade", "bld_atlas_strips"}:
             em_map = f"{root}/{spec.texture_stem}_e.color.png"
             # Official BeamNG 0.41 single-layer Stages[0] instanceEmissive pattern:
             # NO instanceBaseColor so daytime baseColor stays 100% untouched while
@@ -3201,12 +4099,60 @@ def build_building_materials_json(
             "translucentBlendOp": "None",
             "version": 1.5,
         }
+        if key == "bld_glass_interiors":
+            entry["dynamicCubemap"] = True
         if spec.alpha_test:
             entry["alphaTest"] = True
             entry["alphaRef"] = spec.alpha_ref
         if spec.double_sided:
             entry["doubleSided"] = True
         materials_dict[key] = entry
+
+    # Emit verified BeamNG 0.41 official shared Photo-PBR building materials
+    for key, pspec in PBR_ARCH_MATERIALS.items():
+        pstage: dict[str, Any] = {
+            "baseColorMap": pspec.base_color_map,
+            "normalMap": pspec.normal_map,
+            "normalMapStrength": pspec.normal_strength,
+            "roughnessMap": pspec.roughness_map,
+            "roughnessFactor": pspec.roughness_factor,
+            "baseColorFactor": list(pspec.base_color_factor),
+        }
+        if pspec.ao_map:
+            pstage["ambientOcclusionMap"] = pspec.ao_map
+        if pspec.metallic_map:
+            pstage["metallicMap"] = pspec.metallic_map
+        if pspec.metallic_factor > 0.0:
+            pstage["metallicFactor"] = pspec.metallic_factor
+        if pspec.opacity_map:
+            pstage["opacityMap"] = pspec.opacity_map
+        if pspec.clear_coat > 0.0:
+            pstage["clearCoatActive"] = True
+            pstage["clearCoatFactor"] = pspec.clear_coat
+            pstage["clearCoatRoughnessFactor"] = pspec.clear_coat_roughness
+
+        pentry: dict[str, Any] = {
+            "name": key,
+            "mapTo": key,
+            "class": "Material",
+            "persistentId": pspec.persistent_id(),
+            "Stages": [pstage, {}, {}, {}],
+            "annotation": "BUILDINGS",
+            "groundType": pspec.ground_type,
+            "materialTag0": "beamng",
+            "materialTag1": "building",
+            "materialTag2": "ivanovo2beam",
+            "translucentBlendOp": "None",
+            "version": 1.5,
+        }
+        if pspec.alpha_test:
+            pentry["alphaTest"] = True
+            pentry["alphaRef"] = pspec.alpha_ref
+        if pspec.double_sided:
+            pentry["doubleSided"] = True
+        if pspec.dynamic_cubemap:
+            pentry["dynamicCubemap"] = True
+        materials_dict[key] = pentry
 
     fallback_spec = BUILDING_MATERIALS["bld_plaster_civic"]
     fallback_paths = fallback_spec.texture_paths(level_id)

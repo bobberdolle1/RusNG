@@ -1212,8 +1212,9 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=15.0, skirt_depth_m=3.0, lod=0)
         mats0 = set(m0.unique_materials())
         assert "bld_roof_metal" in mats0  # rooftop vent shaft caps
-        assert "bld_plinth_stone" in mats0  # plinth + parapet coping / vent shaft
-        assert "bld_atlas_strips" in mats0  # includes ground-floor storefront contrast band
+        assert "bld_plinth_stone" in mats0  # parapet coping / vent shaft
+        assert "bld_glass_interiors" in mats0  # true 3D recessed reflective windows + storefronts
+        assert any(m.startswith("bld_pbr_") for m in mats0)  # real BeamNG scanned Photo-PBR walls
         # Penthouse + parapet + vents rise above 15.0 m eave
         assert m0.bounds_z()[1] > 16.5
 
@@ -1282,7 +1283,11 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         dae_a = (tmp_path / "a" / objs_a[0]["shapeName"].removeprefix("/levels/ovr_lvl/")).read_bytes()
         dae_b = (tmp_path / "b" / objs_b[0]["shapeName"].removeprefix("/levels/ovr_lvl/")).read_bytes()
         assert dae_a == dae_b
-        assert b"bld_brick_industrial" in dae_a
+        all_dae_a = b"".join(
+            (tmp_path / "a" / o["shapeName"].removeprefix("/levels/ovr_lvl/")).read_bytes()
+            for o in objs_a
+        )
+        assert b"bld_brick_industrial" in all_dae_a
 
     def test_realistic_plinth_heights_and_rich_facade_strip_variety(self) -> None:
         from ivanovo2beam.buildings.grammar import classify_building_grammar
@@ -1366,14 +1371,10 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         m_blocked = build_procedural_building_mesh(
             ring, grammar=gram, height_m=7.2, lod=0, blocked_edges={0, 1, 2, 3}
         )
-        # Unblocked storefront emits projecting Cyrillic fascia + awning (more triangles & facade-atlas UVs in sign band)
+        # Unblocked storefront emits projecting Cyrillic fascia (bld_shop_signs_v2) + awning
         assert m_open.triangle_count > m_blocked.triangle_count
-        sign_reg = get_atlas_region("sign_shop_apteka")
-        in_sign_uv = [
-            uv for uv in m_open.uvs
-            if sign_reg.u0 - 1e-4 <= uv[0] <= sign_reg.u1 + 1e-4 and sign_reg.v0 - 1e-4 <= uv[1] <= sign_reg.v1 + 1e-4
-        ]
-        assert len(in_sign_uv) >= 4, "Expected Cyrillic shop fascia UVs mapped into sign_shop_apteka"
+        assert "bld_shop_signs_v2" in set(m_open.unique_materials())
+        assert "bld_shop_signs_v2" not in set(m_blocked.unique_materials())
         # Flat-roof 2F commercial block >= 180 m2 also emits rooftop vent shafts rising above eave
         assert m_open.bounds_z()[1] > 7.2 + 0.75
         assert "bld_roof_metal" in set(m_open.unique_materials())
@@ -1428,9 +1429,8 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         vals = [float(v) for v in pos_el.text.split()]
         pts = [(cx + vals[i], cy + vals[i + 1], vals[i + 2]) for i in range(0, len(vals), 3)]
 
-        # Ground-floor entrance canopies project > 0.90 m south of y = 10.0 (y < 9.1; strictly deeper than
-        # 0.68 m shop awnings and below 2nd-floor balcony slabs at ~107.5 m)
-        canopy_pts = [p for p in pts if -10.0 <= p[0] <= 10.0 and p[1] < 9.1 and p[2] < 107.4]
+        # Ground-floor entrance canopies project > 0.90 m south of y = 10.0 and sit below 2nd-floor slab (~106.5 m)
+        canopy_pts = [p for p in pts if -10.0 <= p[0] <= 10.0 and p[1] < 9.1 and p[2] < 106.0]
         assert canopy_pts, "Expected projecting entrance canopy on downhill south facade"
         # Local ground at y=10.0 is 101.80 m; canopy roof must sit around ~104.5 m (~2.7 m above local ground),
         # NOT floating near uphill anchor_z + 2.7 m (~106.8 m)!
@@ -1517,20 +1517,20 @@ class TestUrbanRooftopsPlinthsAndMaterials:
         #    anchor_z lowered by ~3.0 m to ~126.2 m so max_z is ~143.5 m!
         max_z = max(p[2] for p in pts)
         assert max_z < 144.2, f"Building anchor was not lowered on steep hill (max_z={max_z:.2f})"
-        # 2) Downhill west end (x ~ -30, ground=124.0) gets walk-out strip panels extending down near 124.5 m
-        strip_tris = [
-            el for el in lod0_geom.findall(f".//{ns}triangles") if el.attrib.get("material") == "bld_atlas_strips"
+        # 2) Downhill west end (x ~ -30, ground=124.0) gets solid dark grounded plinth (no sinking sub-floor windows!)
+        plinth_tris = [
+            el for el in lod0_geom.findall(f".//{ns}triangles") if el.attrib.get("material") == "bld_pbr_plinth_dark"
         ]
-        assert strip_tris
-        strip_idxs = [int(v) for v in strip_tris[0].find(f"{ns}p").text.split()][0::3]
-        strip_west_zs = [pts[idx][2] for idx in strip_idxs if pts[idx][0] < -25.0]
-        assert min(strip_west_zs) <= 125.6, f"Expected walk-out strip covering downhill wall, min_z={min(strip_west_zs):.2f}"
-        # 3) On the 60 m / 10-bay facade, bay 2 (x ~ -15, downhill ground ~ 125.35 m) and bay 6 (x ~ +9, uphill
-        #    ground ~ 127.51 m) both track their respective local ground Z cleanly (downhill not floating, uphill not buried!)
-        downhill_canopy = [p for p in pts if -18.0 <= p[0] <= -12.0 and p[1] < 9.1 and p[2] < 129.4]
-        uphill_canopy = [p for p in pts if 6.0 <= p[0] <= 12.0 and p[1] < 9.1 and p[2] < 131.5]
+        assert plinth_tris
+        plinth_idxs = [int(v) for v in plinth_tris[0].find(f"{ns}p").text.split()][0::3]
+        plinth_west_zs = [pts[idx][2] for idx in plinth_idxs if pts[idx][0] < -25.0]
+        assert min(plinth_west_zs) <= 125.6, f"Expected dark grounded plinth covering downhill wall, min_z={min(plinth_west_zs):.2f}"
+        # 3) On the 60 m / 16-bay facade (bay_w=3.75 m), entrances at b=2 (x ~ -20.6, downhill) and b=10 (x ~ +9.4, uphill)
+        #    track their respective local ground Z cleanly (downhill not floating, uphill not buried!)
+        downhill_canopy = [p for p in pts if -24.0 <= p[0] <= -17.0 and p[1] < 9.1 and p[2] < 129.4]
+        uphill_canopy = [p for p in pts if 6.0 <= p[0] <= 13.0 and p[1] < 9.1 and p[2] < 131.5]
         assert downhill_canopy and uphill_canopy
-        assert 127.2 <= max(p[2] for p in downhill_canopy) <= 128.8
+        assert 126.5 <= max(p[2] for p in downhill_canopy) <= 128.8
         assert max(p[2] for p in uphill_canopy) >= 129.6, "Uphill entrance canopy must stay proud of uphill terrain"
 
 
