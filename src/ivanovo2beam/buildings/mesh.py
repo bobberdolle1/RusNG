@@ -3353,8 +3353,8 @@ def _build_procedural_body(
             ):
                 _emit_oriented_prism(
                     builder, origin, (tx, ty), (nx, ny),
-                    s0=-0.05, s1=elen + 0.05, d0=0.0, d1=0.26,
-                    z0=z_eave - 0.24, z1=z_eave + 0.05,
+                    s0=-0.05, s1=elen + 0.05, d0=0.0, d1=0.34,
+                    z0=z_eave - 0.28, z1=z_eave + 0.05,
                     material="bld_pbr_trim_concrete" if is_urban_pbr_3d else "bld_atlas_facade",
                     atlas_region=(None if is_urban_pbr_3d else "trim_concrete_cornice"),
                     tile_w=2.8, tile_h=1.0,
