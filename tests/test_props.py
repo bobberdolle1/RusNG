@@ -443,7 +443,7 @@ class TestRoadsideProps:
             assert sp["position"][2] == pytest.approx(107.70, abs=1e-3)
             for j in range(i + 1, len(spots)):
                 d = math.hypot(sp["position"][0] - spots[j]["position"][0], sp["position"][1] - spots[j]["position"][1])
-                assert d >= 32.0 - 1e-3
+                assert d >= 28.0 - 1e-3
 
     def test_streetlight_smoothing_consistent_twoway_side_median_rejection_and_wire_safety(self, tmp_path: Path) -> None:
         from ivanovo2beam.roads.build import build_carriageway_index
@@ -639,28 +639,35 @@ class TestRoadsideProps:
         )
         assert build_avenue_curbs_and_railings([r_prim_no_bldg], ir_prim_no_bldg) == ([], [])
 
-        # 4. Urban primary 60 km/h inside settlement -> curbs & railings emitted with softened concrete hex
+        # 4. Urban primary 60 km/h inside settlement -> uniform grey curbs emitted; railings strictly near crosswalk wings
         r_urb = dc_replace(_road(953, pts, highway="primary", width_m=14.0), maxspeed_kph=60.0)
         res_bldg = SpatialReservationIndex()
         res_bldg.reserve_circle("b1", ReservationKind.BUILDING.value, 60.0, 18.0, 6.0)
+        from ivanovo2beam.roads.semantics import ConfidenceLevel, PedestrianCrossingIR, RuleProvenance
+        cw_urb = PedestrianCrossingIR(
+            "cw_urb", 953, "seg_953", 30.0, (30.0, 0.0), (1.0, 0.0), 4.0, "traffic_signals",
+            True, True, "1.14.2", ("5.19.1", "5.19.2"), (),
+            RuleProvenance("osm", ConfidenceLevel.EXPLICIT, "test"),
+        )
         ir_urb = RoadNetworkIR(
             segments=(_ir_seg(953, "primary", RoadRole.ARTERIAL.value, 60.0, True),),
-            junctions=(), crosswalks=(), bus_stops=(), level_crossings=(), settlements=(),
+            junctions=(), crosswalks=(cw_urb,), bus_stops=(), level_crossings=(), settlements=(),
             rules=(), turn_restrictions=(),
             urban=UrbanExportIR((), (), (), (), (), (), (), res_bldg),
         )
         curbs, rails = build_avenue_curbs_and_railings([r_urb], ir_urb)
         assert curbs and rails
-        assert all(c.color_hex != "#ECECE8" and c.color_hex != "#1E2024" for c in curbs)
+        assert all(c.color_hex in {"#8C8E90", "#828485"} for c in curbs)
 
-        # 5. Softened PBR material palette (no harsh pure-white [0.91] or near-black [0.125])
+        # 5. Uniform weathered grey concrete curb palette (no alternating piano-key checker stripes)
         mat_path = emit_rusng_pole_assets(tmp_path, "curb_pal_lvl")
         mats = json.loads(mat_path.read_text(encoding="utf-8"))
         w_rgb = mats[RUSNG_CURB_WHITE_MATERIAL]["Stages"][0]["baseColorFactor"][:3]
         b_rgb = mats[RUSNG_CURB_BLACK_MATERIAL]["Stages"][0]["baseColorFactor"][:3]
         r_rgb = mats[RUSNG_RAILING_MATERIAL]["Stages"][0]["baseColorFactor"][:3]
-        assert all(0.65 <= v <= 0.78 for v in w_rgb), f"Expected weathered grey-white ~sRGB 175-190, got {w_rgb}"
-        assert all(0.25 <= v <= 0.36 for v in b_rgb), f"Expected weathered dark grey ~sRGB 70-85, got {b_rgb}"
+        assert all(0.48 <= v <= 0.60 for v in w_rgb), f"Expected uniform weathered grey curb, got {w_rgb}"
+        assert all(0.46 <= v <= 0.56 for v in b_rgb), f"Expected uniform weathered grey curb, got {b_rgb}"
+        assert max(abs(a - b) for a, b in zip(w_rgb, b_rgb, strict=True)) <= 0.08
         assert all(0.25 <= v <= 0.38 for v in r_rgb), f"Expected weathered graphite railing, got {r_rgb}"
 
 

@@ -94,10 +94,10 @@ DEFAULT_WINDOW_EMISSIVE_NITS: float = 95.0
 #: white under night auto-exposure while keeping sodium/LED street pools rich.
 DEFAULT_LIGHT_ROLE_TUNING: dict[str, dict[str, float]] = {
     "azs": {"brightness_scale": 0.48, "max_brightness": 0.78, "radius_scale": 1.00},
-    "sodium": {"brightness_scale": 2.15, "max_brightness": 6.50, "radius_scale": 1.45},
-    "led": {"brightness_scale": 2.10, "max_brightness": 6.50, "radius_scale": 1.45},
-    "courtyard": {"brightness_scale": 2.00, "max_brightness": 5.50, "radius_scale": 1.40},
-    "generic": {"brightness_scale": 1.90, "max_brightness": 5.20, "radius_scale": 1.35},
+    "sodium": {"brightness_scale": 2.35, "max_brightness": 7.50, "radius_scale": 1.55},
+    "led": {"brightness_scale": 2.30, "max_brightness": 7.50, "radius_scale": 1.55},
+    "courtyard": {"brightness_scale": 2.15, "max_brightness": 6.00, "radius_scale": 1.45},
+    "generic": {"brightness_scale": 2.00, "max_brightness": 5.50, "radius_scale": 1.40},
 }
 
 #: Readable moonlit twilight-blue night chrome restored after BeamNG 0.41's
@@ -107,11 +107,11 @@ DEFAULT_LIGHT_ROLE_TUNING: dict[str, dict[str, float]] = {
 #: ``gradient_nightColor.png`` midnight midpoint (~0.227x) so unlit streets,
 #: trees and facades read naturally instead of collapsing into #000000 void.
 DEFAULT_NIGHT_CHROME: dict[str, Any] = {
-    "night_color": [0.48, 0.62, 0.92, 1.0],
-    "night_fog_color": [0.38, 0.50, 0.76, 1.0],
-    "moon_light_color": [0.82, 0.90, 1.00, 1.0],
-    "ambient_scale": [1.25, 1.25, 1.35, 1.0],
-    "moon_scale": 0.35,
+    "night_color": [0.54, 0.66, 0.94, 1.0],
+    "night_fog_color": [0.42, 0.54, 0.80, 1.0],
+    "moon_light_color": [0.84, 0.92, 1.00, 1.0],
+    "ambient_scale": [1.45, 1.45, 1.55, 1.0],
+    "moon_scale": 0.42,
 }
 
 #: Default level-scoped Russian license plate template path (emitted by living_world.py).
