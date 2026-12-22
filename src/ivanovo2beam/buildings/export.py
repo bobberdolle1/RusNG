@@ -718,6 +718,28 @@ def export_buildings(
     lw_mode = str(living_windows or "off").strip().lower()
     use_room_box = lw_mode == "room_box"
 
+    # Collect deterministic real OSM street address plaques & retail shop names (up to 16 / 6 slots)
+    plaque_labels: list[tuple[str, str]] = []
+    plaque_slot_map: dict[tuple[str, str], int] = {}
+    shop_labels: list[str] = []
+    shop_sign_slot_map: dict[str, int] = {}
+    if batch_chunks:
+        for _fp in selected:
+            _st = (_fp.tags.get("addr:street") or "").strip()
+            _hn = (_fp.tags.get("addr:housenumber") or "").strip()
+            if _st and _hn and (_st.upper(), _hn.upper()) not in plaque_slot_map and len(plaque_labels) < 16:
+                key = (_st.upper(), _hn.upper())
+                plaque_slot_map[key] = len(plaque_labels)
+                plaque_labels.append((_st, _hn))
+            _is_shop = bool(
+                _fp.shop
+                or _fp.amenity in {"cafe", "restaurant", "bank", "pharmacy", "post_office", "fast_food", "bar", "bakery"}
+            )
+            _nm = (_fp.name or _fp.tags.get("name") or "").strip()
+            if _is_shop and 2 <= len(_nm) <= 20 and _nm.upper() not in shop_sign_slot_map and len(shop_labels) < 6:
+                shop_sign_slot_map[_nm.upper()] = len(shop_labels)
+                shop_labels.append(_nm)
+
     if batch_chunks:
         objects = _export_buildings_chunked(
             selected,
@@ -736,6 +758,8 @@ def export_buildings(
             local_overrides=overrides,
             split_phase_per_chunk=split_phase_per_chunk,
             living_windows=lw_mode,
+            plaque_slot_map=plaque_slot_map,
+            shop_sign_slot_map=shop_sign_slot_map,
             stats=stats,
         )
     else:
@@ -760,6 +784,13 @@ def export_buildings(
     stats.bytes_written += write_building_materials(
         materials_path, level_id, extra_materials=extra_mats, generate_textures=generate_textures
     )
+    if generate_textures and _bld_materials is not None:
+        if plaque_labels and hasattr(_bld_materials, "write_address_plaque_atlas"):
+            p_paths = _bld_materials.write_address_plaque_atlas(shapes_dir, plaque_labels)
+            stats.bytes_written += sum(p.stat().st_size for p in p_paths)
+        if shop_labels and hasattr(_bld_materials, "write_shop_signs_v2_atlas"):
+            s_paths = _bld_materials.write_shop_signs_v2_atlas(shapes_dir, shop_labels)
+            stats.bytes_written += sum(p.stat().st_size for p in s_paths)
 
     # Strictly opt-in Living Windows material + 1024x1024 texture synthesis.
     if use_room_box and batch_chunks:
@@ -802,6 +833,8 @@ def _export_buildings_chunked(
     local_overrides: dict[str, Any] | None = None,
     split_phase_per_chunk: bool | None = None,
     living_windows: str = "off",
+    plaque_slot_map: dict[tuple[str, str], int] | None = None,
+    shop_sign_slot_map: dict[str, int] | None = None,
     stats: BuildingExportStats,
 ) -> list[dict[str, Any]]:
     """Batch buildings & private-sector fences into 3-tier LOD sector ``.dae`` chunks."""
@@ -1041,6 +1074,13 @@ def _export_buildings_chunked(
                         lod=1,
                     )
                     if is_lod0:
+                        _p_key = (
+                            (getattr(gram, "addr_street", "") or "").upper(),
+                            (getattr(gram, "addr_housenumber", "") or "").upper(),
+                        )
+                        _p_slot = plaque_slot_map.get(_p_key) if plaque_slot_map else None
+                        _s_key = (getattr(gram, "shop_label", "") or "").upper()
+                        _s_slot = shop_sign_slot_map.get(_s_key) if shop_sign_slot_map else None
                         m0 = build_procedural_building_mesh(
                             ring_local,
                             grammar=gram,
@@ -1056,6 +1096,8 @@ def _export_buildings_chunked(
                             ground_z_fn=lambda lx, ly, _cx=chunk_cx, _cy=chunk_cy, _az=anchor_z: (
                                 _sample_ground(build, lx + _cx, ly + _cy) - _az
                             ),
+                            plaque_slot_idx=_p_slot,
+                            shop_sign_slot_idx=_s_slot,
                         )
                     else:
                         m0 = m1
