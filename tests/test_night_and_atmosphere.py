@@ -602,3 +602,107 @@ class TestSeasonProfilesAndSnowAnywhere:
         # Warm-neutral: red >= green >= blue (no harsh cool-white/cyan tint)
         assert azs_cat.default_rgb[0] >= azs_cat.default_rgb[1] >= azs_cat.default_rgb[2]
         assert DEFAULT_LIGHT_ROLE_TUNING["azs"]["max_brightness"] <= 0.80
+
+    def test_dynamic_spotlight_pooling_config_lua_and_props(self, tmp_path: Path) -> None:
+        import numpy as np
+
+        from ivanovo2beam.beamng.level import SceneTree
+        from ivanovo2beam.roads.network import Road
+        from ivanovo2beam.roads.props import (
+            DEFAULT_POOL_SPOTLIGHT_COUNT,
+            POOL_SPOTLIGHT_PREFIX,
+            ROAD_PROPS_GROUP,
+            add_roadside_props_to_scene,
+        )
+        from ivanovo2beam.roads.semantics import (
+            PedestrianCrossingIR,
+            RoadNetworkIR,
+            RoadRole,
+            SpatialReservationIndex,
+            UrbanExportIR,
+        )
+        from test_pdd_markings_overhead import _make_seg, _prov
+
+        pts_res = np.array([[0.0, 0.0], [220.0, 0.0]], dtype=np.float64)
+        pts_ter = np.array([[0.0, 80.0], [220.0, 80.0]], dtype=np.float64)
+        seg_res = _make_seg(
+            "res_1", 901, pts_res, highway="residential", role=RoadRole.RESIDENTIAL.value,
+            in_settlement=True, lit=None, street_name="ул. Ленина",
+        )
+        seg_ter = _make_seg(
+            "ter_1", 902, pts_ter, highway="tertiary", role=RoadRole.URBAN_STREET.value,
+            in_settlement=True, lit=True, street_name="ул. Советская",
+        )
+        cw = PedestrianCrossingIR(
+            "cw_1", 951, "ter_1", 110.0, (110.0, 80.0), (1.0, 0.0), 4.0,
+            "uncontrolled", True, False, "1.14.1", ("5.19.1", "5.19.2"), (), _prov(),
+        )
+        ir = RoadNetworkIR(
+            segments=(seg_res, seg_ter),
+            junctions=(),
+            crosswalks=(cw,),
+            bus_stops=(),
+            level_crossings=(),
+            settlements=(),
+            rules=(),
+            turn_restrictions=(),
+            urban=UrbanExportIR((), (), (), (), (), (), (), SpatialReservationIndex()),
+        )
+        roads = [
+            Road(901, "residential", pts_res, 7.0, 2, "asphalt", False, False, False, 0, "ул. Ленина", 40.0, 45, True, "Asphalt", "road_asphalt_2lane"),
+            Road(902, "tertiary", pts_ter, 8.0, 2, "asphalt", False, False, False, 0, "ул. Советская", 60.0, 60, True, "Asphalt", "road_asphalt_2lane"),
+        ]
+        elev = np.full((32, 32), 100.0, dtype=np.float64)
+        build = SimpleNamespace(elevations=elev, origin_x=-50.0, origin_y=-50.0, cell_size_m=20.0)
+        tree = SceneTree(level_id="pool_lvl")
+
+        pooled: list[list[float | int]] = []
+        # Default urban_residential_spotlights=False still pools urban pole_wood_lit!
+        counts = add_roadside_props_to_scene(
+            tree,
+            roads,
+            build,
+            level_dir=tmp_path,
+            network_ir=ir,
+            reservation_index=SpatialReservationIndex(),
+            batch_chunks=True,
+            max_spot_lights=1,  # Must NOT cap pooled luminaire collection
+            pooled_lights_out=pooled,
+        )
+        assert len(pooled) >= 4
+        assert counts["pooled_lights"] == len(pooled)
+        # Includes both residential courtyard (role_code=2) and tertiary LED (role_code=1)
+        role_codes = {int(entry[3]) for entry in pooled}
+        assert 1 in role_codes and 2 in role_codes
+
+        spots = [o for o in tree.objects[ROAD_PROPS_GROUP] if o.get("class") == "SpotLight"]
+        assert 1 <= len(spots) <= min(DEFAULT_POOL_SPOTLIGHT_COUNT, len(pooled))
+        assert counts["pool_spot_lights"] == len(spots)
+        for sp in spots:
+            assert sp["name"].startswith(POOL_SPOTLIGHT_PREFIX)
+            assert sp["castShadows"] is False
+            assert sp["isEnabled"] is False
+            assert "nightLight" not in sp
+
+        spec = NightLightingSpec(
+            level_id="pool_lvl",
+            pooled_lights=tuple(tuple(e) for e in pooled),
+        )
+        cfg = build_night_lighting_config(spec)
+        assert cfg["pooled_lights"] == pooled
+        assert cfg["pooled_light_roles"] == ["sodium", "led", "courtyard", "generic"]
+        assert cfg["pool_cell_size_m"] == pytest.approx(256.0)
+
+        ext_lua = render_night_lighting_lua(spec)
+        open_c, close_c = _check_lua_balanced_blocks(ext_lua)
+        assert open_c == close_c and open_c >= 25
+        assert "//" not in _strip_lua_comments_and_strings(ext_lua)
+        assert "buildPoolSpatialGrid" in ext_lua
+        assert "rusng_lamp_pool" in ext_lua
+        assert "pooledLightTotal = pooledTotal" in ext_lua
+        assert "pooledLightActive = pooledActive" in ext_lua
+        assert "poolSlotCount = #poolSlots" in ext_lua
+        assert "getLightReachField" in ext_lua
+        assert "return 'range'" in ext_lua
+        for forbidden in ("settings.setValue", "settings.save", "core_settings", "userSettings", "TorqueScript.eval"):
+            assert forbidden not in ext_lua

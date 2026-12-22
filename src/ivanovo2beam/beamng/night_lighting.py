@@ -68,6 +68,12 @@ DEFAULT_GLOBE_PREFIXES: tuple[str, ...] = (
     "rusng_azs_canopy_",
 )
 
+#: Ordered role keys matching compact integer role codes inside ``pooled_lights``.
+DEFAULT_POOLED_LIGHT_ROLES: tuple[str, ...] = ("sodium", "led", "courtyard", "generic")
+
+#: Spatial hash cell width (metres) used by the Lua runtime for O(1) pool lookups.
+DEFAULT_POOL_CELL_SIZE_M: float = 256.0
+
 #: Default building window materials carrying a ``Stages[1]`` emissive window layer.
 DEFAULT_WINDOW_MATERIALS: tuple[str, ...] = (
     "bld_atlas_facade",
@@ -359,6 +365,8 @@ class NightLightingSpec:
     explicit_window_objects: tuple[dict[str, Any], ...] = ()
     explicit_lights: tuple[dict[str, Any], ...] = ()
     explicit_globes: tuple[dict[str, Any], ...] = ()
+    pooled_lights: tuple[Sequence[float | int], ...] = ()
+    pool_cell_size_m: float = DEFAULT_POOL_CELL_SIZE_M
 
     @property
     def safe_level(self) -> str:
@@ -570,6 +578,9 @@ def build_night_lighting_config(spec: NightLightingSpec) -> dict[str, Any]:
         "explicit_window_objects": [dict(row) for row in spec.explicit_window_objects],
         "explicit_lights": [dict(row) for row in spec.explicit_lights],
         "explicit_globes": [dict(row) for row in spec.explicit_globes],
+        "pooled_light_roles": list(DEFAULT_POOLED_LIGHT_ROLES),
+        "pool_cell_size_m": float(spec.pool_cell_size_m),
+        "pooled_lights": [list(row) for row in spec.pooled_lights],
     }
 
 
@@ -706,11 +717,19 @@ local config = nil
 local windows = {}
 local lights = {}
 local globes = {}
+local poolSlots = {}
+local poolGrid = {}
+local poolActiveByKey = {}
+local pooledTotal = 0
+local pooledActive = 0
+local poolCellSize = 256.0
+local poolMaxCullDist = 280.0
 local materialBackups = {}
 local skyBackup = nil
 local nightChromeApplied = false
 local lastLoggedWindowLit = -1
 local lastLoggedLightActive = -1
+local lastLoggedPoolActive = -1
 local solarCache = nil
 local solarState = {}
 local solarTimer = 0.0
@@ -1020,6 +1039,28 @@ local function setLightEnabledSafe(lightObj, enabled)
   end
 end
 
+-- BeamNG 0.41 stores light reach as "range" on SpotLight and "radius" on PointLight.
+local function getLightReachField(obj)
+  if obj and obj.getClassName and obj:getClassName() == 'SpotLight' then
+    return 'range'
+  end
+  return 'radius'
+end
+
+local function setLightPositionSafe(obj, x, y, z)
+  if not obj then return end
+  if obj.setPosition and vec3 then
+    obj:setPosition(vec3(x, y, z))
+  elseif obj.setField then
+    obj:setField('position', 0, string.format('%.4f %.4f %.4f', x, y, z))
+  end
+end
+
+local function isPoolSlotName(objName)
+  local lower = string.lower(objName or '')
+  return string.sub(lower, 1, 15) == 'rusng_lamp_pool'
+end
+
 local function logInfo(msg)
   if log then
     log('I', 'rusngNight', tostring(msg))
@@ -1327,8 +1368,9 @@ end
 
 local function registerLightObject(obj, cat)
   local x, y, z = readPosition(obj)
+  local reachField = getLightReachField(obj)
   local origBrightness = tonumber(obj:getField('brightness', 0)) or 1.0
-  local origRadius = tonumber(obj:getField('radius', 0)) or 18.0
+  local origRadius = tonumber(obj:getField(reachField, 0)) or tonumber(obj:getField('radius', 0)) or 18.0
   local roleTuning = config.light_role_tuning and config.light_role_tuning[cat.role] or nil
   local brightScale = tonumber(roleTuning and roleTuning.brightness_scale)
     or tonumber(config.light_brightness_scale) or 1.55
@@ -1341,13 +1383,14 @@ local function registerLightObject(obj, cat)
   end
   local targetRadius = origRadius * radiusScale
   if radiusScale ~= 1.0 and obj.setField then
-    obj:setField('radius', 0, string.format('%.3f', targetRadius))
+    obj:setField(reachField, 0, string.format('%.3f', targetRadius))
     if obj.postApply then obj:postApply() end
   end
   lights[#lights + 1] = {
     id = obj:getID(),
     name = obj.getName and obj:getName() or tostring(obj:getID()),
     role = cat.role,
+    reachField = reachField,
     x = x,
     y = y,
     z = z,
@@ -1362,6 +1405,109 @@ local function registerLightObject(obj, cat)
     lastStep = -1,
   }
   setLightEnabledSafe(obj, false)
+end
+
+local function registerPoolSlot(obj)
+  local ox, oy, oz = readPosition(obj)
+  local reachField = getLightReachField(obj)
+  local origReach = tonumber(obj:getField(reachField, 0)) or 32.0
+  local origBrightness = tonumber(obj:getField('brightness', 0)) or 2.6
+  local origColor = obj:getField('color', 0) or '1.0000 0.7600 0.4400 1.0000'
+  poolSlots[#poolSlots + 1] = {
+    id = obj:getID(),
+    name = obj.getName and obj:getName() or tostring(obj:getID()),
+    reachField = reachField,
+    origX = ox,
+    origY = oy,
+    origZ = oz,
+    origReach = origReach,
+    origBrightness = origBrightness,
+    origColor = origColor,
+    assignedKey = nil,
+    lastStep = -1,
+    lastRole = nil,
+    enabled = false,
+  }
+  setLightEnabledSafe(obj, false)
+end
+
+local function findCategoryByRole(role)
+  for _, cat in ipairs(config.light_categories or {}) do
+    if cat.role == role then
+      return cat
+    end
+  end
+  local cats = config.light_categories or {}
+  return cats[#cats]
+end
+
+local function buildPoolSpatialGrid()
+  poolGrid = {}
+  poolActiveByKey = {}
+  pooledTotal = 0
+  pooledActive = 0
+  poolCellSize = math.max(32.0, tonumber(config.pool_cell_size_m) or 256.0)
+  poolMaxCullDist = 0.0
+  local entries = config.pooled_lights
+  if not entries or #entries == 0 then return end
+  local roles = config.pooled_light_roles or {'sodium', 'led', 'courtyard', 'generic'}
+  local roleMeta = {}
+  for idx, roleName in ipairs(roles) do
+    local cat = findCategoryByRole(roleName)
+    local rt = config.light_role_tuning and config.light_role_tuning[roleName] or nil
+    local bScale = tonumber(rt and rt.brightness_scale) or tonumber(config.light_brightness_scale) or 1.55
+    local rScale = tonumber(rt and rt.radius_scale) or tonumber(config.light_radius_scale) or 1.25
+    local maxB = tonumber(rt and rt.max_brightness) or nil
+    local cullD = tonumber(cat and cat.cull_distance_m) or 220.0
+    if cullD > poolMaxCullDist then poolMaxCullDist = cullD end
+    local rgb = (cat and cat.default_rgb) or {1.0, 0.78, 0.46}
+    roleMeta[idx - 1] = {
+      role = roleName,
+      colorStr = fmtColor4(rgb, {1.0, 0.78, 0.46, 1.0}),
+      cullDistSq = cullD * cullD,
+      priority = tonumber(cat and cat.priority) or 60,
+      duskLeadMin = tonumber(cat and cat.dusk_lead_min) or 24.0,
+      dawnTailMin = tonumber(cat and cat.dawn_tail_min) or 16.0,
+      bScale = bScale,
+      rScale = rScale,
+      maxB = maxB,
+    }
+  end
+  if poolMaxCullDist <= 0.0 then poolMaxCullDist = 280.0 end
+  for i = 1, #entries do
+    local e = entries[i]
+    local lx = tonumber(e[1])
+    local ly = tonumber(e[2])
+    local lz = tonumber(e[3])
+    if lx and ly and lz then
+      local rCode = math.floor(tonumber(e[4]) or 0)
+      local meta = roleMeta[rCode] or roleMeta[0]
+      local rawRange = tonumber(e[5]) or 30.0
+      local rawBright = tonumber(e[6]) or 2.4
+      local baseBright = rawBright * meta.bScale
+      if meta.maxB ~= nil and baseBright > meta.maxB then
+        baseBright = meta.maxB
+      end
+      local gx = math.floor(lx / poolCellSize)
+      local gy = math.floor(ly / poolCellSize)
+      local cKey = tostring(gx) .. ':' .. tostring(gy)
+      local bucket = poolGrid[cKey]
+      if not bucket then
+        bucket = {}
+        poolGrid[cKey] = bucket
+      end
+      bucket[#bucket + 1] = {
+        key = i,
+        x = lx,
+        y = ly,
+        z = lz,
+        meta = meta,
+        targetReach = rawRange * meta.rScale,
+        baseBrightness = baseBright,
+      }
+      pooledTotal = pooledTotal + 1
+    end
+  end
 end
 
 local function applyWindowsAndGlobes(localMin, solar)
@@ -1424,68 +1570,193 @@ local function applyWindowsAndGlobes(localMin, solar)
 end
 
 local function updateCulledLights(localMin, solar)
-  if #lights == 0 then return end
+  local hasPool = (#poolSlots > 0 and pooledTotal > 0)
+  if #lights == 0 and not hasPool then return end
 
   local camPos = core_camera and core_camera.getPosition and core_camera.getPosition() or nil
   local cx = camPos and camPos.x or 0.0
   local cy = camPos and camPos.y or 0.0
   local cz = camPos and camPos.z or 0.0
 
-  local candidates = {}
-  for _, light in ipairs(lights) do
-    local factor = evaluateLampFactor(localMin, solar, light.duskLeadMin, light.dawnTailMin)
-    if factor > 0.01 then
-      local dx = light.x - cx
-      local dy = light.y - cy
-      local dz = light.z - cz
-      local d2 = dx * dx + dy * dy + dz * dz
-      if d2 <= light.cullDistSq then
-        candidates[#candidates + 1] = {light = light, factor = factor, distSq = d2}
-      end
-    end
-  end
-
-  table.sort(candidates, function(a, b)
-    if a.light.priority ~= b.light.priority then
-      return a.light.priority > b.light.priority
-    end
-    return a.distSq < b.distSq
-  end)
-
   local budget = config.max_active_lights or 72
-  local activeSet = {}
-  local limit = math.min(#candidates, budget)
-  for i = 1, limit do
-    local item = candidates[i]
-    local light = item.light
-    activeSet[light.id] = true
-    local step = math.floor(item.factor * 32.0 + 0.5)
-    local obj = scenetree.findObjectById(light.id)
-    if obj then
-      if step ~= light.lastStep then
-        obj:setField('brightness', 0, string.format('%.4f', light.baseBrightness * (step / 32.0)))
-        if obj.postApply then obj:postApply() end
-        light.lastStep = step
-      end
-      if not light.enabled then
-        setLightEnabledSafe(obj, true)
-        light.enabled = true
+  local limit = 0
+  local candidates = {}
+
+  if #lights > 0 then
+    for _, light in ipairs(lights) do
+      local factor = evaluateLampFactor(localMin, solar, light.duskLeadMin, light.dawnTailMin)
+      if factor > 0.01 then
+        local dx = light.x - cx
+        local dy = light.y - cy
+        local dz = light.z - cz
+        local d2 = dx * dx + dy * dy + dz * dz
+        if d2 <= light.cullDistSq then
+          candidates[#candidates + 1] = {light = light, factor = factor, distSq = d2}
+        end
       end
     end
-  end
 
-  for _, light in ipairs(lights) do
-    if light.enabled and not activeSet[light.id] then
+    table.sort(candidates, function(a, b)
+      if a.light.priority ~= b.light.priority then
+        return a.light.priority > b.light.priority
+      end
+      return a.distSq < b.distSq
+    end)
+
+    local activeSet = {}
+    limit = math.min(#candidates, budget)
+    for i = 1, limit do
+      local item = candidates[i]
+      local light = item.light
+      activeSet[light.id] = true
+      local step = math.floor(item.factor * 32.0 + 0.5)
       local obj = scenetree.findObjectById(light.id)
       if obj then
-        setLightEnabledSafe(obj, false)
+        if step ~= light.lastStep then
+          obj:setField('brightness', 0, string.format('%.4f', light.baseBrightness * (step / 32.0)))
+          if obj.postApply then obj:postApply() end
+          light.lastStep = step
+        end
+        if not light.enabled then
+          setLightEnabledSafe(obj, true)
+          light.enabled = true
+        end
       end
-      light.enabled = false
+    end
+
+    for _, light in ipairs(lights) do
+      if light.enabled and not activeSet[light.id] then
+        local obj = scenetree.findObjectById(light.id)
+        if obj then
+          setLightEnabledSafe(obj, false)
+        end
+        light.enabled = false
+      end
     end
   end
 
-  if limit ~= lastLoggedLightActive then
+  -- Player-centered dynamic SpotLight pooling from O(1) spatial hash grid
+  if hasPool then
+    local poolBudget = math.min(#poolSlots, math.max(0, budget - limit))
+    local pCandidates = {}
+    if poolBudget > 0 then
+      local gx0 = math.floor(cx / poolCellSize)
+      local gy0 = math.floor(cy / poolCellSize)
+      local rCells = math.max(1, math.ceil(poolMaxCullDist / poolCellSize))
+      for dyC = -rCells, rCells do
+        for dxC = -rCells, rCells do
+          local bucket = poolGrid[tostring(gx0 + dxC) .. ':' .. tostring(gy0 + dyC)]
+          if bucket then
+            for bi = 1, #bucket do
+              local lum = bucket[bi]
+              local meta = lum.meta
+              local factor = evaluateLampFactor(localMin, solar, meta.duskLeadMin, meta.dawnTailMin)
+              if factor > 0.01 then
+                local dx = lum.x - cx
+                local dy = lum.y - cy
+                local dz = lum.z - cz
+                local d2 = dx * dx + dy * dy + dz * dz
+                if d2 <= meta.cullDistSq then
+                  pCandidates[#pCandidates + 1] = {lum = lum, factor = factor, distSq = d2}
+                end
+              end
+            end
+          end
+        end
+      end
+      table.sort(pCandidates, function(a, b)
+        if a.lum.meta.priority ~= b.lum.meta.priority then
+          return a.lum.meta.priority > b.lum.meta.priority
+        end
+        return a.distSq < b.distSq
+      end)
+    end
+
+    local pLimit = math.min(#pCandidates, poolBudget)
+    local wanted = {}
+    local newActive = {}
+    for i = 1, pLimit do
+      local item = pCandidates[i]
+      wanted[item.lum.key] = item
+    end
+
+    -- Pass 1: preserve existing slot assignments to prevent flicker/slot jumping
+    local freeSlots = {}
+    for si = 1, #poolSlots do
+      local slot = poolSlots[si]
+      local keepItem = slot.assignedKey and wanted[slot.assignedKey] or nil
+      if keepItem then
+        newActive[slot.assignedKey] = slot
+        wanted[slot.assignedKey] = nil
+        local step = math.floor(keepItem.factor * 32.0 + 0.5)
+        if step ~= slot.lastStep or not slot.enabled then
+          local obj = scenetree.findObjectById(slot.id)
+          if obj then
+            if step ~= slot.lastStep then
+              obj:setField('brightness', 0, string.format('%.4f', keepItem.lum.baseBrightness * (step / 32.0)))
+              if obj.postApply then obj:postApply() end
+              slot.lastStep = step
+            end
+            if not slot.enabled then
+              setLightEnabledSafe(obj, true)
+              slot.enabled = true
+            end
+          end
+        end
+      else
+        freeSlots[#freeSlots + 1] = slot
+      end
+    end
+
+    -- Pass 2: assign newly active luminaires to free slots
+    local fi = 1
+    for i = 1, pLimit do
+      local item = pCandidates[i]
+      local lum = item.lum
+      if wanted[lum.key] and fi <= #freeSlots then
+        local slot = freeSlots[fi]
+        fi = fi + 1
+        local obj = scenetree.findObjectById(slot.id)
+        if obj then
+          local step = math.floor(item.factor * 32.0 + 0.5)
+          setLightPositionSafe(obj, lum.x, lum.y, lum.z)
+          obj:setField('color', 0, lum.meta.colorStr)
+          obj:setField(slot.reachField, 0, string.format('%.3f', lum.targetReach))
+          obj:setField('brightness', 0, string.format('%.4f', lum.baseBrightness * (step / 32.0)))
+          if obj.postApply then obj:postApply() end
+          setLightEnabledSafe(obj, true)
+          slot.assignedKey = lum.key
+          slot.lastStep = step
+          slot.lastRole = lum.meta.role
+          slot.enabled = true
+          newActive[lum.key] = slot
+        end
+      end
+    end
+
+    -- Pass 3: turn off unused pool slots
+    for k = fi, #freeSlots do
+      local slot = freeSlots[k]
+      if slot.enabled then
+        local obj = scenetree.findObjectById(slot.id)
+        if obj then
+          setLightEnabledSafe(obj, false)
+        end
+        slot.enabled = false
+      end
+      slot.assignedKey = nil
+      slot.lastStep = -1
+    end
+
+    poolActiveByKey = newActive
+    local pActiveCount = 0
+    for _ in pairs(newActive) do pActiveCount = pActiveCount + 1 end
+    pooledActive = pActiveCount
+  end
+
+  if limit ~= lastLoggedLightActive or pooledActive ~= lastLoggedPoolActive then
     lastLoggedLightActive = limit
+    lastLoggedPoolActive = pooledActive
     local azsCount, sampleAzs, sampleStreet = 0, nil, nil
     for i = 1, limit do
       local l = candidates[i].light
@@ -1496,8 +1767,8 @@ local function updateCulledLights(localMin, solar)
         sampleStreet = l.baseBrightness
       end
     end
-    logInfo(string.format('updateLights active=%d/%d (budget=%d) azs=%d sampleAzsBright=%s sampleStreetBright=%s',
-      limit, #lights, budget, azsCount, tostring(sampleAzs), tostring(sampleStreet)))
+    logInfo(string.format('updateLights active=%d/%d pooled=%d/%d (slots=%d budget=%d) azs=%d sampleAzsBright=%s sampleStreetBright=%s',
+      limit, #lights, pooledActive, pooledTotal, #poolSlots, budget, azsCount, tostring(sampleAzs), tostring(sampleStreet)))
   end
 end
 
@@ -1536,10 +1807,18 @@ function M.load()
   config = loadedCfg
 
   windows, lights, globes, materialBackups = {}, {}, {}, {}
-  skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
+  poolSlots, poolGrid, poolActiveByKey = {}, {}, {}
+  pooledTotal, pooledActive = 0, 0
+  skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive, lastLoggedPoolActive = nil, false, -1, -1, -1
   solarCache, solarState, solarTimer, cullTimer, lastTodTime = nil, {}, 0.0, 0.0, nil
   minimapRoadsReset, minimapRoadsReResetDone, minimapRoadsTimer = false, false, 0.0
   minimapRoadsCheckTimer, minimapRoadsWarned = 0.0, false
+
+  local okGrid, errGrid = pcall(buildPoolSpatialGrid)
+  if not okGrid then
+    lastLoadError = 'poolGrid: ' .. tostring(errGrid)
+    if log then log('W', 'rusngNight', lastLoadError) end
+  end
 
   local function recordErr(phase, err)
     local msg = tostring(phase) .. ': ' .. tostring(err)
@@ -1604,10 +1883,15 @@ function M.load()
         for _, objName in ipairs(scenetree.findClassObjects(cls) or {}) do
           local obj = scenetree.findObject(objName)
           if obj and not seenLightIds[obj:getID()] then
-            local cat = matchLightCategory(objName)
-            if cat then
+            if isPoolSlotName(objName) then
               seenLightIds[obj:getID()] = true
-              registerLightObject(obj, cat)
+              registerPoolSlot(obj)
+            else
+              local cat = matchLightCategory(objName)
+              if cat then
+                seenLightIds[obj:getID()] = true
+                registerLightObject(obj, cat)
+              end
             end
           end
         end
@@ -1644,14 +1928,14 @@ function M.load()
       local solar = refreshSolarCache(tod)
       local localMin = minutesFromTodTime(tod.time)
       lastTodTime = tod.time
-      logInfo(string.format('loaded level=%s windows=%d lights=%d globes=%d tod=%.4f localMin=%.1f sunset=%.1f sunrise=%.1f astro=%s',
-        tostring(LEVEL_ID), #windows, #lights, #globes, tod.time, localMin,
+      logInfo(string.format('loaded level=%s windows=%d lights=%d poolSlots=%d pooledTotal=%d globes=%d tod=%.4f localMin=%.1f sunset=%.1f sunrise=%.1f astro=%s',
+        tostring(LEVEL_ID), #windows, #lights, #poolSlots, pooledTotal, #globes, tod.time, localMin,
         solar.sunsetMin or -1, solar.sunriseMin or -1, tostring(solar.astronomical)))
       applyWindowsAndGlobes(localMin, solar)
       updateCulledLights(localMin, solar)
     else
-      logInfo(string.format('loaded level=%s windows=%d lights=%d globes=%d (no tod yet)',
-        tostring(LEVEL_ID), #windows, #lights, #globes))
+      logInfo(string.format('loaded level=%s windows=%d lights=%d poolSlots=%d pooledTotal=%d globes=%d (no tod yet)',
+        tostring(LEVEL_ID), #windows, #lights, #poolSlots, pooledTotal, #globes))
     end
   end)
   if not okTod then recordErr('initialApply', errTod) end
@@ -1723,6 +2007,9 @@ function M.snapshot()
     activeWindowCount = activeWindows,
     lightCount = #lights,
     activeLightCount = activeLights,
+    poolSlotCount = #poolSlots,
+    pooledLightTotal = pooledTotal,
+    pooledLightActive = pooledActive,
     globeCount = #globes,
     roleBreakdown = roleCounts,
     nightChromeApplied = nightChromeApplied,
@@ -1755,8 +2042,19 @@ function M.onExtensionUnloaded()
       if obj then
         obj:setField('brightness', 0, string.format('%.4f', light.origBrightness or light.baseBrightness))
         if light.origRadius ~= nil then
-          obj:setField('radius', 0, string.format('%.3f', light.origRadius))
+          obj:setField(light.reachField or 'radius', 0, string.format('%.3f', light.origRadius))
         end
+        if obj.postApply then obj:postApply() end
+        setLightEnabledSafe(obj, false)
+      end
+    end
+    for _, slot in ipairs(poolSlots) do
+      local obj = scenetree and scenetree.findObjectById(slot.id) or nil
+      if obj then
+        setLightPositionSafe(obj, slot.origX or 0.0, slot.origY or 0.0, slot.origZ or -500.0)
+        if slot.origColor ~= nil then obj:setField('color', 0, slot.origColor) end
+        if slot.origReach ~= nil then obj:setField(slot.reachField or 'range', 0, string.format('%.3f', slot.origReach)) end
+        if slot.origBrightness ~= nil then obj:setField('brightness', 0, string.format('%.4f', slot.origBrightness)) end
         if obj.postApply then obj:postApply() end
         setLightEnabledSafe(obj, false)
       end
@@ -1803,7 +2101,9 @@ function M.onExtensionUnloaded()
   end
   config = nil
   windows, lights, globes, materialBackups = {}, {}, {}, {}
-  skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive = nil, false, -1, -1
+  poolSlots, poolGrid, poolActiveByKey = {}, {}, {}
+  pooledTotal, pooledActive = 0, 0
+  skyBackup, nightChromeApplied, lastLoggedWindowLit, lastLoggedLightActive, lastLoggedPoolActive = nil, false, -1, -1, -1
   solarCache, solarState, lastTodTime = nil, {}, nil
   minimapRoadsReset, minimapRoadsReResetDone, minimapRoadsTimer = false, false, 0.0
   minimapRoadsCheckTimer, minimapRoadsWarned = 0.0, false

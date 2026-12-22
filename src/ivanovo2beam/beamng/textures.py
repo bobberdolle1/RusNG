@@ -52,6 +52,13 @@ def _to_rgba_surface(ispc_mod: Any, rgba: np.ndarray) -> Any:
     return ispc_mod.RGBASurface(padded.tobytes(), int(pw), int(ph), int(pw) * 4)
 
 
+def _to_rg_surface(ispc_mod: Any, rgba: np.ndarray) -> Any:
+    """Pack RG channels tightly (stride ``pw * 2``) for ``ispc_texcomp.compress_blocks_bc5``."""
+    padded = np.ascontiguousarray(_pad_to_multiple_of_4(rgba[:, :, :2]), dtype=np.uint8)
+    ph, pw, _ = padded.shape
+    return ispc_mod.RGBASurface(padded.tobytes(), int(pw), int(ph), int(pw) * 2)
+
+
 def encode_bc7_dds_bytes(
     rgba: np.ndarray,
     *,
@@ -78,7 +85,13 @@ def encode_bc7_dds_bytes(
 
 
 def encode_bc5_dds_bytes(rgba: np.ndarray) -> tuple[bytes, int]:
-    """Encode full-mip ``BC5_UNORM`` normal-map DDS bytes via ``ispc_texcomp.RGBASurface``."""
+    """Encode full-mip ``BC5_UNORM`` normal-map DDS bytes via ``ispc_texcomp``.
+
+    ``ispc_texcomp.compress_blocks_bc5`` consumes tightly packed 2-channel RG
+    pixels (row stride ``width * 2``) despite accepting an ``RGBASurface`` struct.
+    Passing a 4-channel RGBA buffer interleaves B/A (255, 255) into every odd
+    column, turning every normal map into alternating vertical pinstripes.
+    """
     import ispc_texcomp  # type: ignore[import-not-found]
 
     h, w, _ = rgba.shape
@@ -86,7 +99,7 @@ def encode_bc5_dds_bytes(rgba: np.ndarray) -> tuple[bytes, int]:
     chunks = [build_dds_dx10_header(w, h, len(dims), dxgi_format=DXGI_FORMAT_BC5_UNORM)]
     cur = np.ascontiguousarray(rgba, dtype=np.uint8)
     for idx, (_mw, _mh) in enumerate(dims):
-        surface = _to_rgba_surface(ispc_texcomp, cur)
+        surface = _to_rg_surface(ispc_texcomp, cur)
         chunks.append(bytes(ispc_texcomp.compress_blocks_bc5(surface)))
         if idx + 1 < len(dims):
             cur = next_mip_rgba(cur, normal=True)
@@ -216,7 +229,7 @@ def bake_procedural_textures_to_dds(
             if cache is not None:
                 hit, meta, _ = cache.get_or_produce(
                     sources={"texture": png_path},
-                    parameters={"codec": codec, "normal": is_normal, "schema": 1},
+                    parameters={"codec": codec, "normal": is_normal, "schema": 2},
                     destination=dds_path,
                     producer=_produce,
                 )
