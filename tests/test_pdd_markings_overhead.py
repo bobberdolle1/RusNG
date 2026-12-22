@@ -1289,10 +1289,14 @@ class TestRusNGRebootPddAndStreetlights:
             False,
             (),
         )
+        cw_wire = PedestrianCrossingIR(
+            "cw_wire", 951, "seg_w", 30.0, (-70.0, 0.0), (1.0, 0.0), 4.0, "traffic_signals",
+            True, True, "1.14.2", ("5.19.1", "5.19.2"), (), _prov(),
+        )
         ir = RoadNetworkIR(
             segments=(seg_w, seg_e, seg_n, seg_s),
             junctions=(junc,),
-            crosswalks=(),
+            crosswalks=(cw_wire,),
             bus_stops=(),
             level_crossings=(),
             settlements=(),

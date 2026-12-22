@@ -1114,9 +1114,9 @@ def emit_rusng_pole_assets(level_dir: Path, level_id: str) -> Path:
         "persistentId": stable_uuid(level_id, "Material", RUSNG_CURB_WHITE_MATERIAL),
         "Stages": [
             {
-                # Softened weathered grey-white concrete (~sRGB 179/179/173), no harsh pure-white stripe
-                "baseColorFactor": [0.70, 0.70, 0.68, 1.0],
-                "roughnessFactor": 0.86,
+                # Uniform weathered grey concrete curb (matches real Ivanovo Sheremetevsky #1 — no checker stripes).
+                "baseColorFactor": [0.55, 0.55, 0.53, 1.0],
+                "roughnessFactor": 0.88,
                 "metallicFactor": 0.0,
             },
             {},
@@ -1132,9 +1132,9 @@ def emit_rusng_pole_assets(level_dir: Path, level_id: str) -> Path:
         "persistentId": stable_uuid(level_id, "Material", RUSNG_CURB_BLACK_MATERIAL),
         "Stages": [
             {
-                # Softened weathered dark-grey concrete (~sRGB 78/80/84), no harsh near-black stripe
-                "baseColorFactor": [0.306, 0.314, 0.329, 1.0],
-                "roughnessFactor": 0.88,
+                # Subtle block-to-block concrete tone variation (~#828485) instead of harsh piano-key black.
+                "baseColorFactor": [0.50, 0.50, 0.48, 1.0],
+                "roughnessFactor": 0.89,
                 "metallicFactor": 0.0,
             },
             {},
@@ -2440,7 +2440,8 @@ def add_roadside_props_to_scene(
                 spot_min_sep = 48.0
                 spot_range_m = 26.0
         elif road.highway == "tertiary" or archetype == "collector":
-            if total_len < 65.0:
+            min_len = 22.0 if is_urban else 65.0
+            if total_len < min_len:
                 continue
             spacing = 45.0 / eff_density
             dedupe_dist = 34.0 / eff_density
@@ -2450,43 +2451,62 @@ def add_roadside_props_to_scene(
             spot_min_sep = 45.0
             spot_range_m = 30.0
         elif archetype in {"avenue", "arterial"} or road.highway == "secondary":
-            if total_len < 75.0:
+            min_len = 18.0 if is_urban else 75.0
+            if total_len < min_len:
                 continue
-            spacing = 36.0 / eff_density
-            dedupe_dist = 28.0 / eff_density
+            spacing = (30.0 if is_urban else 36.0) / eff_density
+            dedupe_dist = (24.0 if is_urban else 28.0) / eff_density
             pole_cat = "pole_lit"
             lamp_kind = "sodium"
-            spot_min_sep = 36.0
+            emit_spot_for_road = True
+            spot_min_sep = 28.0 if is_urban else 36.0
             spot_range_m = 32.0
         elif road.highway in _LIT_HIGHWAYS:
             if "_link" in road.highway and total_len < 65.0:
                 continue
-            spacing = 36.0 / eff_density
-            dedupe_dist = 28.0 / eff_density
+            if is_urban and total_len < 18.0:
+                continue
+            spacing = (30.0 if is_urban else 36.0) / eff_density
+            dedupe_dist = (24.0 if is_urban else 28.0) / eff_density
             pole_cat = "pole_lit"
             lamp_kind = "led" if road.highway in {"motorway", "trunk"} else "sodium"
-            spot_min_sep = 36.0
+            spot_min_sep = 28.0 if is_urban else 36.0
             spot_range_m = 32.0
         else:
             # Explicit lit=yes on unclassified / living_street / service
-            if total_len < 65.0:
+            min_len = 24.0 if is_urban else 65.0
+            if total_len < min_len:
                 continue
-            spacing = 45.0 / eff_density
-            dedupe_dist = 34.0 / eff_density
+            spacing = 42.0 / eff_density
+            dedupe_dist = 32.0 / eff_density
             pole_cat = "pole_lit"
             lamp_kind = "courtyard"
-            spot_min_sep = 45.0
-            spot_range_m = 28.0
+            emit_spot_for_road = True
+            spot_min_sep = 40.0
+            spot_range_m = 30.0
 
-        if total_len < spacing:
+        # Short urban segments (split between crosswalks/junctions) still get a single midpoint lamp pole
+        # instead of being skipped entirely (fixes dark avenues on dense urban OSM networks).
+        short_urban_lit = is_urban and is_lit and total_len < spacing and total_len >= 18.0
+        if total_len < spacing and not short_urban_lit:
             continue
         pole_shape = POLE_LIGHT_SINGLE if is_lit else POLE_WOOD_OLD
         pole_off = road.half_width_m + (1.65 if is_lit else 2.1)
         z_embed = 0.15 if is_lit else 0.05
         side_sign = _canonical_pole_side_sign(pts, oneway=road.oneway)
-        d = 22.0
+        if short_urban_lit:
+            sample_ds = [total_len * 0.5]
+        else:
+            edge_pad = min(14.0, total_len * 0.25) if (is_urban and is_lit) else 22.0
+            sample_ds = []
+            _d = edge_pad
+            while _d <= total_len - edge_pad:
+                sample_ds.append(_d)
+                _d += spacing
+            if is_urban and is_lit and not sample_ds:
+                sample_ds = [total_len * 0.5]
         prev_pole: tuple[str, float, float, float, float, tuple[int, int], float, float] | None = None
-        while d <= total_len - 22.0:
+        for d in sample_ds:
             px, py, tx, ty = _sample_polyline_smoothed_at(pts, cum, d, window_m=_POLE_SMOOTH_WINDOW_M)
             out_x = side_sign * ty
             out_y = -side_sign * tx
@@ -2503,7 +2523,6 @@ def add_roadside_props_to_scene(
                     is_lit=is_lit,
                 )
                 if resolved_in is None:
-                    d += spacing
                     continue
                 in_x, in_y = resolved_in
                 gz = _sample_z(sx, sy, build) - z_embed
@@ -2600,7 +2619,6 @@ def add_roadside_props_to_scene(
                             brightness=(2.1 if lamp_kind == "courtyard" else 2.6),
                             intensity=(2000 if lamp_kind == "courtyard" else 2800),
                         )
-            d += spacing
 
     # 3b. Dedicated neutral-LED safety lighting at urban crosswalks & major urban intersections
     if network_ir is not None and (pooled_active or counts["spot_lights"] < eff_max_spots):
@@ -2950,6 +2968,16 @@ def build_avenue_curbs_and_railings(
                 return True
         return False
 
+    def _in_crosswalk_railing_wing(px: float, py: float, wing_m: float = 18.0) -> bool:
+        """Keep pedestrian railings strictly as short safety wings at real crosswalks (never medians/shopfronts)."""
+        if not cw_points:
+            return False
+        for cwx, cwy in cw_points:
+            dist = math.hypot(px - cwx, py - cwy)
+            if crosswalk_gap_m <= dist <= wing_m:
+                return True
+        return False
+
     for road in roads:
         pts = road.points
         if pts.shape[0] < 2:
@@ -2969,8 +2997,11 @@ def build_avenue_curbs_and_railings(
             windows.append((s0_a, s1_a))
         s0_b = max(approach_start_m, total_len - approach_end_m)
         s1_b = total_len - approach_start_m
-        if s1_b - s0_b >= 2.0 and (not windows or s0_b > windows[0][1] + 2.0):
-            windows.append((s0_b, s1_b))
+        if s1_b - s0_b >= 2.0:
+            if not windows or s0_b > windows[0][1] + 2.0:
+                windows.append((s0_b, s1_b))
+            else:
+                windows[0] = (windows[0][0], max(windows[0][1], s1_b))
 
         curb_lat = road.half_width_m + max(0.20, curb_offset_m)
         rail_lat = curb_lat + max(0.25, railing_setback_m)
@@ -2994,13 +3025,16 @@ def build_avenue_curbs_and_railings(
                                 xy=(round(cx, 3), round(cy, 3)),
                                 yaw_rad=round(math.atan2(ty, tx), 5),
                                 is_white=is_white,
-                                color_hex="#B6B6B1" if is_white else "#4E5054",
+                                color_hex="#8C8E90" if is_white else "#828485",
                             )
                         )
                     c_seq += 1
                     s += step_c
 
-                # 2. Low 0.85 m open-frame cast-iron pedestrian railings (2.0 m sections)
+                # 2. Low 0.85 m open-frame cast-iron pedestrian railings ONLY as ~18 m crosswalk safety wings
+                #    (never wrapping entire medians or blocking ground-floor shop entrances; outer curb only on oneway).
+                if road.oneway and side_sign < 0.0:
+                    continue
                 step_r = 2.00
                 sr = ws + 1.0
                 r_seq = 0
@@ -3009,7 +3043,11 @@ def build_avenue_curbs_and_railings(
                     out_x, out_y = side_sign * ty, -side_sign * tx
                     rx = px + out_x * rail_lat
                     ry = py + out_y * rail_lat
-                    if not _near_crosswalk(rx, ry) and _is_prop_clear_of_all_roads(rx, ry, idx, margin_m=0.35):
+                    if (
+                        not _near_crosswalk(rx, ry)
+                        and _in_crosswalk_railing_wing(rx, ry, wing_m=18.0)
+                        and _is_prop_clear_of_all_roads(rx, ry, idx, margin_m=0.35)
+                    ):
                         railings.append(
                             CastIronRailingSegment(
                                 segment_id=f"rail_{road.osm_id}_{w_idx}_{int(side_sign > 0)}_{r_seq}",

@@ -1016,7 +1016,21 @@ def generate_segment_gost_markings(
                 continue
 
             is_edge_line = tag in {"line_left", "line_right"}
-            if carriageway_index is not None or junction_blockers:
+            cw_blockers: list[tuple[float, float, float, float, float, float]] = []
+            if crosswalks:
+                seg_hw = _effective_carriageway_half_width(segment_ir, None)
+                for cw in crosswalks:
+                    if not getattr(cw, "has_zebra", True):
+                        continue
+                    if cw.segment_id == segment_ir.segment_id:
+                        cwx, cwy, chx, chy = _local_tangent_on_segment(
+                            segment_ir,
+                            (float(cw.xy[0]), float(cw.xy[1])),
+                            cw.heading_xy,
+                        )
+                        cw_half_l = max(2.0, float(cw.width_m) * 0.5) + 0.45
+                        cw_blockers.append((cwx, cwy, chx, chy, cw_half_l, seg_hw + 0.5))
+            if carriageway_index is not None or junction_blockers or cw_blockers:
                 def _is_zone_blocked(
                     x: float,
                     y: float,
@@ -1025,6 +1039,10 @@ def generate_segment_gost_markings(
                     ty: float,
                     _edge: bool = is_edge_line,
                 ) -> bool:
+                    for cwx, cwy, chx, chy, half_l, half_w in cw_blockers:
+                        dx, dy = x - cwx, y - cwy
+                        if abs(dx * chx + dy * chy) <= half_l and abs(-dx * chy + dy * chx) <= half_w:
+                            return True
                     if junction_blockers:
                         for jx, jy, jr in junction_blockers:
                             if (x - jx) * (x - jx) + (y - jy) * (y - jy) < jr * jr:
