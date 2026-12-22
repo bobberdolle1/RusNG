@@ -1897,15 +1897,15 @@ def _emit_zakomara_row(
                 u_a1 = (s_mid - hw * math.cos(ang1)) / 4.0
                 v_a1 = (z_eave + zh * math.sin(ang1)) / 3.0
                 builder.mesh.add_triangle(
-                    center_f, pts_arch[a_i], pts_arch[a_i + 1],
+                    center_f, pts_arch[a_i + 1], pts_arch[a_i],
                     normal=(nx, ny, 0.0),
-                    uv0=(uc, vc), uv1=(u_a0, v_a0), uv2=(u_a1, v_a1),
+                    uv0=(uc, vc), uv1=(u_a1, v_a1), uv2=(u_a0, v_a0),
                     material=wall_mat,
                 )
                 builder.mesh.add_triangle(
-                    center_b, pts_back[a_i + 1], pts_back[a_i],
+                    center_b, pts_back[a_i], pts_back[a_i + 1],
                     normal=(-nx, -ny, 0.0),
-                    uv0=(uc, vc), uv1=(u_a1, v_a1), uv2=(u_a0, v_a0),
+                    uv0=(uc, vc), uv1=(u_a0, v_a0), uv2=(u_a1, v_a1),
                     material=wall_mat,
                 )
                 p0_r = (pts_arch[a_i][0] + nx * 0.06, pts_arch[a_i][1] + ny * 0.06, pts_arch[a_i][2] + 0.09)

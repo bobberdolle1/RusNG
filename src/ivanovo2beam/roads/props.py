@@ -91,6 +91,14 @@ RUSNG_RAILING_MATERIAL = "rusng_cast_iron_railing"
 POLE_ATLAS_SIZE = 512
 STREETLIGHT_SPOT_SPACING_M = 36.0
 DEFAULT_MAX_STREETLIGHT_SPOTS = 1600
+DEFAULT_POOL_SPOTLIGHT_COUNT = 64
+POOL_SPOTLIGHT_PREFIX = "rusng_lamp_pool_"
+POOLED_LIGHT_ROLE_CODES: dict[str, int] = {
+    "sodium": 0,
+    "led": 1,
+    "courtyard": 2,
+    "generic": 3,
+}
 
 _LAMP_COLOR_SODIUM: list[float] = [1.0, 0.76, 0.44, 1.0]
 _LAMP_COLOR_LED: list[float] = [0.94, 0.96, 1.0, 1.0]
@@ -502,6 +510,39 @@ def _make_streetlight_spotlight(
         "range": int(round(range_m)),
         "brightness": float(brightness),
         "intensity": int(intensity),
+        "priority": 3,
+    }
+
+
+def _make_pool_spotlight(
+    level_id: str,
+    *,
+    slot_idx: int,
+    parent: str,
+) -> dict[str, Any]:
+    """Build a reusable disabled ``SpotLight`` slot for dynamic player-centered pooling.
+
+    Deliberately omits ``nightLight="1"`` so BeamNG's ``core_environment`` does
+    not fight the RusNG Lua runtime that repositions and enables slots around
+    the camera.
+    """
+    name = f"{POOL_SPOTLIGHT_PREFIX}{slot_idx:02d}"
+    return {
+        "name": name,
+        "class": "SpotLight",
+        "persistentId": stable_uuid(level_id, "SpotLight", name),
+        "__parent": parent,
+        "position": [0.0, 0.0, -500.0],
+        # In BeamNG, local +Y is the SpotLight cone axis; Rx(+90) maps +Y -> world -Z.
+        "rotationMatrix": [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0],
+        "isEnabled": False,
+        "castShadows": False,
+        "color": list(_LAMP_COLOR_SODIUM),
+        "innerAngle": 64,
+        "outerAngle": 132,
+        "range": 32,
+        "brightness": 2.6,
+        "intensity": 2800,
         "priority": 3,
     }
 
@@ -1623,6 +1664,9 @@ def add_roadside_props_to_scene(
     max_spot_lights: int | None = None,
     trolleybus_wires: bool | None = None,
     placed_pole_xy_out: list[tuple[float, float]] | None = None,
+    pooled_lights_out: list[list[float | int]] | None = None,
+    emit_light_pool: bool | None = None,
+    pool_size: int = DEFAULT_POOL_SPOTLIGHT_COUNT,
 ) -> dict[str, int]:
     """Place Russian road signs, poles, bus stops, and W-beam guardrails.
 
@@ -1643,6 +1687,11 @@ def add_roadside_props_to_scene(
     )
     dedupe = _SpatialDedupe()
     counts = {"signs": 0, "poles": 0, "bus_stops": 0, "guardrails": 0, "sign_chunks": 0, "pole_chunks": 0, "spot_lights": 0}
+    pooled_active = pooled_lights_out is not None
+    should_emit_pool = pooled_active if emit_light_pool is None else bool(emit_light_pool)
+    if pooled_active:
+        counts["pooled_lights"] = 0
+        counts["pool_spot_lights"] = 0
     prop_seq = 0
     spot_seq = 0
     use_chunking = bool(
@@ -2301,6 +2350,15 @@ def add_roadside_props_to_scene(
         intensity: int = 2800,
     ) -> bool:
         nonlocal spot_seq
+        if pooled_active and pooled_lights_out is not None:
+            if not dedupe.allow("pooled_light", lx, ly, min_sep):
+                return False
+            role_code = POOLED_LIGHT_ROLE_CODES.get(lamp_kind, POOLED_LIGHT_ROLE_CODES["generic"])
+            pooled_lights_out.append(
+                [round(lx, 2), round(ly, 2), round(lz, 2), role_code, round(range_m, 1), round(brightness, 2)]
+            )
+            counts["pooled_lights"] += 1
+            return True
         if counts["spot_lights"] >= eff_max_spots:
             return False
         if not dedupe.allow("spot_light", lx, ly, min_sep):
@@ -2453,7 +2511,7 @@ def add_roadside_props_to_scene(
                         pole_chunks.setdefault(ck, []).append((pole_cat, sx, sy, gz, yaw))
                         placed_pole_coords.append((sx, sy))
                         counts["poles"] += 1
-                        if emit_spot_for_road and pole_cat in {"pole_lit", "pole_wood_lit"}:
+                        if (emit_spot_for_road or pooled_active) and pole_cat in {"pole_lit", "pole_wood_lit"}:
                             arm_reach = 1.78 if pole_cat == "pole_lit" else 1.26
                             lamp_z_off = 7.85 if pole_cat == "pole_lit" else 6.42
                             lx = sx + math.cos(yaw) * arm_reach
@@ -2522,10 +2580,12 @@ def add_roadside_props_to_scene(
                 elif _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
                     placed_pole_coords.append((sx, sy))
                     counts["poles"] += 1
-                    if emit_spot_for_road and pole_cat in {"pole_lit", "pole_wood_lit"}:
-                        lx = sx + math.cos(yaw) * 1.78
-                        ly = sy + math.sin(yaw) * 1.78
-                        lz = gz + 7.85
+                    if (emit_spot_for_road or pooled_active) and pole_cat in {"pole_lit", "pole_wood_lit"}:
+                        arm_reach = 1.78 if pole_cat == "pole_lit" else 1.26
+                        lamp_z_off = 7.85 if pole_cat == "pole_lit" else 6.42
+                        lx = sx + math.cos(yaw) * arm_reach
+                        ly = sy + math.sin(yaw) * arm_reach
+                        lz = gz + lamp_z_off
                         _emit_lamp_spotlight(
                             lamp_kind=lamp_kind,
                             tag_id=str(road.osm_id),
@@ -2540,7 +2600,7 @@ def add_roadside_props_to_scene(
             d += spacing
 
     # 3b. Dedicated neutral-LED safety lighting at urban crosswalks & major urban intersections
-    if network_ir is not None and counts["spot_lights"] < eff_max_spots:
+    if network_ir is not None and (pooled_active or counts["spot_lights"] < eff_max_spots):
         for cw in network_ir.crosswalks:
             if not (cw.has_zebra or cw.has_signals):
                 continue
@@ -2593,6 +2653,20 @@ def add_roadside_props_to_scene(
                 brightness=2.5,
                 intensity=2600,
             )
+
+    if should_emit_pool and pooled_lights_out:
+        n_slots = min(max(0, int(pool_size)), len(pooled_lights_out))
+        for slot_idx in range(n_slots):
+            tree.add_object(
+                group_path,
+                _make_pool_spotlight(
+                    tree.level_id,
+                    slot_idx=slot_idx,
+                    parent=parent_name,
+                ),
+            )
+            counts["spot_lights"] += 1
+            counts["pool_spot_lights"] += 1
 
     if placed_pole_xy_out is not None:
         placed_pole_xy_out.extend(placed_pole_coords)

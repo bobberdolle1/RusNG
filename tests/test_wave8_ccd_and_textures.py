@@ -269,11 +269,35 @@ def test_bake_procedural_textures_bc7_and_bc5_real_encode(tmp_path: Path) -> Non
     r_dds = r_png.with_suffix(".dds")
     assert b_dds.is_file() and nm_dds.is_file() and r_dds.is_file()
 
-    # Check DX10 header magic and DXGI format for BC5 normal map
+    # Check DX10 header magic, LINEARSIZE flag, and DXGI format for BC5 normal map
     nm_bytes = nm_dds.read_bytes()
     assert nm_bytes[:4] == b"DDS "
+    flags = struct.unpack_from("<I", nm_bytes, 8)[0]
+    assert flags & 0x80000  # DDSD_LINEARSIZE required for BC5/BC7
     dxgi_fmt = struct.unpack_from("<I", nm_bytes, 128)[0]
     assert dxgi_fmt == DXGI_FORMAT_BC5_UNORM
+
+    # Decode BC5 DDS and verify zero alternating-column [R, 255] corruption
+    import io
+    from PIL import Image
+    from ivanovo2beam.beamng.textures import encode_bc5_dds_bytes
+
+    nm_arr = np.asarray(Image.open(io.BytesIO(nm_bytes)))
+    assert np.max(np.abs(nm_arr[:, :, 0].astype(int) - 128)) <= 2
+    assert np.max(np.abs(nm_arr[:, :, 1].astype(int) - 128)) <= 2
+    assert float(nm_arr[:, :, 0].mean(axis=0).std()) < 1.0
+
+    # Verify asymmetric RG gradient survives BC5 packing without channel swap or half-width clip
+    yy, xx = np.mgrid[0:16, 0:16]
+    grad = np.zeros((16, 16, 4), dtype=np.uint8)
+    grad[:, :, 0] = xx * 16
+    grad[:, :, 1] = yy * 16
+    grad[:, :, 2] = 255
+    grad[:, :, 3] = 255
+    grad_dds, _ = encode_bc5_dds_bytes(grad)
+    grad_arr = np.asarray(Image.open(io.BytesIO(grad_dds)))
+    assert int(np.max(np.abs(grad_arr[:, :, 0].astype(int) - grad[:, :, 0].astype(int)))) <= 4
+    assert int(np.max(np.abs(grad_arr[:, :, 1].astype(int) - grad[:, :, 1].astype(int)))) <= 4
 
     updated = json.loads(mat_json.read_text(encoding="utf-8"))
     stage = updated["m_urb_sidewalk"]["Stages"][0]

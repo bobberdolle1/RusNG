@@ -31,6 +31,7 @@ from typing import Any
 import numpy as np
 
 DXGI_FORMAT_R8G8B8A8_UNORM = 28
+DXGI_FORMAT_BC5_UNORM = 83
 DXGI_FORMAT_BC7_UNORM = 98
 
 _CACHE_SCHEMA_VERSION = 1
@@ -374,7 +375,7 @@ def build_dds_dx10_header(
     dxgi_format: int,
 ) -> bytes:
     """Construct a DDS + DX10 header (``DDS_ALPHA_MODE_STRAIGHT``)."""
-    if dxgi_format == DXGI_FORMAT_BC7_UNORM:
+    if dxgi_format in (DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC7_UNORM):
         pitch_or_linear = ((width + 3) // 4) * ((height + 3) // 4) * 16
         flags = 0x1 | 0x2 | 0x4 | 0x1000 | 0x80000  # LINEARSIZE
     else:

@@ -504,3 +504,61 @@ class TestNightLightingContract13:
         # LOD1 preserves drum windows via bld_atlas_facade
         assert "bld_atlas_facade" in set(m1.unique_materials())
         assert gram.dome_material in set(m1.unique_materials())
+
+    @pytest.mark.parametrize(
+        ("ctype", "height_m"),
+        [
+            ("single_dome", 22.0),
+            ("five_dome", 32.0),
+            ("tent_roof", 28.0),
+            ("bell_tower", 60.0),
+        ],
+    )
+    @pytest.mark.parametrize("lod", [0, 1, 2])
+    def test_orthodox_church_zero_inverted_winding_all_typologies_and_lods(
+        self, ctype: str, height_m: float, lod: int
+    ) -> None:
+        from dataclasses import replace
+
+        from shapely.geometry import Polygon
+
+        from ivanovo2beam.buildings.mesh import MeshBuilder, _emit_orthodox_church
+
+        ring = _rect(24.0, 16.0)
+        poly = Polygon(ring)
+        fp = BuildingFootprint(
+            5199, ring, "church", height_m, 1.0, "Храм", float(poly.area), "height",
+            building_tag="cathedral", religion="christian", denomination="russian_orthodox",
+        )
+        gram = replace(classify_building_grammar(fp), church_typology=ctype, dome_material="bld_dome_blue")
+        mb = MeshBuilder()
+        _emit_orthodox_church(
+            mb, poly, ring, grammar=gram, height_m=height_m, z_skirt=0.0, z_eave=10.0,
+            wall_mat="bld_church_plaster", roof_mat="bld_roof_metal_green",
+            tile_w=4.0, tile_h=4.0, roof_tw=4.0, lod=lod,
+        )
+        m = mb.mesh
+        pos = np.asarray(m.positions, dtype=np.float64).reshape(-1, 3)
+        nrms = np.asarray(m.normals, dtype=np.float64).reshape(-1, 3)
+        inverted: list[str] = []
+        for tri, mat in zip(m.triangles, m.triangle_materials):
+            i0, i1, i2 = tri
+            p0, p1, p2 = pos[i0[0]], pos[i1[0]], pos[i2[0]]
+            fn = np.cross(p1 - p0, p2 - p0)
+            if float(np.linalg.norm(fn)) < 1e-8:
+                continue
+            nv = (nrms[i0[1]] + nrms[i1[1]] + nrms[i2[1]]) / 3.0
+            if float(np.dot(fn, nv)) < 0.0:
+                inverted.append(mat)
+        assert not inverted, f"{ctype} lod={lod} has {len(inverted)} inverted triangles: {set(inverted)}"
+
+    def test_church_plaster_texture_is_isotropic(self) -> None:
+        from ivanovo2beam.buildings.materials import _synth_church_plaster
+
+        alb, nrm, rgh = _synth_church_plaster(256, "bld_church_plaster")
+        # No vertical micro-stripes in albedo, normal, or roughness
+        assert float(alb[:, :, 0].mean(axis=0).std()) < 2.0
+        assert float(alb[:, :, 0].mean(axis=1).std()) < 2.0
+        assert float(nrm[:, :, 0].std()) < 3.0
+        assert float(nrm[:, :, 1].std()) < 3.0
+        assert float(rgh.std()) < 6.0

@@ -1521,6 +1521,7 @@ def build_level(
     # -- roadside props (signs, poles, bus stops, guardrails) --------------
     report(0.75, "placing roadside props and guardrails")
     will_run_urban_dressing = bool(network_ir is not None or (config.buildings_enabled and buildings))
+    pooled_lights: list[list[float | int]] = []
     prop_kwargs = _filter_optional_kwargs(
         add_roadside_props_to_scene,
         {
@@ -1532,6 +1533,7 @@ def build_level(
             "reservation_index": (network_ir.urban.reservation_index if network_ir is not None else None),
             "emit_bus_shelters": not will_run_urban_dressing,
             "config": config,
+            "pooled_lights_out": pooled_lights if config.night_lighting_enabled else None,
         },
     )
     road_prop_stats = add_roadside_props_to_scene(
@@ -2472,6 +2474,7 @@ def build_level(
                 level_id=level.id,
                 season=config.season,
                 max_active_lights=int(getattr(config, "night_max_active_lights", 72)),
+                pooled_lights=tuple(tuple(e) for e in pooled_lights),
             )
             night_res = emit_night_lighting_runtime(level_dir, night_spec, mod_root=mod_root)
             lua_extensions_to_load.insert(0, night_res.extension_stem)
@@ -2480,6 +2483,7 @@ def build_level(
                     "extension_stem": night_res.extension_stem,
                     "config_path": str(night_res.config_path),
                     "lua_extension_path": str(night_res.lua_extension_path),
+                    "pooled_lights": len(pooled_lights),
                 }
             )
         except Exception as exc:
