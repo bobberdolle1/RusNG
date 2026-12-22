@@ -1,4 +1,4 @@
-# RusNG Project Status — Visual & PDD Reboot (2K Ultra + DLSS Verified Across All 3 Core Maps)
+# RusNG Project Status — Polish Wave 1 + 2K Ultra True-SDR Trailer Verified (`ac3072d`)
 
 **Project:** **RusNG — Russian World Generator** (`ivanovo2beam` compatibility package; rollback checkpoint `pre-rusng-458e4e7`)  
 **Date:** 2026-12-22  
@@ -6,7 +6,26 @@
 **Fast City Slice:** `ivanovo_city_slice` (`configs/ivanovo_city_slice.yaml` — Downtown Ivanovo `4096×4096 @ 1.0 m = 4.10 km`)  
 **Corridor V2:** `ivanovo_shuya_v2` (`configs/ivanovo_shuya_v2.yaml` — Ivanovo–Kokhma–Shuya Р152, `8192×8192 @ 4.0 m = 32.76 km`)  
 **Baseline:** `ivanovo_golden_sector` (`configs/golden_sector.yaml` — Kokhma SE / Р152 `24К-260` Uvod River Crossing, `4096×4096 @ 1.0 m`)  
-**Status:** **Visual & PDD Reboot (`4043a4e`) Live-Verified in Native 2K (`2560×1440` Borderless, `Ultra`, `DLSS Quality`, `TextureQuality=High`, Foreground Uncapped) Across All 3 Maps (`ivanovo_visual_lab`, `ivanovo_city_slice`, `ivanovo_shuya_v2`)** — All 3 pass `validate` (`9/9, 0 warnings`), `0` texture/LOD/Lua errors, Issue #7 railways visible & drivable (`42.9 km/h, damage=0`), `8/8` moving AI traffic; ready for regional validation / next phase!
+**Status:** **Polish Wave 1 (`c51a102`, `bccc327`, `8b24da0`, `ac3072d`) + 2K Ultra True-SDR BeamNG Trailer (`RusNG_2K_Ultra_Trailer.mp4`) Live-Verified Across All 3 Maps** — **0** real level errors across `ivanovo_visual_lab`, `ivanovo_city_slice`, AND `ivanovo_shuya_v2` (`0` `DecalRoad >2048m`, `0` D3D12 VRAM OOM, `0` texture/LOD/Lua errors), **24/24** BC5 normal maps fixed game-wide, church zakomary winding fixed, `RoadsideTurf` eliminating rural Р152 grass bleed with `GRASS` groundModel, and **19,668** pooled streetlights (`4,077` in Shuya) lighting outer towns at midnight!
+
+---
+
+## Polish Wave 1 + 2K Ultra True-SDR Trailer (`ac3072d`, BeamNG `0.41.0.0.332972`)
+
+- **Root Causes Fixed & Pushed (`c51a102`, `bccc327`, `9f2ab14`, `8b24da0`, `ac3072d`):**
+  1. **Game-Wide BC5 Normal-Map Corruption (`beamng/textures.py`, `assets/texture_cook.py`):** `encode_bc5_dds_bytes` passed 4-ch RGBA (`stride = pw * 4`) into `ispc_texcomp.compress_blocks_bc5` (expects packed 2-ch RG `stride = pw * 2`), turning all `24/24` procedural `*_nm.normal.dds` maps into alternating `[R, 255]` vertical pinstripes. Fixed via `_to_rg_surface()`, bumped cache schema `1 → 2`, and set `DDSD_LINEARSIZE` for `DXGI_FORMAT_BC5_UNORM` (83). Eliminated vertical pinstriping across Preobrazhensky Cathedral, brick/panel buildings, roofs, and onion domes; `city_slice` VRAM dropped `7.50 GB → 6.22 GB`.
+  2. **Orthodox Church Zakomary Winding (`buildings/mesh.py`):** Fixed 96–432 inverted-winding triangles per LOD0 church in `_emit_zakomara_row` (`0` inverted triangles across all 4 typologies × 3 LODs) — arches now render solid bright white outward-facing gables instead of inside-out dark cavities.
+  3. **Player-Centered Dynamic Streetlight `SpotLight` Pool (`roads/props.py`, `beamng/night_lighting.py`, `build.py`):** Replaced the hard `1,600` static `SpotLight` starvation cap with `64` reusable shadowless pool `SpotLight`s (`rusng_lamp_pool_*`) + a `256 m` Lua spatial hash grid over all lit poles (including urban residential `pole_wood_lit`, crosswalks, and intersections) in `night_lighting.json`, plus fixed BeamNG 0.41 `SpotLight` `range` vs `PointLight` `radius`. `ivanovo_shuya_v2` indexes **`19,668`** streetlights (**`4,077`** in Shuya).
+  4. **Zero `DecalRoad >2048m` Overflows (`roads/build.py`, `roads/markings.py`):** Root-caused both `shuya_v2` overflows on bridge `way488516208` (`overObjects=True` nodes landing `0.0001 m` on 2.0 m deck seams) + 171 ground splines with `improvedSpline=True` and segment ratios `> 5.0×`. Added seam-nudging, bridge slice cut offsets, explicit `improvedSpline=False` guards, and a final `sanitize_decal_road_object` gate.
+  5. **Rural Р152 Grass Bleed Without `RoadVerge` Bloat (`beamng/materials.py`, `beamng/seasons.py`, `terrain/builder.py`, `vegetation/groundcover.py`):** Added `RoadsideTurf` (visual seamless grass, physical `groundmodel="GRASS"` — never physical asphalt! — seasonal winter `SNOW`, excluded from `GroundCover`) for `hybrid_ribbon`-suppressed carriageway boundary quads and a tight coarse-grid (`>= 2.0 m`) shoulder rim.
+  6. **Build Speedup (`assets/manifest.py`):** Added a 128 m spatial-grid cache to `_nearest_road_info`, cutting `external_assets` on `ivanovo_shuya_v2` from `2,451 s` → `223 s` (`-39 min` total build time).
+- **Live BeamNG `0.41.0.0.332972` 2K (`2560×1440`) Ultra + DLSS Polish Wave 1 Verification:**
+  - **`ivanovo_visual_lab` (`343 s` build, `9/9 validate, 0 warnings`, deployed):** 100% complete PBF (`osm 15.2s`, all 5 CCD roles).
+  - **`ivanovo_city_slice` (`540 s` build, `9/9 validate, 0 warnings`, deployed, `.scratch/polish_w1/city_qa_report.json`):** Day **`94.0 FPS`** (`p99 84.3`, `VRAM 6,217 MB`, `RAM 6.1 GB`), Traffic-8 **`87.0 FPS`** (`p99 77.2`, **`8/8`** moving @ `27–49 km/h`), Midnight `0.50` **`112.7 FPS`** (`p99 103.1`, `pooledLightTotal=909`, `pooledLightActive=26` ave / `23` residential), **`0`** texture/LOD/Lua/DecalRoad errors.
+  - **`ivanovo_shuya_v2` (`5,838 s` build, `9/9 validate, 0 warnings`, deployed, `.scratch/polish_w1/shuya_qa_report.json`):** Day **`96.5 FPS`** (`p99 79.9`, `VRAM 9,521 MB`, `RAM 13.7 GB`), Traffic-8 Р152 **`63.2 FPS`** (`p99 56.3`, **`8/8`** moving @ `28–70 km/h`, `VRAM 9,578 MB`, `RAM 16.1 GB`), Shuya Midnight `0.50` **`100.2 FPS`** (`p99 93.4`, `pooledLightTotal=19,668`, `pooledLightActive=20` outer / `41` Shuya center), **`0` real level errors** (`packed_position_exceeded=0`, `out_of_video_memory=0`, `invalid_detail_levels=0`, `lua_error=0`).
+- **2K Ultra True-SDR BeamNG-Style Showcase Trailer (untracked `media/`):**
+  - Captured 100% offscreen via BeamNG internal true-SDR `createScreenshot2(writeJPG=true)` + deterministic `simTimeAuthority` frame stepping (`0` HDR blowout, `0` HUD clutter, `0` desktop focus stealing), synced to a `73.55 s` `124 BPM` synth-funk driving soundtrack (`48 kHz` stereo AAC).
+  - Outputs: `media/RusNG_2K_Ultra_Trailer.mp4` (`2560×1440 @ 30fps`, `513.4 MB`) and `media/RusNG_2K_Ultra_Trailer_web.mp4` (`1920×1080 @ 30fps`, strict `yuv420p bt709 +faststart`, `< 35 MB`), visually verified via 16-panel contact sheet.
 
 ---
 
