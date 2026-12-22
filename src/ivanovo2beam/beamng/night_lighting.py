@@ -84,10 +84,10 @@ DEFAULT_WINDOW_MATERIALS: tuple[str, ...] = (
 #: Default HDR physical emissive intensity (nits) for lit building windows.
 #: Verified against BeamNG 0.41 ``defaultMat.hlsl`` where ``outLayer.emissive`` is
 #: attenuated by ``emissiveFactor * emissiveMap * instanceColor.rgb * instanceColor.a * opacityMap``
-#: and ``compressEmissiveExposure(lastFrameExposure)``. 180 nits disappears under
-#: night auto-exposure while 2400 nits clips apartment panes solid white; 950 nits
-#: keeps warm amber/gold/cream tints rich and legible without white-out bloom.
-DEFAULT_WINDOW_EMISSIVE_NITS: float = 950.0
+#: and ``compressEmissiveExposure(lastFrameExposure)``. 950 nits clipped apartment
+#: panes solid white (Minecraft sea-lantern look) under night auto-exposure;
+#: 95 nits delivers soft, warm, varied indoor tungsten glow.
+DEFAULT_WINDOW_EMISSIVE_NITS: float = 95.0
 
 #: Per-role dynamic light brightness scales, max brightness caps, and radius scales.
 #: Prevents multi-lamp AZS canopies (3-4 overlapping SpotLights) from clipping pure
@@ -1200,7 +1200,7 @@ end
 
 local function bindWindowMaterialsOnce()
   materialBackups = {}
-  local targetNits = tonumber(config.min_window_emissive_nits) or 950.0
+  local targetNits = tonumber(config.min_window_emissive_nits) or 95.0
   for _, matName in ipairs(config.window_materials or {}) do
     local mat = scenetree and scenetree.findObject and scenetree.findObject(matName) or nil
     if mat and mat.getField then
