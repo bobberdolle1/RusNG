@@ -184,14 +184,49 @@ def test_license_plate_template_rusng_37_schema() -> None:
     assert tpl["version"] == 3
     assert "52-11" in tpl["format"]
     assert "30-15" in tpl["format"]
-    assert tpl["format"]["52-11"]["size"] == [1024, 196]
-    assert tpl["vars"]["plate"]["charsets"]["c"] == RUSSIAN_PLATE_LATIN_CHARS
+    fmt52 = tpl["format"]["52-11"]
+    assert fmt52["size"] == [1024, 196]
+    assert fmt52["segments"] == [[0, 1], [1, 4], [4, 6]]
+
+    nodes = {n["name"]: n for n in fmt52["root"]["children"]}
+    assert "plate_border" in nodes and nodes["plate_border"]["type"] == "box"
+    assert "divider" in nodes and nodes["divider"]["type"] == "box"
+    assert 0.72 <= nodes["divider"]["style"]["left"] / 1024.0 <= 0.76
+    assert "bolt_left" in nodes and "bolt_right" in nodes
+    assert nodes["seg1"]["text"] == "{seg1}"
+    assert nodes["seg2"]["text"] == "{seg2}"
+    assert nodes["seg3"]["text"] == "{seg3}"
+    # Authentic GOST R 50577-2018 Type 1 height ratio: 58 mm letters vs 76 mm digits (~0.74-0.78)
+    assert nodes["seg1"]["fontSize"] == nodes["seg3"]["fontSize"]
+    ratio = nodes["seg1"]["fontSize"] / nodes["seg2"]["fontSize"]
+    assert 0.70 <= ratio <= 0.80
+    # Shared baseline alignment
+    b1 = nodes["seg1"]["style"]["top"] + nodes["seg1"]["style"]["height"]
+    b2 = nodes["seg2"]["style"]["top"] + nodes["seg2"]["style"]["height"]
+    b3 = nodes["seg3"]["style"]["top"] + nodes["seg3"]["style"]["height"]
+    assert b1 == b2 == b3
+    # Region box: big 37 + RUS + bordered tricolor flag
+    assert nodes["region_code"]["text"] == RUSSIAN_PLATE_REGION
+    assert nodes["region_code"]["fontSize"] >= 110
+    assert nodes["rus_label"]["text"] == "RUS"
+    for name in ("flag_border", "flag_white", "flag_blue", "flag_red"):
+        assert name in nodes and nodes[name]["type"] == "box"
+    assert nodes["flag_white"]["color"].lower() == "#ffffff"
+    assert nodes["flag_blue"]["color"].lower() == "#0039a6"
+    assert nodes["flag_red"]["color"].lower() == "#d52b1e"
+
+    # Official 12-char GOST charset only (no forbidden Latin letters)
+    charset = tpl["vars"]["plate"]["charsets"]["c"]
+    assert charset == RUSSIAN_PLATE_LATIN_CHARS
+    assert len(charset) == 12
+    assert set(charset).isdisjoint(set("DFGIJLNQRSUVWZ"))
     assert tpl["vars"]["region"]["default"] == RUSSIAN_PLATE_REGION
     assert tpl["rusngMeta"]["templateId"] == PLATE_TEMPLATE_ID
+    assert "GOST R 50577-2018" in tpl["rusngMeta"]["standard"]
 
-    samples = generate_sample_rus37_plates(5, seed=37)
-    assert len(samples) == 5
-    assert samples == generate_sample_rus37_plates(5, seed=37)
+    samples = generate_sample_rus37_plates(20, seed=37)
+    assert len(samples) == 20
+    assert samples == generate_sample_rus37_plates(20, seed=37)
     for plate in samples:
         main, reg = plate.split(" ")
         assert reg == "37"

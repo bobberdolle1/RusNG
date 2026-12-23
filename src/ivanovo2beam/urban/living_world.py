@@ -212,10 +212,23 @@ def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
 
 
 def build_license_plate_template(config: LivingWorldConfig | None = None) -> dict[str, Any]:
-    """Build a BeamNG.drive 0.41 v3 ``licensePlate-default.sktemplate.json`` dict."""
+    """Build a BeamNG.drive 0.41 v3 ``licensePlate-default.sktemplate.json`` dict.
+
+    Implements authentic GOST R 50577-2018 Type 1 proportions on the native
+    ``52-11`` (520×112 mm -> 1024×196 px) EU plate mesh using BeamNG 0.41's
+    self-contained Skia template renderer (no external Lua or PNG required):
+    - Crisp black rounded outer border & vertical divider at ~74% width.
+    - Main field segmented via ``segments`` into ``{seg1}`` (1st letter, ~58 mm),
+      ``{seg2}`` (3 tall bold digits, ~76 mm), and ``{seg3}`` (2 trailing
+      letters, ~58 mm), bottom-aligned on a shared baseline.
+    - Region box with large centered region code (e.g. ``37``), ``RUS`` label,
+      and bordered Russian tricolor flag (white/blue/red).
+    - Subtle painted-aluminum finish and left/right mounting bolt circles.
+    """
     cfg = config or LivingWorldConfig()
     region = str(cfg.region_code).strip() or RUSSIAN_PLATE_REGION
     template_id = str(cfg.plate_template_id).strip() or PLATE_TEMPLATE_ID
+    font_path = "vehicles/common/licenseplates/fonts/NotoSans-ExtraBold.ttf"
 
     return {
         "type": "licenseplate",
@@ -229,114 +242,347 @@ def build_license_plate_template(config: LivingWorldConfig | None = None) -> dic
         },
         "format": {
             "52-11": {
-                "background": "#f5f5f5",
+                "background": "#141619",
                 "emboss": 1,
+                "finish": {
+                    "roughness": 0.45,
+                    "metallic": 0.12,
+                    "fgRoughness": 0.35,
+                    "fgMetallic": 0.05,
+                },
                 "size": [1024, 196],
+                # Native BeamNG 0.41 skiaTemplate.lua segment split [start, end):
+                # seg1 = leading letter, seg2 = 3 tall digits, seg3 = 2 trailing letters.
+                "segments": [[0, 1], [1, 4], [4, 6]],
                 "root": {
                     "name": "root",
                     "style": {
                         "alignItems": "center",
                         "justifyContent": "center",
-                        "paddingLeft": 24,
-                        "paddingRight": 24,
                     },
                     "children": [
+                        # Outer rounded plate frame + painted metallic white fill
                         {
-                            "name": "plate",
+                            "name": "plate_border",
+                            "type": "box",
+                            "color": "#f2f3f5",
+                            "stroke": "#141619",
+                            "strokeWidth": 7,
+                            "radius": 16,
+                            "style": {
+                                "position": "absolute",
+                                "left": 4,
+                                "top": 4,
+                                "width": 1016,
+                                "height": 188,
+                            },
+                        },
+                        # Subtle left & right mounting bolt circles
+                        {
+                            "name": "bolt_left",
+                            "type": "box",
+                            "color": "#cfd3d8",
+                            "stroke": "#7f858e",
+                            "strokeWidth": 2,
+                            "radius": "50%",
+                            "style": {
+                                "position": "absolute",
+                                "left": 20,
+                                "top": 86,
+                                "width": 24,
+                                "height": 24,
+                            },
+                        },
+                        {
+                            "name": "bolt_right",
+                            "type": "box",
+                            "color": "#cfd3d8",
+                            "stroke": "#7f858e",
+                            "strokeWidth": 2,
+                            "radius": "50%",
+                            "style": {
+                                "position": "absolute",
+                                "left": 980,
+                                "top": 86,
+                                "width": 24,
+                                "height": 24,
+                            },
+                        },
+                        # Crisp vertical black divider at ~74% width (385 / 520 mm)
+                        {
+                            "name": "divider",
+                            "type": "box",
+                            "color": "#141619",
+                            "style": {
+                                "position": "absolute",
+                                "left": 758,
+                                "top": 4,
+                                "width": 7,
+                                "height": 188,
+                            },
+                        },
+                        # Main field: A 123 BC (58 mm letter, 76 mm tall bold digits, 58 mm letters)
+                        # All three segments bottom-align on a shared baseline with balanced top/bottom margin.
+                        {
+                            "name": "seg1",
                             "type": "text",
-                            "text": "{plate}",
-                            "color": "#000000",
+                            "text": "{seg1}",
+                            "color": "#141619",
                             "fit": "shrink",
-                            "font": "plate",
-                            "fontSize": 158,
+                            "font": font_path,
+                            "fontSize": 134,
+                            "letterSpacing": 0,
+                            "style": {
+                                "position": "absolute",
+                                "left": 56,
+                                "top": 58,
+                                "width": 116,
+                                "height": 112,
+                            },
+                        },
+                        {
+                            "name": "seg2",
+                            "type": "text",
+                            "text": "{seg2}",
+                            "color": "#141619",
+                            "fit": "shrink",
+                            "font": font_path,
+                            "fontSize": 182,
                             "letterSpacing": 4,
                             "style": {
                                 "position": "absolute",
-                                "left": 28,
-                                "top": 18,
-                                "width": 760,
-                                "height": 160,
+                                "left": 180,
+                                "top": 24,
+                                "width": 322,
+                                "height": 146,
                             },
                         },
+                        {
+                            "name": "seg3",
+                            "type": "text",
+                            "text": "{seg3}",
+                            "color": "#141619",
+                            "fit": "shrink",
+                            "font": font_path,
+                            "fontSize": 134,
+                            "letterSpacing": 4,
+                            "style": {
+                                "position": "absolute",
+                                "left": 510,
+                                "top": 58,
+                                "width": 236,
+                                "height": 112,
+                            },
+                        },
+                        # Region box (right ~26%): big centered region code
                         {
                             "name": "region_code",
                             "type": "text",
                             "text": region,
-                            "color": "#000000",
-                            "font": "plate",
-                            "fontSize": 96,
+                            "color": "#141619",
+                            "fit": "shrink",
+                            "font": font_path,
+                            "fontSize": 124,
+                            "letterSpacing": 2,
                             "style": {
                                 "position": "absolute",
-                                "left": 812,
-                                "top": 14,
-                                "width": 176,
+                                "left": 774,
+                                "top": 20,
+                                "width": 196,
                                 "height": 100,
                             },
                         },
+                        # Bottom row: RUS label + bordered Russian tricolor flag
                         {
                             "name": "rus_label",
                             "type": "text",
                             "text": "RUS",
-                            "color": "#000000",
-                            "font": "plate",
-                            "fontSize": 36,
+                            "color": "#141619",
+                            "font": font_path,
+                            "fontSize": 46,
+                            "letterSpacing": 1,
                             "style": {
                                 "position": "absolute",
-                                "left": 812,
-                                "top": 122,
-                                "width": 110,
-                                "height": 42,
+                                "left": 776,
+                                "top": 126,
+                                "width": 108,
+                                "height": 46,
+                            },
+                        },
+                        {
+                            "name": "flag_border",
+                            "type": "box",
+                            "color": "#141619",
+                            "style": {
+                                "position": "absolute",
+                                "left": 890,
+                                "top": 127,
+                                "width": 76,
+                                "height": 44,
                             },
                         },
                         {
                             "name": "flag_white",
+                            "type": "box",
                             "color": "#ffffff",
-                            "style": {"position": "absolute", "left": 932, "top": 124, "width": 52, "height": 11},
+                            "style": {
+                                "position": "absolute",
+                                "left": 892,
+                                "top": 129,
+                                "width": 72,
+                                "height": 13,
+                            },
                         },
                         {
                             "name": "flag_blue",
+                            "type": "box",
                             "color": "#0039a6",
-                            "style": {"position": "absolute", "left": 932, "top": 135, "width": 52, "height": 11},
+                            "style": {
+                                "position": "absolute",
+                                "left": 892,
+                                "top": 142,
+                                "width": 72,
+                                "height": 14,
+                            },
                         },
                         {
                             "name": "flag_red",
+                            "type": "box",
                             "color": "#d52b1e",
-                            "style": {"position": "absolute", "left": 932, "top": 146, "width": 52, "height": 11},
+                            "style": {
+                                "position": "absolute",
+                                "left": 892,
+                                "top": 156,
+                                "width": 72,
+                                "height": 13,
+                            },
                         },
                     ],
                 },
             },
             "30-15": {
-                "background": "#f5f5f5",
+                "background": "#141619",
                 "emboss": 1,
-                "limit": 6,
-                "limit2": 6,
+                "finish": {
+                    "roughness": 0.45,
+                    "metallic": 0.12,
+                    "fgRoughness": 0.35,
+                    "fgMetallic": 0.05,
+                },
                 "size": [512, 256],
                 "root": {
                     "name": "root",
                     "style": {"alignItems": "center", "justifyContent": "center"},
                     "children": [
                         {
+                            "name": "plate_border",
+                            "type": "box",
+                            "color": "#f2f3f5",
+                            "stroke": "#141619",
+                            "strokeWidth": 8,
+                            "radius": 18,
+                            "style": {
+                                "position": "absolute",
+                                "left": 4,
+                                "top": 4,
+                                "width": 504,
+                                "height": 248,
+                            },
+                        },
+                        {
                             "name": "line1",
                             "type": "text",
                             "text": "{plate}",
-                            "color": "#000000",
+                            "color": "#141619",
                             "fit": "shrink",
-                            "font": "plate",
+                            "font": font_path,
                             "fontSize": 108,
-                            "letterSpacing": 2,
-                            "style": {"position": "absolute", "left": 0, "top": 28, "width": 512, "height": 96},
+                            "letterSpacing": 4,
+                            "style": {
+                                "position": "absolute",
+                                "left": 24,
+                                "top": 28,
+                                "width": 464,
+                                "height": 98,
+                            },
                         },
                         {
-                            "name": "line2",
+                            "name": "region_code",
                             "type": "text",
-                            "text": f"RUS {region}",
-                            "color": "#000000",
-                            "fit": "shrink",
-                            "font": "plate",
-                            "fontSize": 76,
-                            "letterSpacing": 2,
-                            "style": {"position": "absolute", "left": 0, "top": 136, "width": 512, "height": 84},
+                            "text": region,
+                            "color": "#141619",
+                            "font": font_path,
+                            "fontSize": 96,
+                            "style": {
+                                "position": "absolute",
+                                "left": 92,
+                                "top": 134,
+                                "width": 144,
+                                "height": 94,
+                            },
+                        },
+                        {
+                            "name": "rus_label",
+                            "type": "text",
+                            "text": "RUS",
+                            "color": "#141619",
+                            "font": font_path,
+                            "fontSize": 48,
+                            "style": {
+                                "position": "absolute",
+                                "left": 244,
+                                "top": 158,
+                                "width": 108,
+                                "height": 48,
+                            },
+                        },
+                        {
+                            "name": "flag_border",
+                            "type": "box",
+                            "color": "#141619",
+                            "style": {
+                                "position": "absolute",
+                                "left": 360,
+                                "top": 160,
+                                "width": 72,
+                                "height": 44,
+                            },
+                        },
+                        {
+                            "name": "flag_white",
+                            "type": "box",
+                            "color": "#ffffff",
+                            "style": {
+                                "position": "absolute",
+                                "left": 362,
+                                "top": 162,
+                                "width": 68,
+                                "height": 13,
+                            },
+                        },
+                        {
+                            "name": "flag_blue",
+                            "type": "box",
+                            "color": "#0039a6",
+                            "style": {
+                                "position": "absolute",
+                                "left": 362,
+                                "top": 175,
+                                "width": 68,
+                                "height": 14,
+                            },
+                        },
+                        {
+                            "name": "flag_red",
+                            "type": "box",
+                            "color": "#d52b1e",
+                            "style": {
+                                "position": "absolute",
+                                "left": 362,
+                                "top": 189,
+                                "width": 68,
+                                "height": 13,
+                            },
                         },
                     ],
                 },
@@ -365,7 +611,7 @@ def build_license_plate_template(config: LivingWorldConfig | None = None) -> dic
             "country": "RU",
             "regionCode": region,
             "regionName": cfg.region_name,
-            "standard": "GOST R 50577-93",
+            "standard": "GOST R 50577-2018 Type 1",
         },
     }
 
