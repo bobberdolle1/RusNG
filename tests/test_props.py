@@ -431,10 +431,10 @@ class TestRoadsideProps:
             assert sp["nightLight"] == "1"
             assert sp["isEnabled"] is False
             assert sp["castShadows"] is False
-            assert sp["color"] == [1.0, 0.76, 0.44, 1.0]
+            assert sp["color"] == [1.0, 0.72, 0.36, 1.0]
             assert sp["innerAngle"] == 64
             assert sp["outerAngle"] == 132
-            assert sp["range"] == 32
+            assert sp["range"] == 36
             assert sp["brightness"] == pytest.approx(2.6)
             assert sp["intensity"] == 2800
             assert sp["priority"] == 3
@@ -443,7 +443,7 @@ class TestRoadsideProps:
             assert sp["position"][2] == pytest.approx(107.70, abs=1e-3)
             for j in range(i + 1, len(spots)):
                 d = math.hypot(sp["position"][0] - spots[j]["position"][0], sp["position"][1] - spots[j]["position"][1])
-                assert d >= 28.0 - 1e-3
+                assert d >= 22.0 - 1e-3
 
     def test_streetlight_smoothing_consistent_twoway_side_median_rejection_and_wire_safety(self, tmp_path: Path) -> None:
         from ivanovo2beam.roads.build import build_carriageway_index

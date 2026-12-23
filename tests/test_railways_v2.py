@@ -387,7 +387,7 @@ class TestLevelCrossingsAndBridges:
         assert in_road_lod0 and in_road_col
         expected_deck_z = road_z + CROSSING_DECK_RAISE_M
         expected_rail_z = expected_deck_z + CROSSING_RAIL_HEAD_PROTRUSION_M
-        assert 0.030 <= CROSSING_DECK_RAISE_M <= 0.065
+        assert 0.010 <= CROSSING_DECK_RAISE_M <= 0.025
         assert max(p[2] for p in in_road_lod0) == pytest.approx(expected_rail_z, abs=1e-4)
         assert max(p[2] for p in in_road_col) == pytest.approx(expected_deck_z, abs=1e-4)
         assert min(p[2] for p in in_road_col) == pytest.approx(road_z, abs=1e-4)
@@ -404,7 +404,7 @@ class TestLevelCrossingsAndBridges:
             for tri in lod0.material_triangles[MATERIAL_RAIL_SIGNAL_DARK]
             for vi, _, _ in tri
         ]
-        assert min(flange_zs) < expected_deck_z - 0.020
+        assert min(flange_zs) <= expected_deck_z - 0.007
         assert min(flange_zs) > road_z
 
         # Away from crossing, ballast is raised +0.06 m above terrain so R65 rail heads stand cleanly visible

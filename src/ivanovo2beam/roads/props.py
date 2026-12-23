@@ -100,8 +100,8 @@ POOLED_LIGHT_ROLE_CODES: dict[str, int] = {
     "generic": 3,
 }
 
-_LAMP_COLOR_SODIUM: list[float] = [1.0, 0.76, 0.44, 1.0]
-_LAMP_COLOR_LED: list[float] = [0.94, 0.96, 1.0, 1.0]
+_LAMP_COLOR_SODIUM: list[float] = [1.0, 0.72, 0.36, 1.0]
+_LAMP_COLOR_LED: list[float] = [1.0, 0.88, 0.70, 1.0]
 _LAMP_COLOR_COURTYARD: list[float] = [1.0, 0.80, 0.50, 1.0]
 
 _LIT_HIGHWAYS = frozenset({"motorway", "trunk", "primary", "primary_link", "secondary"})
@@ -2452,38 +2452,38 @@ def add_roadside_props_to_scene(
                 spot_min_sep = 48.0
                 spot_range_m = 26.0
         elif road.highway == "tertiary" or archetype == "collector":
-            min_len = 22.0 if is_urban else 65.0
+            min_len = 16.0 if is_urban else 65.0
             if total_len < min_len:
                 continue
-            spacing = 45.0 / eff_density
-            dedupe_dist = 34.0 / eff_density
+            spacing = (36.0 if is_urban else 45.0) / eff_density
+            dedupe_dist = (26.0 if is_urban else 34.0) / eff_density
             pole_cat = "pole_lit"
-            lamp_kind = "led"
+            lamp_kind = "sodium" if is_urban else "led"
             emit_spot_for_road = True
-            spot_min_sep = 45.0
-            spot_range_m = 30.0
+            spot_min_sep = 28.0 if is_urban else 45.0
+            spot_range_m = 32.0 if is_urban else 30.0
         elif archetype in {"avenue", "arterial"} or road.highway == "secondary":
-            min_len = 18.0 if is_urban else 75.0
+            min_len = 10.0 if is_urban else 75.0
             if total_len < min_len:
                 continue
-            spacing = (30.0 if is_urban else 36.0) / eff_density
-            dedupe_dist = (24.0 if is_urban else 28.0) / eff_density
+            spacing = (26.0 if is_urban else 36.0) / eff_density
+            dedupe_dist = (20.0 if is_urban else 28.0) / eff_density
             pole_cat = "pole_lit"
             lamp_kind = "sodium"
             emit_spot_for_road = True
-            spot_min_sep = 28.0 if is_urban else 36.0
-            spot_range_m = 32.0
+            spot_min_sep = 22.0 if is_urban else 36.0
+            spot_range_m = 36.0 if is_urban else 32.0
         elif road.highway in _LIT_HIGHWAYS:
             if "_link" in road.highway and total_len < 65.0:
                 continue
-            if is_urban and total_len < 18.0:
+            if is_urban and total_len < 10.0:
                 continue
-            spacing = (30.0 if is_urban else 36.0) / eff_density
-            dedupe_dist = (24.0 if is_urban else 28.0) / eff_density
+            spacing = (26.0 if is_urban else 36.0) / eff_density
+            dedupe_dist = (20.0 if is_urban else 28.0) / eff_density
             pole_cat = "pole_lit"
-            lamp_kind = "led" if road.highway in {"motorway", "trunk"} else "sodium"
-            spot_min_sep = 28.0 if is_urban else 36.0
-            spot_range_m = 32.0
+            lamp_kind = "led" if (road.highway in {"motorway", "trunk"} and not is_urban) else "sodium"
+            spot_min_sep = 22.0 if is_urban else 36.0
+            spot_range_m = 36.0 if is_urban else 32.0
         else:
             # Explicit lit=yes on unclassified / living_street / service
             min_len = 24.0 if is_urban else 65.0
@@ -2499,7 +2499,7 @@ def add_roadside_props_to_scene(
 
         # Short urban segments (split between crosswalks/junctions) still get a single midpoint lamp pole
         # instead of being skipped entirely (fixes dark avenues on dense urban OSM networks).
-        short_urban_lit = is_urban and is_lit and total_len < spacing and total_len >= 18.0
+        short_urban_lit = is_urban and is_lit and total_len < spacing and total_len >= 10.0
         if total_len < spacing and not short_urban_lit:
             continue
         pole_shape = POLE_LIGHT_SINGLE if is_lit else POLE_WOOD_OLD

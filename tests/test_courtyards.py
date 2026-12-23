@@ -84,3 +84,95 @@ def test_visual_lab_config_loads_2048_at_1_5m() -> None:
     assert raw["buildings"]["max_buildings"] == 8000
     assert raw["vegetation"]["max_trees"] == 50000
     assert raw["build"]["bake_procedural_dds"] is True
+
+
+def test_religious_footprint_excluded_from_courtyard_playgrounds() -> None:
+    from types import SimpleNamespace
+    from ivanovo2beam.urban.courtyards import plan_courtyard_blocks
+
+    church = SimpleNamespace(
+        osm_id=9001,
+        klass="church",
+        levels=4.0,
+        area_m2=400.0,
+        part=False,
+        min_height_m=0.0,
+        ring=[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0), (0.0, 0.0)],
+        holes=(),
+        tags={"building": "church", "amenity": "place_of_worship"},
+    )
+    res = plan_courtyard_blocks(buildings=[church])
+    assert res.blocks == []
+    assert res.total_playgrounds == 0
+
+
+def test_curbside_parking_spots_and_beamng_sites_json(tmp_path) -> None:
+    import json
+    from types import SimpleNamespace
+    import numpy as np
+    from ivanovo2beam.urban.courtyards import (
+        build_parking_sites_payload,
+        export_parking_sites,
+        generate_curbside_parking_spots,
+    )
+
+    avenue = SimpleNamespace(
+        osm_id=101,
+        highway="primary",
+        drivable=True,
+        bridge=False,
+        tunnel=False,
+        width_m=14.0,
+        points=np.array([[0.0, 0.0], [100.0, 0.0]], dtype=np.float64),
+    )
+    spots = generate_curbside_parking_spots(
+        [avenue],
+        ground_z=lambda _x, _y: 112.5,
+        spacing_m=12.0,
+        junction_clear_m=12.0,
+    )
+    assert len(spots) >= 4
+    assert all(s.source == "curbside" for s in spots)
+    # Clear of intersections (endpoints x=0 and x=100)
+    assert all(12.0 <= s.x <= 88.0 for s in spots)
+    assert all(s.z == 112.5 for s in spots)
+
+    payload = build_parking_sites_payload(spots, name="test_parking")
+    assert len(payload["parkingSpots"]) == len(spots)
+    first = payload["parkingSpots"][0]
+    assert len(first["pos"]) == 3 and len(first["rot"]) == 4 and len(first["scl"]) == 3
+    assert first["isMultiSpot"] is False
+
+    out_path = export_parking_sites(spots, tmp_path)
+    assert out_path.name == "parking.sites.json"
+    assert out_path.parent.name == "facilities"
+    loaded = json.loads(out_path.read_text(encoding="utf-8"))
+    assert len(loaded["parkingSpots"]) == len(spots)
+
+
+def test_flush_non_black_crossing_deck_and_warm_sodium_colors() -> None:
+    from ivanovo2beam.beamng.night_lighting import DEFAULT_LIGHT_CATEGORIES
+    from ivanovo2beam.roads.props import _LAMP_COLOR_LED, _LAMP_COLOR_SODIUM
+    from ivanovo2beam.roads.railways import (
+        CROSSING_DECK_RAISE_M,
+        MATERIAL_RAIL_CROSSING_DECK,
+        emit_railways_materials,
+    )
+    import json, tempfile
+    from pathlib import Path
+
+    assert 0.010 <= CROSSING_DECK_RAISE_M <= 0.025
+    with tempfile.TemporaryDirectory() as td:
+        mp = emit_railways_materials(Path(td), "test_lvl")
+        doc = json.loads(mp.read_text(encoding="utf-8"))
+        st = doc[MATERIAL_RAIL_CROSSING_DECK]["Stages"][0]
+        assert "t_concrete_precast1" in st["baseColorMap"]
+        assert "t_rubber_used_01" not in st["baseColorMap"]
+        r, g, b, _ = st["baseColorFactor"]
+        assert (r + g + b) / 3.0 >= 0.50
+
+    assert _LAMP_COLOR_SODIUM == [1.0, 0.72, 0.36, 1.0]
+    assert _LAMP_COLOR_LED == [1.0, 0.88, 0.70, 1.0]
+    by_role = {c.role: c.default_rgb for c in DEFAULT_LIGHT_CATEGORIES}
+    assert by_role["sodium"] == (1.0, 0.72, 0.36)
+    assert by_role["led"] == (1.0, 0.88, 0.70)

@@ -299,7 +299,7 @@ DEFAULT_LIGHT_CATEGORIES: tuple[LightCategorySpec, ...] = (
     LightCategorySpec(
         prefix="rusng_lamp_led_",
         role="led",
-        default_rgb=(0.92, 0.96, 1.00),
+        default_rgb=(1.00, 0.88, 0.70),
         cull_distance_m=280.0,
         priority=80,
         dusk_lead_min=24.0,

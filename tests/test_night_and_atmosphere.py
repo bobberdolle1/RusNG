@@ -671,9 +671,9 @@ class TestSeasonProfilesAndSnowAnywhere:
         )
         assert len(pooled) >= 4
         assert counts["pooled_lights"] == len(pooled)
-        # Includes both residential courtyard (role_code=2) and tertiary LED (role_code=1)
+        # Includes both residential courtyard (role_code=2) and urban tertiary golden sodium (role_code=0)
         role_codes = {int(entry[3]) for entry in pooled}
-        assert 1 in role_codes and 2 in role_codes
+        assert 0 in role_codes and 2 in role_codes
 
         spots = [o for o in tree.objects[ROAD_PROPS_GROUP] if o.get("class") == "SpotLight"]
         assert 1 <= len(spots) <= min(DEFAULT_POOL_SPOTLIGHT_COUNT, len(pooled))
