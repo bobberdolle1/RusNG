@@ -454,14 +454,14 @@ class TestNightLightingContract13:
         assert all(phases_a[i] != phases_a[i + 1] for i in range(len(phases_a) - 1))
         assert phases_a != phases_b
 
-        # Multi-storey panel blocks at different positions emit distinct strip UV phases per floor
+        # Multi-storey panel blocks at different positions emit distinct strip UV phases per floor (LOD1 uses bld_atlas_strips)
         ring_a = _rect(24.0, 12.0, 0.0, 0.0)
         ring_b = _rect(24.0, 12.0, 40.0, 15.0)
         fp_a = BuildingFootprint(7201, ring_a, "apartments", 27.0, 9.0, "", 288.0, "levels")
         fp_b = BuildingFootprint(7202, ring_b, "apartments", 27.0, 9.0, "", 288.0, "levels")
         gram = classify_building_grammar(fp_a)
-        m_a = build_procedural_building_mesh(ring_a, grammar=gram, height_m=27.0, lod=0)
-        m_b = build_procedural_building_mesh(ring_b, grammar=classify_building_grammar(fp_b), height_m=27.0, lod=0)
+        m_a = build_procedural_building_mesh(ring_a, grammar=gram, height_m=27.0, lod=1)
+        m_b = build_procedural_building_mesh(ring_b, grammar=classify_building_grammar(fp_b), height_m=27.0, lod=1)
         # Compare per-(floor z-band, edge) minimum strip U so we verify floor-by-floor phase differs
         def _strip_floor_u_map(mesh) -> dict[tuple[float, float, float, float], float]:
             out: dict[tuple[float, float, float, float], float] = {}
@@ -483,11 +483,11 @@ class TestNightLightingContract13:
 
         map_a = _strip_floor_u_map(m_a)
         map_b = _strip_floor_u_map(m_b)
-        assert len(map_a) >= 36  # 4 edges * 9 floors
+        assert len(map_a) >= 16  # 4 edges * >=4 LOD1 strip bands
         assert map_a != map_b
-        # Confirm adjacent floors on the south facade (y == -6.0) never share the same U-phase
+        # Confirm adjacent bands on the south facade (y == -6.0) never share the same U-phase
         south_floors = sorted((k[2], u) for k, u in map_a.items() if abs(k[1] + 6.0) < 0.05)
-        assert len(south_floors) == 9
+        assert len(south_floors) >= 4
         assert all(south_floors[i][1] != south_floors[i + 1][1] for i in range(len(south_floors) - 1))
 
     def test_orthodox_five_dome_has_lod1_drum_windows_and_triple_apse(self) -> None:

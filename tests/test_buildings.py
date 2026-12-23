@@ -1693,6 +1693,105 @@ class TestArchitectureV2ChurchesAndChimneys:
             for a, b in zip(unique_xs, unique_xs[1:]):
                 assert (b - a) >= 4.8, f"Church window bays too close: {a} vs {b}"
 
+    def test_recessed_window_bay_winding_and_watertight_reveals(self) -> None:
+        """All 4 recess reveal faces and glass must face into the opening with zero gaps."""
+        from ivanovo2beam.buildings.mesh import MeshBuilder, _emit_3d_recessed_window_bay
+
+        origin = (0.0, 0.0)
+        tangent = (1.0, 0.0)
+        normal = (0.0, -1.0)
+        up = np.array([0.0, 0.0, 1.0])
+        t_vec = np.array([tangent[0], tangent[1], 0.0])
+        n_vec = np.array([normal[0], normal[1], 0.0])
+        recess_m = 0.22
+
+        b = MeshBuilder()
+        os0, os1, oz0, oz1 = _emit_3d_recessed_window_bay(
+            b,
+            origin,
+            tangent,
+            normal,
+            s_edge_offset=0.0,
+            s0=0.0,
+            s1=3.0,
+            z0=0.0,
+            z1=3.0,
+            min_base_z=0.0,
+            open_w=1.4,
+            open_h=1.6,
+            sill_offset_z=0.85,
+            recess_m=recess_m,
+            wall_material="bld_wall_test",
+            tile_w=2.0,
+            tile_h=2.0,
+            reveal_material="bld_reveal_test",
+        )
+        d = -max(0.16, abs(recess_m))
+        d_glass = d + 0.025
+
+        def _tri_normal(tri):
+            v0, v1, v2 = (np.array(b.mesh.positions[vi]) for vi, _ in tri)
+            cross = np.cross(v1 - v0, v2 - v0)
+            norm = np.linalg.norm(cross)
+            assert norm > 1e-9
+            return cross / norm
+
+        left_jamb = []
+        right_jamb = []
+        lintel_soffit = []
+        sill_bed = []
+        glass_tris = []
+
+        for tri, mat in zip(b.mesh.triangles, b.mesh.triangle_materials):
+            pts = np.array([b.mesh.positions[vi] for vi, _ in tri])
+            s_vals = pts[:, 0]
+            d_vals = -pts[:, 1]
+            z_vals = pts[:, 2]
+            tn = _tri_normal(tri)
+            if mat == "bld_reveal_test":
+                if np.allclose(s_vals, os0, atol=1e-6):
+                    left_jamb.append((tn, d_vals, z_vals))
+                elif np.allclose(s_vals, os1, atol=1e-6):
+                    right_jamb.append((tn, d_vals, z_vals))
+                elif np.allclose(z_vals, oz1, atol=1e-6):
+                    lintel_soffit.append((tn, s_vals, d_vals))
+                elif np.allclose(z_vals, oz0, atol=1e-6):
+                    sill_bed.append((tn, s_vals, d_vals))
+            elif mat == "bld_glass_interiors":
+                glass_tris.append((tn, s_vals, d_vals, z_vals))
+
+        assert len(left_jamb) == 2
+        assert len(right_jamb) == 2
+        assert len(lintel_soffit) == 2
+        assert len(sill_bed) == 2
+        assert len(glass_tris) == 2
+
+        for tn, d_vals, z_vals in left_jamb:
+            assert float(np.dot(tn, t_vec)) > 0.99
+        assert min(float(d_vals.min()) for _, d_vals, _ in left_jamb) == pytest.approx(d, abs=1e-6)
+        assert max(float(d_vals.max()) for _, d_vals, _ in left_jamb) == pytest.approx(0.0, abs=1e-6)
+
+        for tn, d_vals, z_vals in right_jamb:
+            assert float(np.dot(tn, -t_vec)) > 0.99
+        assert min(float(d_vals.min()) for _, d_vals, _ in right_jamb) == pytest.approx(d, abs=1e-6)
+        assert max(float(d_vals.max()) for _, d_vals, _ in right_jamb) == pytest.approx(0.0, abs=1e-6)
+
+        for tn, s_vals, d_vals in lintel_soffit:
+            assert float(np.dot(tn, -up)) > 0.99
+        assert min(float(d_vals.min()) for _, _, d_vals in lintel_soffit) == pytest.approx(d, abs=1e-6)
+        assert max(float(d_vals.max()) for _, _, d_vals in lintel_soffit) == pytest.approx(0.0, abs=1e-6)
+
+        for tn, s_vals, d_vals in sill_bed:
+            assert float(np.dot(tn, up)) > 0.99
+        assert min(float(d_vals.min()) for _, _, d_vals in sill_bed) == pytest.approx(d, abs=1e-6)
+        assert max(float(d_vals.max()) for _, _, d_vals in sill_bed) == pytest.approx(0.0, abs=1e-6)
+
+        for tn, s_vals, d_vals, z_vals in glass_tris:
+            assert float(np.dot(tn, n_vec)) > 0.99
+            assert np.allclose(d_vals, d_glass, atol=1e-6)
+            assert d < d_glass < 0.0
+
+
 
 
 
