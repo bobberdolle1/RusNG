@@ -931,6 +931,14 @@ class TestFetchFailover:
         assert net.urls == [ENDPOINT_A, ENDPOINT_A]
         assert 7.0 in net.slept, f"Retry-After was not honoured: slept={net.slept}"
 
+    def test_fetch_deadline_does_not_shorten_retry_after(self, net: FakeOverpass, work: Path) -> None:
+        net.route(ENDPOINT_A, http_error(429, retry_after="600"), OSM_PAYLOAD)
+        deadline = fetch_module.time.monotonic() + 180
+        with pytest.raises(fetch_module.OverpassBudgetExceeded, match="remaining wait"):
+            fetch_overpass(IVANOVO_BBOX, work, endpoints=[ENDPOINT_A], deadline=deadline)
+        assert net.urls == [ENDPOINT_A]
+        assert list(work.iterdir()) == []
+
     def test_gives_up_on_an_endpoint_that_keeps_rate_limiting(self, net: FakeOverpass, work: Path) -> None:
         net.route(ENDPOINT_A, http_error(429, retry_after="1"), http_error(429, retry_after="1"))
         net.route(ENDPOINT_B, OSM_PAYLOAD)

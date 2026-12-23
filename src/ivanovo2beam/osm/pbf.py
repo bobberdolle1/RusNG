@@ -826,7 +826,10 @@ def _parse_with_osmium(path: Path, bbox: BBox | None = None) -> OsmData | None:
                 self.data.ways.append(OsmWay(id=w.id, nodes=refs, tags=tags))
 
             def relation(self, r: Any) -> None:
-                members = tuple((m.type.lower(), m.ref, m.role) for m in r.members)
+                member_types = {"n": "node", "w": "way", "r": "relation"}
+                members = tuple(
+                    (member_types.get(m.type.lower(), m.type.lower()), m.ref, m.role) for m in r.members
+                )
                 tags = {t.k: t.v for t in r.tags}
                 self.data.relations.append(OsmRelation(id=r.id, members=members, tags=tags))
 
@@ -849,9 +852,8 @@ def parse_osm_pbf(
 ) -> OsmData:
     """Parse an OpenStreetMap ``.osm.pbf`` extract.
 
-    Streams the file using pure-Python decoding (or an accelerated osmium path if
-    installed). When ``bbox`` is given, executes two-pass streaming to guarantee
-    sub-250MB memory footprint even for full federal district extracts.
+    With a bounding box, use the streaming reader that preserves nodes and
+    relation members beyond the crop. Unclipped imports may use optional osmium.
 
     Args:
         path: Path to the ``.osm.pbf`` file.
@@ -874,10 +876,12 @@ def parse_osm_pbf(
     if bbox is not None:
         norm_bbox = bbox if isinstance(bbox, BBox) else BBox.from_config(bbox)
 
-    # Try osmium fast-path first
-    fast_data = _parse_with_osmium(path_obj, norm_bbox)
-    if fast_data is not None:
-        return fast_data
+    # The osmium collector's bbox filter cannot retain out-of-bounds members
+    # needed by in-bounds ways and multipolygon relations.
+    if norm_bbox is None:
+        fast_data = _parse_with_osmium(path_obj)
+        if fast_data is not None:
+            return fast_data
 
     # Pure Python stdlib reader
     return _parse_pbf_pure_python(path_obj, norm_bbox)
