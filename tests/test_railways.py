@@ -163,14 +163,14 @@ def test_non_bridge_track_clamped_above_terrain_and_crossing_flush() -> None:
     assert ballast_top_zs
     assert max(ballast_top_zs) >= gz + 0.06 - 1e-4
 
-    # Inside crossing, deck sits at gz + 0.055 and Colmesh has no vertical lip
+    # Inside crossing, deck sits flush at gz + 0.015 and Colmesh has no vertical lip
     deck_zs = [
         lod0.positions[tri[k][0]][2]
         for tri in lod0.all_material_groups().get(MATERIAL_RAIL_CROSSING_DECK, [])
         for k in range(3)
     ]
     assert deck_zs
-    assert abs(max(deck_zs) - (gz + 0.055)) < 1e-3
+    assert abs(max(deck_zs) - (gz + 0.015)) < 1e-3
     col_deck_zs = [
         col.positions[tri[k][0]][2]
         for tri in col.all_material_groups().get(MATERIAL_RAIL_CROSSING_DECK, [])

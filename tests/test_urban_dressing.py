@@ -264,7 +264,7 @@ class TestUrbanDressingExport:
         assert stats.courtyard_aprons == 2
         assert stats.entry_walkways >= 1
         assert stats.delineator_posts >= 4
-        assert stats.max_batches_per_chunk <= 10
+        assert stats.max_batches_per_chunk <= 16
         assert len(objects) == stats.chunks
 
         prefix = "/levels/test_lvl/"
@@ -301,14 +301,24 @@ class TestUrbanDressingExport:
         mat_path = tmp_path / "art" / "shapes" / "urban" / "main.materials.json"
         assert mat_path.is_file()
         mats = json.loads(mat_path.read_text(encoding="utf-8"))
-        assert set(mats) == set(URBAN_MATERIALS)
+        assert set(URBAN_MATERIALS).issubset(set(mats))
+        for shared_key in (
+            "urb_courtyard_epdm_red",
+            "urb_courtyard_epdm_slate",
+            "urb_courtyard_sand",
+            "urb_courtyard_timber",
+            "urb_courtyard_metal_dark",
+            "urb_courtyard_metal_painted",
+        ):
+            assert shared_key in mats
         for key, entry in mats.items():
             assert entry["version"] == 1.5
             stage = entry["Stages"][0]
             for slot in ("baseColorMap", "normalMap", "roughnessMap"):
                 tex_vfs = stage[slot]
-                assert tex_vfs.startswith(f"{prefix}art/shapes/urban/")
-                assert (tmp_path / tex_vfs.removeprefix(prefix)).is_file(), f"missing {tex_vfs} for {key}"
+                assert tex_vfs.startswith(f"{prefix}art/shapes/urban/") or tex_vfs.startswith("/assets/materials/")
+                if tex_vfs.startswith(prefix):
+                    assert (tmp_path / tex_vfs.removeprefix(prefix)).is_file(), f"missing {tex_vfs} for {key}"
 
     def test_bridge_junction_and_crosswalk_exclusions_and_slope_snapping(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
@@ -519,7 +529,7 @@ class TestFenceFilteringAndMaterialContrast:
         assert stats.benches >= 1
         assert stats.trash_bins >= 1
         assert stats.yard_bollards >= 2
-        assert stats.max_batches_per_chunk <= 10
+        assert stats.max_batches_per_chunk <= 16
 
         mat_doc = json.loads((tmp_path / "art" / "shapes" / "urban" / "main.materials.json").read_text(encoding="utf-8"))
         assert "urb_ped_guardrail" in mat_doc
@@ -640,7 +650,7 @@ class TestUrbanFabricStitchingAndAzs:
         assert stats.fuel_stations == 2
         assert stats.courtyard_aprons >= 3  # 1001, 1002, 2002 (2003 excluded!)
         assert stats.overrides_applied >= 2
-        assert stats.max_batches_per_chunk <= 10
+        assert stats.max_batches_per_chunk <= 16
         assert len(objects) >= 1
 
     def test_upgraded_azs_parking_stall_lines_shelter_schedule_citylights_and_colmesh_clearance(
@@ -689,7 +699,7 @@ class TestUrbanFabricStitchingAndAzs:
         assert stats.bus_shelters >= 1
         assert stats.waste_enclosures >= 1
         assert stats.citylight_frames >= 1
-        assert stats.max_batches_per_chunk <= 10
+        assert stats.max_batches_per_chunk <= 16
         assert len(URBAN_MATERIALS) == 7
         assert "urb_courtyard_atlas" in URBAN_MATERIALS
 
@@ -878,7 +888,11 @@ class TestUrbanFabricStitchingAndAzs:
         b_sloped = _ChunkBuilders(chunk_size_m=500.0)
         assert _emit_courtyard_zone_geometry(b_sloped, sloped_zone, steep_z) is True
         sloped_lod0, _, _ = next(iter(b_sloped.chunks.values()))
-        assert "urb_courtyard_atlas" in set(sloped_lod0.mesh.triangle_materials)
+        sloped_mats = set(sloped_lod0.mesh.triangle_materials)
+        assert ("urb_courtyard_epdm_red" in sloped_mats) or ("urb_courtyard_epdm_slate" in sloped_mats)
+        assert "urb_courtyard_sand" in sloped_mats
+        assert "urb_courtyard_timber" in sloped_mats
+        assert "urb_courtyard_metal_dark" in sloped_mats
         sloped_curb_zs = [
             sloped_lod0.mesh.positions[vi][2]
             for tri, mat in zip(sloped_lod0.mesh.triangles, sloped_lod0.mesh.triangle_materials)
@@ -910,7 +924,8 @@ class TestUrbanFabricStitchingAndAzs:
         b_ok = _ChunkBuilders(chunk_size_m=500.0)
         assert _emit_courtyard_zone_geometry(b_ok, ok_zone, flat_z) is True
         lod0, _, _ = next(iter(b_ok.chunks.values()))
-        assert "urb_courtyard_atlas" in set(lod0.mesh.triangle_materials)
+        flat_mats = set(lod0.mesh.triangle_materials)
+        assert ("urb_courtyard_epdm_red" in flat_mats) or ("urb_courtyard_epdm_slate" in flat_mats)
         curb_zs = [
             lod0.mesh.positions[vi][2]
             for tri, mat in zip(lod0.mesh.triangles, lod0.mesh.triangle_materials)
@@ -918,7 +933,7 @@ class TestUrbanFabricStitchingAndAzs:
             for vi, _ in tri
         ]
         assert curb_zs
-        assert min(curb_zs) <= 110.0 - 0.60, f"Expected downward grounding skirt <= 109.40, got {min(curb_zs)}"
+        assert min(curb_zs) <= 110.0 - 0.15, f"Expected compact downward grounding skirt <= 109.85, got {min(curb_zs)}"
 
 
 

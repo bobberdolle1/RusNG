@@ -22,8 +22,10 @@ Design principles:
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -495,8 +497,38 @@ def generate_parking_spots_in_polygon(
 # ---------------------------------------------------------------------------
 
 
+#: Building classes treated as religious footprints (kept free of playgrounds/clutter).
+_RELIGIOUS_BUILDING_CLASSES: frozenset[str] = frozenset(
+    {
+        "church",
+        "cathedral",
+        "chapel",
+        "monastery",
+        "religious",
+        "temple",
+        "mosque",
+        "synagogue",
+    }
+)
+
+
+def _is_religious_building(fp: Any) -> bool:
+    klass = (getattr(fp, "klass", "") or "").strip().lower()
+    if klass in _RELIGIOUS_BUILDING_CLASSES:
+        return True
+    tags = getattr(fp, "tags", None) or {}
+    if isinstance(tags, dict):
+        b_tag = (tags.get("building") or "").strip().lower()
+        a_tag = (tags.get("amenity") or "").strip().lower()
+        if b_tag in _RELIGIOUS_BUILDING_CLASSES or a_tag == "place_of_worship":
+            return True
+    return False
+
+
 def _is_residential_block_building(fp: Any) -> bool:
     if getattr(fp, "part", False) or float(getattr(fp, "min_height_m", 0.0) or 0.0) > 0.5:
+        return False
+    if _is_religious_building(fp):
         return False
     klass = (getattr(fp, "klass", "") or "").strip().lower()
     levels = float(getattr(fp, "levels", 1.0) or 1.0)
@@ -637,6 +669,17 @@ def plan_courtyard_blocks(
     # Also register OSM entrance safety circles (2.0 m clear around doors)
     if features.entrances:
         ko.add_exclusion_polygons([Point(x, y).buffer(2.0) for x, y in features.entrances], margin_m=0.0)
+    # Keep church / religious footprints and their immediate courtyards free of playground clutter
+    religious_polys: list[Polygon] = []
+    for b in buildings:
+        if _is_religious_building(b):
+            rpoly = Polygon(b.ring, b.holes)
+            if not rpoly.is_valid:
+                rpoly = rpoly.buffer(0)
+            if isinstance(rpoly, Polygon) and not rpoly.is_empty:
+                religious_polys.append(rpoly.buffer(6.0))
+    if religious_polys:
+        ko.add_exclusion_polygons(religious_polys, margin_m=0.0)
 
     access_lines = _extract_road_linestrings(roads, features.driveways)
     result = CourtyardPlanResult(osm_features=features)
@@ -1013,6 +1056,174 @@ def plan_courtyard_blocks(
     return result
 
 
+_CURBSIDE_PARKING_HIGHWAYS: frozenset[str] = frozenset(
+    {"primary", "secondary", "tertiary", "residential", "unclassified"}
+)
+
+
+def generate_curbside_parking_spots(
+    roads: Sequence[Any],
+    *,
+    ground_z: Callable[[float, float], float] | None = None,
+    terrain_bounds: tuple[float, float, float, float] | None = None,
+    keepout: SpatialKeepoutIndex | None = None,
+    spacing_m: float = 11.0,
+    junction_clear_m: float = 12.0,
+    max_spots: int = 160,
+    prefix: str = "curb_pk",
+) -> list[ParkingSpot]:
+    """Generate parallel curbside parking bays along urban avenues and streets.
+
+    Bays are positioned right alongside the road edge (clear of intersections,
+    crosswalks, bridges, tunnels, and keepout exclusions) so BeamNG 0.41's
+    native parked-vehicles system spawns authentic Russian curbside traffic.
+    """
+    gz_fn = ground_z if ground_z is not None else (lambda _x, _y: 0.0)
+    spots: list[ParkingSpot] = []
+    bay_w = 2.4
+    bay_l = 5.2
+    placed_xy: list[tuple[float, float]] = []
+    min_sep2 = (bay_l + 1.0) ** 2
+
+    for r_idx, road in enumerate(roads or ()):
+        if len(spots) >= max_spots:
+            break
+        if road is None or getattr(road, "bridge", False) or getattr(road, "tunnel", False):
+            continue
+        if not getattr(road, "drivable", True):
+            continue
+        hw = (getattr(road, "highway", "") or "").strip().lower()
+        if hw not in _CURBSIDE_PARKING_HIGHWAYS:
+            continue
+        pts = getattr(road, "points", None)
+        if pts is None:
+            pts = getattr(road, "points_xy", None)
+        if pts is None or len(pts) < 2:
+            continue
+        width_m = float(getattr(road, "width_m", 7.0) or 7.0)
+        if width_m < 6.5:
+            continue
+        line = LineString([(float(p[0]), float(p[1])) for p in pts])
+        total_len = float(line.length)
+        if total_len < junction_clear_m * 2.0 + bay_l:
+            continue
+        # Right-hand curb offset inside/flush with outer edge (or shoulder bay on narrow roads)
+        curb_off = max(2.2, width_m * 0.5 - bay_w * 0.5 + 0.15)
+        s = junction_clear_m + bay_l * 0.5
+        s_end = total_len - junction_clear_m - bay_l * 0.5
+        while s <= s_end and len(spots) < max_spots:
+            p_cur = line.interpolate(s)
+            p_nxt = line.interpolate(min(total_len, s + 1.0))
+            dx = float(p_nxt.x - p_cur.x)
+            dy = float(p_nxt.y - p_cur.y)
+            dlen = math.hypot(dx, dy)
+            if dlen < 1e-4:
+                s += spacing_m
+                continue
+            tx, ty = dx / dlen, dy / dlen
+            # Right-hand side of travel direction: (ty, -tx)
+            rx, ry = ty, -tx
+            sx = float(p_cur.x) + rx * curb_off
+            sy = float(p_cur.y) + ry * curb_off
+            if not _in_bounds(sx, sy, terrain_bounds, margin=4.0):
+                s += spacing_m
+                continue
+            if any((sx - px) ** 2 + (sy - py) ** 2 < min_sep2 for px, py in placed_xy):
+                s += spacing_m
+                continue
+            if keepout is not None and not keepout.is_clear(
+                sx, sy, z=float(gz_fn(sx, sy)),
+                categories=(
+                    KeepoutCategory.BUILDING,
+                    KeepoutCategory.WATER,
+                    KeepoutCategory.RAILWAY,
+                    KeepoutCategory.AZS,
+                ),
+            ):
+                s += spacing_m
+                continue
+            sz = float(gz_fn(sx, sy))
+            spots.append(
+                ParkingSpot(
+                    spot_id=f"{prefix}_{r_idx}_{len(spots) + 1}",
+                    x=sx,
+                    y=sy,
+                    z=sz,
+                    tx=tx,
+                    ty=ty,
+                    width_m=bay_w,
+                    length_m=bay_l,
+                    source="curbside",
+                    accessible=True,
+                    linked_road_pt=(float(p_cur.x), float(p_cur.y)),
+                )
+            )
+            placed_xy.append((sx, sy))
+            s += spacing_m
+    return spots
+
+
+def build_parking_sites_payload(
+    spots: Sequence[ParkingSpot | dict[str, Any]],
+    *,
+    name: str = "rusng_parking",
+) -> dict[str, Any]:
+    """Build a BeamNG 0.41 ``.sites.json`` payload defining ``parkingSpots``."""
+    out_spots: list[dict[str, Any]] = []
+    for i, sp in enumerate(spots):
+        if isinstance(sp, ParkingSpot):
+            sid, x, y, z, tx, ty = sp.spot_id, sp.x, sp.y, sp.z, sp.tx, sp.ty
+            w_m, l_m, src = sp.width_m, sp.length_m, sp.source
+        else:
+            sid = str(sp.get("spot_id") or f"parking_{i + 1}")
+            x = float(sp["x"])
+            y = float(sp["y"])
+            z = float(sp.get("z", 0.0))
+            tx = float(sp.get("tx", 1.0))
+            ty = float(sp.get("ty", 0.0))
+            w_m = float(sp.get("width_m", PARKING_SPOT_WIDTH_M))
+            l_m = float(sp.get("length_m", PARKING_SPOT_LENGTH_M))
+            src = str(sp.get("source", "procedural"))
+        # BeamNG vehicle local +Y points forward; align +Y with (tx, ty)
+        yaw = math.atan2(-tx, ty)
+        half_yaw = 0.5 * yaw
+        out_spots.append(
+            {
+                "name": sid,
+                "pos": [round(x, 3), round(y, 3), round(z, 3)],
+                "rot": [0.0, 0.0, round(math.sin(half_yaw), 6), round(math.cos(half_yaw), 6)],
+                "scl": [round(w_m, 2), round(l_m, 2), 2.2],
+                "isMultiSpot": False,
+                "tags": ["parking", src],
+            }
+        )
+    return {
+        "name": name,
+        "parkingSpots": out_spots,
+        "locations": [],
+        "zones": [],
+    }
+
+
+def export_parking_sites(
+    spots: Sequence[ParkingSpot | dict[str, Any]],
+    level_dir: str | Path,
+    *,
+    filename: str = "parking.sites.json",
+    name: str = "rusng_parking",
+) -> Path:
+    """Write ``levels/<id>/facilities/parking.sites.json`` for native BeamNG parked cars."""
+    out_dir = Path(level_dir) / "facilities"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / filename
+    payload = build_parking_sites_payload(spots, name=name)
+    out_path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    return out_path
+
+
 __all__ = [
     "DEFAULT_ACCESS_MAX_DIST_M",
     "DEFAULT_MAX_PAD_SLOPE",
@@ -1024,8 +1235,11 @@ __all__ = [
     "OsmCourtyardFeatures",
     "OsmPolygonFeature",
     "ParkingSpot",
+    "build_parking_sites_payload",
     "cluster_residential_blocks",
+    "export_parking_sites",
     "extract_osm_courtyard_features",
+    "generate_curbside_parking_spots",
     "generate_parking_spots_in_polygon",
     "plan_courtyard_blocks",
 ]

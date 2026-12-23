@@ -115,13 +115,13 @@ BALLAST_BOTTOM_HALF_WIDTH_M = 2.65
 BALLAST_DEPTH_M = 0.42
 
 #: Level crossing deck dimensions (in metres)
-CROSSING_DECK_HALF_WIDTH_M = 1.65
-CROSSING_DECK_THICKNESS_M = 0.10
-CROSSING_DECK_RAISE_M = 0.055
-CROSSING_RAIL_HEAD_PROTRUSION_M = 0.013
+CROSSING_DECK_HALF_WIDTH_M = 1.35
+CROSSING_DECK_THICKNESS_M = 0.08
+CROSSING_DECK_RAISE_M = 0.015
+CROSSING_RAIL_HEAD_PROTRUSION_M = 0.008
 CROSSING_FLANGEWAY_WIDTH_M = 0.065
-CROSSING_FLANGEWAY_DEPTH_M = 0.028
-CROSSING_APRON_WIDTH_M = 1.20
+CROSSING_FLANGEWAY_DEPTH_M = 0.012
+CROSSING_APRON_WIDTH_M = 0.45
 
 #: Railway bridge dimensions (in metres)
 RAIL_BRIDGE_DECK_THICKNESS_M = 0.85
@@ -160,7 +160,7 @@ _MATERIAL_DIFFUSE_RGBA: dict[str, tuple[float, float, float, float]] = {
     MATERIAL_RAIL_SLEEPER_CONCRETE: (0.64, 0.63, 0.60, 1.0),
     MATERIAL_RAIL_SLEEPER_WOOD: (0.32, 0.24, 0.18, 1.0),
     MATERIAL_RAIL_CONCRETE: (0.62, 0.62, 0.60, 1.0),
-    MATERIAL_RAIL_CROSSING_DECK: (0.18, 0.19, 0.21, 1.0),
+    MATERIAL_RAIL_CROSSING_DECK: (0.58, 0.59, 0.60, 1.0),
     MATERIAL_RAIL_SIGN_RED: (0.82, 0.11, 0.10, 1.0),
     MATERIAL_RAIL_SIGN_WHITE: (0.93, 0.93, 0.90, 1.0),
     MATERIAL_RAIL_SIGNAL_DARK: (0.15, 0.16, 0.17, 1.0),
@@ -1633,7 +1633,7 @@ def is_crossing_road(
     px, py = point
     for road_i in idx.query_point(px, py):
         road = idx.roads[road_i]
-        pad = road.half_width_m + 1.5
+        pad = road.half_width_m + 0.5
         min_x, min_y, max_x, max_y = idx.bboxes[road_i]
         if px < min_x - pad or px > max_x + pad or py < min_y - pad or py > max_y + pad:
             continue
@@ -1681,7 +1681,7 @@ def _segment_road_crossing_ts(
     ts: list[float] = []
     for road_i in idx.query_box(min_x, min_y, max_x, max_y):
         road = idx.roads[road_i]
-        pad = road.half_width_m + 1.5
+        pad = road.half_width_m + 0.5
         r_min_x, r_min_y, r_max_x, r_max_y = idx.bboxes[road_i]
         if r_max_x < min_x - pad or r_min_x > max_x + pad:
             continue
@@ -3363,13 +3363,14 @@ def emit_railways_materials(level_dir: Path, level_id: str) -> Path:
         MATERIAL_RAIL_CROSSING_DECK: _mat(
             MATERIAL_RAIL_CROSSING_DECK,
             {
-                "baseColorMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_b.color.dds",
-                "normalMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_nm.normal.dds",
-                "roughnessMap": "/assets/materials/atlas/m_metal_trim_trailers/t_rubber_used_01_r.data.dds",
-                "baseColorFactor": [0.22, 0.23, 0.25, 1.0],
-                "roughnessFactor": 0.84,
+                "ambientOcclusionMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_ao.data.dds",
+                "baseColorMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_b.color.dds",
+                "normalMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_nm.normal.dds",
+                "roughnessMap": "/assets/materials/tileable/concrete/concrete_precast1/t_concrete_precast1_r.data.dds",
+                "baseColorFactor": [0.62, 0.63, 0.64, 1.0],
+                "roughnessFactor": 0.86,
             },
-            ground_type="ASPHALT",
+            ground_type="CONCRETE",
         ),
         MATERIAL_RAIL_SIGN_RED: _mat(
             MATERIAL_RAIL_SIGN_RED,

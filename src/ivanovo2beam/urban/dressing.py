@@ -56,6 +56,8 @@ from ivanovo2beam.roads.semantics import (
 )
 from ivanovo2beam.urban.courtyards import (
     CourtyardZone,
+    export_parking_sites,
+    generate_curbside_parking_spots,
     plan_courtyard_blocks,
 )
 from ivanovo2beam.urban.fuel_facilities import (
@@ -912,6 +914,105 @@ def build_urban_materials_json(level_id: str) -> dict[str, Any]:
             "Stages": [stage, {}, {}, {}],
             "annotation": "URBAN",
             "groundType": spec.ground_type,
+            "materialTag0": "beamng",
+            "materialTag1": "urban",
+            "materialTag2": "ivanovo2beam",
+            "translucentBlendOp": "None",
+            "version": 1.5,
+        }
+    # Verified BeamNG 0.41 shared PBR materials for realistic Russian courtyards
+    # (zero solid-color untextured Roblox cubes; all paths exist in content/assets/materials/*.zip)
+    shared_pbr_defs: tuple[tuple[str, str, dict[str, Any]], ...] = (
+        (
+            "urb_courtyard_epdm_red",
+            "RUBBER",
+            {
+                "ambientOcclusionMap": "/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_ao.data.dds",
+                "baseColorMap": "/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_b.color.dds",
+                "normalMap": "/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_nm.normal.dds",
+                "roughnessMap": "/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_r.data.dds",
+                "baseColorFactor": [0.54, 0.27, 0.24, 1.0],
+                "roughnessFactor": 0.90,
+                "normalMapStrength": 0.55,
+            },
+        ),
+        (
+            "urb_courtyard_epdm_slate",
+            "RUBBER",
+            {
+                "ambientOcclusionMap": "/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_ao.data.dds",
+                "baseColorMap": "/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_b.color.dds",
+                "normalMap": "/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_nm.normal.dds",
+                "roughnessMap": "/assets/materials/tileable/concrete/concrete_plain/t_concrete_plain_r.data.dds",
+                "baseColorFactor": [0.28, 0.31, 0.34, 1.0],
+                "roughnessFactor": 0.90,
+                "normalMapStrength": 0.55,
+            },
+        ),
+        (
+            "urb_courtyard_sand",
+            "SAND",
+            {
+                "ambientOcclusionMap": "/assets/materials/terrain/soil/t_dirt_sandy/t_dirt_sandy_ao.png",
+                "baseColorMap": "/assets/materials/terrain/soil/t_dirt_sandy/t_dirt_sandy_b.png",
+                "normalMap": "/assets/materials/terrain/soil/t_dirt_sandy/t_dirt_sandy_nm.png",
+                "roughnessMap": "/assets/materials/terrain/soil/t_dirt_sandy/t_dirt_sandy_r.png",
+                "baseColorFactor": [0.92, 0.86, 0.72, 1.0],
+                "roughnessFactor": 0.96,
+                "normalMapStrength": 0.60,
+            },
+        ),
+        (
+            "urb_courtyard_timber",
+            "WOOD",
+            {
+                "ambientOcclusionMap": "/assets/materials/tileable/wood/oldwood/t_old_wood_ao.data.dds",
+                "baseColorMap": "/assets/materials/tileable/wood/oldwood/t_old_wood_b.color.dds",
+                "normalMap": "/assets/materials/tileable/wood/oldwood/t_old_wood_nm.normal.dds",
+                "roughnessMap": "/assets/materials/tileable/wood/oldwood/t_old_wood_r.data.dds",
+                "baseColorFactor": [0.78, 0.62, 0.46, 1.0],
+                "roughnessFactor": 0.82,
+                "normalMapStrength": 0.55,
+            },
+        ),
+        (
+            "urb_courtyard_metal_dark",
+            "METAL",
+            {
+                "baseColorMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_b.color.dds",
+                "metallicMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_m.data.dds",
+                "normalMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_nm.normal.dds",
+                "roughnessMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_r.data.dds",
+                "baseColorFactor": [0.22, 0.25, 0.27, 1.0],
+                "metallicFactor": 0.55,
+                "roughnessFactor": 0.48,
+                "normalMapStrength": 0.40,
+            },
+        ),
+        (
+            "urb_courtyard_metal_painted",
+            "METAL",
+            {
+                "baseColorMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_b.color.dds",
+                "metallicMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_m.data.dds",
+                "normalMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_nm.normal.dds",
+                "roughnessMap": "/assets/materials/tileable/metal/ind_metal/t_ind_metal_r.data.dds",
+                "baseColorFactor": [0.34, 0.45, 0.39, 1.0],
+                "metallicFactor": 0.25,
+                "roughnessFactor": 0.42,
+                "normalMapStrength": 0.38,
+            },
+        ),
+    )
+    for key, ground_type, stage in shared_pbr_defs:
+        materials_dict[key] = {
+            "name": key,
+            "mapTo": key,
+            "class": "Material",
+            "persistentId": str(uuid.uuid5(_URBAN_MATERIAL_NS, key)),
+            "Stages": [stage, {}, {}, {}],
+            "annotation": "URBAN",
+            "groundType": ground_type,
             "materialTag0": "beamng",
             "materialTag1": "urban",
             "materialTag2": "ivanovo2beam",
@@ -3405,24 +3506,16 @@ def _emit_courtyard_zone_geometry(
         if not _is_valid_epdm_pad_polygon(poly, ground_z):
             return False
         pad_relief = _polygon_relief_m(poly, ground_z)
-        pad_skirt_m = max(0.65, pad_relief + 0.35)
-        # Colorful EPDM rubberized safety surfacing pad (terracotta / green / blue deterministic by zone_id)
-        pad_key = ("pad_terracotta", "pad_green", "pad_blue")[abs(hash(zone.zone_id)) % 3]
-        pad_uv = _courtyard_atlas_uv(pad_key)
-        red_uv = _courtyard_atlas_uv("play_red")
-        yel_uv = _courtyard_atlas_uv("play_yellow")
-        blu_uv = _courtyard_atlas_uv("play_blue")
-        grn_uv = _courtyard_atlas_uv("play_green")
-        sand_uv = _courtyard_atlas_uv("sandbox_sand")
-        wood_uv = _courtyard_atlas_uv("timber_warm")
+        # Compact low-profile curb skirt so sloped yards never show giant raw retaining walls.
+        pad_skirt_m = min(0.45, max(0.18, pad_relief * 0.25 + 0.14))
+        pad_mat = "urb_courtyard_epdm_red" if (abs(hash(zone.zone_id)) % 2 == 0) else "urb_courtyard_epdm_slate"
 
-        # Solid EPDM top pad + low rubber curb border with dynamically grounded concrete skirt
+        # Subtle flush-draped concrete border pad with compact skirt
         minx_p, miny_p, maxx_p, maxy_p = poly.bounds
         _emit_polygon_apron(
             builders, poly, "urb_curb_concrete", ground_z,
-            lift_m=0.045, skirt_m=pad_skirt_m, tile_size_m=2.5, include_lod1=True, stats=stats,
+            lift_m=0.032, skirt_m=pad_skirt_m, tile_size_m=2.5, include_lod1=True, stats=stats,
         )
-        # Inset colorful EPDM top slab so the pad unmistakably reads as a Russian kids playground from 40 m away
         try:
             mrr = poly.minimum_rotated_rectangle
             mcoords = list(mrr.exterior.coords)[:-1]
@@ -3436,35 +3529,30 @@ def _emit_courtyard_zone_geometry(
                 hw_p = max(1.5, 0.5 * (maxy_p - miny_p) - 0.16)
         except Exception:
             hl_p, hw_p = 4.6, 3.3
-        _emit_slab_perimeter_skirt(
-            lod0, cx=lx, cy=ly, z_top=gz + 0.02, skirt_depth_m=pad_skirt_m,
-            hl=hl_p, hw=hw_p, tx=tx, ty=ty, material="urb_curb_concrete",
+        # Weathered EPDM rubber safety surfacing pad (verified BeamNG PBR)
+        _append_oriented_box(
+            lod0, cx=lx, cy=ly, z0=gz - 0.02, z1=gz + 0.068, hl=hl_p, hw=hw_p, tx=tx, ty=ty,
+            material=pad_mat, uv_rect=(0.0, 0.0, max(1.0, hl_p / 2.0), max(1.0, hw_p / 2.0)),
         )
         _append_oriented_box(
-            lod0, cx=lx, cy=ly, z0=gz + 0.02, z1=gz + 0.085, hl=hl_p, hw=hw_p, tx=tx, ty=ty,
-            material="urb_courtyard_atlas", uv_rect=pad_uv,
-        )
-        _append_oriented_box(
-            lod1, cx=lx, cy=ly, z0=gz + 0.02, z1=gz + 0.085, hl=hl_p, hw=hw_p, tx=tx, ty=ty,
+            lod1, cx=lx, cy=ly, z0=gz - 0.02, z1=gz + 0.068, hl=hl_p, hw=hw_p, tx=tx, ty=ty,
             material="urb_sidewalk_paving", uv_rect=(0.0, 0.0, 2.0, 2.0),
         )
 
-        # Low colorful painted perimeter fence (corner posts + horizontal top & mid rails)
-        _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.09, height_m=0.14, include_lod1=False)
+        # Low muted Russian yard border fence (dark painted metal posts + rails)
+        _emit_low_curb_line(builders, LineString(poly.exterior.coords), ground_z, half_width_m=0.08, height_m=0.11, include_lod1=False)
         corners = list(poly.exterior.coords)[:-1]
         for ci_f, corner in enumerate(corners):
             fx, fy = float(corner[0]), float(corner[1])
             fgz = ground_z(fx, fy)
-            p_uv = (red_uv, yel_uv, blu_uv, grn_uv)[ci_f % 4]
             _append_oriented_box(
-                lod0, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.92,
-                hl=0.055, hw=0.055, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=p_uv,
+                lod0, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.72,
+                hl=0.032, hw=0.032, tx=tx, ty=ty, material="urb_courtyard_metal_dark",
             )
             _append_oriented_box(
-                col, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.92,
-                hl=0.055, hw=0.055, tx=tx, ty=ty, material="colmesh",
+                col, cx=fx - ox, cy=fy - oy, z0=fgz, z1=fgz + 0.72,
+                hl=0.032, hw=0.032, tx=tx, ty=ty, material="colmesh",
             )
-            # Connect adjacent corners with low horizontal painted fence rails (leave entry gap on edge 0)
             if ci_f != 0 and len(corners) >= 3:
                 nxt_c = corners[(ci_f + 1) % len(corners)]
                 ex_c, ey_c = float(nxt_c[0]), float(nxt_c[1])
@@ -3473,67 +3561,90 @@ def _emit_courtyard_zone_geometry(
                     etx_f, ety_f = (ex_c - fx) / d_edge, (ey_c - fy) / d_edge
                     mx_f, my_f = 0.5 * (fx + ex_c) - ox, 0.5 * (fy + ey_c) - oy
                     mgz = 0.5 * (fgz + ground_z(ex_c, ey_c))
-                    for rz in (0.40, 0.78):
+                    for rz in (0.32, 0.62):
                         _append_oriented_box(
-                            lod0, cx=mx_f, cy=my_f, z0=mgz + rz, z1=mgz + rz + 0.055,
-                            hl=d_edge * 0.49, hw=0.032, tx=etx_f, ty=ety_f,
-                            material="urb_courtyard_atlas", uv_rect=p_uv,
+                            lod0, cx=mx_f, cy=my_f, z0=mgz + rz, z1=mgz + rz + 0.035,
+                            hl=d_edge * 0.49, hw=0.022, tx=etx_f, ty=ety_f,
+                            material="urb_courtyard_metal_dark",
                         )
 
-        # 1) Full A-frame double swing set (angled steel legs, crossbar, hanging chains & 2 painted seats)
+        # 1) Slim tubular painted-metal A-frame double swing set + wooden/dark-rubber seats
         sw_x, sw_y = lx - min(2.4, hl_p * 0.52) * tx, ly - min(2.4, hl_p * 0.52) * ty
-        _append_oriented_box(lod0, cx=sw_x, cy=sw_y, z0=gz + 2.28, z1=gz + 2.40, hl=1.60, hw=0.065, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=red_uv)
-        for s_off in (-1.48, 1.48):
-            for leg_n in (-0.52, 0.52):
+        _append_oriented_box(lod0, cx=sw_x, cy=sw_y, z0=gz + 2.24, z1=gz + 2.31, hl=1.56, hw=0.036, tx=tx, ty=ty, material="urb_courtyard_metal_painted")
+        for s_off in (-1.46, 1.46):
+            for leg_n in (-0.48, 0.48):
                 lx_leg = sw_x + s_off * tx + leg_n * nx * 0.65
                 ly_leg = sw_y + s_off * ty + leg_n * ny * 0.65
-                _append_oriented_box(lod0, cx=lx_leg, cy=ly_leg, z0=gz + 0.08, z1=gz + 2.34, hl=0.05, hw=0.05, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=blu_uv)
-        # 2 suspended swing seats + chain rods
-        for seat_off in (-0.65, 0.65):
+                _append_oriented_box(lod0, cx=lx_leg, cy=ly_leg, z0=gz + 0.06, z1=gz + 2.28, hl=0.03, hw=0.03, tx=tx, ty=ty, material="urb_courtyard_metal_dark")
+        for seat_off in (-0.62, 0.62):
             sx_s, sy_s = sw_x + seat_off * tx, sw_y + seat_off * ty
-            _append_oriented_box(lod0, cx=sx_s, cy=sy_s, z0=gz + 0.58, z1=gz + 0.65, hl=0.24, hw=0.14, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=yel_uv, include_bottom=True)
-            for ch_off in (-0.18, 0.18):
-                _append_oriented_box(lod0, cx=sx_s + ch_off * tx, cy=sy_s + ch_off * ty, z0=gz + 0.64, z1=gz + 2.30, hl=0.014, hw=0.014, tx=tx, ty=ty, material="urb_ped_guardrail", uv_rect=_urban_atlas_uv("steel"))
-        _append_oriented_box(col, cx=sw_x, cy=sw_y, z0=gz + 0.08, z1=gz + 2.40, hl=1.55, hw=0.55, tx=tx, ty=ty, material="colmesh")
+            _append_oriented_box(lod0, cx=sx_s, cy=sy_s, z0=gz + 0.56, z1=gz + 0.61, hl=0.23, hw=0.13, tx=tx, ty=ty, material="urb_courtyard_timber", include_bottom=True)
+            for ch_off in (-0.17, 0.17):
+                _append_oriented_box(lod0, cx=sx_s + ch_off * tx, cy=sy_s + ch_off * ty, z0=gz + 0.61, z1=gz + 2.26, hl=0.01, hw=0.01, tx=tx, ty=ty, material="urb_courtyard_metal_dark")
+        _append_oriented_box(col, cx=sw_x, cy=sw_y, z0=gz + 0.06, z1=gz + 2.31, hl=1.52, hw=0.50, tx=tx, ty=ty, material="colmesh")
 
-        # 2) Timber-framed sandbox filled with warm speckled golden sand
+        # 2) Wooden 4-sided sandbox frame filled with PBR sand (t_dirt_sandy)
         sb_x = lx + min(2.0, hl_p * 0.45) * tx - min(1.3, hw_p * 0.42) * nx
         sb_y = ly + min(2.0, hl_p * 0.45) * ty - min(1.3, hw_p * 0.42) * ny
-        _append_oriented_box(lod0, cx=sb_x, cy=sb_y, z0=gz + 0.08, z1=gz + 0.34, hl=1.18, hw=1.18, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=wood_uv)
-        _append_oriented_box(lod0, cx=sb_x, cy=sb_y, z0=gz + 0.24, z1=gz + 0.36, hl=1.02, hw=1.02, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=sand_uv)
-        _append_oriented_box(col, cx=sb_x, cy=sb_y, z0=gz + 0.08, z1=gz + 0.34, hl=1.18, hw=1.18, tx=tx, ty=ty, material="colmesh")
+        for side_s in (-1.06, 1.06):
+            _append_oriented_box(lod0, cx=sb_x + side_s * nx, cy=sb_y + side_s * ny, z0=gz + 0.06, z1=gz + 0.30, hl=1.14, hw=0.09, tx=tx, ty=ty, material="urb_courtyard_timber")
+            _append_oriented_box(lod0, cx=sb_x + side_s * tx, cy=sb_y + side_s * ty, z0=gz + 0.06, z1=gz + 0.30, hl=0.09, hw=1.02, tx=tx, ty=ty, material="urb_courtyard_timber")
+        _append_oriented_box(lod0, cx=sb_x, cy=sb_y, z0=gz + 0.08, z1=gz + 0.24, hl=1.02, hw=1.02, tx=tx, ty=ty, material="urb_courtyard_sand", uv_rect=(0.0, 0.0, 1.5, 1.5))
+        _append_oriented_box(col, cx=sb_x, cy=sb_y, z0=gz + 0.06, z1=gz + 0.30, hl=1.14, hw=1.14, tx=tx, ty=ty, material="colmesh")
 
-        # 3) Multi-part Russian kids climbing tower + roof canopy + sloped yellow slide chute + ladder
+        # 3) Slim metal-and-timber climbing tower + pitched gabled canopy + smooth sloped slide ramp
         cl_x = lx + min(1.9, hl_p * 0.42) * tx + min(1.5, hw_p * 0.46) * nx
         cl_y = ly + min(1.9, hl_p * 0.42) * ty + min(1.5, hw_p * 0.46) * ny
-        # 4 corner posts
-        for px_o in (-0.72, 0.72):
-            for py_o in (-0.72, 0.72):
+        for px_o in (-0.68, 0.68):
+            for py_o in (-0.68, 0.68):
                 _append_oriented_box(
                     lod0, cx=cl_x + px_o * tx + py_o * nx, cy=cl_y + px_o * ty + py_o * ny,
-                    z0=gz + 0.08, z1=gz + 2.85, hl=0.06, hw=0.06, tx=tx, ty=ty,
-                    material="urb_courtyard_atlas", uv_rect=grn_uv,
+                    z0=gz + 0.06, z1=gz + 2.68, hl=0.038, hw=0.038, tx=tx, ty=ty,
+                    material="urb_courtyard_metal_dark",
                 )
-        # Elevated timber platform deck + side safety panels
-        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz + 1.28, z1=gz + 1.42, hl=0.78, hw=0.78, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=wood_uv, include_bottom=True)
-        _append_oriented_box(lod0, cx=cl_x + 0.74 * nx, cy=cl_y + 0.74 * ny, z0=gz + 1.42, z1=gz + 2.10, hl=0.76, hw=0.04, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=blu_uv)
-        # Bright pitched roof cap (2 stepped red layers for unmistakable Russian playground silhouette!)
-        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz + 2.82, z1=gz + 3.06, hl=0.96, hw=0.96, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=red_uv, include_bottom=True)
-        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz + 3.06, z1=gz + 3.30, hl=0.58, hw=0.58, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=red_uv)
-        # Stepped bright yellow slide chute descending toward -tx
-        for step_k in range(5):
-            frac_s = step_k / 4.0
-            sl_x = cl_x - (0.95 + frac_s * 1.45) * tx
-            sl_y = cl_y - (0.95 + frac_s * 1.45) * ty
-            sl_z = gz + 1.28 * (1.0 - frac_s * 0.82)
-            _append_oriented_box(lod0, cx=sl_x, cy=sl_y, z0=sl_z - 0.14, z1=sl_z + 0.08, hl=0.28, hw=0.34, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=yel_uv, include_bottom=True)
-        # Opposite access ladder rungs toward +tx
-        for rz_l in (0.40, 0.72, 1.04):
-            _append_oriented_box(lod0, cx=cl_x + 0.92 * tx, cy=cl_y + 0.92 * ty, z0=gz + rz_l, z1=gz + rz_l + 0.05, hl=0.04, hw=0.32, tx=tx, ty=ty, material="urb_courtyard_atlas", uv_rect=red_uv)
-        _append_oriented_box(lod1, cx=cl_x, cy=cl_y, z0=gz + 0.08, z1=gz + 3.20, hl=0.88, hw=0.88, tx=tx, ty=ty, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0))
-        _append_oriented_box(col, cx=cl_x, cy=cl_y, z0=gz + 0.08, z1=gz + 2.85, hl=0.78, hw=0.78, tx=tx, ty=ty, material="colmesh")
+        # Wooden platform deck + slim safety railings
+        _append_oriented_box(lod0, cx=cl_x, cy=cl_y, z0=gz + 1.24, z1=gz + 1.36, hl=0.74, hw=0.74, tx=tx, ty=ty, material="urb_courtyard_timber", include_bottom=True)
+        for ry_off in (-0.70, 0.70):
+            _append_oriented_box(lod0, cx=cl_x + ry_off * nx, cy=cl_y + ry_off * ny, z0=gz + 1.36, z1=gz + 1.98, hl=0.72, hw=0.03, tx=tx, ty=ty, material="urb_courtyard_timber")
+        # Pitched gable roof (2 sloped metal planes instead of stacked cubes)
+        rz_eave = gz + 2.64
+        rz_ridge = gz + 3.04
+        for side_r in (-1.0, 1.0):
+            v0 = (cl_x - 0.86 * tx, cl_y - 0.86 * ty, rz_ridge)
+            v1 = (cl_x + 0.86 * tx, cl_y + 0.86 * ty, rz_ridge)
+            v2 = (cl_x + 0.86 * tx + side_r * 0.88 * nx, cl_y + 0.86 * ty + side_r * 0.88 * ny, rz_eave)
+            v3 = (cl_x - 0.86 * tx + side_r * 0.88 * nx, cl_y - 0.86 * ty + side_r * 0.88 * ny, rz_eave)
+            if side_r < 0:
+                lod0.add_quad(v3, v2, v1, v0, material="urb_courtyard_metal_painted", uvs=((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+                lod0.add_quad(v0, v1, v2, v3, material="urb_courtyard_metal_painted", uvs=((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+            else:
+                lod0.add_quad(v0, v1, v2, v3, material="urb_courtyard_metal_painted", uvs=((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+                lod0.add_quad(v3, v2, v1, v0, material="urb_courtyard_metal_painted", uvs=((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+        # Smooth sloped slide ramp descending toward -tx (with raised side rails)
+        s_top_x, s_top_y, s_top_z = cl_x - 0.74 * tx, cl_y - 0.74 * ty, gz + 1.24
+        s_bot_x, s_bot_y, s_bot_z = cl_x - 2.62 * tx, cl_y - 2.62 * ty, gz + 0.14
+        hw_sl = 0.28
+        p0 = (s_top_x - hw_sl * nx, s_top_y - hw_sl * ny, s_top_z)
+        p1 = (s_top_x + hw_sl * nx, s_top_y + hw_sl * ny, s_top_z)
+        p2 = (s_bot_x + hw_sl * nx, s_bot_y + hw_sl * ny, s_bot_z)
+        p3 = (s_bot_x - hw_sl * nx, s_bot_y - hw_sl * ny, s_bot_z)
+        lod0.add_quad(p0, p1, p2, p3, material="urb_courtyard_metal_painted", uvs=((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+        lod0.add_quad(p3, p2, p1, p0, material="urb_courtyard_metal_painted", uvs=((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+        for sgn_rail in (-1.0, 1.0):
+            r_off = sgn_rail * hw_sl
+            r0 = (s_top_x + r_off * nx, s_top_y + r_off * ny, s_top_z)
+            r1 = (s_bot_x + r_off * nx, s_bot_y + r_off * ny, s_bot_z)
+            r2 = (s_bot_x + r_off * nx, s_bot_y + r_off * ny, s_bot_z + 0.12)
+            r3 = (s_top_x + r_off * nx, s_top_y + r_off * ny, s_top_z + 0.12)
+            lod0.add_quad(r0, r1, r2, r3, material="urb_courtyard_metal_dark", uvs=((0.0, 0.0), (1.0, 0.0), (1.0, 0.2), (0.0, 0.2)))
+            lod0.add_quad(r3, r2, r1, r0, material="urb_courtyard_metal_dark", uvs=((0.0, 0.0), (1.0, 0.0), (1.0, 0.2), (0.0, 0.2)))
+        # Access ladder rungs toward +tx
+        for rz_l in (0.38, 0.68, 0.98):
+            _append_oriented_box(lod0, cx=cl_x + 0.86 * tx, cy=cl_y + 0.86 * ty, z0=gz + rz_l, z1=gz + rz_l + 0.04, hl=0.028, hw=0.30, tx=tx, ty=ty, material="urb_courtyard_metal_dark")
+        _append_oriented_box(lod1, cx=cl_x, cy=cl_y, z0=gz + 0.06, z1=gz + 2.95, hl=0.78, hw=0.78, tx=tx, ty=ty, material="urb_curb_concrete", uv_rect=(0.0, 0.0, 1.0, 1.0))
+        _append_oriented_box(col, cx=cl_x, cy=cl_y, z0=gz + 0.06, z1=gz + 2.68, hl=0.74, hw=0.74, tx=tx, ty=ty, material="colmesh")
 
-        # 4) Two benches + trash bin flanking the playground entry
+        # 4) Slatted wood-and-iron benches + dark metal yard bin flanking the entry
         _emit_urban_bench(builders, x=cx - nx * min(3.1, hw_p + 0.4), y=cy - ny * min(3.1, hw_p + 0.4), tx=tx, ty=ty, ground_z=ground_z)
         _emit_urban_bench(builders, x=cx + 2.6 * tx - nx * min(3.1, hw_p + 0.4), y=cy + 2.6 * ty - ny * min(3.1, hw_p + 0.4), tx=tx, ty=ty, ground_z=ground_z)
         _emit_trash_bin(builders, x=cx - 1.7 * tx - nx * min(3.1, hw_p + 0.4), y=cy - 1.7 * ty - ny * min(3.1, hw_p + 0.4), tx=tx, ty=ty, ground_z=ground_z)
@@ -4985,6 +5096,24 @@ def export_urban_dressing(
         stats.parking_spots.extend(sp.as_dict() for sp in cy_plan.parking_spots)
         extra_scene_objects.extend(cy_plan.light_objects)
         stats.night_lights_emitted += len(cy_plan.light_objects)
+
+    # 4c2. Urban avenue/street parallel curbside parking bays -> native BeamNG parking.sites.json
+    if roads:
+        curb_spots = generate_curbside_parking_spots(
+            roads,
+            ground_z=ground_z,
+            terrain_bounds=terrain_bounds,
+            max_spots=160,
+        )
+        if curb_spots:
+            stats.parking_spots.extend(sp.as_dict() for sp in curb_spots)
+    if (
+        stats.parking_spots
+        and shapes_dir.name == "urban"
+        and shapes_dir.parent.name == "shapes"
+        and shapes_dir.parent.parent.name == "art"
+    ):
+        export_parking_sites(stats.parking_spots, shapes_dir.parents[2])
 
     # 4d. Rare Arterial Advertising City-Light Frames (>= 140 m spacing, strictly clear of sidewalks & sightlines)
     if prepared_sw_subruns:
