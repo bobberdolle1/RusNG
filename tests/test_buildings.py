@@ -1559,7 +1559,7 @@ class TestArchitectureV2ChurchesAndChimneys:
             lod=0,
         )
         mats = set(mesh.triangle_materials)
-        assert "bld_church_plaster" in mats, "Expected Orthodox cathedral to use smooth bld_church_plaster"
+        assert "bld_pbr_plaster_church" in mats, "Expected Orthodox cathedral to use smooth bld_church_plaster"
         assert "bld_plaster_civic" not in mats, "Orthodox cathedral should not use windowed bld_plaster_civic"
         assert "bld_dome_gold" in mats or "bld_dome_green" in mats or "bld_dome_blue" in mats
         assert "bld_atlas_fence" in mats, "Expected white-brick perimeter church fence on cathedral"
@@ -1570,7 +1570,7 @@ class TestArchitectureV2ChurchesAndChimneys:
         plaster_uvs = [
             mesh.uvs[ui][1]
             for ti, m in enumerate(mesh.triangle_materials)
-            if m == "bld_church_plaster"
+            if m == "bld_pbr_plaster_church"
             for ui in mesh.triangle_uvs[ti]
         ]
         assert plaster_uvs and max(plaster_uvs) < 12.0, f"Unexpected vertical UV stretch on church walls: {max(plaster_uvs):.2f}"
@@ -1597,7 +1597,7 @@ class TestArchitectureV2ChurchesAndChimneys:
         grammar = replace(grammar, church_typology="bell_tower")
         mesh = build_procedural_building_mesh(ring, grammar=grammar, height_m=48.0, lod=0)
         mats = set(mesh.triangle_materials)
-        assert "bld_church_plaster" in mats
+        assert "bld_pbr_plaster_church" in mats
         assert "bld_plaster_civic" not in mats
 
         # Direct _emit_lathe_profile UV check: octagonal r=4m, h=8m -> u_max ~ 2*pi*4/4, v_max ~ 8/4
