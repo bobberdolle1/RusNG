@@ -562,3 +562,54 @@ class TestNightLightingContract13:
         assert float(nrm[:, :, 0].std()) < 3.0
         assert float(nrm[:, :, 1].std()) < 3.0
         assert float(rgh.std()) < 6.0
+
+    def test_tiered_photo_pbr_lod0_cuts_triangles_without_pillow_strips(self) -> None:
+        ring = _rect(30.0, 12.0)
+        fp = BuildingFootprint(
+            7001, ring, "commercial", 7.0, 2.0, "", float(30.0 * 12.0), "osm",
+            tags={"building": "commercial"},
+        )
+        gram = classify_building_grammar(fp)
+        mesh_a = build_procedural_building_mesh(ring, grammar=gram, height_m=7.0, lod=0, detail_tier="A")
+        mesh_b = build_procedural_building_mesh(ring, grammar=gram, height_m=7.0, lod=0, detail_tier="B")
+
+        assert mesh_a.triangle_count >= 2.5 * mesh_b.triangle_count, (
+            f"Tier B ({mesh_b.triangle_count}) must be >= 2.5x lighter than Tier A ({mesh_a.triangle_count})"
+        )
+        mats_b = set(mesh_b.unique_materials())
+        assert "bld_glass_interiors" in mats_b
+        assert any(m.startswith("bld_pbr_") for m in mats_b)
+        assert "bld_atlas_strips" not in mats_b
+
+    def test_cathedral_v2_smooth_24seg_domes_and_royal_blue_roof(self) -> None:
+        from dataclasses import replace
+
+        ring = _rect(22.0, 16.0)
+        fp = BuildingFootprint(
+            7002, ring, "church", 32.0, 1.0, "Преображенский собор", float(22.0 * 16.0), "height",
+            building_tag="cathedral", religion="christian", denomination="russian_orthodox",
+        )
+        gram = replace(classify_building_grammar(fp), church_typology="five_dome", dome_material="bld_dome_blue")
+        m0 = build_procedural_building_mesh(ring, grammar=gram, height_m=32.0, lod=0)
+        mats = set(m0.unique_materials())
+        assert "bld_pbr_plaster_church" in mats
+        assert "bld_pbr_roof_metal_blue" in mats
+        assert "bld_dome_blue" in mats
+        assert "bld_dome_gold" in mats
+        # Verify smooth per-vertex normals on onion domes (different normal indices across a dome triangle)
+        smooth_dome_tris = sum(
+            1
+            for tri, mat in zip(m0.triangles, m0.triangle_materials)
+            if mat == "bld_dome_blue" and len({tri[0][1], tri[1][1], tri[2][1]}) >= 2
+        )
+        assert smooth_dome_tris >= 200, f"Expected smooth 24-seg dome triangles, got {smooth_dome_tris}"
+        # Zero inverted triangles
+        pos = np.asarray(m0.positions, dtype=np.float64).reshape(-1, 3)
+        nrms = np.asarray(m0.normals, dtype=np.float64).reshape(-1, 3)
+        for tri in m0.triangles:
+            p0, p1, p2 = pos[tri[0][0]], pos[tri[1][0]], pos[tri[2][0]]
+            fn = np.cross(p1 - p0, p2 - p0)
+            if float(np.linalg.norm(fn)) < 1e-8:
+                continue
+            nv = (nrms[tri[0][1]] + nrms[tri[1][1]] + nrms[tri[2][1]]) / 3.0
+            assert float(np.dot(fn, nv)) >= 0.0

@@ -453,6 +453,8 @@ class BuildingExportStats:
     max_batches_per_chunk: int = 0
     total_material_batches: int = 0
     lod0_buildings: int = 0
+    tier_a_buildings: int = 0
+    tier_b_buildings: int = 0
     bytes_written: int = 0
     by_class: dict[str, int] = field(default_factory=dict)
     by_typology: dict[str, int] = field(default_factory=dict)
@@ -478,6 +480,8 @@ class BuildingExportStats:
             "max_batches_per_chunk": self.max_batches_per_chunk,
             "total_material_batches": self.total_material_batches,
             "lod0_buildings": self.lod0_buildings,
+            "tier_a_buildings": self.tier_a_buildings,
+            "tier_b_buildings": self.tier_b_buildings,
             "mesh_bytes": self.bytes_written,
             "by_class": dict(sorted(self.by_class.items(), key=lambda kv: -kv[1])),
             "by_typology": dict(sorted(self.by_typology.items(), key=lambda kv: -kv[1])),
@@ -890,9 +894,26 @@ def _export_buildings_chunked(
     ]
     road_lod0_tree = STRtree(road_lod0_lines) if road_lod0_lines else None
 
+    # Adaptive chunk grid size: keep GpuCull instances well below BeamNG 0.41's 16-page
+    # bindless arena cap on large cities (> 10k buildings) while keeping tight culling on slices.
+    n_total_blds = len(buildings)
+    if n_total_blds > 25_000:
+        chunk_size_m = max(float(chunk_size_m), 500.0)
+    elif n_total_blds > 10_000:
+        chunk_size_m = max(float(chunk_size_m), 450.0)
+
+    # 2-Tier Photo-PBR LOD0 classification (100% universal, zero hardcoded city names):
+    # - Tier A: full 3D recessed PBR windows, balconies & 1st-floor retail (landmarks, multi-story
+    #   >= 3 floors, and main commercial/civic/stalinka buildings >= 2 floors; capped on huge maps).
+    # - Tier B: lightweight Photo-PBR (EXACT same BeamNG 0.41 bld_pbr_* materials + flush dark
+    #   smoked bld_glass_interiors windows, ~2 quads/window instead of 22+, zero micro-props).
+    _TIER_A_LARGE_MAP_BUDGET = 6_500
+    _TIER_A_CIVIC_TYPES = {"commercial_retail", "civic_soviet", "stalinka"}
     lod0_flags: list[bool] = []
+    tier_a_candidates: list[tuple[int, float, int]] = []
+    tier_a_set: set[int] = set()
     lod0_yard_candidates: list[BuildingFootprint] = []
-    for fp in buildings:
+    for idx, (fp, gram) in enumerate(zip(buildings, grammars_by_idx, strict=True)):
         is_street_adjacent = (
             road_lod0_tree is None
             or (
@@ -900,18 +921,43 @@ def _export_buildings_chunked(
                 and len(road_lod0_tree.query(Point(*fp.centroid).buffer(road_corridor_lod0_radius_m))) > 0
             )
         )
+        is_church = bool(getattr(gram, "is_orthodox_church", False)) or fp.klass == "church"
+        is_multi_story = fp.levels >= 3.0 or fp.height_m >= 8.5
+        is_civic_2f = (gram.typology in _TIER_A_CIVIC_TYPES or fp.klass in {"commercial", "retail", "civic", "hotel", "university"}) and fp.levels >= 2.0
         is_hero = (
             is_street_adjacent
             or fp.area_m2 >= 350.0
-            or fp.levels >= 3.0
-            or fp.height_m >= 8.5
-            or fp.klass in {"church", "school", "hospital", "industrial", "commercial", "apartments"}
+            or is_multi_story
+            or is_church
+            or fp.klass in {"school", "hospital", "industrial", "commercial", "apartments"}
         )
         lod0_flags.append(is_hero)
+        if is_church:
+            tier_a_set.add(idx)
+        elif is_multi_story or is_civic_2f or (bool(fp.entrances) and is_street_adjacent):
+            priority_band = 2 if (is_multi_story and is_street_adjacent) else (1 if is_multi_story else 0)
+            tier_a_candidates.append((priority_band, float(fp.height_m), idx))
         if is_street_adjacent and fp.osm_id not in excluded_yard_ids and not b_ovr_map.get(str(fp.osm_id), {}).get("skip_yard"):
             lod0_yard_candidates.append(fp)
         if is_hero:
             stats.lod0_buildings += 1
+
+    if n_total_blds > 8_000 and len(tier_a_set) + len(tier_a_candidates) > _TIER_A_LARGE_MAP_BUDGET:
+        tier_a_candidates.sort(key=lambda t: (-t[0], -t[1], t[2]))
+        remaining = max(0, _TIER_A_LARGE_MAP_BUDGET - len(tier_a_set))
+        for _band, _h, idx in tier_a_candidates[:remaining]:
+            tier_a_set.add(idx)
+    else:
+        for _band, _h, idx in tier_a_candidates:
+            tier_a_set.add(idx)
+
+    detail_tiers: list[str] = ["A" if i in tier_a_set else "B" for i in range(n_total_blds)]
+    for is_hero, tier in zip(lod0_flags, detail_tiers, strict=True):
+        if is_hero:
+            if tier == "A":
+                stats.tier_a_buildings += 1
+            else:
+                stats.tier_b_buildings += 1
 
     # Private-sector yards + explicit OSM barriers (gated to street-corridor / hero plots)
     yards = (
@@ -929,12 +975,12 @@ def _export_buildings_chunked(
     stats.private_yards = list(yards)
 
     # Group buildings, fences, yard pads, and yard outbuildings into spatial chunks
-    chunks_bld: dict[tuple[int, int], list[tuple[BuildingFootprint, BuildingGrammar, bool]]] = {}
-    for fp, gram, is_lod0 in zip(buildings, grammars_by_idx, lod0_flags, strict=True):
+    chunks_bld: dict[tuple[int, int], list[tuple[BuildingFootprint, BuildingGrammar, bool, str]]] = {}
+    for fp, gram, is_lod0, d_tier in zip(buildings, grammars_by_idx, lod0_flags, detail_tiers, strict=True):
         cx, cy = fp.centroid
         ix = math.floor(cx / chunk_size_m)
         iy = math.floor(cy / chunk_size_m)
-        chunks_bld.setdefault((ix, iy), []).append((fp, gram, is_lod0))
+        chunks_bld.setdefault((ix, iy), []).append((fp, gram, is_lod0, d_tier))
 
     chunks_fences: dict[tuple[int, int], list[FenceSegment]] = {}
     chunks_pads: dict[tuple[int, int], list[Any]] = {}
@@ -983,7 +1029,7 @@ def _export_buildings_chunked(
 
     if split_phase_per_chunk is None:
         build_extent = float(getattr(build, "extent_m", 0.0) or 0.0)
-        eff_split_phase = build_extent < 16000.0
+        eff_split_phase = (build_extent < 16000.0) and (n_total_blds <= 8_000)
     else:
         eff_split_phase = bool(split_phase_per_chunk)
 
@@ -993,12 +1039,13 @@ def _export_buildings_chunked(
         offset = np.array([chunk_cx, chunk_cy], dtype=np.float64)
 
         # Partition buildings by (night_role, phase_bucket) adhering to sky-night contract #13.
-        # On large maps (>= 16 km) or when split_phase_per_chunk=False, assign one deterministic
-        # phase bucket per (chunk, role) so neighboring chunks stagger at dusk without a 6x DAE explosion.
+        # On large maps (>= 16 km or > 8,000 buildings) or when split_phase_per_chunk=False, assign
+        # one deterministic phase bucket per (chunk, role) so neighboring chunks stagger at dusk
+        # without exploding chunk counts & BeamNG GpuCull bindless arena pages.
         chunk_hash = abs((ix * 73856093) ^ (iy * 19349663))
-        sub_buckets: dict[tuple[str, int], list[tuple[BuildingFootprint, BuildingGrammar, bool]]] = {}
+        sub_buckets: dict[tuple[str, int], list[tuple[BuildingFootprint, BuildingGrammar, bool, str]]] = {}
         for item in chunks_bld.get((ix, iy), ()):
-            fp_i, gram_i, _ = item
+            fp_i, gram_i, _, _ = item
             role = getattr(gram_i, "night_role", "residential") or "residential"
             if role not in _role_prefix_and_buckets:
                 role = "residential"
@@ -1036,7 +1083,7 @@ def _export_buildings_chunked(
             lod2_b = MeshBuilder()
             col_b = MeshBuilder()
 
-            for footprint, gram, is_lod0 in sub_buckets[(role, b_idx)]:
+            for footprint, gram, is_lod0, d_tier in sub_buckets[(role, b_idx)]:
                 cx, cy = footprint.centroid
                 ground_z = _sample_ground(build, cx, cy)
                 ring_local = footprint.ring - offset
@@ -1098,6 +1145,7 @@ def _export_buildings_chunked(
                             ),
                             plaque_slot_idx=_p_slot,
                             shop_sign_slot_idx=_s_slot,
+                            detail_tier=d_tier,
                         )
                     else:
                         m0 = m1
