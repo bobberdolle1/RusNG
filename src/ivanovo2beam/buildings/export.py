@@ -79,6 +79,10 @@ _BUILDING_MATERIAL_NS = uuid.UUID("7a31b4e0-9112-4c28-98e6-1c8832a514d2")
 #: Default spatial sector chunk size in metres.
 DEFAULT_CHUNK_SIZE_M = 750.0
 
+#: Hard maximum visual LOD0 triangles per exported building ``.dae`` chunk.
+#: Keeps every ``.dae`` well below BeamNG 0.41's 256 MiB GPU page / bindless arena cap.
+MAX_CHUNK_TRIS = 150_000
+
 #: Default Torque3D TrailingNumber pixel-size LOD thresholds (LOD0, LOD1, LOD2).
 DEFAULT_LOD_THRESHOLDS: tuple[int, int, int] = (900, 320, 18)
 
@@ -661,6 +665,7 @@ def export_buildings(
     local_overrides: dict[str, Any] | None = None,
     split_phase_per_chunk: bool | None = None,
     living_windows: str = "off",
+    max_chunk_tris: int = MAX_CHUNK_TRIS,
 ) -> tuple[list[dict[str, Any]], BuildingExportStats]:
     """Turn footprints into BeamNG objects, 3-tier LOD chunks, fences, and materials.
 
@@ -764,6 +769,7 @@ def export_buildings(
             living_windows=lw_mode,
             plaque_slot_map=plaque_slot_map,
             shop_sign_slot_map=shop_sign_slot_map,
+            max_chunk_tris=max_chunk_tris,
             stats=stats,
         )
     else:
@@ -839,6 +845,7 @@ def _export_buildings_chunked(
     living_windows: str = "off",
     plaque_slot_map: dict[tuple[str, str], int] | None = None,
     shop_sign_slot_map: dict[str, int] | None = None,
+    max_chunk_tris: int = MAX_CHUNK_TRIS,
     stats: BuildingExportStats,
 ) -> list[dict[str, Any]]:
     """Batch buildings & private-sector fences into 3-tier LOD sector ``.dae`` chunks."""
@@ -1071,13 +1078,14 @@ def _export_buildings_chunked(
 
         for role, b_idx in sorted_keys:
             pfx, _n_b = _role_prefix_and_buckets[role]
-            chunk_name = f"chunk_{ix}_{iy}" if role == "none" else f"{pfx}_{ix}_{iy}_g{b_idx}"
-            dae_stem = (
+            base_chunk_name = f"chunk_{ix}_{iy}" if role == "none" else f"{pfx}_{ix}_{iy}_g{b_idx}"
+            base_dae_stem = (
                 f"chunk_{ix}_{iy}"
                 if (len(sorted_keys) == 1 or role == "none")
                 else f"chunk_{ix}_{iy}_{role}_g{b_idx}"
             )
 
+            parts: list[tuple[MeshBuilder, MeshBuilder, MeshBuilder, MeshBuilder]] = []
             lod0_b = MeshBuilder()
             lod1_b = MeshBuilder()
             lod2_b = MeshBuilder()
@@ -1159,6 +1167,18 @@ def _export_buildings_chunked(
                         lod=2,
                     )
 
+                    # Hard per-chunk triangle cap: split oversized buckets cleanly into _p0, _p1, ...
+                    if (
+                        max_chunk_tris > 0
+                        and lod0_b.mesh.triangle_count > 0
+                        and lod0_b.mesh.triangle_count + m0.triangle_count > max_chunk_tris
+                    ):
+                        parts.append((lod0_b, lod1_b, lod2_b, col_b))
+                        lod0_b = MeshBuilder()
+                        lod1_b = MeshBuilder()
+                        lod2_b = MeshBuilder()
+                        col_b = MeshBuilder()
+
                     lod0_b.append_mesh(m0, b_cx, b_cy, anchor_z)
                     if _emit_room_boxes is not None and is_lod0:
                         _emit_room_boxes(
@@ -1238,82 +1258,88 @@ def _export_buildings_chunked(
                         atlas_uv_fn=map_atlas_uv_safe, lod=0,
                     )
 
-            lod0_mesh = lod0_b.build()
-            if lod0_mesh.triangle_count == 0:
-                continue
-            lod1_mesh = lod1_b.build()
-            lod2_mesh = lod2_b.build()
-            col_mesh = col_b.build()
+            parts.append((lod0_b, lod1_b, lod2_b, col_b))
+            non_empty_parts = [p for p in parts if p[0].mesh.triangle_count > 0]
+            multi_part = len(non_empty_parts) > 1
 
-            lod_list: list[tuple[int, Any]] = [(lod0_px, lod0_mesh)]
-            if lod1_mesh.triangle_count > 0:
-                lod_list.append((lod1_px, lod1_mesh))
-            if lod2_mesh.triangle_count > 0:
-                lod_list.append((lod2_px, lod2_mesh))
+            for p_idx, (p_lod0_b, p_lod1_b, p_lod2_b, p_col_b) in enumerate(non_empty_parts):
+                chunk_name = f"{base_chunk_name}_p{p_idx}" if multi_part else base_chunk_name
+                dae_stem = f"{base_dae_stem}_p{p_idx}" if multi_part else base_dae_stem
 
-            seen_mats: set[str] = set()
-            chunk_mats: list[str] = []
-            chunk_batches = 0
-            for _, m in lod_list:
-                um = m.unique_materials()
-                chunk_batches += len(um)
-                for mat in um:
-                    if mat not in seen_mats:
-                        seen_mats.add(mat)
-                        chunk_mats.append(mat)
-            stats.max_batches_per_chunk = max(stats.max_batches_per_chunk, chunk_batches)
-            stats.total_material_batches += chunk_batches
+                lod0_mesh = p_lod0_b.build()
+                lod1_mesh = p_lod1_b.build()
+                lod2_mesh = p_lod2_b.build()
+                col_mesh = p_col_b.build()
 
-            dae_filename = f"{dae_stem}.dae"
-            dae_path = shapes_dir / dae_filename
-            written = write_dae(
-                dae_path,
-                lod0_mesh,
-                name=f"{level_id}_{dae_stem}",
-                materials=chunk_mats,
-                collision_mesh=col_mesh if col_mesh.triangle_count > 0 else None,
-                nulldetail_px=nulldetail_px,
-                lod_meshes=lod_list,
-            )
+                lod_list: list[tuple[int, Any]] = [(lod0_px, lod0_mesh)]
+                if lod1_mesh.triangle_count > 0:
+                    lod_list.append((lod1_px, lod1_mesh))
+                if lod2_mesh.triangle_count > 0:
+                    lod_list.append((lod2_px, lod2_mesh))
 
-            stats.bytes_written += written
-            stats.chunks += 1
-            stats.lod0_triangles += lod0_mesh.triangle_count
-            stats.lod1_triangles += lod1_mesh.triangle_count
-            stats.lod2_triangles += lod2_mesh.triangle_count
-            stats.colmesh_triangles += col_mesh.triangle_count
-            stats.triangles += lod0_mesh.triangle_count
+                seen_mats: set[str] = set()
+                chunk_mats: list[str] = []
+                chunk_batches = 0
+                for _, m in lod_list:
+                    um = m.unique_materials()
+                    chunk_batches += len(um)
+                    for mat in um:
+                        if mat not in seen_mats:
+                            seen_mats.add(mat)
+                            chunk_mats.append(mat)
+                stats.max_batches_per_chunk = max(stats.max_batches_per_chunk, chunk_batches)
+                stats.total_material_batches += chunk_batches
 
-            obj_entry: dict[str, Any] = {
-                "name": chunk_name,
-                "class": "TSStatic",
-                "persistentId": stable_uuid(level_id, "building_chunk", chunk_name),
-                "__parent": "buildings",
-                "position": [round(chunk_cx, 4), round(chunk_cy, 4), 0.0],
-                "shapeName": f"{asset_prefix}/{dae_filename}",
-                "scale": [1.0, 1.0, 1.0],
-                "collisionType": "Collision Mesh" if col_mesh.triangle_count > 0 else "Visible Mesh Final",
-                "decalType": "None",
-                "meshCulling": True,
-                "useInstanceRenderData": True,
-                "annotation": "BUILDINGS",
-            }
-            if role != "none":
-                sched = DEFAULT_ROLE_SCHEDULES.get(role) or DEFAULT_ROLE_SCHEDULES["residential"]
-                pal = sched.palette_rgb
-                u_t = deterministic_unit((ix * 73856093) ^ (iy * 19349663) ^ (b_idx * 83492791), 421)
-                tint = pal[int(u_t * len(pal)) % len(pal)]
-                group_seed = ((abs(ix * 31 + iy * 17) % 97) * 6) + b_idx
-                obj_entry.update(make_lit_tsstatic_fields(role, group_index=group_seed, tint_rgb=tint))
-                # BeamNG 0.41 single-layer Stages[0] instanceEmissive: day MUST be [0,0,0,1]
-                # so windows stay dark in daylight; store warm/cool tint in rusngNightTint.
-                obj_entry["instanceColor"] = [0.0, 0.0, 0.0, 1.0]
-                obj_entry["rusngNightTint"] = f"{tint[0]:.4f} {tint[1]:.4f} {tint[2]:.4f}"
-            elif seen_mats & {"bld_atlas_facade", "bld_atlas_strips"}:
-                # Non-lit chunks carrying facade/strip atlases (e.g. garages) must NOT
-                # default to [1,1,1,1] and glow full-bright during daytime!
-                obj_entry["instanceColor"] = [0.0, 0.0, 0.0, 1.0]
-            objects.append(obj_entry)
+                dae_filename = f"{dae_stem}.dae"
+                dae_path = shapes_dir / dae_filename
+                written = write_dae(
+                    dae_path,
+                    lod0_mesh,
+                    name=f"{level_id}_{dae_stem}",
+                    materials=chunk_mats,
+                    collision_mesh=col_mesh if col_mesh.triangle_count > 0 else None,
+                    nulldetail_px=nulldetail_px,
+                    lod_meshes=lod_list,
+                )
+
+                stats.bytes_written += written
+                stats.chunks += 1
+                stats.lod0_triangles += lod0_mesh.triangle_count
+                stats.lod1_triangles += lod1_mesh.triangle_count
+                stats.lod2_triangles += lod2_mesh.triangle_count
+                stats.colmesh_triangles += col_mesh.triangle_count
+                stats.triangles += lod0_mesh.triangle_count
+
+                obj_entry: dict[str, Any] = {
+                    "name": chunk_name,
+                    "class": "TSStatic",
+                    "persistentId": stable_uuid(level_id, "building_chunk", chunk_name),
+                    "__parent": "buildings",
+                    "position": [round(chunk_cx, 4), round(chunk_cy, 4), 0.0],
+                    "shapeName": f"{asset_prefix}/{dae_filename}",
+                    "scale": [1.0, 1.0, 1.0],
+                    "collisionType": "Collision Mesh" if col_mesh.triangle_count > 0 else "Visible Mesh Final",
+                    "decalType": "None",
+                    "meshCulling": True,
+                    "useInstanceRenderData": True,
+                    "annotation": "BUILDINGS",
+                }
+                if role != "none":
+                    sched = DEFAULT_ROLE_SCHEDULES.get(role) or DEFAULT_ROLE_SCHEDULES["residential"]
+                    pal = sched.palette_rgb
+                    u_t = deterministic_unit((ix * 73856093) ^ (iy * 19349663) ^ (b_idx * 83492791), 421)
+                    tint = pal[int(u_t * len(pal)) % len(pal)]
+                    group_seed = ((abs(ix * 31 + iy * 17) % 97) * 6) + b_idx
+                    obj_entry.update(make_lit_tsstatic_fields(role, group_index=group_seed, tint_rgb=tint))
+                    # BeamNG 0.41 single-layer Stages[0] instanceEmissive: day MUST be [0,0,0,1]
+                    # so windows stay dark in daylight; store warm/cool tint in rusngNightTint.
+                    obj_entry["instanceColor"] = [0.0, 0.0, 0.0, 1.0]
+                    obj_entry["rusngNightTint"] = f"{tint[0]:.4f} {tint[1]:.4f} {tint[2]:.4f}"
+                elif seen_mats & {"bld_atlas_facade", "bld_atlas_strips"}:
+                    # Non-lit chunks carrying facade/strip atlases (e.g. garages) must NOT
+                    # default to [1,1,1,1] and glow full-bright during daytime!
+                    obj_entry["instanceColor"] = [0.0, 0.0, 0.0, 1.0]
+                objects.append(obj_entry)
 
     return objects
 
