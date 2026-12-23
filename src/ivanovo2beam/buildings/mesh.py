@@ -976,8 +976,8 @@ def _emit_oriented_prism(
         builder.add_quad(p100, p000, p001, p101, uvs=uv_f, material=mat)
     builder.add_quad(p110, p100, p101, p111, uvs=uv_side, material=mat)
     builder.add_quad(p000, p010, p011, p001, uvs=uv_side, material=mat)
-    builder.add_quad(p001, p101, p111, p011, uvs=uv_cap, material=mat)
-    builder.add_quad(p010, p110, p100, p000, uvs=uv_cap, material=mat)
+    builder.add_quad(p011, p111, p101, p001, uvs=uv_cap, material=mat)
+    builder.add_quad(p000, p100, p110, p010, uvs=uv_cap, material=mat)
 
 
 def _emit_3d_recessed_window_bay(
@@ -1070,18 +1070,27 @@ def _emit_3d_recessed_window_bay(
     # 2. Inner shadowed 3D recess jambs, sill bed & lintel soffit
     d = -max(0.16, abs(recess_m))
     oh = oz1 - oz0
+    # Left jamb (s = os0): faces +tangent into opening ((-N) x U = +T)
     builder.add_quad(
-        wpt(os0, d, oz0), wpt(os0, 0.0, oz0), wpt(os0, 0.0, oz1), wpt(os0, d, oz1),
+        wpt(os0, 0.0, oz0), wpt(os0, d, oz0), wpt(os0, d, oz1), wpt(os0, 0.0, oz1),
         uvs=((0.0, 0.0), (0.18, 0.0), (0.18, oh / 2.0), (0.0, oh / 2.0)),
         material=reveal_material,
     )
+    # Right jamb (s = os1): faces -tangent into opening (N x U = -T)
     builder.add_quad(
-        wpt(os1, 0.0, oz0), wpt(os1, d, oz0), wpt(os1, d, oz1), wpt(os1, 0.0, oz1),
+        wpt(os1, d, oz0), wpt(os1, 0.0, oz0), wpt(os1, 0.0, oz1), wpt(os1, d, oz1),
         uvs=((0.0, 0.0), (0.18, 0.0), (0.18, oh / 2.0), (0.0, oh / 2.0)),
         material=reveal_material,
     )
+    # Lintel soffit (z = oz1): faces -up into opening (T x N = -U)
     builder.add_quad(
         wpt(os0, d, oz1), wpt(os1, d, oz1), wpt(os1, 0.0, oz1), wpt(os0, 0.0, oz1),
+        uvs=((0.0, 0.0), ((os1 - os0) / 2.0, 0.0), ((os1 - os0) / 2.0, 0.18), (0.0, 0.18)),
+        material=reveal_material,
+    )
+    # Bottom sill bed (z = oz0): faces +up into opening (T x (-N) = +U)
+    builder.add_quad(
+        wpt(os0, 0.0, oz0), wpt(os1, 0.0, oz0), wpt(os1, d, oz0), wpt(os0, d, oz0),
         uvs=((0.0, 0.0), ((os1 - os0) / 2.0, 0.0), ((os1 - os0) / 2.0, 0.18), (0.0, 0.18)),
         material=reveal_material,
     )
@@ -1253,19 +1262,19 @@ def _emit_bay_recessed_opening(
     d = -abs(recess_m)
     # Left jamb (+tangent inward)
     builder.add_quad(
-        wpt(os0, d, oz0),
         wpt(os0, 0.0, oz0),
-        wpt(os0, 0.0, oz1),
+        wpt(os0, d, oz0),
         wpt(os0, d, oz1),
+        wpt(os0, 0.0, oz1),
         uvs=((0.0, 0.0), (0.15, 0.0), (0.15, 0.5), (0.0, 0.5)),
         material=wall_material,
     )
     # Right jamb (-tangent inward)
     builder.add_quad(
-        wpt(os1, 0.0, oz0),
         wpt(os1, d, oz0),
-        wpt(os1, d, oz1),
+        wpt(os1, 0.0, oz0),
         wpt(os1, 0.0, oz1),
+        wpt(os1, d, oz1),
         uvs=((0.0, 0.0), (0.15, 0.0), (0.15, 0.5), (0.0, 0.5)),
         material=wall_material,
     )
