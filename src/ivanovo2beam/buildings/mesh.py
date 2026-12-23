@@ -1132,65 +1132,67 @@ def _emit_3d_recessed_window_bay(
         material="bld_glass_interiors",
     )
 
-    # 4. Crisp 3D outer window frame + vertical mullions + optional transom (sits proud of glass)
-    d_f0 = d_glass + 0.008
-    d_f1 = d_f0 + 0.055
+    # 4. Crisp outward-facing window frame + vertical mullions + optional transom (proud of glass)
+    d_frame = d_glass + 0.015
     fw = min(0.075, max(0.045, (os1 - os0) * 0.045))
-    # Left, right, top, bottom frame bars
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=os0, s1=os0 + fw, d0=d_f0, d1=d_f1, z0=oz0, z1=oz1,
-        material=frame_material, tile_w=1.5, tile_h=1.5,
-    )
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=os1 - fw, s1=os1, d0=d_f0, d1=d_f1, z0=oz0, z1=oz1,
-        material=frame_material, tile_w=1.5, tile_h=1.5,
-    )
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=os0 + fw, s1=os1 - fw, d0=d_f0, d1=d_f1, z0=oz1 - fw, z1=oz1,
-        material=frame_material, tile_w=1.5, tile_h=1.5,
-    )
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=os0 + fw, s1=os1 - fw, d0=d_f0, d1=d_f1, z0=oz0, z1=oz0 + fw,
-        material=frame_material, tile_w=1.5, tile_h=1.5,
-    )
-    inner_w = (os1 - os0) - 2.0 * fw
-    if panes_x >= 2 and inner_w > 0.45:
-        mw = fw * 0.72
-        for k in range(1, panes_x):
-            ms = os0 + fw + inner_w * (k / panes_x)
-            _emit_oriented_prism(
-                builder, origin, tangent, normal,
-                s0=ms - 0.5 * mw, s1=ms + 0.5 * mw, d0=d_f0, d1=d_f1, z0=oz0 + fw, z1=oz1 - fw,
-                material=frame_material, tile_w=1.5, tile_h=1.5,
-            )
-    if has_transom and oh >= 1.15:
-        tz = oz1 - oh * 0.30
-        th = fw * 0.72
-        _emit_oriented_prism(
-            builder, origin, tangent, normal,
-            s0=os0 + fw, s1=os1 - fw, d0=d_f0, d1=d_f1, z0=tz - 0.5 * th, z1=tz + 0.5 * th,
-            material=frame_material, tile_w=1.5, tile_h=1.5,
+    oh_f = max(0.05, oz1 - oz0)
+    ow_f = max(0.05, os1 - os0)
+
+    def _frame_strip(fs0: float, fs1: float, fz0: float, fz1: float) -> None:
+        if fs1 <= fs0 + 1e-4 or fz1 <= fz0 + 1e-4:
+            return
+        u1 = max(0.05, (fs1 - fs0) / 1.5)
+        v1 = max(0.05, (fz1 - fz0) / 1.5)
+        builder.add_quad(
+            wpt(fs0, d_frame, fz0),
+            wpt(fs1, d_frame, fz0),
+            wpt(fs1, d_frame, fz1),
+            wpt(fs0, d_frame, fz1),
+            uvs=((0.0, 0.0), (u1, 0.0), (u1, v1), (0.0, v1)),
+            material=frame_material,
         )
 
-    # 5. Protruding exterior metal/concrete window sill (отлив) — strictly flush when edge_blocked
-    sill_d1 = 0.0 if edge_blocked else 0.075
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=os0 - 0.04, s1=os1 + 0.04, d0=d, d1=sill_d1,
-        z0=oz0 - 0.05, z1=oz0 + 0.008,
-        material=sill_material, tile_w=1.8, tile_h=1.0,
-    )
+    # Crisp outward-facing vertical mullions + optional transom (proud of glass; reveals frame perimeter)
+    inner_w = ow_f - 2.0 * fw
+    if panes_x >= 2 and inner_w > 0.45:
+        mw = fw * 0.78
+        for k in range(1, panes_x):
+            ms = os0 + fw + inner_w * (k / panes_x)
+            _frame_strip(ms - 0.5 * mw, ms + 0.5 * mw, oz0, oz1)
+    if has_transom and oh_f >= 1.15:
+        tz = oz1 - oh_f * 0.30
+        th = fw * 0.78
+        _frame_strip(os0, os1, tz - 0.5 * th, tz + 0.5 * th)
 
-    # 6. Optional protruding lintel header cap on brick / stalinka / civic facades
+    # 5. Protruding exterior sloped metal/concrete window sill (отлив) — 1 outward quad (2 tris vs 12 tris)
+    sill_d1 = 0.0 if edge_blocked else 0.075
+    ss0, ss1 = os0 - 0.04, os1 + 0.04
+    sz0, sz1 = oz0 - 0.045, oz0 + 0.008
+    su1 = max(0.1, (ss1 - ss0) / 1.8)
+    if sill_d1 > 0.0:
+        builder.add_quad(
+            wpt(ss0, sill_d1, sz0), wpt(ss1, sill_d1, sz0),
+            wpt(ss1, 0.0, sz1), wpt(ss0, 0.0, sz1),
+            uvs=((0.0, 0.0), (su1, 0.0), (su1, 0.12), (0.0, 0.12)),
+            material=sill_material,
+        )
+    else:
+        builder.add_quad(
+            wpt(ss0, 0.008, sz0), wpt(ss1, 0.008, sz0),
+            wpt(ss1, 0.008, sz1), wpt(ss0, 0.008, sz1),
+            uvs=((0.0, 0.0), (su1, 0.0), (su1, 0.12), (0.0, 0.12)),
+            material=sill_material,
+        )
+
+    # 6. Optional protruding lintel header cap on stalinka / civic facades (2 tris vs 12 tris)
     if emit_lintel_cap and not edge_blocked:
-        _emit_oriented_prism(
-            builder, origin, tangent, normal,
-            s0=os0 - 0.08, s1=os1 + 0.08, d0=0.0, d1=0.065, z0=oz1 + 0.0, z1=oz1 + 0.11,
-            material=reveal_material, tile_w=2.0, tile_h=1.0,
+        ls0, ls1 = os0 - 0.08, os1 + 0.08
+        lu1 = max(0.1, (ls1 - ls0) / 2.0)
+        builder.add_quad(
+            wpt(ls0, 0.045, oz1), wpt(ls1, 0.045, oz1),
+            wpt(ls1, 0.045, oz1 + 0.11), wpt(ls0, 0.045, oz1 + 0.11),
+            uvs=((0.0, 0.0), (lu1, 0.0), (lu1, 0.11), (0.0, 0.11)),
+            material=reveal_material,
         )
 
     return (os0, os1, oz0, oz1)
@@ -1661,16 +1663,28 @@ def _emit_balcony(
     z_ceil = z_floor + max(2.25, storey_h - 0.12)
     span_w = bs1 - bs0
 
-    # 1. Thick concrete floor slab (never paper thin)
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=bs0, s1=bs1, d0=0.0, d1=depth, z0=z_bot, z1=z_slab,
-        material="bld_pbr_trim_concrete", tile_w=2.0, tile_h=1.0,
+    # 1. Concrete floor slab (top, bottom, front = 6 tris; no hidden wall-facing back)
+    u_sw = max(0.1, span_w / 2.0)
+    u_sd = max(0.1, depth / 2.0)
+    builder.add_quad(
+        pt(bs0, depth, z_bot), pt(bs1, depth, z_bot), pt(bs1, depth, z_slab), pt(bs0, depth, z_slab),
+        uvs=((0.0, 0.0), (u_sw, 0.0), (u_sw, 0.14), (0.0, 0.14)),
+        material="bld_pbr_trim_concrete",
+    )
+    builder.add_quad(
+        pt(bs0, depth, z_slab), pt(bs1, depth, z_slab), pt(bs1, 0.0, z_slab), pt(bs0, 0.0, z_slab),
+        uvs=((0.0, 0.0), (u_sw, 0.0), (u_sw, u_sd), (0.0, u_sd)),
+        material="bld_pbr_trim_concrete",
+    )
+    builder.add_quad(
+        pt(bs0, 0.0, z_bot), pt(bs1, 0.0, z_bot), pt(bs1, depth, z_bot), pt(bs0, depth, z_bot),
+        uvs=((0.0, 0.0), (u_sw, 0.0), (u_sw, u_sd), (0.0, u_sd)),
+        material="bld_pbr_trim_concrete",
     )
 
     v_mode = variant % 4
     if v_mode == 0:
-        # Open Soviet balcony with real see-through wrought-iron railing + top steel handrail
+        # Open Soviet balcony: 3 double-sided cutout wrought-iron railing quads + slim top handrail (18 tris total)
         u_rail = max(0.5, span_w / 1.2)
         u_side = max(0.3, depth / 1.2)
         builder.add_quad(
@@ -1691,51 +1705,81 @@ def _emit_balcony(
             uvs=((0.0, 0.0), (u_side, 0.0), (u_side, 1.0), (0.0, 1.0)),
             material="bld_pbr_balcony_rail",
         )
-        # Top steel handrail bar + corner posts
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs1, d0=depth - 0.06, d1=depth, z0=z_top, z1=z_top + 0.045, material="bld_pbr_frame_dark")
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs0 + 0.05, d0=depth - 0.06, d1=depth, z0=z_slab, z1=z_top, material="bld_pbr_frame_dark")
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs1 - 0.05, s1=bs1, d0=depth - 0.06, d1=depth, z0=z_slab, z1=z_top, material="bld_pbr_frame_dark")
+        # Slim top handrail strip (front face)
+        builder.add_quad(
+            pt(bs0, depth, z_top), pt(bs1, depth, z_top),
+            pt(bs1, depth, z_top + 0.045), pt(bs0, depth, z_top + 0.045),
+            uvs=((0.0, 0.0), (u_rail, 0.0), (u_rail, 0.1), (0.0, 0.1)),
+            material="bld_pbr_frame_dark",
+        )
     else:
-        # Lower solid/corrugated parapet cladding (front + side return walls)
+        # Lower solid/corrugated parapet cladding: 3 outward quads (front + left + right = 6 tris)
         clad_mat = "bld_pbr_balcony_cladding" if v_mode in {1, 2} else wall_mat
         if v_mode == 3:
             clad_mat = wall_mat
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs1, d0=depth - 0.09, d1=depth, z0=z_slab, z1=z_top, material=clad_mat, tile_w=1.4, tile_h=1.2)
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs0 + 0.09, d0=0.0, d1=depth - 0.09, z0=z_slab, z1=z_top, material=clad_mat, tile_w=1.4, tile_h=1.2)
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs1 - 0.09, s1=bs1, d0=0.0, d1=depth - 0.09, z0=z_slab, z1=z_top, material=clad_mat, tile_w=1.4, tile_h=1.2)
-        # Coping rail along top of parapet
-        coping_mat = "bld_pbr_frame_white" if v_mode == 1 else ("bld_pbr_frame_dark" if v_mode == 2 else "bld_pbr_trim_concrete")
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0 - 0.02, s1=bs1 + 0.02, d0=depth - 0.11, d1=depth + 0.03, z0=z_top, z1=z_top + 0.05, material=coping_mat)
+        u_cw = max(0.3, span_w / 1.4)
+        u_cd = max(0.2, depth / 1.4)
+        v_ch = max(0.2, (z_top - z_slab) / 1.2)
+        builder.add_quad(
+            pt(bs0, depth, z_slab), pt(bs1, depth, z_slab),
+            pt(bs1, depth, z_top), pt(bs0, depth, z_top),
+            uvs=((0.0, 0.0), (u_cw, 0.0), (u_cw, v_ch), (0.0, v_ch)),
+            material=clad_mat,
+        )
+        builder.add_quad(
+            pt(bs0, 0.0, z_slab), pt(bs0, depth, z_slab),
+            pt(bs0, depth, z_top), pt(bs0, 0.0, z_top),
+            uvs=((0.0, 0.0), (u_cd, 0.0), (u_cd, v_ch), (0.0, v_ch)),
+            material=clad_mat,
+        )
+        builder.add_quad(
+            pt(bs1, depth, z_slab), pt(bs1, 0.0, z_slab),
+            pt(bs1, 0.0, z_top), pt(bs1, depth, z_top),
+            uvs=((0.0, 0.0), (u_cd, 0.0), (u_cd, v_ch), (0.0, v_ch)),
+            material=clad_mat,
+        )
+        if v_mode == 3:
+            # Coping rail top cap (+Z) for open solid-parapet balcony (18 tris total)
+            builder.add_quad(
+                pt(bs0 - 0.02, depth + 0.03, z_top + 0.02), pt(bs1 + 0.02, depth + 0.03, z_top + 0.02),
+                pt(bs1 + 0.02, depth - 0.11, z_top + 0.02), pt(bs0 - 0.02, depth - 0.11, z_top + 0.02),
+                uvs=((0.0, 0.0), (u_cw, 0.0), (u_cw, 0.15), (0.0, 0.15)),
+                material="bld_pbr_trim_concrete",
+            )
 
-    # Glazed loggia / enclosed balcony upper enclosure (variants 1 & 2)
+    # Glazed loggia / enclosed balcony upper enclosure (variants 1 & 2: ~26 tris total!)
     if v_mode in {1, 2}:
         frame_mat = "bld_pbr_frame_white" if v_mode == 1 else "bld_pbr_frame_dark"
-        glz_bot = z_top + 0.05
+        glz_bot = z_top
         glz_top = z_ceil - 0.08
-        # Front reflective glass pane
+        # Front reflective glass pane + enclosed side panels (3 quads = 6 tris)
         builder.add_quad(
-            pt(bs0 + 0.05, depth - 0.06, glz_bot), pt(bs1 - 0.05, depth - 0.06, glz_bot),
-            pt(bs1 - 0.05, depth - 0.06, glz_top), pt(bs0 + 0.05, depth - 0.06, glz_top),
+            pt(bs0, depth - 0.04, glz_bot), pt(bs1, depth - 0.04, glz_bot),
+            pt(bs1, depth - 0.04, glz_top), pt(bs0, depth - 0.04, glz_top),
             uvs=_glass_uv_quad(glass_cell_idx),
             material="bld_glass_interiors",
         )
-        # Crisp vertical frame mullions + top/bottom bars
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs1, d0=depth - 0.08, d1=depth - 0.01, z0=glz_top - 0.05, z1=glz_top, material=frame_mat)
-        for k in range(4):
-            ms = bs0 + span_w * (k / 3.0)
-            _emit_oriented_prism(
-                builder, origin, tangent, normal,
-                s0=max(bs0, ms - 0.025), s1=min(bs1, ms + 0.025), d0=depth - 0.08, d1=depth - 0.01, z0=glz_bot, z1=glz_top,
-                material=frame_mat,
-            )
-        # Enclosed side panels
         side_mat = wall_mat if v_mode == 2 else "bld_pbr_frame_white"
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs0, s1=bs0 + 0.06, d0=0.0, d1=depth - 0.06, z0=glz_bot, z1=glz_top, material=side_mat)
-        _emit_oriented_prism(builder, origin, tangent, normal, s0=bs1 - 0.06, s1=bs1, d0=0.0, d1=depth - 0.06, z0=glz_bot, z1=glz_top, material=side_mat)
-        # Projecting upper metal visor / roof cap
-        _emit_oriented_prism(
-            builder, origin, tangent, normal,
-            s0=bs0 - 0.04, s1=bs1 + 0.04, d0=0.0, d1=depth + 0.10, z0=glz_top, z1=glz_top + 0.09,
+        builder.add_quad(
+            pt(bs0, 0.0, glz_bot), pt(bs0, depth - 0.04, glz_bot),
+            pt(bs0, depth - 0.04, glz_top), pt(bs0, 0.0, glz_top),
+            material=side_mat,
+        )
+        builder.add_quad(
+            pt(bs1, depth - 0.04, glz_bot), pt(bs1, 0.0, glz_bot),
+            pt(bs1, 0.0, glz_top), pt(bs1, depth - 0.04, glz_top),
+            material=side_mat,
+        )
+        # Center vertical mullion strip + projecting upper metal visor front strip (4 tris)
+        ms = 0.5 * (bs0 + bs1)
+        builder.add_quad(
+            pt(ms - 0.03, depth - 0.02, glz_bot), pt(ms + 0.03, depth - 0.02, glz_bot),
+            pt(ms + 0.03, depth - 0.02, glz_top), pt(ms - 0.03, depth - 0.02, glz_top),
+            material=frame_mat,
+        )
+        builder.add_quad(
+            pt(bs0 - 0.04, depth + 0.06, glz_top), pt(bs1 + 0.04, depth + 0.06, glz_top),
+            pt(bs1 + 0.04, depth + 0.06, glz_top + 0.09), pt(bs0 - 0.04, depth + 0.06, glz_top + 0.09),
             material="bld_pbr_frame_dark",
         )
 
@@ -1749,7 +1793,7 @@ def _emit_ac_unit(
     s_center: float,
     z_base: float,
 ) -> None:
-    """Emit a crisp 3D wall-mounted AC compressor unit with dark fan grille & brackets."""
+    """Emit a compact 3D wall-mounted AC compressor unit (visible faces only, 10 tris)."""
     ox, oy = origin
     tx, ty = tangent
     nx, ny = normal
@@ -1757,13 +1801,14 @@ def _emit_ac_unit(
     def pt(s: float, d: float, z: float) -> tuple[float, float, float]:
         return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
 
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=s_center - 0.36, s1=s_center + 0.36, d0=0.04, d1=0.32,
-        z0=z_base, z1=z_base + 0.52,
-        material="bld_pbr_frame_white", tile_w=1.2, tile_h=1.2,
-    )
-    # Recessed dark front fan grille face
+    s0, s1 = s_center - 0.36, s_center + 0.36
+    d0, d1 = 0.04, 0.32
+    z0, z1 = z_base, z_base + 0.52
+    # Front, right, left, top visible exterior faces (8 tris) + dark fan grille (2 tris) = 10 tris
+    builder.add_quad(pt(s0, d1, z0), pt(s1, d1, z0), pt(s1, d1, z1), pt(s0, d1, z1), material="bld_pbr_frame_white")
+    builder.add_quad(pt(s1, d1, z0), pt(s1, d0, z0), pt(s1, d0, z1), pt(s1, d1, z1), material="bld_pbr_frame_white")
+    builder.add_quad(pt(s0, d0, z0), pt(s0, d1, z0), pt(s0, d1, z1), pt(s0, d0, z1), material="bld_pbr_frame_white")
+    builder.add_quad(pt(s0, d1, z1), pt(s1, d1, z1), pt(s1, d0, z1), pt(s0, d0, z1), material="bld_pbr_frame_white")
     builder.add_quad(
         pt(s_center - 0.28, 0.326, z_base + 0.08),
         pt(s_center + 0.08, 0.326, z_base + 0.08),
@@ -1783,13 +1828,21 @@ def _emit_downspout(
     z0: float,
     z1: float,
 ) -> None:
-    """Emit a slim vertical galvanized corner rainwater downspout (водосточная труба)."""
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=s_pos - 0.06, s1=s_pos + 0.06, d0=0.02, d1=0.12,
-        z0=z0, z1=z1,
-        material="bld_pbr_roof_metal", tile_w=1.0, tile_h=2.0,
-    )
+    """Emit a slim vertical galvanized corner rainwater downspout (visible faces only, 6 tris)."""
+    ox, oy = origin
+    tx, ty = tangent
+    nx, ny = normal
+
+    def pt(s: float, d: float, z: float) -> tuple[float, float, float]:
+        return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
+
+    s0, s1 = s_pos - 0.06, s_pos + 0.06
+    d0, d1 = 0.02, 0.12
+    v1 = max(0.1, abs(z1 - z0) / 2.0)
+    uv = ((0.0, 0.0), (0.12, 0.0), (0.12, v1), (0.0, v1))
+    builder.add_quad(pt(s0, d1, z0), pt(s1, d1, z0), pt(s1, d1, z1), pt(s0, d1, z1), uvs=uv, material="bld_pbr_roof_metal")
+    builder.add_quad(pt(s1, d1, z0), pt(s1, d0, z0), pt(s1, d0, z1), pt(s1, d1, z1), uvs=uv, material="bld_pbr_roof_metal")
+    builder.add_quad(pt(s0, d0, z0), pt(s0, d1, z0), pt(s0, d1, z1), pt(s0, d0, z1), uvs=uv, material="bld_pbr_roof_metal")
 
 
 def _emit_house_plaque(
@@ -1811,17 +1864,11 @@ def _emit_house_plaque(
         return (ox + tx * s + nx * d, oy + ty * s + ny * d, z)
 
     pw, ph = 0.88, 0.28
-    _emit_oriented_prism(
-        builder, origin, tangent, normal,
-        s0=s_pos, s1=s_pos + pw, d0=0.0, d1=0.045,
-        z0=z_base, z1=z_base + ph,
-        material="bld_pbr_frame_dark", tile_w=1.0, tile_h=1.0,
-    )
     builder.add_quad(
-        pt(s_pos + 0.015, 0.050, z_base + 0.015),
-        pt(s_pos + pw - 0.015, 0.050, z_base + 0.015),
-        pt(s_pos + pw - 0.015, 0.050, z_base + ph - 0.015),
-        pt(s_pos + 0.015, 0.050, z_base + ph - 0.015),
+        pt(s_pos, 0.045, z_base),
+        pt(s_pos + pw, 0.045, z_base),
+        pt(s_pos + pw, 0.045, z_base + ph),
+        pt(s_pos, 0.045, z_base + ph),
         uvs=_plaque_uv_quad(plaque_idx),
         material="bld_plaque_atlas",
     )
@@ -3252,6 +3299,10 @@ def _build_procedural_body(
         eff_plaque_idx = (building_seed % 16) if plaque_slot_idx is None else (plaque_slot_idx % 16)
         eff_sign_idx = (building_seed % 16) if shop_sign_slot_idx is None else (shop_sign_slot_idx % 16)
         use_strip_walls = False
+        max_edge_len = max(
+            (math.hypot(float(ring[k + 1, 0] - ring[k, 0]), float(ring[k + 1, 1] - ring[k, 1])) for k in range(n_ext)),
+            default=0.0,
+        )
 
         for i in range(n_ext):
             x0, y0 = float(ring[i, 0]), float(ring[i, 1])
@@ -3341,7 +3392,7 @@ def _build_procedural_body(
                 eff_bay_w = max(4.8, float(grammar.bay_width_m))
             else:
                 max_bays = 4 if is_house else (10 if grammar.typology == "industrial_mill" else 16)
-                eff_bay_w = float(grammar.bay_width_m)
+                eff_bay_w = max(3.5, float(grammar.bay_width_m)) if is_urban_pbr_3d else float(grammar.bay_width_m)
             n_bays = max(1, min(max_bays, int(elen / eff_bay_w)))
             bw = elen / n_bays
             ent_bays: set[int] = set()
@@ -3421,7 +3472,7 @@ def _build_procedural_body(
                             win_recess = 0.22
                             win_frame = frame_mat_default
                             win_panes = 3 if (grammar.typology in {"stalinka", "industrial_mill", "civic_soviet"} and open_w >= 1.55) else 2
-                            win_transom = grammar.typology in {"stalinka", "khrushchevka_brick", "civic_soviet", "industrial_mill"}
+                            win_transom = grammar.typology in {"stalinka", "civic_soviet", "industrial_mill"}
 
                         if s_idx == 0 and b_idx in ent_bays:
                             # Ground-floor entrance door recessed in PBR wall + grounded canopy/steps
@@ -3486,12 +3537,13 @@ def _build_procedural_body(
                                 sill_material="bld_pbr_frame_dark",
                                 glass_cell_idx=glass_cell,
                                 panes_x=win_panes, has_transom=win_transom,
-                                emit_lintel_cap=(is_brick_wall or grammar.typology in {"stalinka", "civic_soviet"}) and not is_storefront_row,
+                                emit_lintel_cap=(grammar.typology in {"stalinka", "civic_soviet"}) and not is_storefront_row,
                                 edge_blocked=edge_blocked,
                             )
 
-                        # Real varied 3D balconies on upper residential floors (skip corner/entrance bays)
-                        if grammar.has_balconies and 1 <= s_idx <= min(12, levels_0 - 1) and not edge_blocked and elen >= 6.5 and b_idx not in ent_bays:
+                        # Real varied 3D balconies on upper residential floors (skip corner/entrance bays & narrow slab end walls)
+                        is_slab_end_wall = (max_edge_len >= 16.0) and (elen < max_edge_len * 0.55)
+                        if grammar.has_balconies and 1 <= s_idx <= min(12, levels_0 - 1) and not edge_blocked and not is_slab_end_wall and elen >= 6.5 and b_idx not in ent_bays:
                             emit_bal = (
                                 ((b_idx + s_idx) % 2 == 0)
                                 if grammar.balcony_pattern == "alternating"

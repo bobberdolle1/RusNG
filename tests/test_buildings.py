@@ -1791,6 +1791,96 @@ class TestArchitectureV2ChurchesAndChimneys:
             assert np.allclose(d_vals, d_glass, atol=1e-6)
             assert d < d_glass < 0.0
 
+    def test_tier_a_khrushchevka_slim_triangle_and_xml_budget(self, tmp_path: Path) -> None:
+        """5F 40x12m Tier-A Khrushchevka must stay <= 5,500 tris & <= 280 KB XML with 3D reveals intact."""
+        from ivanovo2beam.buildings.grammar import classify_building_grammar
+        from ivanovo2beam.buildings.mesh import build_procedural_building_mesh, write_dae
+
+        ring = np.array([[0.0, 0.0], [40.0, 0.0], [40.0, 12.0], [0.0, 12.0], [0.0, 0.0]], dtype=np.float64)
+        for mat_hint in ("brick", "panel"):
+            fp = BuildingFootprint(
+                osm_id=42001,
+                ring=ring,
+                klass="apartments",
+                height_m=15.0,
+                levels=5.0,
+                name="",
+                area_m2=480.0,
+                height_source="osm",
+                roof_shape="flat",
+                material=mat_hint,
+            )
+            gram = classify_building_grammar(fp)
+            mesh = build_procedural_building_mesh(ring, grammar=gram, height_m=15.0, lod=0, detail_tier="A")
+            assert mesh.triangle_count <= 5_500, f"{gram.typology} exceeded budget: {mesh.triangle_count} tris"
+            dae_path = tmp_path / f"khr_{mat_hint}.dae"
+            written = write_dae(dae_path, mesh, name=f"khr_{mat_hint}", materials=mesh.unique_materials())
+            assert written <= 280 * 1024, f"{gram.typology} XML too large: {written / 1024:.1f} KB"
+            mats = set(mesh.unique_materials())
+            assert "bld_glass_interiors" in mats
+            assert "bld_pbr_trim_concrete" in mats
+
+    def test_export_splits_chunk_exceeding_max_chunk_tris(self, tmp_path: Path) -> None:
+        """Oversized (chunk, role, group) buckets must deterministically sub-split into _p0, _p1, ..."""
+        from ivanovo2beam.buildings.export import MAX_CHUNK_TRIS
+
+        class _FlatBuild:
+            def __init__(self) -> None:
+                self.elevations = np.full((64, 64), 100.0)
+                self.origin_x = -320.0
+                self.origin_y = -320.0
+                self.cell_size_m = 10.0
+
+        assert MAX_CHUNK_TRIS == 150_000
+        blds: list[BuildingFootprint] = []
+        for idx in range(4):
+            x0 = 10.0 + idx * 55.0
+            ring = np.array(
+                [[x0, 10.0], [x0 + 40.0, 10.0], [x0 + 40.0, 22.0], [x0, 22.0], [x0, 10.0]],
+                dtype=np.float64,
+            )
+            blds.append(
+                BuildingFootprint(
+                    osm_id=50_000 + idx,
+                    ring=ring,
+                    klass="apartments",
+                    height_m=15.0,
+                    levels=5.0,
+                    name="",
+                    area_m2=480.0,
+                    height_source="osm",
+                    roof_shape="flat",
+                    material="brick",
+                )
+            )
+        objs, stats = export_buildings(
+            blds,
+            _FlatBuild(),
+            level_id="test_split",
+            level_dir=tmp_path,
+            generate_fences=False,
+            generate_textures=False,
+            split_phase_per_chunk=False,
+            max_chunk_tris=8_000,
+        )
+        assert stats.buildings == 4
+        assert len(objs) >= 3
+        assert stats.chunks == len(objs)
+        names = [o["name"] for o in objs]
+        assert any(n.endswith("_p0") for n in names)
+        assert any(n.endswith("_p1") for n in names)
+        roles = {o["rusngNightRole"] for o in objs}
+        groups = {o["rusngNightGroup"] for o in objs}
+        tints = {o["rusngNightTint"] for o in objs}
+        assert len(roles) == 1
+        assert len(groups) == 1
+        assert len(tints) == 1
+        for obj in objs:
+            assert obj["instanceColor"] == [0.0, 0.0, 0.0, 1.0]
+            dae_rel = obj["shapeName"].rsplit("/", 1)[-1]
+            assert (tmp_path / "art" / "shapes" / "buildings" / dae_rel).is_file()
+
+
 
 
 
