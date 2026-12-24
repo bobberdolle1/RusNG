@@ -2040,18 +2040,6 @@ def add_roadside_props_to_scene(
                     if _emit_stock("zebra", f"zeb_{nid}", SIGN_SHAPES["zebra"], zx, zy, gz, _sign_yaw_for_travel(travel_tx, travel_ty), 35.0):
                         counts["signs"] += 1
 
-    # 3. Streetlights & Utility Poles (step clear of signs & bus stops via any_sep=5.0)
-    for road in drivable_roads:
-        if road.bridge:
-            continue
-        is_lit = road.highway in _LIT_HIGHWAYS
-        is_util = road.highway in _UTILITY_POLE_HIGHWAYS
-        if not is_lit and not is_util:
-            continue
-        pts = road.points
-        _, cum = _polyline_cum_len(pts)
-        total_len = float(cum[-1])
-
     # Helper to validate guardrail point & mesh clearance against all carriageways + IR forks
     _fork_nodes_xy: list[tuple[float, float]] = []
     if network_ir is not None:
@@ -2502,7 +2490,9 @@ def add_roadside_props_to_scene(
         short_urban_lit = is_urban and is_lit and total_len < spacing and total_len >= 10.0
         if total_len < spacing and not short_urban_lit:
             continue
-        pole_shape = POLE_LIGHT_SINGLE if is_lit else POLE_WOOD_OLD
+        # Keep placement identical to chunks, but the stock wooden pole has no lamp arm.
+        stock_wood = road.highway in _UTILITY_POLE_HIGHWAYS and explicit_lit is not True
+        pole_shape = POLE_WOOD_OLD if stock_wood else POLE_LIGHT_SINGLE
         pole_off = road.half_width_m + (1.65 if is_lit else 2.1)
         z_embed = 0.15 if is_lit else 0.05
         side_sign = _canonical_pole_side_sign(pts, oneway=road.oneway)
@@ -2614,18 +2604,13 @@ def add_roadside_props_to_scene(
                 elif _emit_stock(pole_cat, f"pole_{road.osm_id}", pole_shape, sx, sy, gz, yaw, dedupe_dist, any_sep=5.0, res_kind=ReservationKind.POLE.value):
                     placed_pole_coords.append((sx, sy))
                     counts["poles"] += 1
-                    if (emit_spot_for_road or pooled_active) and pole_cat in {"pole_lit", "pole_wood_lit"}:
-                        arm_reach = 1.78 if pole_cat == "pole_lit" else 1.26
-                        lamp_z_off = 7.85 if pole_cat == "pole_lit" else 6.42
-                        lx = sx + math.cos(yaw) * arm_reach
-                        ly = sy + math.sin(yaw) * arm_reach
-                        lz = gz + lamp_z_off
+                    if not stock_wood and (emit_spot_for_road or pooled_active):
                         _emit_lamp_spotlight(
                             lamp_kind=lamp_kind,
                             tag_id=str(road.osm_id),
-                            lx=lx,
-                            ly=ly,
-                            lz=lz,
+                            lx=sx + math.cos(yaw) * 1.78,
+                            ly=sy + math.sin(yaw) * 1.78,
+                            lz=gz + 7.85,
                             min_sep=spot_min_sep,
                             range_m=spot_range_m,
                             brightness=(2.1 if lamp_kind == "courtyard" else 2.6),

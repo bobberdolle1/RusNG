@@ -193,6 +193,8 @@ def test_procedural_texture_filename_matching() -> None:
     assert is_procedural_texture_filename("t_bld_metal_m.data.png")
     assert is_procedural_texture_filename("t_bld_win_e.color.png")
     assert is_procedural_texture_filename("t_bld_interior_atlas_eo.data.png")
+    assert is_procedural_texture_filename("t_bld_atlas_fence_o.data.png")
+    assert is_procedural_texture_filename("rusng_signal_lenses_p.color.png")
     assert not is_procedural_texture_filename("preview.png")
     assert not is_procedural_texture_filename("t_terrain_base.png")
 

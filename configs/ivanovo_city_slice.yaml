@@ -5,7 +5,7 @@
 # urban audit box [x in -500..1800, y in -800..1800] sits in the middle of the
 # tile with >= 747 m margin from every terrain edge:
 #
-#   * Prospekt Lenina & Ploshchad Revolyutsii (spawn + commercial skyline)
+#   * Prospekt Lenina & Pushkin Square (spawn + commercial skyline)
 #   * Sheremetevsky Prospekt, Sovremennik bus stop, and Courtyard 72/72A
 #   * Sokovsky Bridge / p9_ivanovo_junction (1041.3, 696.6)
 #   * AZS Opti (1192.7, 638.8) & ul. 8 Marta bridge (585, 691.5)
@@ -47,7 +47,7 @@ level:
   title: "RusNG: Ivanovo City Lab 1:1 (4 km)"
   # Exact world_to_geo(650.0, 500.0): terrain spans x in [-1397.5, 2697.5], y in [-1547.5, 2547.5].
   center: [40.984613, 57.004371]
-  # Exact world_to_geo(-10.09, 18.14): Prospekt Lenina / Ploshchad Revolyutsii downtown spawn.
+  # Exact world_to_geo(-10.09, 18.14): Prospekt Lenina / Pushkin Square downtown spawn.
   spawn: [40.973763, 57.000033]
   terrain:
     grid_size: 4096

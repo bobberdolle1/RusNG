@@ -11,6 +11,11 @@ release at all.
 
 ## [Unreleased]
 
+### Fixed
+- Restored terrain colour variation on asphalt, grass and verges in all four seasons.
+- Standalone road props now use wooden utility poles without floating lights on tertiary and residential streets unless explicitly marked as lit.
+- The level selector now includes the map data credits. Distributed source records retain filenames and checksums without the build machine's absolute cache path.
+
 ### Changed (RusNG Rebranding)
 - **Rebranded project publicly to `RusNG — Russian World Generator`** with Ivanovo Oblast designated as the first regional profile:
   - Added minimal original SVG visual identity assets ([`docs/assets/rusng_logo.svg`](docs/assets/rusng_logo.svg), [`docs/assets/rusng_banner.svg`](docs/assets/rusng_banner.svg)) and [`docs/migration_rusng.md`](docs/migration_rusng.md) preserving `ivanovo2beam` internal package, configs, QA scripts, caches, and level IDs (`pre-rusng-458e4e7` rollback tag).

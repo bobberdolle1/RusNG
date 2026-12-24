@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from ivanovo2beam.beamng.materials import DEFAULT_MATERIAL_ORDER
 from ivanovo2beam.vegetation.groundcover import (
     EXCLUDED_TERRAIN_LAYERS,
+    LINKED_GROUNDCOVER_SHAPES,
+    VALID_SEASONS,
     build_groundcover_objects,
+    groundcover_reach_by_layer,
 )
 
 
@@ -33,6 +37,7 @@ def test_groundcover_strictly_excludes_all_paved_layers() -> None:
         "Parking",
         "RoadVerge",
         "RoadsideTurf",
+        "Dirt",
     }
     assert required_excluded.issubset(EXCLUDED_TERRAIN_LAYERS)
 
@@ -44,6 +49,19 @@ def test_groundcover_strictly_excludes_all_paved_layers() -> None:
             lyr = t.get("layer", "")
             if lyr:
                 assert lyr not in required_excluded, f"{obj['name']} leaked onto paved layer {lyr}"
+
+
+def test_road_clearance_covers_every_seasonal_billboard_and_linked_shape() -> None:
+    for layers in (DEFAULT_MATERIAL_ORDER, ("Grass",), ("Grass2", "Grass3", "GrassDry")):
+        reach = groundcover_reach_by_layer(layers)
+        for season in VALID_SEASONS:
+            objects = build_groundcover_objects(
+                "lvl", terrain_materials=layers, linked_shapes=LINKED_GROUNDCOVER_SHAPES, season=season
+            )
+            for obj in objects:
+                for plant in obj["Types"]:
+                    if plant.get("probability"):
+                        assert plant["clumpRadius"] + plant["sizeMax"] <= reach[plant["layer"]]
 
 
 def test_groundcover_multi_layer_noise_variation_and_tidy_urban_lawns() -> None:

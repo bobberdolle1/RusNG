@@ -293,6 +293,7 @@ class BuildingGrammar:
     addr_housenumber: str = ""
     shop_label: str = ""
     sources: dict[str, str] = field(default_factory=dict)
+    landmark: str = ""
 
 
 _DOME_MATERIAL_PALETTE: tuple[str, ...] = (
@@ -495,6 +496,13 @@ def classify_building_grammar(
     """Resolve an OSM :class:`BuildingFootprint` into a complete :class:`BuildingGrammar`."""
     oid = int(footprint.osm_id)
     typology, typo_src = _infer_typology(footprint)
+    landmark = ""
+    if oid == 88559633 and not footprint.part:
+        # OSM building=yes, six storeys: town hall with shopfronts, not a panel block.
+        typology, typo_src = "commercial_retail", "landmark:central_hotel"
+        landmark = "central_hotel"
+    elif oid == 123304196 and typology == "church" and not footprint.part:
+        landmark = "preobrazhensky"
     sources: dict[str, str] = {"typology": typo_src}
 
     mat_hint = (footprint.material or "").strip().lower()
@@ -874,6 +882,10 @@ def classify_building_grammar(
     is_ortho = typology == "church" and is_orthodox_church_footprint(footprint)
     church_typology = _resolve_church_typology(footprint, oid) if is_ortho else "none"
     dome_material = _resolve_dome_material(footprint, oid) if is_ortho else "bld_dome_gold"
+    if landmark == "preobrazhensky":
+        dome_material = "bld_dome_blue"
+        roof_mat = "bld_roof_metal_blue"
+        sources["roof_material"] = "landmark:preobrazhensky"
     if typology in {"garage", "shed"}:
         night_role = "none"
     elif typology in {"industrial_mill", "industrial_warehouse"}:
@@ -1059,6 +1071,7 @@ def classify_building_grammar(
         addr_housenumber=addr_housenumber,
         shop_label=shop_label,
         sources=sources,
+        landmark=landmark,
     )
     if overrides:
         allowed_fields = {

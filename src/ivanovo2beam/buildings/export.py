@@ -83,6 +83,16 @@ DEFAULT_CHUNK_SIZE_M = 750.0
 #: Keeps every ``.dae`` well below BeamNG 0.41's 256 MiB GPU page / bindless arena cap.
 MAX_CHUNK_TRIS = 150_000
 
+# Splitting DAEs limits individual allocations, not the resident vertex buffers.
+# In BeamNG 0.41 the D3D12 byte arena is shared across level transitions (16 ×
+# 256 MiB). A recessed bay costs ~25 triangles vs four on a flush facade.
+# Budget bays, not buildings: a large apartment block can have 1,000+ bays.
+_MAX_RECESSED_BAYS = 150_000
+# Even flush windows and periodic fence posts compete with vehicle textures
+# on regional levels. Keep the existing strip atlas and colliders on overflow.
+_MAX_FLUSH_BAYS = 610_000
+_MAX_DETAILED_FENCES = 12_000
+
 #: Default Torque3D TrailingNumber pixel-size LOD thresholds (LOD0, LOD1, LOD2).
 DEFAULT_LOD_THRESHOLDS: tuple[int, int, int] = (900, 320, 18)
 
@@ -891,15 +901,15 @@ def _export_buildings_chunked(
         "residential",
         "living_street",
     }
-    road_lod0_lines = [
-        _LineString(r.points)
-        for r in (roads or ())
+    streets = [
+        r for r in (roads or ())
         if getattr(r, "drivable", True)
         and getattr(r, "highway", "residential") in _street_classes
         and getattr(r, "points", None) is not None
         and len(r.points) >= 2
     ]
-    road_lod0_tree = STRtree(road_lod0_lines) if road_lod0_lines else None
+    road_lod0_tree = STRtree([_LineString(r.points) for r in streets]) if streets else None
+    arterials = {"trunk", "primary", "secondary", "tertiary"}
 
     # Adaptive chunk grid size: keep GpuCull instances well below BeamNG 0.41's 16-page
     # bindless arena cap on large cities (> 10k buildings) while keeping tight culling on slices.
@@ -909,25 +919,20 @@ def _export_buildings_chunked(
     elif n_total_blds > 10_000:
         chunk_size_m = max(float(chunk_size_m), 450.0)
 
-    # 2-Tier Photo-PBR LOD0 classification (100% universal, zero hardcoded city names):
-    # - Tier A: full 3D recessed PBR windows, balconies & 1st-floor retail (landmarks, multi-story
-    #   >= 3 floors, and main commercial/civic/stalinka buildings >= 2 floors; capped on huge maps).
-    # - Tier B: lightweight Photo-PBR (EXACT same BeamNG 0.41 bld_pbr_* materials + flush dark
-    #   smoked bld_glass_interiors windows, ~2 quads/window instead of 22+, zero micro-props).
-    _TIER_A_LARGE_MAP_BUDGET = 6_500
+    # Reserve recessed facades for landmarks, then visible retail and main
+    # streets. Overflow retains its footprint, windows, PBR and collision.
     _TIER_A_CIVIC_TYPES = {"commercial_retail", "civic_soviet", "stalinka"}
     lod0_flags: list[bool] = []
-    tier_a_candidates: list[tuple[int, float, int]] = []
+    facade_candidates: list[tuple[int, int, int, int, bool]] = []
     tier_a_set: set[int] = set()
     lod0_yard_candidates: list[BuildingFootprint] = []
     for idx, (fp, gram) in enumerate(zip(buildings, grammars_by_idx, strict=True)):
-        is_street_adjacent = (
-            road_lod0_tree is None
-            or (
-                road_corridor_lod0_radius_m > 0.0
-                and len(road_lod0_tree.query(Point(*fp.centroid).buffer(road_corridor_lod0_radius_m))) > 0
-            )
+        nearby = (
+            road_lod0_tree.query(Point(*fp.centroid), predicate="dwithin", distance=road_corridor_lod0_radius_m)
+            if road_lod0_tree is not None and road_corridor_lod0_radius_m > 0.0
+            else ()
         )
+        is_street_adjacent = road_lod0_tree is None or len(nearby) > 0
         is_church = bool(getattr(gram, "is_orthodox_church", False)) or fp.klass == "church"
         is_multi_story = fp.levels >= 3.0 or fp.height_m >= 8.5
         is_civic_2f = (gram.typology in _TIER_A_CIVIC_TYPES or fp.klass in {"commercial", "retail", "civic", "hotel", "university"}) and fp.levels >= 2.0
@@ -936,27 +941,33 @@ def _export_buildings_chunked(
             or fp.area_m2 >= 350.0
             or is_multi_story
             or is_church
+            or bool(gram.landmark)
             or fp.klass in {"school", "hospital", "industrial", "commercial", "apartments"}
         )
         lod0_flags.append(is_hero)
-        if is_church:
+        if is_church or gram.landmark:
             tier_a_set.add(idx)
-        elif is_multi_story or is_civic_2f or (bool(fp.entrances) and is_street_adjacent):
-            priority_band = 2 if (is_multi_story and is_street_adjacent) else (1 if is_multi_story else 0)
-            tier_a_candidates.append((priority_band, float(fp.height_m), idx))
+        elif is_hero:
+            arterial = any(getattr(streets[i], "highway", "") in arterials for i in nearby)
+            priority = 4 * arterial + 2 * is_street_adjacent + int(bool(gram.shop_label) or is_civic_2f)
+            bays = max(1, round(_LineString(fp.ring).length / gram.bay_width_m)) * max(1, gram.levels)
+            recessed = is_multi_story or is_civic_2f or (bool(fp.entrances) and is_street_adjacent)
+            facade_candidates.append((-priority, fp.osm_id, idx, bays, recessed))
         if is_street_adjacent and fp.osm_id not in excluded_yard_ids and not b_ovr_map.get(str(fp.osm_id), {}).get("skip_yard"):
             lod0_yard_candidates.append(fp)
-        if is_hero:
-            stats.lod0_buildings += 1
 
-    if n_total_blds > 8_000 and len(tier_a_set) + len(tier_a_candidates) > _TIER_A_LARGE_MAP_BUDGET:
-        tier_a_candidates.sort(key=lambda t: (-t[0], -t[1], t[2]))
-        remaining = max(0, _TIER_A_LARGE_MAP_BUDGET - len(tier_a_set))
-        for _band, _h, idx in tier_a_candidates[:remaining]:
+    remaining = _MAX_RECESSED_BAYS
+    flush_remaining = _MAX_FLUSH_BAYS
+    facade_candidates.sort()
+    for _rank, _oid, idx, bays, recessed in facade_candidates:
+        if recessed and bays <= remaining:
             tier_a_set.add(idx)
-    else:
-        for _band, _h, idx in tier_a_candidates:
-            tier_a_set.add(idx)
+            remaining -= bays
+        elif bays <= flush_remaining:
+            flush_remaining -= bays
+        else:
+            lod0_flags[idx] = False
+    stats.lod0_buildings = sum(lod0_flags)
 
     detail_tiers: list[str] = ["A" if i in tier_a_set else "B" for i in range(n_total_blds)]
     for is_hero, tier in zip(lod0_flags, detail_tiers, strict=True):
@@ -1119,6 +1130,9 @@ def _export_buildings_chunked(
                     b_cx = _centre(ring_local[:, 0])
                     b_cy = _centre(ring_local[:, 1])
 
+                    def local_ground(lx: float, ly: float, *, cx: float = chunk_cx, cy: float = chunk_cy, z: float = anchor_z) -> float:
+                        return _sample_ground(build, lx + cx, ly + cy) - z
+
                     m1 = build_procedural_building_mesh(
                         ring_local,
                         grammar=gram,
@@ -1127,6 +1141,7 @@ def _export_buildings_chunked(
                         min_height_m=footprint.min_height_m,
                         skirt_depth_m=skirt_depth,
                         lod=1,
+                        ground_z_fn=local_ground,
                     )
                     if is_lod0:
                         _p_key = (
@@ -1148,9 +1163,7 @@ def _export_buildings_chunked(
                             entrance_points_local=[
                                 (ex - chunk_cx, ey - chunk_cy, ek) for ex, ey, ek in footprint.entrances
                             ],
-                            ground_z_fn=lambda lx, ly, _cx=chunk_cx, _cy=chunk_cy, _az=anchor_z: (
-                                _sample_ground(build, lx + _cx, ly + _cy) - _az
-                            ),
+                            ground_z_fn=local_ground,
                             plaque_slot_idx=_p_slot,
                             shop_sign_slot_idx=_s_slot,
                             detail_tier=d_tier,
@@ -1256,6 +1269,7 @@ def _export_buildings_chunked(
                         lod0_b, col_b, seg,
                         chunk_offset=(chunk_cx, chunk_cy), ground_z_fn=ground_fn,
                         atlas_uv_fn=map_atlas_uv_safe, lod=0,
+                        detailed=stats.fences <= _MAX_DETAILED_FENCES,
                     )
 
             parts.append((lod0_b, lod1_b, lod2_b, col_b))

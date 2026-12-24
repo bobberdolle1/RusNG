@@ -101,6 +101,7 @@ def test_build_attribution_manifest(tmp_path: Path) -> None:
     assert len(dem_src["files"]) == 1
     assert dem_src["files"][0]["filename"] == "elevation.tif"
     assert dem_src["files"][0]["size_bytes"] == len(b"mock_dem_geotiff")
+    assert tmp_path.name not in json.dumps(manifest)
 
 
 def test_write_attribution_files(tmp_path: Path) -> None:
@@ -125,7 +126,7 @@ def test_write_attribution_files(tmp_path: Path) -> None:
 
 def test_append_attribution_to_description() -> None:
     """Verify info.json description decoration and idempotence."""
-    initial_desc = "Scenic Volga bluffs and historic merchant houses."
+    initial_desc = "Scenic Volga bluffs and historic merchant houses from OpenStreetMap."
     decorated = append_attribution_to_description(initial_desc)
 
     assert initial_desc in decorated

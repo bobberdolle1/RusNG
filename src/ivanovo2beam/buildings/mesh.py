@@ -2414,6 +2414,7 @@ def _emit_orthodox_church(
     tile_h: float,
     roof_tw: float,
     lod: int,
+    ground_z_fn: Callable[[float, float], float] | None = None,
 ) -> None:
     """Emit multi-typology Russian Orthodox church architecture with far-LOD silhouettes.
 
@@ -2578,6 +2579,14 @@ def _emit_orthodox_church(
                     apse_z0, apse_z1 - nave_h * 0.12,
                     side_r, wall_mat=wall_mat, roof_mat=church_roof_mat, with_window=True,
                 )
+
+    if grammar.landmark == "preobrazhensky":
+        from ivanovo2beam.buildings.landmarks import emit_preobrazhensky
+
+        emit_preobrazhensky(
+            builder, ring, z_eave, z_eave - nave_h, wall_mat, dome_mat, lod, ground_z_fn,
+        )
+        return
 
     if ctype == "tent_roof":
         oct_r = max(1.8, min(4.8, min_span * 0.36))
@@ -3008,6 +3017,9 @@ def build_procedural_building_mesh(
     local_holes = [h - offset for h in holes]
 
     angle = _principal_angle(local_ring)
+    # Keep the altar to the east if the longest nave edge changes sides.
+    if grammar.landmark == "preobrazhensky" and math.cos(angle) < 0:
+        angle += math.pi
     cos_a, sin_a = math.cos(-angle), math.sin(-angle)
     rotation = np.array([[cos_a, -sin_a], [sin_a, cos_a]], dtype=np.float64)
     aligned_ring = local_ring @ rotation.T
@@ -3050,6 +3062,15 @@ def build_procedural_building_mesh(
             candidates.sort()
             entrance_edges.add(candidates[0][2])
 
+    # The junction of 10 Avgusta and Sheremetevsky is the southern tip in world
+    # coordinates, not necessarily vertex zero or the longest edge in the chunk.
+    hotel_corner = None
+    if grammar.landmark == "central_hotel":
+        hotel_corner = int(np.argmin(ring[:-1, 1]))
+        entrance_edges = {hotel_corner}
+    elif grammar.landmark == "preobrazhensky":
+        entrance_edges.clear()  # dedicated west and north portals
+
     back = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
 
     aligned_ground_z: Callable[[float, float], float] | None = None
@@ -3079,6 +3100,7 @@ def build_procedural_building_mesh(
         blocked_edges=blocked,
         entrance_edges=entrance_edges,
         ground_z_fn=aligned_ground_z,
+        hotel_corner=hotel_corner,
         building_seed=building_seed,
         plaque_slot_idx=plaque_slot_idx,
         shop_sign_slot_idx=shop_sign_slot_idx,
@@ -3116,6 +3138,7 @@ def _build_procedural_body(
     blocked_edges: set[int],
     entrance_edges: set[int],
     ground_z_fn: Callable[[float, float], float] | None = None,
+    hotel_corner: int | None = None,
     building_seed: int = 0,
     plaque_slot_idx: int | None = None,
     shop_sign_slot_idx: int | None = None,
@@ -3129,7 +3152,7 @@ def _build_procedural_body(
     reflective glass but emits continuous walls + lightweight flush framed windows
     (~2 quads/window instead of 22+), cutting triangle count 5-7x.
     """
-    is_tier_b = (lod == 0) and (str(detail_tier or "A").upper() == "B")
+    is_tier_b = lod == 0 and hotel_corner is None and str(detail_tier or "A").upper() == "B"
     # Collapse material diversity on LOD1 and LOD2 so chunks stay <= 20 draw batches
     if lod >= 2:
         wall_mat = "bld_plaster_civic"
@@ -3160,9 +3183,9 @@ def _build_procedural_body(
         "civic_public",
     }
     raw_plinth_h = grammar.plinth_height_m
-    if grammar.typology in _urban_plinth_typologies and min_height_m <= 0.5 and height_m >= 3.2:
+    if hotel_corner is None and grammar.typology in _urban_plinth_typologies and min_height_m <= 0.5 and height_m >= 3.2:
         raw_plinth_h = max(raw_plinth_h, 0.90)
-    plinth_h = min(raw_plinth_h, max(0.0, height_m - 1.4)) if lod == 0 else 0.0
+    plinth_h = min(raw_plinth_h, max(0.0, height_m - 1.4)) if lod == 0 or hotel_corner is not None else 0.0
     z_plinth = min_height_m + plinth_h
 
     polygon = Polygon(ring, holes)
@@ -3257,9 +3280,14 @@ def _build_procedural_body(
 
     # 2. Main walls [z_plinth .. wall_top_z]
     upper_h = max(0.2, wall_top_z - z_plinth)
-    if lod >= 2:
-        pass
-    elif lod == 1:
+    upper_spans = None
+    if hotel_corner is not None:
+        from ivanovo2beam.buildings.landmarks import emit_hotel_corner
+
+        upper_spans = emit_hotel_corner(
+            builder, ring, hotel_corner, z_skirt, z_plinth, wall_top_z, grammar, lod,
+        )
+    if lod == 1 and not upper_spans:
         if is_ortho_church or is_garage:
             builder.add_wall_strip(
                 ring, [z_skirt] * ring.shape[0], [wall_top_z] * ring.shape[0],
@@ -3277,7 +3305,7 @@ def _build_procedural_body(
                 grammar.strip_region,
                 building_seed=building_seed,
             )
-    else:
+    elif lod == 0:
         # LOD0: TRUE 3D recessed windows + reflective glass + BeamNG 2K scanned PBR walls!
         n_ext = ring.shape[0] - 1
         levels_0 = (
@@ -3316,6 +3344,7 @@ def _build_procedural_body(
             edge_blocked = i in blocked_edges
             is_ground_volume = min_height_m <= 0.5
             is_ent_edge = is_ground_volume and (i in entrance_edges)
+            upper_span = upper_spans.get(i) if upper_spans else None
 
             # On steep downhill facades where local ground drops > 1.25 m below z_plinth,
             # extend dark grounded plinth + walk-out storefront strip down cleanly.
@@ -3397,7 +3426,9 @@ def _build_procedural_body(
             bw = elen / n_bays
             ent_bays: set[int] = set()
             if is_ent_edge:
-                if is_apt and n_bays >= 5:
+                if i == hotel_corner:
+                    ent_bays = {0}
+                elif is_apt and n_bays >= 5:
                     ent_bays = {b for b in range(1, n_bays - 1) if b % 4 == 2}
                     if not ent_bays:
                         ent_bays = {n_bays // 2}
@@ -3418,9 +3449,14 @@ def _build_procedural_body(
                     else wall_mat
                 )
                 row_tw, row_th = material_tile_size(row_wall_mat)
-                for b_idx in range(n_bays):
-                    bs0 = b_idx * bw
-                    bs1 = (b_idx + 1) * bw
+                row_start, row_bays = 0.0, n_bays
+                if upper_span is not None and s_idx >= 2:
+                    row_start, row_end = upper_span
+                    row_bays = max(1, round((row_end - row_start) / eff_bay_w))
+                    bw = (row_end - row_start) / row_bays
+                for b_idx in range(row_bays):
+                    bs0 = row_start + b_idx * bw
+                    bs1 = row_start + (b_idx + 1) * bw
                     if is_tier_b_pbr:
                         # Tier-B lightweight Photo-PBR: continuous wall quad already emitted;
                         # emit 1 flush glass quad + 1 slim exterior sill (zero recessed reveals / mullions).
@@ -3631,7 +3667,7 @@ def _build_procedural_body(
                         )
 
             # Vertical corner downspouts (водосточные трубы) on multi-storey urban blocks (Tier A only)
-            if not is_tier_b and getattr(grammar, "has_downspouts", False) and not edge_blocked and elen >= 6.0 and is_ground_volume:
+            if upper_span is None and not is_tier_b and getattr(grammar, "has_downspouts", False) and not edge_blocked and elen >= 6.0 and is_ground_volume:
                 _emit_downspout(
                     builder, origin, (tx, ty), (nx, ny),
                     s_pos=0.22, z0=z_plinth, z1=wall_top_z,
@@ -3701,7 +3737,7 @@ def _build_procedural_body(
                         material=pil_mat, tile_w=tile_w, tile_h=tile_h,
                     )
             # Ground-floor commercial storefronts: crisp modern 2020s Russian fascia signboard(s) + dark awning (Tier A only)
-            if not is_tier_b and is_ground_volume and (grammar.has_fascia or (grammar.ground_window_region and levels_0 >= 2)) and not edge_blocked and elen >= 4.0:
+            if (hotel_corner is None or upper_span is not None) and not is_tier_b and is_ground_volume and (grammar.has_fascia or (grammar.ground_window_region and levels_0 >= 2)) and not edge_blocked and elen >= 4.0:
                 f_z_ground = z_plinth
                 fz1 = min(z_eave, z_plinth + sh_0)
                 if ground_z_fn is not None and not is_urban_pbr_3d:
@@ -3760,6 +3796,7 @@ def _build_procedural_body(
             grammar=grammar, height_m=height_m, z_skirt=z_skirt,
             z_eave=(z_eave if is_bell_tower else wall_top_z),
             wall_mat=wall_mat, roof_mat=roof_mat, tile_w=tile_w, tile_h=tile_h, roof_tw=roof_tw, lod=lod,
+            ground_z_fn=ground_z_fn,
         )
         return
 

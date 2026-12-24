@@ -238,6 +238,7 @@ class UrbanDressingStats:
     parking_stall_lines: int = 0
     waste_enclosures: int = 0
     citylight_frames: int = 0
+    street_frontages: int = 0
     lod0_triangles: int = 0
     lod1_triangles: int = 0
     colmesh_triangles: int = 0
@@ -281,6 +282,7 @@ class UrbanDressingStats:
             "parking_stall_lines": self.parking_stall_lines,
             "waste_enclosures": self.waste_enclosures,
             "citylight_frames": self.citylight_frames,
+            "street_frontages": self.street_frontages,
             "lod0_triangles": self.lod0_triangles,
             "lod1_triangles": self.lod1_triangles,
             "colmesh_triangles": self.colmesh_triangles,
@@ -2431,6 +2433,316 @@ def _append_double_sided_panel(
     target.add_quad(b1, b0, t0, t1, uvs=uv_f, material=material)
 
 
+# Street-facing vestibules only. The university wings, readers' entrance and clinic
+# on Sheremetevsky are public buildings, not generic ground-floor retail.
+_PROSPEKT_ENTRANCES = {
+    107709597: "ИГХТУ", 99186032: "ИГХТУ", 119084095: "ИГМА", 119084088: "ИГМА",
+    88707860: "БИБЛИОТЕКА", 107709579: "ПОЛИКЛИНИКА", 107709591: "ТЕПЛОСЕТИ",
+}
+_SHOP_LABELS = {
+    "bakery": "ПЕКАРНЯ", "supermarket": "ПРОДУКТЫ", "convenience": "ПРОДУКТЫ",
+    "grocery": "ПРОДУКТЫ", "pharmacy": "АПТЕКА", "florist": "ЦВЕТЫ",
+    "hairdresser": "ПАРИКМАХЕРСКАЯ", "clothes": "ОДЕЖДА", "books": "КНИГИ",
+    "cafe": "КАФЕ", "fast_food": "КАФЕ", "restaurant": "РЕСТОРАН", "bank": "БАНК",
+}
+_FRONTAGE_MAT = "urb_street_frontage"
+_FRONTAGE_SIGNS = (
+    ("ИГХТУ", (34, 65, 98)), ("ИГМА", (27, 85, 103)),
+    ("БИБЛИОТЕКА", (107, 50, 45)), ("ПОЛИКЛИНИКА", (30, 101, 135)),
+    ("ТЕПЛОСЕТИ", (54, 75, 96)), ("АПТЕКА", (14, 122, 76)),
+    ("ПРОДУКТЫ", (165, 41, 37)), ("ПЕКАРНЯ", (133, 71, 34)),
+    ("КАФЕ", (127, 48, 47)), ("РЕСТОРАН", (60, 53, 56)),
+    ("ПАРИКМАХЕРСКАЯ", (83, 54, 84)), ("ЦВЕТЫ", (146, 56, 88)),
+    ("БАНК", (24, 92, 116)), ("КНИГИ", (31, 78, 91)),
+    ("ОДЕЖДА", (61, 58, 64)), ("МАГАЗИН", (55, 84, 76)),
+)
+
+
+def _frontage_uv(x: int, y: int, w: int, h: int) -> tuple[float, float, float, float]:
+    return ((x + 3) / 512, 1 - (y + h - 3) / 512, (x + w - 3) / 512, 1 - (y + 3) / 512)
+
+
+_FRONTAGE_UVS = {
+    text: _frontage_uv(i % 2 * 256, i // 2 * 48, 256, 48)
+    for i, (text, _) in enumerate(_FRONTAGE_SIGNS)
+}
+_FRONTAGE_UVS.update({
+    "door": _frontage_uv(0, 384, 128, 128),
+    "window": _frontage_uv(128, 384, 128, 128),
+    "display": _frontage_uv(256, 384, 128, 128),
+    "books": _frontage_uv(384, 384, 128, 128),
+    "metal": _frontage_uv(0, 384, 12, 128),
+})
+
+
+def _write_frontage_material(folder: Path, level_id: str, generate_textures: bool) -> int:
+    """One small shared atlas; light only lettering, lamps and interiors, never the entire slab."""
+    from ivanovo2beam.roads._raster import Image, ImageDraw
+
+    root = f"/levels/{level_id}/art/shapes/urban/frontages"
+    key = _FRONTAGE_MAT
+    base_name, light_name = f"t_{key}_b.color.png", f"t_{key}_e.color.png"
+    stage = {
+        "baseColorMap": f"{root}/{base_name}", "roughnessFactor": 0.39,
+        "emissiveMap": f"{root}/{light_name}", "emissiveFactor": [0.48, 0.40, 0.31],
+    }
+    material = {
+        "name": key, "mapTo": key, "class": "Material", "version": 1.5,
+        "persistentId": str(uuid.uuid5(_URBAN_MATERIAL_NS, key)),
+        "groundType": "METAL", "annotation": "URBAN", "Stages": [stage, {}, {}, {}],
+        "materialTag0": "beamng", "materialTag1": "urban", "translucentBlendOp": "None",
+    }
+    data = json.dumps({key: material}, indent=2, ensure_ascii=False).encode("utf-8")
+    (folder / "main.materials.json").write_bytes(data)
+    if not generate_textures:
+        return len(data)
+
+    metal, ivory = (47, 53, 58), (252, 240, 209)
+    img = Image.new("RGB", (512, 512), metal)
+    dr = ImageDraw.Draw(img)
+    for i, (text, colour) in enumerate(_FRONTAGE_SIGNS):
+        x, y = i % 2 * 256, i // 2 * 48
+        dr.rectangle((x, y, x + 255, y + 47), fill=colour)
+        f = _load_urban_cyrillic_font(36)
+        bb = dr.textbbox((0, 0), text, font=f)
+        if bb[2] - bb[0] > 232:
+            f = _load_urban_cyrillic_font(int(36 * 232 / (bb[2] - bb[0])))
+            bb = dr.textbbox((0, 0), text, font=f)
+        dr.text((x + 128 - (bb[2] + bb[0]) / 2, y + 24 - (bb[3] + bb[1]) / 2), text, font=f, fill=ivory)
+        dr.line(((x + 6, y + 42), (x + 249, y + 42)), fill=(202, 172, 115), width=1)
+
+    # Transoms, warm ceiling strips, shelving, door pull bars and an entrance card.
+    rng = _seeded_rng("street_shop_windows")
+    for bay in range(4):
+        x = bay * 128
+        for y in range(393, 502):
+            k = (502 - y) / 109
+            glass = (int(32 + k * 65), int(46 + k * 72), int(54 + k * 80))
+            dr.line(((x + 12, y), (x + 118, y)), fill=glass)
+        for u in (23, 80):
+            dr.rectangle((x + u, 417, x + u + 25, 419), fill=ivory)
+        if bay >= 2:
+            for shelf in (464, 485):
+                for u in range(15, 111, 6):
+                    h = int(rng.integers(6, 14)) if bay == 2 else int(rng.integers(12, 19))
+                    colour = ((172, 90, 62), (161, 133, 82), (108, 139, 128), (184, 171, 144))[int(rng.integers(4))]
+                    dr.rectangle((x + u, shelf - h, x + u + 4, shelf), fill=colour)
+                dr.rectangle((x + 12, shelf, x + 118, shelf + 3), fill=(109, 94, 77))
+        dr.line(((x + 26, 396), (x + 62, 493)), fill=(109, 132, 145), width=3)
+        dr.rectangle((x + 10, 410, x + 119, 413), fill=metal)
+        dr.rectangle((x + 62, 393, x + 66, 502), fill=metal)
+        if bay == 0:
+            for u in (55, 72):
+                dr.rectangle((x + u, 446, x + u + 2, 469), fill=(211, 210, 192))
+            dr.rectangle((x + 19, 431, x + 49, 446), fill=(213, 216, 207))
+            dr.text((x + 21, 432), "ВХОД", font=_load_urban_cyrillic_font(9), fill=metal)
+            dr.rectangle((x + 10, 488, x + 118, 501), fill=(94, 101, 100))
+
+    base = np.asarray(img, dtype=np.uint8)
+    light = np.zeros_like(base)
+    lit = base[..., 0] > 228
+    light[lit] = base[lit]
+    light[446:488, 268:500] = base[446:488, 268:500] // 2
+    total = len(data)
+    for name, pixels in ((base_name, base), (light_name, light)):
+        total += (folder / name).write_bytes(_encode_png(pixels))
+    return total
+
+
+def _emit_frontage(
+    builders: _ChunkBuilders, x: float, y: float, tx: float, ty: float, half: float,
+    label: str, ground_z: Callable[[float, float], float], *, compact: bool,
+) -> bool:
+    """Glazed entrance bay with a grounded plinth, dark metal returns and projecting sign hood."""
+    nx, ny = ty, -tx
+    # Short shop walls already have a central porch; enclose it rather than crossing its side piers.
+    depth = 1.12 if compact else 0.64
+    zs = [ground_z(x + s * tx + depth * nx, y + s * ty + depth * ny) for s in (-half, 0.0, half)]
+    zs.extend(ground_z(x + s * tx, y + s * ty) for s in (-half, 0.0, half))
+    if max(zs) - min(zs) > 0.50:
+        return False
+    key = builders.key_for(x, y)
+    ox, oy = builders.offset_for(key)
+    target = builders.get(key)[0]
+    x, y = x - ox, y - oy
+    z = zs[1] + 0.15
+
+    def casing(w: float, d: float, bottom: float, top: float) -> None:
+        _append_oriented_box(
+            target, cx=x + nx * d * 0.5, cy=y + ny * d * 0.5, tx=tx, ty=ty,
+            hl=w, hw=d * 0.5, z0=bottom, z1=top, material=_FRONTAGE_MAT,
+            uv_rect=_FRONTAGE_UVS["metal"], include_bottom=bottom > z,
+        )
+
+    def panel(left: float, right: float, d: float, bottom: float, top: float, region: str) -> None:
+        u0, v0, u1, v1 = _FRONTAGE_UVS[region]
+        lx, ly = x + d * nx + left * tx, y + d * ny + left * ty
+        rx, ry = x + d * nx + right * tx, y + d * ny + right * ty
+        target.add_quad(
+            (lx, ly, bottom), (rx, ry, bottom), (rx, ry, top), (lx, ly, top),
+            uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)), material=_FRONTAGE_MAT,
+        )
+
+    casing(half, depth, min(zs) - 0.22, z + 2.98)
+    casing(half + 0.06, depth + 0.27, z + 2.22, z + 2.31)
+    casing(1.0, depth + 0.32, min(zs) - 0.18, z + 0.015)
+    panel(-0.88, 0.88, depth + 0.025, z, z + 2.22, "door")
+    display = "window" if label in _PROSPEKT_ENTRANCES.values() else "display"
+    if label in {"БИБЛИОТЕКА", "КНИГИ"}:
+        display = "books"
+    panel(-half + 0.06, -0.91, depth + 0.04, z + 0.25, z + 2.22, display)
+    panel(0.91, half - 0.06, depth + 0.04, z + 0.25, z + 2.22, display)
+    sign_half = min(half - 0.14, 1.52 + len(label) * 0.075)
+    panel(-sign_half, sign_half, depth + 0.035, z + 2.32, z + 2.94, label)
+    return True
+
+
+def _frontage_label(fp: BuildingFootprint) -> str | None:
+    if fp.part or fp.min_height_m > 0.0 or fp.height_m < 3.4 or fp.area_m2 < 40:
+        return None
+    if fp.osm_id in _PROSPEKT_ENTRANCES:
+        return _PROSPEKT_ENTRANCES[fp.osm_id]
+    if fp.klass in {"church", "school", "hospital", "industrial", "garage", "shed"} or fp.osm_id == 88559633:
+        return None
+    if fp.amenity:
+        return _SHOP_LABELS.get(fp.amenity)
+    if fp.shop in {"no", "vacant", "car", "car_repair", "gas", "fuel"}:
+        return None
+    if fp.shop or (fp.building_tag == "retail" and "нефть" not in fp.name.lower()):
+        return _SHOP_LABELS.get(fp.shop, "МАГАЗИН")
+    return None
+
+
+def _dress_street_frontages(
+    builders: _ChunkBuilders,
+    buildings: Sequence[BuildingFootprint],
+    streets: list[tuple[LineString, float, str]],
+    building_tree: STRtree | None,
+    blockers: Sequence[STRtree | None],
+    excluded: set[int],
+    bounds: tuple[float, float, float, float] | None,
+    ground_z: Callable[[float, float], float],
+) -> int:
+    if not streets or not buildings:
+        return 0
+    candidates = [
+        (fp, label) for fp in buildings
+        if fp.osm_id not in excluded and (label := _frontage_label(fp))
+    ]
+    if not candidates:
+        return 0
+    candidates.sort(key=lambda pair: (
+        pair[0].osm_id not in _PROSPEKT_ENTRANCES,
+        pair[0].tags.get("addr:street") not in {"Шереметевский проспект", "проспект Ленина", "улица 10 Августа", "Васильевская улица"},
+        pair[1] == "МАГАЗИН", pair[0].osm_id,
+    ))
+    road_tree = STRtree([line for line, _, _ in streets])
+    count = 0
+    for fp, label in candidates:
+        if count >= 96:
+            break
+        # The building exporter drops footprints that cross the terrain edge.
+        if bounds and not all(_in_bounds(x, y, bounds, margin=0.0) for x, y in fp.ring):
+            continue
+        poly = Polygon(fp.ring, fp.holes)
+        if not poly.is_valid:
+            continue
+        indices = road_tree.query(poly, predicate="dwithin", distance=36.0)
+        if not len(indices):
+            continue
+        # Keep the tangent screen-right as seen from outside, even on reversed OSM rings.
+        points = fp.ring if poly.exterior.is_ccw else fp.ring[::-1]
+        bays = []
+        for a, b in zip(points[:-1], points[1:], strict=True):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            length = math.hypot(dx, dy)
+            if length < 7.0:
+                continue
+            tx, ty = dx / length, dy / length
+            compact = length < 18.0
+            half = min(3.65, (length - 1.5) * 0.5) if compact else min(3.65, length * 0.15)
+            for ratio in ((0.5,) if compact else (0.28, 0.72)):
+                x, y = a[0] + tx * length * ratio, a[1] + ty * length * ratio
+                mid = Point(x, y)
+                for idx in indices:
+                    line, road_half, name = streets[int(idx)]
+                    near = line.interpolate(line.project(mid))
+                    dx, dy = near.x - x, near.y - y
+                    dist = math.hypot(dx, dy)
+                    gap = dist - road_half
+                    if not (2.9 <= gap <= 26.0) or dx * ty - dy * tx < 0.86 * dist:
+                        continue
+                    preferred = bool(name) and name == fp.tags.get("addr:street")
+                    score = (not preferred, gap - min(length, 28.0) * 0.22, x, y)
+                    bays.append((score, x, y, tx, ty, half, compact, near))
+        for _, x, y, tx, ty, half, compact, near in sorted(bays, key=lambda bay: bay[0]):
+            footprint = _oriented_rect_poly(x + 0.86 * ty, y - 0.86 * tx, tx, ty, half + 0.22, 0.84)
+            if any(tree is not None and len(tree.query(footprint, predicate="intersects")) for tree in blockers):
+                continue
+            if building_tree is not None:
+                sight = LineString([(x + ty * 0.05, y - tx * 0.05), (near.x, near.y)])
+                if len(building_tree.query(footprint, predicate="intersects")) or len(building_tree.query(sight, predicate="intersects")):
+                    continue
+            if _emit_frontage(builders, x, y, tx, ty, half, label, ground_z, compact=compact):
+                count += 1
+                break
+    return count
+
+
+def export_street_frontages(
+    buildings: Sequence[BuildingFootprint], roads: Sequence[Any], *, terrain_build: Any,
+    level_id: str, level_dir: Path, terrain_bounds: tuple[float, float, float, float] | None = None,
+    local_overrides: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Refresh only entrance meshes in an existing level without rebuilding roads and courtyards."""
+    folder = Path(level_dir) / "art" / "shapes" / "urban" / "frontages"
+    if folder.exists():
+        shutil.rmtree(folder)
+    overrides = local_overrides or {}
+    excluded = {int(x) for x in (overrides.get("excluded_building_ids") or overrides.get("suppressed_osm_ids") or ())}
+    if terrain_bounds is None and hasattr(terrain_build, "elevations"):
+        h, w = terrain_build.elevations.shape[:2]
+        ox, oy, cell = terrain_build.origin_x, terrain_build.origin_y, terrain_build.cell_size_m
+        terrain_bounds = (ox + 2.0, oy + 2.0, ox + (w - 1) * cell - 2.0, oy + (h - 1) * cell - 2.0)
+    builders = _ChunkBuilders(DEFAULT_CHUNK_SIZE_M)
+    streets = []
+    blockers = []
+    for road in roads:
+        if not road.drivable or road.tunnel or len(road.points) < 2:
+            continue
+        line = LineString(road.points)
+        half = road.width_m * 0.5
+        blockers.append(line.buffer(half + 0.35))
+        if not road.bridge and road.highway in _FRONTAGE_ROADS:
+            streets.append((line, half, road.name))
+    count = _dress_street_frontages(
+        builders, buildings, streets, STRtree([Polygon(fp.ring, fp.holes) for fp in buildings]),
+        (STRtree(blockers),), excluded, terrain_bounds, _make_ground_sampler(None, terrain_build),
+    )
+    objects = []
+    if count:
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_frontage_material(folder, level_id, True)
+        for key, (builder, _, _) in sorted(builders.chunks.items()):
+            name = f"street_frontage_{key[0]}_{key[1]}"
+            mesh = builder.build()
+            write_dae(
+                folder / f"{name}.dae", mesh, name=f"{level_id}_{name}", materials=[_FRONTAGE_MAT],
+                lod_meshes=[(DEFAULT_LOD_THRESHOLDS[0], mesh)], nulldetail_px=DEFAULT_NULLDETAIL_PX,
+            )
+            objects.append({
+                "name": name, "class": "TSStatic", "persistentId": stable_uuid(level_id, "street_frontage", name),
+                "__parent": "urban_dressing", "position": [*builders.offset_for(key), 0.0],
+                "shapeName": f"/levels/{level_id}/art/shapes/urban/frontages/{name}.dae",
+                "scale": [1.0, 1.0, 1.0], "collisionType": "None", "decalType": "None",
+                "meshCulling": True, "useInstanceRenderData": True,
+            })
+    return objects, count
+
+
+_FRONTAGE_ROADS = frozenset({"trunk", "primary", "secondary", "tertiary", "residential", "unclassified"})
+
+
 def _emit_ground_stripe(
     builders: _ChunkBuilders,
     *,
@@ -3891,6 +4203,7 @@ def export_urban_dressing(
     driveway_cuts: list[Polygon] = []
     building_geoms: list[Polygon] = []
     paved_road_lines: list[tuple[LineString, float]] = []
+    frontage_streets: list[tuple[LineString, float, str]] = []
     paved_edge_points: list[tuple[float, float]] = []
 
     def _collect_road_edge_samples(pts_arr: NDArray[np.float64], half_w: float) -> None:
@@ -3922,6 +4235,8 @@ def export_urban_dressing(
                 bridge_portals.append((float(seg.points_xy[-1, 0]), float(seg.points_xy[-1, 1])))
             elif seg.paved:
                 paved_road_lines.append((line, seg.half_width_m))
+                if seg.highway in _FRONTAGE_ROADS:
+                    frontage_streets.append((line, seg.half_width_m, seg.street_name))
                 _collect_road_edge_samples(seg.points_xy, seg.half_width_m)
             cw_p = line.buffer(max(0.5, seg.half_width_m + 0.05), cap_style="flat", join_style="mitre")
             if isinstance(cw_p, Polygon) and not cw_p.is_empty:
@@ -3948,6 +4263,8 @@ def export_urban_dressing(
                 bridge_portals.append((float(pts_arr[-1, 0]), float(pts_arr[-1, 1])))
             else:
                 paved_road_lines.append((line, hw))
+                if getattr(r, "highway", "") in _FRONTAGE_ROADS:
+                    frontage_streets.append((line, hw, getattr(r, "name", "")))
                 _collect_road_edge_samples(pts_arr, hw)
             cw_p = line.buffer(max(0.5, hw + 0.05), cap_style="flat", join_style="mitre")
             if isinstance(cw_p, Polygon) and not cw_p.is_empty:
@@ -5311,6 +5628,16 @@ def export_urban_dressing(
                         stats.delineator_posts += 1
             s += step
 
+    stats.street_frontages = _dress_street_frontages(
+        builders, buildings, frontage_streets, building_tree,
+        (cw_tree, bridge_tree, junction_tree, driveway_tree, crosswalk_tree),
+        excluded_building_ids | fuel_way_ids, terrain_bounds, ground_z,
+    )
+    if stats.street_frontages:
+        frontage_dir = shapes_dir / "frontages"
+        frontage_dir.mkdir(parents=True, exist_ok=True)
+        stats.bytes_written += _write_frontage_material(frontage_dir, level_id, generate_textures)
+
     # 6. Write chunked COLLADA .dae files, main.materials.json & TSStatic descriptors
     objects: list[dict[str, Any]] = []
     lod0_px, lod1_px = lod_thresholds
@@ -5402,6 +5729,7 @@ __all__ = [
     "UrbanDressingStats",
     "UrbanMaterialSpec",
     "build_urban_materials_json",
+    "export_street_frontages",
     "export_urban_dressing",
     "write_urban_materials",
     "write_urban_textures",

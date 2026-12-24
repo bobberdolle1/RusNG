@@ -349,7 +349,7 @@ class TestProjectConfig:
         assert cx == pytest.approx(650.0, abs=2.0)
         assert cy == pytest.approx(500.0, abs=2.0)
 
-        # Spawn sits directly on Prospekt Lenina / Pl. Revolyutsii
+        # Spawn sits directly on Prospekt Lenina / Pushkin Square
         sx, sy = config.level.spawn_anchor(config.projection)
         assert sx == pytest.approx(-10.09, abs=2.0)
         assert sy == pytest.approx(18.14, abs=2.0)

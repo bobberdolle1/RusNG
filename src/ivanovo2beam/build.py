@@ -56,7 +56,11 @@ from ivanovo2beam.beamng.ter import write_ter
 from ivanovo2beam.buildings.export import export_buildings
 from ivanovo2beam.buildings.footprints import extract_buildings
 from ivanovo2beam.osm.merge import merge_osm_data, osm_bbox_tiles
-from ivanovo2beam.provenance import build_attribution_manifest, write_attribution_files
+from ivanovo2beam.provenance import (
+    append_attribution_to_description,
+    build_attribution_manifest,
+    write_attribution_files,
+)
 from ivanovo2beam.roads.bridges import (
     compute_bridge_deck_profile,
     detect_twin_bridge_suppressed_sides,
@@ -1221,6 +1225,7 @@ def build_level(
         farmland_rings: list[Any] = []
         industrial_rings: list[Any] = []
         residential_rings: list[Any] = []
+        churchyard_rings: list[Any] = []
         clip_min_x, clip_min_y, clip_max_x, clip_max_y = clip_bounds
         if osm_data is not None and getattr(osm_data, "ways", None):
             for way in osm_data.ways:
@@ -1251,6 +1256,8 @@ def build_level(
                     industrial_rings.append(ring)
                 elif lu == "residential":
                     residential_rings.append(ring)
+                elif lu == "religious":
+                    churchyard_rings.append(ring)
 
         # Paint Grass before Field and ForestFloor so residential/meadow layers
         # never overwrite cropland or forest litter.
@@ -1260,6 +1267,8 @@ def build_level(
             landcover_polys["Field"] = field_geoms + farmland_rings
         if forest_geoms:
             landcover_polys["ForestFloor"] = forest_geoms
+        if churchyard_rings:
+            landcover_polys["Churchyard"] = churchyard_rings
 
         # Only paint Concrete under industrial/commercial zones and large multi-story
         # footprints; private houses, dachas and sheds sit naturally on grass/garden soil
@@ -1986,12 +1995,12 @@ def build_level(
     # -- spawn points ------------------------------------------------------
     if level.id in {"ivanovo_shuya", "ivanovo_shuya_v2"}:
         spawn_presets = [
-            {"key": "player_spawn", "name": "spawn_default", "title": "Ivanovo-Shuya Highway (Кохомское шоссе / Выезд на Шую)", "geo": (41.0370, 56.9530)},
-            {"key": "spawn_kokhma_se", "name": "spawn_kokhma_se", "title": "Kokhma SE / Uvod River Crossing (Р152 / Мост через Уводь)", "geo": (41.10000, 56.92700)},
-            {"key": "spawn_kitovo", "name": "spawn_kitovo", "title": "Kitovo Highway Straightaway (Скоростная прямая у Китово)", "geo": (41.3000, 56.8650)},
-            {"key": "spawn_shuya", "name": "spawn_shuya", "title": "Entrance to Shuya (Въезд в г. Шуя, Р152)", "geo": (41.3500, 56.8500)},
-            {"key": "spawn_forest", "name": "spawn_forest", "title": "Forest Highway Section (Лесной участок трассы)", "geo": (41.1700, 56.9150)},
-            {"key": "spawn_ivanovo", "name": "spawn_ivanovo", "title": "Ivanovo City Origin (Площадь Революции)", "geo": (40.97393, 56.99987)},
+            {"key": "player_spawn", "name": "spawn_default", "title": "24К-260: Ivanovo to Shuya (Кохомское шоссе / Выезд на Шую)", "geo": (41.0370, 56.9530)},
+            {"key": "spawn_kokhma_se", "name": "spawn_kokhma_se", "title": "24К-260: Kokhma SE / Uvod River Crossing (Мост через Уводь)", "geo": (41.10000, 56.92700)},
+            {"key": "spawn_kitovo", "name": "spawn_kitovo", "title": "Kitovo Straightaway (Центральная улица)", "geo": (41.3000, 56.8650)},
+            {"key": "spawn_shuya", "name": "spawn_shuya", "title": "Shuya (1-я улица Фрунзе)", "geo": (41.3500, 56.8500)},
+            {"key": "spawn_forest", "name": "spawn_forest", "title": "24К-260: Forest Highway Section (Лесной участок трассы)", "geo": (41.1700, 56.9150)},
+            {"key": "spawn_ivanovo", "name": "spawn_ivanovo", "title": "Ivanovo City Centre (Площадь Пушкина)", "geo": (40.97393, 56.99987)},
         ]
     elif level.id == "ivanovo_mvp":
         spawn_presets = [
@@ -2188,6 +2197,7 @@ def build_level(
             info_payload = merge_spawn_points_into_info(info_payload, bigmap_bundle)
         except Exception as exc:
             warnings.append(f"bigmap info.json merge failed cleanly: {exc}")
+    info_payload["description"] = append_attribution_to_description(info_payload["description"])
     files["info.json"] = json.dumps(info_payload, indent=2, ensure_ascii=False) + "\n"
     files["map.json"] = json.dumps({"segments": {}}, indent=2) + "\n"
     files["main.decals.json"] = (

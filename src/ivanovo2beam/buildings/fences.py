@@ -1353,6 +1353,7 @@ def emit_fence_segment_geometry(
     lod: int = 0,
     material_name: str = "bld_atlas_fence",
     post_material: str = "bld_plinth_stone",
+    detailed: bool = True,
 ) -> None:
     """Emit double-sided fence ribbon, gate posts, and coarse Colmesh-1 into chunk builders."""
     if lod >= 1 or segment.points.shape[0] < 2:
@@ -1448,7 +1449,7 @@ def emit_fence_segment_geometry(
             builder.add_quad(p_bot0, p_bot1, p_top1, p_top0, uvs=(uv00, uv10, uv11, uv01), material=material_name)
 
             # 3D top horizontal rail / coping cap on solid fences so they never look like flat paper sheets
-            if segment.style in {
+            if detailed and segment.style in {
                 "fence_concrete_po2",
                 "fence_profnastil_green",
                 "fence_profnastil_red",
@@ -1492,7 +1493,7 @@ def emit_fence_segment_geometry(
             gz = ground_z_fn(wx, wy)
             lx, ly = wx - ox, wy - oy
             _add_box_prism(builder, lx, ly, gz - skirt, gz + h + 0.09, post_hw, post_hw, post_mat)
-    elif segment.style != "fence_hedge" and segment.style != "fence_yard_railing":
+    elif detailed and segment.style not in {"fence_hedge", "fence_yard_railing"}:
         post_spacing = 4.0 if segment.style == "fence_concrete_po2" else 3.5
         post_hw = 0.07 if segment.style == "fence_concrete_po2" else (0.05 if "wood" in segment.style else 0.04)
         post_mat = (

@@ -44,6 +44,7 @@ EXCLUDED_TERRAIN_LAYERS = frozenset(
         "Bridge",
         "Cobblestone",
         "Concrete",
+        "Dirt",
         "Gravel",
         "Lake",
         "Ocean",
@@ -63,6 +64,22 @@ EXCLUDED_TERRAIN_LAYERS = frozenset(
         "WaterBed",
     }
 )
+
+# Horizontal keepouts include the clump offset and a full-size plant at its
+# outside edge. Grass also hosts tall tufts in palettes without rural layers.
+SHORT_COVER_REACH_M = 0.60
+TALL_COVER_REACH_M = 2.25
+
+
+def groundcover_reach_by_layer(materials: Sequence[str]) -> dict[str, float]:
+    """Maximum plant reach from a terrain sample for any season, including linked shapes."""
+    rural = any(k in materials for k in ("Meadow", "DryGrass", "Field"))
+    return {
+        key: SHORT_COVER_REACH_M if key == "UrbanTurf" or (key == "Grass" and rural) else TALL_COVER_REACH_M
+        for key in ("Grass", "Grass2", "Grass3", "UrbanTurf", "Meadow", "DryGrass", "GrassDry", "Field", "ForestFloor")
+        if key in materials
+    }
+
 
 #: Supported seasonal profile keys (shared architectural contract with forest.py & seasons.py).
 VALID_SEASONS: tuple[str, ...] = ("summer", "autumn", "winter", "spring")
@@ -550,10 +567,8 @@ def build_groundcover_objects(
     moderate ``maxElements`` per layer) and strictly masked by terrain materials
     (never spawning on ``Asphalt``, ``Asphalt_worn``, ``Concrete``, ``Sidewalk``,
     ``RoadShoulder``, ``RoadVerge``, ``UrbanHardscape``, ``RiverbankSoil``,
-    ``Water``, ``WaterBed``, ``Gravel``, ``Rock``, ``Sand``, or ``Pebbles``).
-    Tight ``clumpRadius`` and high ``clumpExponent`` on urban ``UrbanTurf`` and
-    ``Grass`` prevent grass blades from bleeding through sidewalks, road edges,
-    hardscape courtyards, and AZS forecourts.
+    ``Water``, ``WaterBed``, ``Dirt``, ``Gravel``, ``Rock``, ``Sand``, or ``Pebbles``).
+    The terrain builder masks all blend corners within the clump reach of pavement.
     """
     profile = resolve_groundcover_season_profile(season)
     h_scale = profile.height_scale
@@ -803,7 +818,8 @@ def build_groundcover_objects(
             )
         )
 
-    # 4. Warm dry field grass / stubble on Field, DryGrass & tight Dirt margins
+    # 4. Warm dry field grass / stubble. Dirt also carries unpaved roads and
+    # transitions: keep its DIRT physics rather than repainting it as turf.
     field_dry_types: list[dict[str, Any]] = []
     for field_lyr in dry_field_layers:
         field_dry_types.extend(
@@ -837,23 +853,6 @@ def build_groundcover_objects(
                     size_exponent=1.6,
                 ),
             ]
-        )
-    if "Dirt" in allowed_layers and profile.enable_green_turf:
-        field_dry_types.append(
-            _make_billboard_type(
-                "Dirt",
-                (0.0, 0.523437, 1.0, 0.448785),
-                size_min=_sz(0.16),
-                size_max=_sz(0.32),
-                min_clump=1,
-                max_clump=3,
-                clump_radius=0.32,
-                probability=0.20,
-                wind_scale=0.14,
-                max_slope=30.0,
-                clump_exponent=2.1,
-                size_exponent=1.6,
-            )
         )
     field_dry_types = _filter_allowed_types(field_dry_types, allowed_layers)
     if field_dry_types:

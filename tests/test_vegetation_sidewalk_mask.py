@@ -266,6 +266,55 @@ def test_forest_validator_blocks_trees_and_bushes_on_urban_hardscape(tmp_path: P
                 assert pt.distance(geom) >= 0.9 - 1e-6
 
 
+def test_avenue_tree_verges_respect_sidewalks_and_existing_stems() -> None:
+    from ivanovo2beam.vegetation.forest import street_tree_instances
+
+    build = SimpleNamespace(
+        origin_x=0.0, origin_y=0.0, cell_size_m=1.0, elevations=np.full((128, 128), 101.5),
+    )
+    road = SimpleNamespace(
+        points=[(5, 64), (125, 64)], name="Шереметевский проспект", highway="primary", width_m=12.0,
+    )
+    paving = box(0, 70, 127, 77)
+    trees = street_tree_instances(build, [road], [], urban_hardscape_geoms=[paving])
+    points = [Point(*tree["pos"][:2]) for tree in trees]
+    assert any(p.y > 77.9 for p in points) and any(p.y < 55.4 for p in points)
+    assert all(p.distance(paving) >= 0.9 and abs(p.y - 64) > 8.6 for p in points)
+    assert all(tree["pos"][2] == 101.5 and "bush" not in tree["type"] for tree in trees)
+    assert not street_tree_instances(
+        build, [road], [], urban_hardscape_geoms=[paving], existing_xy=((p.x, p.y) for p in points),
+    )
+
+
+def test_cathedral_plantings_keep_north_gate_clear(tmp_path: Path) -> None:
+    import json
+
+    from ivanovo2beam.buildings.footprints import BuildingFootprint
+
+    build = SimpleNamespace(
+        origin_x=0.0, origin_y=0.0, cell_size_m=1.0, elevations=np.full((128, 128), 120.0),
+    )
+    footprint = box(42, 48, 86, 80)
+    church = BuildingFootprint(
+        123304196, np.asarray(footprint.exterior.coords), "church", 20, 1, "Собор", 1408, "height",
+        building_tag="cathedral",
+    )
+    export_vegetation(
+        [], build, level_id="test", level_dir=tmp_path, buildings=[church], max_trees=10,
+        beamng_dir=False, include_groundcover=False,
+    )
+    trees = [
+        json.loads(line) for path in (tmp_path / "forest").glob("*.forest4.json")
+        for line in path.read_text().splitlines()
+    ]
+    assert 4 <= len(trees) <= 10
+    assert any(tree["pos"][1] >= 86 and "bush" not in tree["type"] for tree in trees)
+    for tree in trees:
+        pt = Point(*tree["pos"][:2])
+        assert pt.distance(footprint) >= 4
+        assert pt.distance(Point(52, 85)) >= 4  # Seven-metre north gate on the surveyed axis.
+
+
 def test_urban_exact_mode_avoids_4m_terrain_false_rejects_but_keeps_hardscape_clear() -> None:
     """On a 4.0 m grid, urban_exact_mode=True ignores coarse Concrete cells while enforcing >=0.9m hardscape & Water."""
     mat_idx = _mat_index()

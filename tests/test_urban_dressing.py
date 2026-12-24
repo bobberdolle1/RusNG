@@ -240,6 +240,76 @@ def _make_urban_and_network() -> tuple[RoadNetworkIR, list[BuildingFootprint]]:
 
 
 class TestUrbanDressingExport:
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_shop_entrance_faces_street_not_courtyard(self, tmp_path: Path, reverse: bool) -> None:
+        from types import SimpleNamespace
+
+        from ivanovo2beam.urban.dressing import export_street_frontages
+
+        ring = _rect_ring(24, 10, 30, 18)
+        shop = BuildingFootprint(
+            603, ring[::-1] if reverse else ring, "commercial", 7.2, 2, "", 240, "levels", shop="bakery",
+        )
+        street = SimpleNamespace(
+            points=[(15, 5), (80, 5)], highway="residential", width_m=7.0, name="Советская улица",
+            drivable=True, bridge=False, tunnel=False,
+        )
+        build = SimpleNamespace(origin_x=0, origin_y=0, cell_size_m=1, elevations=np.full((100, 100), 117.5))
+        objs, count = export_street_frontages([shop], [street], terrain_build=build, level_id="test", level_dir=tmp_path)
+        assert count == 1
+        (obj,) = objs
+        root = ET.parse(tmp_path / obj["shapeName"].removeprefix("/levels/test/"))
+        pos = root.find(f".//{COLLADA_NS}geometry[1]//{COLLADA_NS}float_array")
+        vertices = np.fromstring(pos.text, sep=" ").reshape(-1, 3) + obj["position"]
+        assert vertices[:, 1].max() == pytest.approx(18)
+        assert 15 < vertices[:, 1].min() < 17.5
+        assert vertices[:, 2].min() < 117.5 < vertices[:, 2].max() - 3
+        assert obj["collisionType"] == "None"
+        # A detached storefront must not survive the loss of its host at the terrain boundary.
+        cropped, _ = export_street_frontages(
+            [shop], [street], terrain_build=build, level_id="test", level_dir=tmp_path, terrain_bounds=(0, 0, 50, 50),
+        )
+        assert not cropped
+
+    def test_shop_lightbox_letters_are_lit_but_frame_is_not(self, tmp_path: Path) -> None:
+        from PIL import Image
+
+        from ivanovo2beam.urban.dressing import _FRONTAGE_UVS
+
+        net, _ = _make_urban_and_network()
+        shop = BuildingFootprint(704, _rect_ring(20, 10, 30, 16), "commercial", 7.2, 2, "", 200, "levels", shop="florist")
+        objects, stats = export_urban_dressing(net, buildings=[shop], level_dir=tmp_path, tex_size=64)
+        assert stats.street_frontages == 1
+        folder = tmp_path / "art" / "shapes" / "urban" / "frontages"
+        materials = json.loads((folder / "main.materials.json").read_text())
+        (key,) = materials
+        stage = materials[key]["Stages"][0]
+        assert any(
+            key in (tmp_path / obj["shapeName"].removeprefix("/levels/level/")).read_text(encoding="utf-8")
+            for obj in objects
+        )
+        with Image.open(tmp_path / stage["emissiveMap"].removeprefix("/levels/level/")) as light:
+            pixels = np.asarray(light)
+
+        def brightness(region: str) -> np.ndarray:
+            u0, v0, u1, v1 = _FRONTAGE_UVS[region]
+            h, w = pixels.shape[:2]
+            return pixels[round(h * (1 - v1)):round(h * (1 - v0)), round(w * u0):round(w * u1), 0]
+
+        lettering = brightness("ЦВЕТЫ")
+        assert 0.05 < np.mean(lettering > 200) < 0.6
+        assert brightness("metal").max() == 0
+
+    def test_shop_rejects_occluded_and_tight_frontages(self, tmp_path: Path) -> None:
+        net, _ = _make_urban_and_network()
+        buildings = [
+            BuildingFootprint(704, _rect_ring(20, 10, 30, 16), "commercial", 7.2, 2, "", 200, "levels", shop="florist"),
+            BuildingFootprint(705, _rect_ring(26, 6, 27, 7), "garage", 3.2, 1, "", 156, "levels"),
+            BuildingFootprint(706, _rect_ring(15, 8, 60, 5), "commercial", 7.2, 2, "", 120, "levels", shop="bakery"),
+        ]
+        _, stats = export_urban_dressing(net, buildings=buildings, level_dir=tmp_path, generate_textures=False)
+        assert stats.street_frontages == 0
+
     def test_500m_chunks_lods_colmesh_and_materials(self, tmp_path: Path) -> None:
         net, buildings = _make_urban_and_network()
         assert DEFAULT_CHUNK_SIZE_M == 750.0

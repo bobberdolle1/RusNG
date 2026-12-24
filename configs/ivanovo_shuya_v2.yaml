@@ -46,10 +46,10 @@ roads:
 
 level:
   id: ivanovo_shuya_v2
-  title: "RusNG: Ivanovo - Kokhma - Shuya Corridor 1:1 (Р152)"
+  title: "RusNG: Ivanovo - Kokhma - Shuya Corridor 1:1 (24К-260)"
   # Midpoint of Ivanovo (40.97393, 56.99987) and Shuya (41.36444, 56.84861).
   center: [41.16958, 56.92439]
-  # Spawn on Ivanovo-Shuya Highway (Кохомское шоссе / выезд на Шую).
+  # Spawn on 24К-260 (Кохомское шоссе / выезд на Шую).
   spawn: [41.0370, 56.9530]
   terrain:
     grid_size: 8192
@@ -79,7 +79,7 @@ buildings:
 vegetation:
   enabled: true
   # 320,000 zero-copy .link stems: 35% (~112k) reserved for dense broad-canopy urban
-  # avenues, courtyards, sightline infill (Ivanovo/Kokhma/Shuya core-first) & R152
+  # avenues, courtyards, sightline infill (Ivanovo/Kokhma/Shuya core-first) & 24К-260
   # highway shelterbelts, plus corridor-first rural forests and 8 GroundCover layers.
   max_trees: 320000
 

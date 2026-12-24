@@ -127,7 +127,6 @@ def _inspect_source_file(path: Path | str) -> dict[str, Any]:
     sidecar = read_sidecar_meta(p)
     info: dict[str, Any] = {
         "filename": p.name,
-        "path": str(p),
         "exists": p.is_file(),
     }
     if p.is_file():
@@ -293,10 +292,9 @@ def append_attribution_to_description(
         Updated description string with attribution appended.
     """
     existing = description.strip()
-    if "ODbL" in existing or "OpenStreetMap" in existing:
-        return existing
-
     notice_to_append = notice.strip() if notice is not None else format_attribution_notice()
+    if "ODbL" in existing or "OpenStreetMap contributors" in existing or notice_to_append in existing:
+        return existing
     if not existing:
         return notice_to_append
 

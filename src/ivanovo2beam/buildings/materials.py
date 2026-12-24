@@ -32,7 +32,7 @@ import math
 import struct
 import uuid
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -905,6 +905,13 @@ _PBR_ARCH_SPECS: tuple[ExternalPBRMaterialSpec, ...] = (
 
 #: Official BeamNG 0.41 Photo-PBR building materials keyed by name.
 PBR_ARCH_MATERIALS: dict[str, ExternalPBRMaterialSpec] = {m.key: m for m in _PBR_ARCH_SPECS}
+# Same stucco maps as the hotel wings; only the pigment changes inside the loggias.
+PBR_ARCH_MATERIALS["bld_pbr_plaster_oxide"] = replace(
+    PBR_ARCH_MATERIALS["bld_pbr_plaster_grey"],
+    key="bld_pbr_plaster_oxide",
+    title="Iron-oxide red Constructivist loggia plaster",
+    base_color_factor=(0.62, 0.095, 0.065, 1.0),
+)
 
 #: Additional dedicated architectural materials (local high-res glass interiors,
 #: enamel address plaques & modern 2020s Russian retail fascia signboards).

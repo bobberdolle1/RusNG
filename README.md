@@ -12,6 +12,9 @@ One metre in the game world equals one metre in the real world. Not
 approximately — measurably, and asserted by tests against independent
 WGS84 geodesics.
 
+**Play without building:** [Download the three Ivanovo maps for BeamNG.drive 0.41](https://github.com/bobberdolle1/RusNG/releases/tag/region-37-maps).
+Place any of the map ZIPs in the BeamNG user folder's `mods/` directory, without extracting them. Disable older copies of the same level first.
+
 ```bash
 git clone https://github.com/bobberdolle1/RusNG.git
 cd RusNG

@@ -96,8 +96,8 @@ class TestRoadEdgePhysicsAndNoZipper:
         layers = np.zeros((n, n), dtype=np.uint8)
         mat_idx = {k: i for i, k in enumerate(DEFAULT_MATERIAL_ORDER)}
 
-        # Road at y = 65.0 with half_width = 1.75 -> row 32 (y=64, dist=1.0), row 33 (y=66, dist=1.0)
-        # lie inside cw_radius = 1.75 + 0.6 = 2.35 (Asphalt), while row 34 (y=68, dist=3.0) stays Grass.
+        # The two rows either side of y=65 carry asphalt. Blended shoulder
+        # vertices must not seed plants or extend asphalt tyre physics.
         corridor = RoadCorridor(
             points=np.array([[10.0, 65.0], [118.0, 65.0]], dtype=np.float64),
             half_width_m=1.75,
@@ -119,11 +119,13 @@ class TestRoadEdgePhysicsAndNoZipper:
             min_blend_skirt_m=15.0,
         )
         assert (layers[32:34, 15:45] == mat_idx["Asphalt"]).all()
-        assert (layers[34:36, 15:45] == mat_idx["Grass"]).all()
+        assert (layers[34:36, 15:45] == mat_idx["RoadsideTurf"]).all()
+        assert MATERIAL_LIBRARY["RoadsideTurf"].groundmodel == "GRASS"
+        assert (layers[36, 15:45] == mat_idx["Grass"]).all()
         assert not (layers == mat_idx["Gravel"]).any()
         assert not (layers == mat_idx["Sand"]).any()
 
-    def test_grass_shoulder_preserves_meadow_and_urban_turf_while_clearing_forest_floor(self) -> None:
+    def test_grass_shoulder_suppresses_cover_only_near_the_road(self) -> None:
         n, cell = 64, 4.0
         elevations = np.full((n, n), 100.0, dtype=np.float64)
         mat_idx = {k: i for i, k in enumerate(DEFAULT_MATERIAL_ORDER)}
@@ -150,10 +152,11 @@ class TestRoadEdgePhysicsAndNoZipper:
             cell_size_m=cell,
             min_blend_skirt_m=15.0,
         )
-        # Shoulder row 34 (y=136, dist=8.0 > cw_radius 6.5) preserves Meadow on left half,
-        # and clears ForestFloor to Grass on right half, with zero Gravel.
-        assert (layers[34, 10:25] == mat_idx["Meadow"]).all()
-        assert (layers[34, 38:52] == mat_idx["Grass"]).all()
+        # The last shared quad corners are plant-free on both sides of the
+        # landcover boundary. The next row must retain the original biomes.
+        assert (layers[34, 10:52] == mat_idx["RoadsideTurf"]).all()
+        assert (layers[35, 10:32] == mat_idx["Meadow"]).all()
+        assert (layers[35, 32:52] == mat_idx["ForestFloor"]).all()
         assert not (layers == mat_idx["Gravel"]).any()
 
     def test_unpaved_gravel_shoulder_road_still_paints_gravel(self) -> None:

@@ -1779,8 +1779,9 @@ class TestV2TerrainAndHydrologyRegressions:
         assert not (narrow_zone == mat_idx["Concrete"]).any()
         assert not (narrow_zone == mat_idx["Asphalt_worn"]).any()
         assert not (narrow_zone == mat_idx["Gravel"]).any()
-        # Narrow strip cells calm tall pasture Grass -> UrbanTurf
-        assert (narrow_zone == mat_idx["UrbanTurf"]).any()
+        # Even the far corner of an intersecting quad must not seed grass.
+        assert (layers[13:23, 10:12] == mat_idx["RoadsideTurf"]).all()
+        assert layers[20, 22] == mat_idx["Grass"]
 
         # Large plaza interior strictly inside inset (>= 2.2 m) gets Concrete,
         # while boundary cells (y=120 -> row 30, y=160 -> row 40) do NOT protrude!
@@ -1826,9 +1827,37 @@ class TestV2TerrainAndHydrologyRegressions:
         urban_idx = build.materials.index("UrbanTurf")
         grass_idx = build.materials.index("Grass")
         assert not (build.layers == gravel_idx).any()
-        # Urban shoulder next to paved road (row 34 -> y=136, dist=8m) stays UrbanTurf, NOT rural Grass
-        assert (build.layers[34, 15:45] == urban_idx).all()
-        assert not (build.layers[34, 15:45] == grass_idx).any()
+        # Both shoulder corners suppress plants. Beyond them lawns stay urban.
+        assert (build.layers[34, 15:45] == build.materials.index("RoadsideTurf")).all()
+        assert (build.layers[35, 15:45] == urban_idx).all()
+        assert not (build.layers[34:36, 15:45] == grass_idx).any()
+
+    def test_preobrazhensky_churchyard_lawn_clips_generic_apron(self, projection) -> None:
+        from types import SimpleNamespace
+
+        from shapely.geometry import box
+
+        from ivanovo2beam.terrain.builder import restore_church_lawn
+
+        church = SimpleNamespace(osm_id=123304196, polygon=box(46, 48, 76, 62), building_tag="cathedral")
+        parcel = box(35, 28, 99, 80)
+        build = build_terrain(
+            FlatDem(), projection, origin_x=0, origin_y=0, grid_size=128, cell_size_m=1,
+            building_footprints=[church], landcover_polygons={"Churchyard": [parcel]},
+        )
+        idx = {name: i for i, name in enumerate(build.materials)}
+        assert build.materials[build.layers[65, 60]] in {"Concrete", "Asphalt_worn"}
+        assert build.layers[69, 60] == idx["UrbanTurf"]
+        assert build.layers[55, 33] != idx["UrbanTurf"]  # apron beyond the parcel boundary
+        old = np.full(build.layers.shape, idx["Concrete"], dtype=np.uint8)
+        old[73, :] = idx["Asphalt"]
+        road = RoadCorridor(points=np.array([[24, 73], [100, 73]]), half_width_m=2, corridor_half_width_m=8)
+        restore_church_lawn(
+            old, idx, church, origin_x=0, origin_y=0, cell_size_m=1, churchyard=parcel, corridors=[road],
+        )
+        assert old[73, 60] == idx["Asphalt"]
+        assert old[69, 60] == idx["UrbanTurf"]
+        assert old[65, 60] == old[55, 33] == idx["Concrete"]
 
     def test_hardscape_apron_for_untagged_and_church_plaza_and_keepout(self) -> None:
         from types import SimpleNamespace

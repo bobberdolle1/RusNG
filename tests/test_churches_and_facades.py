@@ -100,6 +100,85 @@ class _FlatBuild:
         self.cell_size_m = 10.0
 
 
+class TestIvanovoLandmarks:
+    @pytest.mark.parametrize("lod,tier", [(0, "A"), (0, "B"), (1, "A")])
+    def test_sheremetevsky_loggias_turn_the_southern_corner(self, lod, tier):
+        # Actual U-shaped footprint, clockwise and translated as in a chunk.
+        ring = np.array([
+            (411.97, -242.29), (443.37, -275.95), (408.61, -308.24), (375.75, -273.02),
+            (388.16, -261.49), (411.16, -286.14), (422.34, -275.76), (400.8, -252.67),
+            (411.97, -242.29),
+        ])
+        fp = BuildingFootprint(
+            88559633, ring, "yes", 16.8, 6, "Администрация г. Иваново", 1650, "levels",
+            tags={"building:architecture": "constructivism", "amenity": "townhall"},
+        )
+        gram = classify_building_grammar(fp)
+        mesh = build_procedural_building_mesh(ring, grammar=gram, height_m=fp.height_m, lod=lod, detail_tier=tier)
+        corner = ring[2] - (ring.min(0) + ring.max(0)) / 2
+        positions = np.asarray(mesh.positions)
+        positions[:, :2] -= corner
+        # Both faces must meet at the same four elevations, with opaque red piers
+        # behind them rather than an uncut grey facade hiding the recess.
+        bands = []
+        for v in (ring[1] - ring[2], ring[3] - ring[2]):
+            axis = v / np.linalg.norm(v)
+            along = positions[:, :2] @ axis
+            depth = abs(positions[:, :2] @ [-axis[1], axis[0]])
+            floors, red = set(), set()
+            for tri, mat in zip(mesh.triangles, mesh.triangle_materials, strict=True):
+                ix = [i for i, _ in tri]
+                z = positions[ix, 2]
+                if depth[ix].max() < 0.01 and along[ix].min() < 0.01 and along[ix].max() > 10:
+                    if mat == "bld_pbr_plaster_church" and np.ptp(z) > 0.7:
+                        floors.add(min(z))
+                if mat == "bld_pbr_plaster_oxide" and depth[ix].min() > 1 and depth[ix].max() < 1.6:
+                    red.update(z)
+                if z.min() > 6 and z.max() < 16 and depth[ix].max() < 0.2 and along[ix].max() < 9:
+                    assert mat != "bld_pbr_plaster_grey"
+            assert len(floors) == 4 and min(red) < 6 and max(red) > 16
+            bands.append(floors)
+        assert bands[0] == bands[1]
+
+    @pytest.mark.parametrize("lod", [0, 1, 2])
+    def test_preobrazhensky_west_tower_and_kolotilova_gate(self, lod):
+        # West doorway at (0, 0), positive x towards the altar.
+        ring = np.array([
+            (0, -3.7), (5.5, -3.7), (5.5, -7.4), (10.3, -7.4), (10.3, -3.4),
+            (20.4, -3.4), (20.4, -11), (44, -11), (44, -3), (48, -3), (48, 3),
+            (44, 3), (44, 11), (20.5, 11), (20.5, 3.4), (10.3, 3.4), (10.3, 7.4),
+            (5.5, 7.4), (5.5, 3.7), (0, 3.7), (0, -3.7),
+        ])
+        fp = BuildingFootprint(
+            123304196, ring, "church", 12, 1, "Преображенский собор", 740, "default",
+            building_tag="cathedral", religion="christian", denomination="russian_orthodox",
+        )
+        mesh = build_procedural_building_mesh(
+            ring, grammar=classify_building_grammar(fp), height_m=fp.height_m, lod=lod,
+            ground_z_fn=lambda x, y: 0.04 * y,
+        )
+        pos = np.asarray(mesh.positions) + [24, 0, 0]
+        highest = pos[np.argmax(pos[:, 2])]
+        assert 6 < highest[0] < 10 and abs(highest[1]) < 1 and highest[2] > 30
+        if lod == 2:
+            return
+        # A street-level sightline through the gate must not hit a curb, wall or railing.
+        # The ground there is ~1 m above the building anchor.
+        crowns = []
+        for tri in mesh.triangles:
+            face = pos[[i for i, _ in tri]]
+            x, y, z = face.T
+            if min(y) > 23 and min(x) <= 23 < max(x):
+                crowns.append(min(z))
+        assert 5 < min(crowns) < 6.5
+        rails = np.asarray([
+            pos[i] for tri, mat in zip(mesh.triangles, mesh.triangle_materials, strict=True)
+            if mat == "bld_atlas_fence" for i, _ in tri if pos[i, 1] > 24
+        ])
+        assert rails[:, 0].min() < 0 and rails[:, 0].max() > 60
+        assert np.min(rails[:, 2] - 0.04 * rails[:, 1]) > 1.0
+
+
 class TestOrthodoxChurchTypologiesAndFarLOD:
     def test_single_dome_chapel_has_onion_dome_and_cross(self) -> None:
         ring = _rect(10.0, 9.0)

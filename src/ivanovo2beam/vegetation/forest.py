@@ -68,7 +68,7 @@ from ivanovo2beam.world_constraints import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Iterator, Sequence
 
     from ivanovo2beam.buildings.footprints import BuildingFootprint
 
@@ -1868,6 +1868,8 @@ def _collect_urban_hardscape_polygons(
 
 #: Strict tree keepout margin around religious buildings (churches, cathedrals, chapels).
 CHURCH_TREE_KEEPOUT_M: float = 15.0
+_PREOBRAZHENSKY_ID = 123304196
+_PREOBRAZHENSKY_PLAZA_M = 4.0
 
 _RELIGIOUS_BUILDING_VALUES = frozenset({
     "church",
@@ -1893,6 +1895,18 @@ def _is_religious_building(bld: Any) -> bool:
         if str(tags.get("amenity", "")).strip().lower() == "place_of_worship":
             return True
     return False
+
+
+def _building_clearance(bld: Any) -> float:
+    if getattr(bld, "osm_id", None) == _PREOBRAZHENSKY_ID:
+        return _PREOBRAZHENSKY_PLAZA_M
+    return CHURCH_TREE_KEEPOUT_M if _is_religious_building(bld) else 2.0
+
+
+def _cathedral_origin(poly: Polygon) -> tuple[float, float]:
+    """Centre of the surveyed footprint envelope; independent of winding and ring sampling."""
+    x0, y0, x1, y1 = poly.bounds
+    return (x0 + x1) / 2, (y0 + y1) / 2
 
 
 def _collect_keepout_shapes(
@@ -1947,7 +1961,7 @@ def _collect_keepout_shapes(
             poly: Any = Polygon(ring)
             if not poly.is_valid:
                 poly = make_valid(poly)
-            margin_m = CHURCH_TREE_KEEPOUT_M if _is_religious_building(bld) else 2.0
+            margin_m = _building_clearance(bld)
             geom = poly.buffer(margin_m)
             if not geom.is_empty:
                 shapes.append(geom)
@@ -2067,7 +2081,7 @@ def build_keepout_mask(
                 ring = bld
             if ring is None or len(ring) < 3:
                 continue
-            _rasterize_buffered_ring(canvas, np.asarray(ring, dtype=np.float64), to_pixel, 2.0)
+            _rasterize_buffered_ring(canvas, np.asarray(ring, dtype=np.float64), to_pixel, _building_clearance(bld))
 
     # 4. Water (outer_ring + inner_rings island holes + shoreline buffer, plus rivers)
     if water:
@@ -2737,8 +2751,14 @@ def _too_close_in_grid(
     """Return True if ``(cx, cy)`` is within ``sqrt(min_dist_sq)`` of any point in ``grid``."""
     gx = math.floor(cx / cell_size)
     gy = math.floor(cy / cell_size)
-    for dx in (-1, 0, 1):
-        for dy in (-1, 0, 1):
+    # Avenue canopies need a wider neighbourhood than the shared 2.5 m woody grid.
+    if min_dist_sq > cell_size * cell_size:
+        radius = math.ceil(math.sqrt(min_dist_sq) / cell_size)
+        offsets = range(-radius, radius + 1)
+    else:
+        offsets = (-1, 0, 1)
+    for dx in offsets:
+        for dy in offsets:
             for px, py in grid.get((gx + dx, gy + dy), ()):
                 if (cx - px) ** 2 + (cy - py) ** 2 < min_dist_sq:
                     return True
@@ -2819,9 +2839,12 @@ def _emit_tree_instance(
     trees_by_type: dict[str, list[dict[str, Any]]],
     explicit_scale: float | None = None,
     urban_mode: bool = False,
+    ground_z: float | None = None,
 ) -> None:
     """Append one deterministic tree instance and register it in ``spacing_cells``."""
-    if elevations is not None:
+    if ground_z is not None:
+        gz = ground_z
+    elif elevations is not None:
         ec = int(np.clip(round((cx_f - g_ox) / g_cell), 0, g_sz - 1))
         er = int(np.clip(round((cy_f - g_oy) / g_cell), 0, g_sz - 1))
         gz = float(elevations[er, ec])
@@ -3119,6 +3142,7 @@ class _KeepoutContext:
 
         # Building geometries (unbuffered; queried via C-level dwithin for exact margin clearance)
         bld_polys: list[Polygon] = []
+        cathedral_paths: list[Polygon] = []
         if buildings:
             for bld in buildings:
                 ring = getattr(bld, "ring", None)
@@ -3130,11 +3154,21 @@ class _KeepoutContext:
                 if not pb.is_valid:
                     pb = make_valid(pb)
                 bld_polys.extend(_geom_to_polygons(pb))
+                if getattr(bld, "osm_id", None) == _PREOBRAZHENSKY_ID and not pb.is_empty:
+                    ox_cat, oy_cat = _cathedral_origin(pb)
+                    # Keep both the north gate and the western bell-tower approach open
+                    # through later random courtyard, shrub and park infill passes, too.
+                    cathedral_paths.append(pb.buffer(_PREOBRAZHENSKY_PLAZA_M))
+                    for a, b in (((-19, 37), (-2, -3)), ((-52, -24), (-17, -10))):
+                        cathedral_paths.append(LineString([
+                            (ox_cat + a[0], oy_cat + a[1]), (ox_cat + b[0], oy_cat + b[1]),
+                        ]).buffer(4.0))
         self.bld_tree = STRtree(bld_polys) if bld_polys else None
         self.bld_arr = np.asarray(bld_polys, dtype=object) if bld_polys else None
 
         # Sightline geometries
         sight_geoms = _build_junction_sightline_geoms(roads, crosswalks)
+        sight_geoms.extend(cathedral_paths)
         self.sight_tree = STRtree(sight_geoms) if sight_geoms else None
 
         # Road & railway geometries
@@ -5019,6 +5053,127 @@ def _sample_point_outside_building(
     return float(p_mid.x) + d_out * math.cos(angle), float(p_mid.y) + d_out * math.sin(angle)
 
 
+# Surveyed fence of OSM religious precinct 462333267 relative to the cathedral
+# footprint centre. Set trunks 3 m in from the fence, leaving the gate axis open.
+_CATHEDRAL_TREES = (
+    (-37, 5), (-28, 10), (-20, 13), (-1, 19), (9, 23), (20, 27),
+    (30, 21), (35, 12), (-36, -5), (-28, -29), (-18, -36), (30, -24),
+)
+_AVENUE_NAMES = ("Шереметевский проспект", "Васильевская улица", "проспект Ленина")
+
+
+def _street_tree_sites(
+    roads: Sequence[Any] | None, buildings: Sequence[BuildingFootprint] | None,
+) -> Iterator[tuple[tuple[float, float], ...]]:
+    """One station per tree, with alternative verge offsets where pavement is wider."""
+    for fp in buildings or ():
+        if getattr(fp, "osm_id", None) == _PREOBRAZHENSKY_ID:
+            cx, cy = _cathedral_origin(Polygon(fp.ring))
+            for x, y in _CATHEDRAL_TREES:
+                yield ((cx + x, cy + y),)
+            break
+    avenues = (road for road in roads or () if getattr(road, "name", "") in _AVENUE_NAMES)
+    for road in sorted(avenues, key=lambda r: _AVENUE_NAMES.index(r.name)):
+        if getattr(road, "bridge", False) or getattr(road, "tunnel", False) or len(road.points) < 2:
+            continue
+        line = LineString(road.points)
+        length = line.length
+        half = float(road.width_m) * 0.5
+        for s in range(7, int(length) - 5, 10):
+            a, b = line.interpolate(s - 1), line.interpolate(s + 1)
+            dx, dy = b.x - a.x, b.y - a.y
+            norm = math.hypot(dx, dy)
+            if norm < 0.01:
+                continue
+            mx, my = line.interpolate(s).coords[0][:2]
+            for sign in (-1, 1):
+                nx, ny = -dy * sign / norm, dx * sign / norm
+                yield tuple(
+                    (mx + nx * (half + offset), my + ny * (half + offset))
+                    for offset in (4.8, 6.4, 8.0, 9.5)
+                )
+
+
+def _plant_street_rows(
+    sites: Iterable[tuple[tuple[float, float], ...]],
+    ctx: _KeepoutContext,
+    woody_cells: dict[tuple[int, int], list[tuple[float, float]]],
+    trees_by_type: dict[str, list[dict[str, Any]]],
+    budget: int,
+) -> int:
+    """Reserve tall mature birches and beech for clear boulevard verges before generic infill."""
+    placed = 0
+    limit = min(budget, 480)
+    for station in sites:
+        if placed >= limit:
+            break
+        for x, y in station:
+            if not ctx.check_point(
+                x, y, road_margin_m=_BOULEVARD_CURB_CLEARANCE_M, bld_margin_m=4.5,
+                woody_cells=woody_cells, min_spacing_sq=5.0**2, urban_exact_mode=True,
+            ):
+                continue
+            # World-coordinate seed keeps cropped maps and partial refreshes consistent.
+            seed = (round(x * 10) * 73856093 ^ round(y * 10) * 19349663) & 0xFFFFFFFF
+            rng = np.random.default_rng(seed)
+            key = "tree_aspen_large_a" if seed % 3 else "tree_beech_small_b"
+            _emit_tree_instance(
+                x, y, key, rng, elevations=ctx.elevations, g_sz=ctx.g_sz,
+                g_ox=ctx.g_ox, g_oy=ctx.g_oy, g_cell=ctx.g_cell,
+                scale_range=(0.93, 1.12), spacing_cells=woody_cells,
+                min_spacing_m=_MIN_TREE_SPACING_M, trees_by_type=trees_by_type, urban_mode=True,
+                # Nearest-cell heights alone can leave a floating root flare on coarse downslopes.
+                ground_z=ctx._sample_min_elev(x, y) if ctx.elevations is not None else None,
+            )
+            placed += 1
+            ctx.stats.urban_trees_placed += 1
+            break
+    return placed
+
+
+def street_tree_instances(
+    build: Any, roads: Sequence[Any], buildings: Sequence[BuildingFootprint], *,
+    existing_xy: Iterable[tuple[float, float]] = (),
+    urban_hardscape_geoms: Sequence[Any] | None = None,
+    crosswalks: Sequence[tuple[float, float]] | None = None,
+    exclusion_polygons: Sequence[Any] | None = None,
+    railways: Sequence[Any] | None = None,
+    water: Sequence[Any] | None = None,
+    budget: int = 480,
+) -> list[dict[str, Any]]:
+    """Generate only new native forest instances for an incremental street-detail refresh."""
+    sites = list(_street_tree_sites(roads, buildings))
+    if not sites or budget <= 0:
+        return []
+    # The exact validator uses the raster shape, not its values. Avoid a second full-size
+    # terrain mask, and process only objects within reach of a planting station.
+    sz, ox, oy, cell = _resolve_grid_params(build)
+    mask = np.broadcast_to(False, (sz, sz))
+    stations = STRtree([Point(station[0]) for station in sites])
+
+    def nearby(geom: Any) -> bool:
+        return len(stations.query(geom, predicate="dwithin", distance=40.0)) > 0
+
+    ctx = _KeepoutContext(
+        build, mask, ox, oy, cell,
+        roads=[r for r in roads if len(r.points) >= 2 and nearby(LineString(r.points))],
+        buildings=[fp for fp in buildings if nearby(Polygon(fp.ring))],
+        railways=railways, water=water, crosswalks=crosswalks,
+        urban_hardscape_geoms=urban_hardscape_geoms, exclusion_polygons=exclusion_polygons,
+        stats=VegetationExportStats(),
+    )
+    cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    step = _MIN_TREE_SPACING_M
+    buckets = {(math.floor(x / 16), math.floor(y / 16)) for station in sites for x, y in station}
+    vicinity = {(i + di, j + dj) for i, j in buckets for di in (-1, 0, 1) for dj in (-1, 0, 1)}
+    for x, y in existing_xy:
+        if (math.floor(x / 16), math.floor(y / 16)) in vicinity:
+            cells.setdefault((math.floor(x / step), math.floor(y / step)), []).append((x, y))
+    trees: dict[str, list[dict[str, Any]]] = {"tree_aspen_large_a": [], "tree_beech_small_b": []}
+    _plant_street_rows(sites, ctx, cells, trees, budget)
+    return [tree for items in trees.values() for tree in items]
+
+
 def _place_urban_boulevard_and_courtyard_trees(
     roads: Sequence[Any] | None,
     buildings: Sequence[BuildingFootprint] | None,
@@ -6130,6 +6285,12 @@ def export_vegetation(
             woody_cells=woody_cells,
             trees_by_type=trees_by_type,
             urban_core_grid=urban_core_grid,
+        )
+
+    if total_placed < max_trees:
+        total_placed += _plant_street_rows(
+            _street_tree_sites(roads, buildings), keepout_ctx, woody_cells,
+            trees_by_type, max_trees - total_placed,
         )
 
     # Layers 2-4 (reserved urban + roadside shelterbelt share before rural forest fill)

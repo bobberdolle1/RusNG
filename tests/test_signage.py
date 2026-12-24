@@ -14,7 +14,7 @@ import pytest
 from ivanovo2beam.beamng.level import SceneTree
 from ivanovo2beam.config import RoadSettings
 from ivanovo2beam.gis.projection import BBox, make_projection
-from ivanovo2beam.osm.types import OsmData, OsmWay
+from ivanovo2beam.osm.types import OsmData, OsmRelation, OsmWay
 from ivanovo2beam.roads.build import build_carriageway_index
 from ivanovo2beam.roads.network import Road
 from ivanovo2beam.roads.props import (
@@ -323,6 +323,29 @@ class TestCyrillicP5AtlasPacking:
 
 
 class TestDijkstraAndZeroHallucination:
+    def test_shuya_route_markers_follow_current_road_not_old_kitovo_fork(self) -> None:
+        proj = make_projection(BBox(40.98, 56.98, 41.05, 57.02))
+        osm = OsmData(
+            nodes={i: proj.world_to_geo(i * 1100.0, 0.0) for i in range(5)},
+            ways=[
+                OsmWay(1, (0, 1), {"highway": "primary", "ref": "24К-260", "old_ref": "Р152"}),
+                OsmWay(2, (1, 2), {"highway": "primary", "old_ref": "Р152"}),
+                OsmWay(3, (2, 3), {"highway": "primary", "old_ref": "P152"}),
+                OsmWay(4, (3, 4), {"highway": "primary", "ref": "Р152"}),
+            ],
+            relations=[
+                OsmRelation(
+                    id=10, members=(("way", 1, ""), ("way", 2, "forward")),
+                    tags={"type": "route", "route": "road", "ref": "24К-260"},
+                ),
+            ],
+        )
+        network = build_road_network_ir(osm, proj)
+        markers = [p.label_text for p in plan_gost_signage(network) if p.gost_code == "6.13"]
+        assert markers == ["24К-260 1 км", "24К-260 2 км", "Р152 1 км"]
+        streets = extract_signage_poi_metadata(network)["streets"]
+        assert {street["road_ref"] for street in streets} == {"24К-260", "Р152"}
+
     def test_dijkstra_distances_and_unnamed_road_zero_hallucination(self) -> None:
         # Graph: node 1 -> node 2 (4000 m, Кохма) and node 1 -> node 3 -> node 2 (15000 m detour)
         # Also node 1 -> node 4 (12000 m, Шуя)
@@ -894,7 +917,10 @@ class TestSignageBatchingWindingAndReadability:
         objs_f = tree_f.objects[ROAD_PROPS_GROUP]
         assert len(objs_f) == counts_f["signs"] + counts_f["poles"] + counts_f["spot_lights"]
         assert any(o.get("shapeName") == POLE_LIGHT_SINGLE for o in objs_f)
-        assert any(o.get("shapeName") == POLE_WOOD_OLD for o in objs_f)
+        # The untagged side street uses bare utility poles, not floating lights.
+        side_street = [o for o in objs_f if o["position"][1] > 30]
+        assert any(o.get("shapeName") == POLE_WOOD_OLD for o in side_street)
+        assert not any(o["class"] == "SpotLight" for o in side_street)
 
     def test_p5_highway_board_scale_lod_and_overflow_integrity(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         import ivanovo2beam.roads.signage as signage_mod

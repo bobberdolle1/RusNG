@@ -45,6 +45,7 @@ from ivanovo2beam.terrain.builder import (
     sample_terrain_bilinear,
     select_collision_ribbon_corridors,
     stamp_urban_hardscape_layers,
+    suppress_road_groundcover,
 )
 from ivanovo2beam.water.extract import RiverChannel, WaterNetwork
 
@@ -247,12 +248,10 @@ class TestRoadEdgePhysicsAndBoundedVerge:
         # Rows 31 (124..128) and 32 (128..132) cover [124, 132] completely -> Asphalt
         assert (layers[31:33, 8:50] == mat_idx["Asphalt"]).all()
         # Rows 30 (120..124) and 33 (132..136) have zero interior overlap -> NO RoadVerge!
-        # Row 33 sits directly on the y=132.0 asphalt edge so coarse-grid GroundCover
-        # suppression paints RoadsideTurf (GRASS physics, never RoadVerge/ASPHALT).
-        assert (layers[30, 8:50] == mat_idx["Grass"]).all()
-        assert (layers[33, 8:50] == mat_idx["RoadsideTurf"]).all()
-        assert (layers[33, 8:50] != mat_idx["RoadVerge"]).all()
-        assert (layers[34, 8:50] == mat_idx["Grass"]).all()
+        # Both endpoints of each shoulder blend interval keep GRASS physics
+        # but cannot seed plants. The next interval retains living turf.
+        assert (layers[[30, 33, 34], 8:50] == mat_idx["RoadsideTurf"]).all()
+        assert (layers[[29, 35], 8:50] == mat_idx["Grass"]).all()
         assert stats["road_verge_grass_bleed_area_m2"] <= 32.0  # at most tiny end-cap quads
 
     def test_roadside_turf_material_and_hybrid_ribbon_suppression(self) -> None:
@@ -327,8 +326,8 @@ class TestRoadEdgePhysicsAndBoundedVerge:
         # Tight rim along highway edge (y = 152.0 -> row 38) is RoadsideTurf, NOT Meadow/RoadVerge
         assert (layers_with[38, 10:50] == mat_idx_with["RoadsideTurf"]).all()
         assert (layers_with[38, 10:50] != mat_idx_with["RoadVerge"]).all()
-        # Beyond the rim (y = 156.0 -> row 39) remains lush Meadow
-        assert (layers_with[39, 10:50] == mat_idx_with["Meadow"]).all()
+        # Far enough that even tall meadow clumps cannot reach the edge decal.
+        assert (layers_with[41, 10:50] == mat_idx_with["Meadow"]).all()
 
         # Any suppressed narrow-street boundary quad became RoadsideTurf, NOT Meadow
         idx_rt = mat_idx_with["RoadsideTurf"]
@@ -336,6 +335,67 @@ class TestRoadEdgePhysicsAndBoundedVerge:
         narrow_band = layers_with[14:17, 10:50]
         assert (narrow_band == idx_rt).any()
         assert not (narrow_band == idx_rv).any()
+
+    @pytest.mark.parametrize("cell", [0.5, 1.0, 4.0])
+    def test_divided_highway_has_no_grass_in_blend_or_transitions(self, cell: float) -> None:
+        # Projected fragments of ways 1433152684 and 1247305289 around the
+        # Ivanovo-Shuya drive at (11352, -10068). Keep the actual grid phase.
+        xy = np.array([11352.0, -10068.0])
+        origin = np.array([-4484.56945, -24791.42683])
+        origin += (np.floor((xy - origin) / cell) - 128) * cell
+        idx = {name: i for i, name in enumerate(DEFAULT_MATERIAL_ORDER)}
+        layers = np.full((256, 256), idx["UrbanTurf"], dtype=np.uint8)
+        kwargs = dict(origin_x=origin[0], origin_y=origin[1], cell_size_m=cell)
+        roads = [
+            RoadCorridor(
+                points=np.asarray(pts), half_width_m=2.25, corridor_half_width_m=14,
+                highway="secondary", surface_z=np.array([113.0, 113.0]),
+            )
+            for pts in (
+                [[11368.8038, -10079.00433], [11333.75136, -10056.5107]],
+                [[11336.94492, -10063.34162], [11367.19367, -10082.81066]],
+            )
+        ]
+        grade_corridors(np.full(layers.shape, 113.0), layers, idx, roads, verge_policy="hybrid_ribbon", **kwargs)
+        # Clear only the visual mask, as in a rebuild from the previous .ter.
+        previous = layers.copy()
+        previous[previous == idx["RoadsideTurf"]] = idx["UrbanTurf"]
+        for road in roads:
+            road.surface_z = None
+        suppress_road_groundcover(previous, idx, roads, **kwargs)
+        np.testing.assert_array_equal(previous, layers)
+        for road in roads:
+            a, b = road.points
+            unit = (b - a) / np.linalg.norm(b - a)
+            normal = np.array([-unit[1], unit[0]])
+            # Include both rims, the outer shoulder, and points beyond the
+            # endpoints where a straight segment transitions to the next.
+            for offset in (-3.0, -2.20, 0.0, 2.20, 3.0):
+                probes = np.linspace(a - unit, b + unit, 200) + offset * normal
+                col, row = np.floor((probes - origin) / cell).astype(int).T
+                for dr, dc in ((0, 0), (0, 1), (1, 0), (1, 1)):
+                    assert np.isin(layers[row + dr, col + dc], [idx["Asphalt"], idx["RoadVerge"], idx["RoadsideTurf"]]).all()
+        assert layers[130 + round(20 / cell), 128] == idx["UrbanTurf"]
+
+    def test_incremental_mask_preserves_dirt_water_bridges_and_short_grass(self) -> None:
+        idx = {name: i for i, name in enumerate(DEFAULT_MATERIAL_ORDER)}
+        layers = np.full((96, 96), idx["UrbanTurf"], dtype=np.uint8)
+        layers[:, 48:] = idx["Meadow"]
+        layers[48, 16:19] = [idx["Dirt"], idx["Pebbles"], idx["RoadVerge"]]
+        road = RoadCorridor(
+            points=np.array([[8, 48], [88, 48]]), half_width_m=4, corridor_half_width_m=12,
+            material_key="Asphalt_worn", highway="secondary",
+        )
+        bridge = RoadCorridor(
+            points=np.array([[8, 72], [88, 72]]), half_width_m=4, corridor_half_width_m=12,
+            grade_terrain=False,
+        )
+        suppress_road_groundcover(layers, idx, [road, bridge], origin_x=0, origin_y=0, cell_size_m=1)
+        assert list(layers[48, 16:19]) == [idx["Dirt"], idx["Pebbles"], idx["RoadVerge"]]
+        assert layers[72, 60] == idx["Meadow"]
+        assert layers[56, 22] == idx["UrbanTurf"]
+        assert layers[56, 60] == idx["RoadsideTurf"]
+        assert layers[58, 60] == idx["Meadow"]
 
     def test_hybrid_ribbon_policy_eliminates_high_grass_verge_and_exports_colmesh(self, tmp_path: Path) -> None:
         """On a 4 m grid, hybrid_ribbon suppresses RoadVerge on >50%-grass boundary quads

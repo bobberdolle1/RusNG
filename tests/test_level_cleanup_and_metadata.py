@@ -24,22 +24,39 @@ class TestLevelMetadataAndPreviews:
         assert cfg.level.id == "ivanovo_shuya_v2"
         assert "Ivanovo" in cfg.level.title
         assert "Shuya" in cfg.level.title
-        assert "Р152" in cfg.level.title
+        assert "24К-260" in cfg.level.title
 
     def test_curated_info_json_enriches_generic_build_description(self) -> None:
         info = build_info_json(
             "ivanovo_shuya_v2",
-            "Ivanovo - Kokhma - Shuya Corridor 1:1 (Р152)",
+            "RusNG: Ivanovo - Kokhma - Shuya Corridor 1:1 (Р152)",
             "1:1 scale map of Ivanovo Oblast generated from OpenStreetMap and Copernicus DEM. Build extent 32.76 km.",
             extent_m=32764.0,
         )
-        assert info["title"] == "RusNG: Ivanovo - Kokhma - Shuya Corridor 1:1 (Р152)"
+        assert "24К-260" in info["title"]
+        assert "Р152" not in info["title"]
+        assert info["roads"].startswith("24К-260")
+        assert "24К-260 (formerly Р152)" in info["description"]
         assert "RusNG" in info["description"]
         assert "32.8 x 32.8 km" in info["description"]
         assert "82 bridges" in info["description"]
         assert info["country"] == "Russia"
         assert info["previews"] == ["ivanovo_shuya_v2_preview.png"]
         assert info["spawnPoints"][0]["preview"] == "ivanovo_shuya_v2_preview.png"
+
+    def test_city_spawn_names_pushkin_square_without_relabelling_custom_spawns(self) -> None:
+        cfg = ProjectConfig.load(REPO_ROOT / "configs" / "ivanovo_city_slice.yaml")
+        assert cfg.level is not None
+        points = [
+            {"objectname": "spawn_default", "translationId": cfg.level.title},
+            {"objectname": "spawn_station", "translationId": "Вокзал"},
+        ]
+        info = build_info_json(
+            cfg.level.id, cfg.level.title, "", extent_m=cfg.level.grid.extent_m, spawn_points=points
+        )
+        assert "Площадь Пушкина" in info["spawnPoints"][0]["translationId"]
+        assert info["spawnPoints"][1]["translationId"] == "Вокзал"
+        assert points[0]["translationId"] == cfg.level.title
 
     def test_custom_test_description_is_preserved(self) -> None:
         info = build_info_json(
@@ -52,7 +69,7 @@ class TestLevelMetadataAndPreviews:
         assert info["description"] == "Custom explicit description"
 
     def test_write_level_files_installs_bundled_real_previews(self, tmp_path: Path) -> None:
-        for level_id in ("ivanovo_shuya_v2", "ivanovo_golden_sector"):
+        for level_id in ("sheremetevsky_micro", "ivanovo_city_slice", "ivanovo_shuya_v2", "ivanovo_golden_sector"):
             src_png = BUNDLED_PREVIEWS_DIR / f"{level_id}_preview.png"
             assert src_png.is_file()
             assert src_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"

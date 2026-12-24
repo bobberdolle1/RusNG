@@ -4,7 +4,8 @@ BeamNG 0.41's asynchronous ``TextureCooker`` imports raw procedural ``.png``
 textures on cold level loads, which temporarily displays ``IMPORTING TEXTURE``
 checkerboard strips in screenshots and gameplay. Pre-baking procedural PBR
 maps (``_b.color.png``, ``_nm.normal.png``, ``_r.data.png``, ``_m.data.png``,
-``_e.color.png``, ``_eo.data.png``) to full-mip DX10 DDS eliminates that import
+``_e.color.png``, ``_eo.data.png``, ``_o.data.png``, ``_p.color.png``)
+to full-mip DX10 DDS eliminates that import
 pass while falling back cleanly to ``.png`` when ``ispc_texcomp`` is unavailable.
 """
 
@@ -37,6 +38,8 @@ PROCEDURAL_TEXTURE_SUFFIXES: tuple[str, ...] = (
     "_m.data.png",
     "_e.color.png",
     "_eo.data.png",
+    "_o.data.png",
+    "_p.color.png",
 )
 
 

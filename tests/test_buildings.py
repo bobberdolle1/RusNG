@@ -1820,6 +1820,72 @@ class TestArchitectureV2ChurchesAndChimneys:
             assert "bld_glass_interiors" in mats
             assert "bld_pbr_trim_concrete" in mats
 
+    def test_bay_budget_keeps_windows_and_collision_on_oversize_facades(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ivanovo2beam.buildings import export
+
+        # The long block exceeds the budget on its own. It must not consume
+        # the allowance for the next block, nor lose its windows or collider.
+        monkeypatch.setattr(export, "_MAX_RECESSED_BAYS", 200)
+        blocks = [
+            BuildingFootprint(
+                osm_id=100 + i,
+                ring=rectangle(width, 12, 10 + 500 * i, 10),
+                klass="apartments",
+                height_m=15.0,
+                levels=5.0,
+                name="",
+                area_m2=12 * width,
+                height_source="osm",
+                roof_shape="flat",
+                material="brick",
+            )
+            for i, width in enumerate((120.0, 40.0))
+        ]
+        objects, stats = export_buildings(
+            blocks, None, level_id="budget", level_dir=tmp_path, chunk_size_m=500,
+            generate_fences=False, generate_textures=False,
+        )
+        assert (stats.tier_a_buildings, stats.tier_b_buildings) == (1, 1)
+        assert len(objects) == 2
+        for obj in objects:
+            assert obj["collisionType"] == "Collision Mesh"
+            xml = ET.parse(tmp_path / "art/shapes/buildings" / Path(obj["shapeName"]).name)
+            faces = xml.find(f".//{COLLADA_NS}geometry")
+            assert faces is not None
+            mats = {t.attrib["material"] for t in faces.iter(f"{COLLADA_NS}triangles")}
+            assert "bld_glass_interiors" in mats
+            assert ("bld_pbr_trim_concrete" in mats) == (obj["position"][0] > 500)
+
+    def test_regional_budget_keeps_strip_windows_and_solid_fences(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ivanovo2beam.buildings import export
+        from ivanovo2beam.buildings.fences import FenceSegment
+
+        block = BuildingFootprint(207, rectangle(50, 12, 10, 10), "apartments", 15, 5, "", 600, "osm")
+        monkeypatch.setattr(export, "_MAX_RECESSED_BAYS", 0)
+        monkeypatch.setattr(export, "_MAX_FLUSH_BAYS", 0)
+        monkeypatch.setattr(export, "_MAX_DETAILED_FENCES", 0)
+        fence = FenceSegment(208, np.array([[1010.0, 10.0], [1020.0, 10.0]]), "fence_wood_solid", 1.8)
+        objects, stats = export_buildings(
+            [block], None, level_id="regional", level_dir=tmp_path, generate_textures=False,
+            explicit_barriers=[fence], chunk_size_m=500,
+        )
+        assert stats.buildings == 1 and stats.lod0_buildings == 0
+        assert len(objects) == 2
+        for obj in objects:
+            assert obj["collisionType"] == "Collision Mesh"
+            xml = ET.parse(tmp_path / "art/shapes/buildings" / Path(obj["shapeName"]).name)
+            faces = xml.find(f".//{COLLADA_NS}geometry")
+            assert faces is not None
+            mats = {t.attrib["material"] for t in faces.iter(f"{COLLADA_NS}triangles")}
+            if obj["position"][0] > 1000:
+                assert mats == {"bld_atlas_fence"}
+            else:
+                assert "bld_atlas_strips" in mats
+
     def test_export_splits_chunk_exceeding_max_chunk_tris(self, tmp_path: Path) -> None:
         """Oversized (chunk, role, group) buckets must deterministically sub-split into _p0, _p1, ..."""
         from ivanovo2beam.buildings.export import MAX_CHUNK_TRIS

@@ -52,6 +52,11 @@ from shapely.validation import make_valid
 
 from ivanovo2beam.beamng.materials import DEFAULT_MATERIAL_ORDER
 from ivanovo2beam.beamng.ter import TerrainFile
+from ivanovo2beam.vegetation.groundcover import (
+    SHORT_COVER_REACH_M,
+    TALL_COVER_REACH_M,
+    groundcover_reach_by_layer,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Mapping, Sequence
@@ -1455,6 +1460,124 @@ def _update_boundary_submasks(
             submasks[key] = submasks.get(key, 0) | b_val
 
 
+def _segment_grid_distances(
+    x_corners: NDArray[np.float64],
+    y_corners: NDArray[np.float64],
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    seg_len_sq: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Return SW distance, clamped station fraction and exact quad distance."""
+    dx, dy = x1 - x0, y1 - y0
+    cx, cy = x_corners[None, :], y_corners[:, None]
+    t = np.clip(((cx - x0) * dx + (cy - y0) * dy) / seg_len_sq, 0.0, 1.0)
+    dist = np.hypot(cx - (x0 + t * dx), cy - (y0 + t * dy))
+    quad_dist = _quad_segment_min_distance(
+        cx[:, :-1], cx[:, 1:], cy[:-1, :], cy[1:, :], x0, y0, x1, y1, dist
+    )
+    return dist[:-1, :-1], t[:-1, :-1], quad_dist
+
+
+def _paved_cover_radius(corridor: RoadCorridor) -> float:
+    """Outer paved/feathered edge, including a small allowance for spline transitions."""
+    from ivanovo2beam.roads.build import _MAJOR_EDGE_HIGHWAYS, edge_blend_overlap
+
+    half = corridor.half_width_m
+    # Narrow streets and single-lane divided roads have no separate edge decal.
+    if (
+        half <= 2.75
+        or corridor.material_key == "Concrete"
+        or corridor.highway in {"service", "living_street", "pedestrian", "footway", "cycleway", "steps"}
+    ):
+        return half + 0.65
+    width = 2.5 if corridor.highway in _MAJOR_EDGE_HIGHWAYS else 2.0
+    return half + width - edge_blend_overlap(width)
+
+
+def _mark_cover_quads(
+    mask: NDArray[np.uint8],
+    quad_dist: NDArray[np.float64],
+    radius: float,
+) -> None:
+    # 0 = free, 1 = only tall clumps can reach the road, 2 = all types.
+    np.maximum(mask, quad_dist <= radius + TALL_COVER_REACH_M, out=mask)
+    mask[quad_dist <= radius + SHORT_COVER_REACH_M] = 2
+
+
+def _paint_cover_quads(
+    layers: NDArray[np.uint8],
+    material_index: dict[str, int],
+    mask: NDArray[np.uint8],
+) -> int:
+    """Exclude plants at all four blend vertices, without extending road physics."""
+    threshold = np.full(256, 3, dtype=np.uint8)
+    for name, reach in groundcover_reach_by_layer(tuple(material_index)).items():
+        threshold[material_index[name]] = 2 if reach == SHORT_COVER_REACH_M else 1
+
+    # SW is sufficient for tyre physics, not for blended terrain sampling.
+    # Work in strips: avoid multiple 64 MiB temporaries on the 8192² map.
+    count = 0
+    for start in range(0, layers.shape[0], 128):
+        tile = layers[start : start + 128]
+        end = start + len(tile)
+        corners = np.empty_like(tile)
+        if not start:
+            corners[0] = mask[0]
+        first = max(1, start)
+        np.maximum(mask[first:end], mask[first - 1 : end - 1], out=corners[first - start :])
+        np.maximum(corners[:, 1:], corners[:, :-1], out=corners[:, 1:])
+        paint = corners >= threshold[tile]
+        count += int(np.count_nonzero(paint))
+        tile[paint] = material_index["RoadsideTurf"]
+    return count
+
+
+def suppress_road_groundcover(
+    layers: NDArray[np.uint8],
+    material_index: dict[str, int],
+    corridors: Sequence[RoadCorridor],
+    *,
+    origin_x: float,
+    origin_y: float,
+    cell_size_m: float,
+) -> int:
+    """Apply the paved-road plant mask to an existing layer grid without regrading.
+
+    Accepts ungraded road centrelines, including bridgehead ramps, with no Z profile.
+    Returns the number of vegetation-bearing vertices changed to RoadsideTurf.
+    """
+    if "RoadsideTurf" not in material_index or not corridors:
+        return 0
+    rows, cols = layers.shape
+    mask = np.zeros_like(layers)
+    xs = origin_x + np.arange(cols + 1, dtype=np.float64) * cell_size_m
+    ys = origin_y + np.arange(rows + 1, dtype=np.float64) * cell_size_m
+    for corridor in corridors:
+        if not corridor.grade_terrain or corridor.material_key not in {"Asphalt", "Asphalt_worn", "Concrete"}:
+            continue
+        radius = _paved_cover_radius(corridor)
+        pad = radius + TALL_COVER_REACH_M
+        for a, b in zip(corridor.points[:-1], corridor.points[1:], strict=True):
+            x0, y0 = float(a[0]), float(a[1])
+            x1, y1 = float(b[0]), float(b[1])
+            seg_len_sq = (x1 - x0) ** 2 + (y1 - y0) ** 2
+            if seg_len_sq == 0:
+                continue
+            c0 = max(0, math.ceil((min(x0, x1) - pad - origin_x) / cell_size_m) - 1)
+            c1 = min(cols, math.floor((max(x0, x1) + pad - origin_x) / cell_size_m) + 1)
+            r0 = max(0, math.ceil((min(y0, y1) - pad - origin_y) / cell_size_m) - 1)
+            r1 = min(rows, math.floor((max(y0, y1) + pad - origin_y) / cell_size_m) + 1)
+            if c1 <= c0 or r1 <= r0:
+                continue
+            _, _, quad_dist = _segment_grid_distances(
+                xs[c0 : c1 + 1], ys[r0 : r1 + 1], x0, y0, x1, y1, seg_len_sq
+            )
+            _mark_cover_quads(mask[r0:r1, c0:c1], quad_dist, radius)
+    return _paint_cover_quads(layers, material_index, mask)
+
+
 def grade_corridors(
     elevations: NDArray[np.float64],
     layers: NDArray[np.uint8],
@@ -1504,17 +1627,7 @@ def grade_corridors(
     per_material: dict[str, int] = {}
 
     idx_road_verge = material_index.get("RoadVerge")
-    idx_roadside_turf = material_index.get("RoadsideTurf")
-    suppressed_verge_mask = (
-        np.zeros((n, n), dtype=bool)
-        if (idx_roadside_turf is not None and policy == "hybrid_ribbon" and cell_size_m >= 2.0)
-        else None
-    )
-    turf_rim_mask = (
-        np.zeros((n, n), dtype=bool)
-        if (idx_roadside_turf is not None and cell_size_m >= 2.0)
-        else None
-    )
+    cover_quads = np.zeros_like(layers) if "RoadsideTurf" in material_index else None
     tie_tol = np.float32(0.05)
     graded = 0
     for corridor in corridors:
@@ -1569,6 +1682,9 @@ def grade_corridors(
             ribbon_corridor_keys.append(corridor.key or f"road_{id(corridor)}")
         touched = 0
         query_pad = max(blend_half, half_width + cell_size_m)
+        cover_radius = _paved_cover_radius(corridor) if is_paved_surface and cover_quads is not None else 0.0
+        if cover_radius:
+            query_pad = max(query_pad, cover_radius + TALL_COVER_REACH_M)
 
         for i in range(pts.shape[0] - 1):
             x0, y0 = float(pts[i, 0]), float(pts[i, 1])
@@ -1590,26 +1706,14 @@ def grade_corridors(
             # exact SW vertex distances and exact 4-corner distances for every quad Q(r, c).
             x_corners = origin_x + np.arange(col_lo, col_hi + 2, dtype=np.float64) * cell_size_m
             y_corners = origin_y + np.arange(row_lo, row_hi + 2, dtype=np.float64) * cell_size_m
-            cx_grid = x_corners[None, :]
-            cy_grid = y_corners[:, None]
-            t_corners = np.clip(((cx_grid - x0) * dx + (cy_grid - y0) * dy) / seg_len_sq, 0.0, 1.0)
-            dist_corners = np.hypot(cx_grid - (x0 + t_corners * dx), cy_grid - (y0 + t_corners * dy))
-
-            dist = dist_corners[:-1, :-1]
-            t = t_corners[:-1, :-1]
-
-            inside = dist <= blend_half
-            quad_dist = _quad_segment_min_distance(
-                x_corners[:-1][None, :],
-                x_corners[1:][None, :],
-                y_corners[:-1][:, None],
-                y_corners[1:][:, None],
-                x0,
-                y0,
-                x1,
-                y1,
-                dist_corners,
+            dist, t, quad_dist = _segment_grid_distances(
+                x_corners, y_corners, x0, y0, x1, y1, seg_len_sq
             )
+            if cover_radius and cover_quads is not None:
+                _mark_cover_quads(
+                    cover_quads[row_lo : row_hi + 1, col_lo : col_hi + 1], quad_dist, cover_radius
+                )
+            inside = dist <= blend_half
             # Positive-area interior intersection of BeamNG SW-corner quad Q(r, c)
             # with the exact carriageway footprint dist(p, AB) < half_width.
             quad_hits_cw = quad_dist < (half_width - 1e-4)
@@ -1618,11 +1722,6 @@ def grade_corridors(
 
             if quad_hits_cw.any():
                 cw_quad_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= quad_hits_cw
-            if is_paved_surface and turf_rim_mask is not None:
-                rim_reach = half_width + max(0.8, 0.25 * cell_size_m)
-                rim_hits = dist <= rim_reach
-                if rim_hits.any():
-                    turf_rim_mask[row_lo : row_hi + 1, col_lo : col_hi + 1] |= rim_hits
 
             if inside.any():
                 if blend_half <= eff_flat_floor:
@@ -1810,8 +1909,6 @@ def grade_corridors(
                     cov = bin(boundary_submasks.get((r_i, c_i), 0)).count("1") / 16.0
                     if (1.0 - cov) > float(verge_max_grass_fraction):
                         road_verge[r_i, c_i] = False
-                        if suppressed_verge_mask is not None:
-                            suppressed_verge_mask[r_i, c_i] = True
 
         if road_verge.any() and policy != "off" and idx_road_verge is not None:
             road_verge_cells = int(road_verge.sum())
@@ -1844,35 +1941,6 @@ def grade_corridors(
             layers[paint_sh] = owner_shoulder[paint_sh]
         else:
             layers[shoulder] = owner_shoulder[shoulder]
-
-        # On coarse grids (>= 2.0 m), suppress GroundCover grass tufts on both:
-        #   (a) hybrid_ribbon boundary quads where RoadVerge was suppressed, and
-        #   (b) a tight rim (half_width + max(0.8, 0.25 * cell_size_m)) outside paved edges,
-        # using RoadsideTurf (visual grass + GRASS physics, excluded from GroundCover)
-        # ONLY over existing grass/meadow/turf layers — never expanding RoadVerge.
-        if idx_roadside_turf is not None:
-            suppress_target = np.zeros((n, n), dtype=bool)
-            if suppressed_verge_mask is not None:
-                suppress_target |= suppressed_verge_mask
-            if turf_rim_mask is not None:
-                suppress_target |= turf_rim_mask
-            suppress_target &= ~carriageway & ~road_verge
-            if suppress_target.any():
-                grass_ids = [
-                    material_index[k]
-                    for k in ("Grass", "Meadow", "DryGrass", "Field", "ForestFloor", "UrbanTurf")
-                    if k in material_index
-                ]
-                if grass_ids:
-                    paint_rt = suppress_target & np.isin(layers, grass_ids)
-                    layers[paint_rt] = idx_roadside_turf
-                    roadside_turf_cells = int(paint_rt.sum())
-                else:
-                    roadside_turf_cells = 0
-            else:
-                roadside_turf_cells = 0
-        else:
-            roadside_turf_cells = 0
 
         # Relax artificial steep steps in road shoulders/skirts (never altering flat top
         # or cross-slope-clamped carriageway quad corners) on steep hillsides.
@@ -1929,6 +1997,9 @@ def grade_corridors(
                         np.maximum(np.abs(d10 - d00), np.abs(d11 - d01)),
                     )
                     max_cross_slope_measured = float(np.max(max_edge_delta) / float(cell_size_m))
+
+    if cover_quads is not None:
+        roadside_turf_cells = _paint_cover_quads(layers, material_index, cover_quads)
 
     stats = {
         "corridors": len([c for c in corridors if c.grade_terrain and c.surface_z is not None]),
@@ -3561,8 +3632,8 @@ def stamp_urban_hardscape_layers(
       as sidewalks and courtyard drives (``area < 400 m^2`` or eroded to empty at
       ``-0.55 * cell_size_m``) are NOT painted with high-contrast ``Concrete`` or
       ``Asphalt_worn`` (which would protrude as jagged 4 m sawtooth triangles outside
-      the 3D ``urban_dressing`` meshes); instead tall pasture cells underneath them
-      are calmed to short ``UrbanTurf`` while only deeply interior cells of large
+      the 3D ``urban_dressing`` meshes); instead groundcover under these strips
+      is masked with ``RoadsideTurf`` while only deeply interior cells of large
       paved plazas/lots (``area >= 400 m^2`` eroded inward by ``0.55 * cell_size_m``)
       receive ``Concrete`` / ``Asphalt_worn``.
     """
@@ -3573,8 +3644,8 @@ def stamp_urban_hardscape_layers(
     idx_asphalt_worn = material_index.get("Asphalt_worn", material_index.get("Asphalt"))
     idx_asphalt = material_index.get("Asphalt")
     idx_road_verge = material_index.get("RoadVerge")
-    idx_urban_turf = material_index.get("UrbanTurf")
-    if idx_concrete is None and idx_asphalt_worn is None and idx_urban_turf is None:
+    idx_roadside = material_index.get("RoadsideTurf")
+    if idx_concrete is None and idx_asphalt_worn is None and idx_roadside is None:
         return 0
 
     ny, nx = layers.shape
@@ -3630,30 +3701,26 @@ def stamp_urban_hardscape_layers(
         return mask
 
     stamped = np.zeros((ny, nx), dtype=bool)
+    if idx_roadside is not None and (asphalt_polygons or concrete_polygons):
+        # A driveway or sidewalk can run entirely between terrain vertices.
+        # Cover the full blend support, not just vertices under the mesh.
+        all_polys = [*asphalt_polygons, *concrete_polygons]
+        reach = groundcover_reach_by_layer(tuple(material_index))
+        for margin in (SHORT_COVER_REACH_M, TALL_COVER_REACH_M):
+            ids = [material_index[key] for key, dist in reach.items() if dist == margin]
+            if not ids:
+                continue
+            targets = np.isin(layers, ids)
+            if targets.any():
+                targets &= _rasterize_polys(all_polys, math.sqrt(2.0) * cell_size_m + margin)
+                layers[targets] = idx_roadside
+                stamped |= targets
+
     if float(cell_size_m) >= 2.0:
         # Coarse grid: prevent 4 m sawtooth Concrete/Asphalt_worn/Gravel triangles
         # protruding outside 3D sidewalks and courtyard drives into green lawns.
         inset_m = -0.55 * float(cell_size_m)
         min_plaza_area_m2 = 400.0
-        tall_pasture_ids = [
-            material_index[k]
-            for k in ("Grass", "Meadow", "DryGrass", "Field", "ForestFloor")
-            if k in material_index
-        ]
-        if idx_urban_turf is not None and tall_pasture_ids:
-            all_polys = list(asphalt_polygons) + list(concrete_polygons)
-            if all_polys:
-                # Pad by 0.55 * cell so narrow strips (2 m sidewalks, 3.6 m drives)
-                # that sit between 4 m grid lines still calm tall pasture -> UrbanTurf.
-                turf_calmed = (
-                    _rasterize_polys(all_polys, 0.55 * float(cell_size_m))
-                    & ~carriageway_mask
-                    & np.isin(layers, tall_pasture_ids)
-                )
-                if turf_calmed.any():
-                    layers[turf_calmed] = idx_urban_turf
-                    stamped |= turf_calmed
-
         if asphalt_polygons and idx_asphalt_worn is not None:
             asphalt_interior = (
                 _rasterize_polys(asphalt_polygons, inset_m, min_area_m2=min_plaza_area_m2)
@@ -3803,6 +3870,69 @@ def _collect_hardscape_building_polygons(
     return out
 
 
+_PREOBRAZHENSKY_CATHEDRAL = 123304196
+_CATHEDRAL_APRON_M = 4.0
+
+
+def restore_church_lawn(
+    layers: NDArray[np.uint8],
+    material_index: dict[str, int],
+    building: Any,
+    *,
+    origin_x: float,
+    origin_y: float,
+    cell_size_m: float,
+    churchyard: Any = None,
+    corridors: Sequence[RoadCorridor] = (),
+) -> int:
+    """Restore lawn between the cathedral apron and the mapped religious parcel boundary.
+
+    Apply after generic landcover's extra 10 m hardscape dilation. When reworking
+    an already graded layer grid, pass its corridors to protect existing roads.
+    """
+    poly = _extract_building_polygon(building)
+    lawn = material_index.get("UrbanTurf", material_index.get("Grass"))
+    if poly is None or lawn is None:
+        return 0
+    parcel = _to_shapely_polygon(churchyard) if churchyard is not None else poly.buffer(15.0)
+    if parcel is None or parcel.is_empty:
+        return 0
+    x0, y0, x1, y1 = parcel.bounds
+    c0 = max(0, math.floor((x0 - origin_x) / cell_size_m))
+    r0 = max(0, math.floor((y0 - origin_y) / cell_size_m))
+    c1 = min(layers.shape[1], math.ceil((x1 - origin_x) / cell_size_m) + 1)
+    r1 = min(layers.shape[0], math.ceil((y1 - origin_y) / cell_size_m) + 1)
+    if c1 <= c0 or r1 <= r0:
+        return 0
+    xs = origin_x + np.arange(c0, c1, dtype=np.float64) * cell_size_m
+    ys = origin_y + np.arange(r0, r1, dtype=np.float64) * cell_size_m
+    zone = layers[r0:r1, c0:c1]
+    hardscape = [material_index[k] for k in ("Concrete", "UrbanPlaza", "Asphalt", "Asphalt_worn") if k in material_index]
+    restore = np.isin(zone, hardscape) & shapely.contains_xy(parcel, xs[None, :], ys[:, None])
+    restore &= ~shapely.intersects_xy(poly.buffer(_CATHEDRAL_APRON_M), xs[None, :], ys[:, None])
+    if corridors:
+        nearby = [
+            c for c in corridors
+            if c.grade_terrain
+            and c.points[:, 0].max() + c.half_width_m + cell_size_m >= x0
+            and c.points[:, 0].min() - c.half_width_m - cell_size_m <= x1
+            and c.points[:, 1].max() + c.half_width_m + cell_size_m >= y0
+            and c.points[:, 1].min() - c.half_width_m - cell_size_m <= y1
+        ]
+        if nearby:
+            road = build_road_keep_mask(
+                nearby,
+                origin_x=float(xs[0]),
+                origin_y=float(ys[0]),
+                grid_size=max(zone.shape),
+                cell_size_m=cell_size_m,
+                road_clearance_m=cell_size_m,
+            )
+            restore &= ~road[: len(ys), : len(xs)]
+    zone[restore] = lawn
+    return int(np.count_nonzero(restore))
+
+
 def _collect_church_plaza_polygons(
     building_footprints: Sequence[Any],
     *,
@@ -3815,7 +3945,8 @@ def _collect_church_plaza_polygons(
             continue
         poly = _extract_building_polygon(item)
         if poly is not None:
-            buffered = poly.buffer(plaza_buffer_m) if plaza_buffer_m > 0.0 else poly
+            radius = _CATHEDRAL_APRON_M if getattr(item, "osm_id", None) == _PREOBRAZHENSKY_CATHEDRAL else plaza_buffer_m
+            buffered = poly.buffer(radius) if radius > 0.0 else poly
             if not buffered.is_empty:
                 out.append(buffered)
     return out
@@ -4128,6 +4259,7 @@ def build_terrain(
 
     # 2. Landcover material painting + Russian summer meadow variation
     effective_landcover = dict(landcover_polygons) if landcover_polygons else {}
+    churchyards = effective_landcover.pop("Churchyard", ())
     if building_footprints:
         extra_hs = _collect_hardscape_building_polygons(building_footprints)
         if extra_hs:
@@ -4221,6 +4353,23 @@ def build_terrain(
     )
     if urban_painted:
         stats["urban_turf_cells"] = urban_painted
+    if building_footprints:
+        for building in building_footprints:
+            if getattr(building, "osm_id", None) != _PREOBRAZHENSKY_CATHEDRAL:
+                continue
+            footprint = _extract_building_polygon(building)
+            if footprint is None:
+                continue
+            site = footprint.representative_point()
+            churchyard = next(
+                (p for ring in churchyards if (p := _to_shapely_polygon(ring)) is not None and p.contains(site)),
+                None,
+            )
+            stats["church_lawn_cells"] = restore_church_lawn(
+                layers, material_index, building,
+                origin_x=origin_x, origin_y=origin_y, cell_size_m=cell_size_m, churchyard=churchyard,
+            )
+
 
     # Re-anchor raised water elevations after canopy stripping so forest streams/ponds
     # align with the stripped ground rather than floating at canopy-top DEM heights.

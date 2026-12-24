@@ -131,6 +131,8 @@ _PAVED_SURFACES = frozenset(
 )
 _COURTYARD_SERVICES = frozenset({"alley", "driveway", "parking_aisle"})
 _SETTLEMENT_PLACE_KINDS = frozenset({"city", "town", "village", "hamlet"})
+_SHUYA_ROUTE = "24К-260"
+_FORMER_SHUYA_REFS = frozenset({"Р152", "Р-152", "P152", "P-152"})
 
 _DEFAULT_PRIORITY_BY_HIGHWAY: dict[str, int] = {
     "motorway": 100,
@@ -2600,10 +2602,15 @@ def build_road_network_ir(
                     split_nodes.add(ref)
 
     # 3. Pre-collect OSM point features (crossings, bus stops, rail crossings, traffic signals)
-    #    and trolleybus route relations
+    #    and route relations. Parts of улица Куконковых carry the current
+    #    regional number only on the road relation, not the individual ways.
+    shuya_route_ways: set[int] = set()
     trolleybus_routes_by_way: dict[int, set[str]] = {}
     for rel in osm.relations:
-        if (rel.tags.get("route") or "").strip().lower() == "trolleybus":
+        route = (rel.tags.get("route") or "").strip().lower()
+        if route == "road" and rel.tags.get("ref") == _SHUYA_ROUTE:
+            shuya_route_ways.update(ref_id for mtype, ref_id, _ in rel.members if mtype == "way")
+        elif route == "trolleybus":
             r_label = (rel.tags.get("ref") or rel.tags.get("name") or f"rel{rel.id}").strip()
             for mtype, ref_id, _ in rel.members:
                 if mtype == "way":
@@ -3211,7 +3218,15 @@ def build_road_network_ir(
             if override is not None and override.priority_rank is not None
             else _DEFAULT_PRIORITY_BY_HIGHWAY.get(highway, spec.priority)
         )
-        road_ref = (tags.get("ref") or tags.get("old_ref") or "").strip()
+        road_ref = (tags.get("ref") or "").strip()
+        if way.id in shuya_route_ways and (not road_ref or road_ref in _FORMER_SHUYA_REFS):
+            road_ref = _SHUYA_ROUTE
+        elif not road_ref:
+            # The former Р152 also followed roads off today's route (e.g. the
+            # Kitovo fork). Never sign those from the historical number alone.
+            old_ref = (tags.get("old_ref") or "").strip()
+            if old_ref not in _FORMER_SHUYA_REFS:
+                road_ref = old_ref
         street_name = (tags.get("name") or "").strip()
 
         # Street lighting (`lit=*`)
